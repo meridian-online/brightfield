@@ -138,9 +138,20 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     crate::window::INSPECTOR_TOGGLE,
     crate::window::TOGGLE_CONSOLE,
     crate::window::SHOW_STORED_VALUES,
+    crate::grid_copy::COPY_CELL,
+    crate::grid_copy::COPY_ROW,
+    crate::grid_copy::COPY_COLUMN,
+    crate::grid_copy::COPY_ROWS,
+    crate::row_marks::MARK_SELECTED,
+    crate::row_marks::MARK_FLAGGED,
+    crate::row_marks::MARK_STARRED,
+    crate::row_marks::MARK_ROWS,
+    crate::row_marks::SHOW_MARKED,
+    crate::paste_table::PASTE_TABLE,
     "open-run-log",
     "open-run-quality",
     "open-chart-versions",
+    crate::versions::OPEN_PROTOCOL_VERSIONS,
     brightfield_keys::places::NEXT_PLACE,
     brightfield_keys::places::PREV_PLACE,
     brightfield_keys::places::CLOSE_PLACE,
@@ -447,10 +458,14 @@ impl PickerDelegate for CommandPalette {
             self.matches = eligible
                 .into_iter()
                 .map(|mut c| {
-                    if let Some(words) = catalogue_name_of_verb(c.longname).and_then(arc::words::of)
-                    {
-                        c.title = Some(words.title.clone());
-                        c.detail = Some(words.sentence.clone());
+                    if let Some(cat_name) = catalogue_name_of_verb(c.longname) {
+                        if let Some(words) = arc::words::of(cat_name) {
+                            c.title = Some(words.title.clone());
+                            c.detail = Some(words.sentence.clone());
+                        } else if crate::operator_ui::by_verb(c.longname).is_some() {
+                            c.title = Some(crate::operator_ui::title(cat_name));
+                            c.detail = Some(c.help.to_string());
+                        }
                     }
                     c
                 })
@@ -515,6 +530,35 @@ impl PickerDelegate for CommandPalette {
                         c.score = rank.score;
                         c.title = Some(words.title.clone());
                         c.detail = Some(c.help.to_string());
+                        Some(c)
+                    } else if let Some(op_name) = catalogue_name_of_verb(c.longname)
+                        .filter(|_| crate::operator_ui::by_verb(c.longname).is_some())
+                    {
+                        let title = crate::operator_ui::title(op_name);
+                        let rank = arc::words::rank(
+                            query,
+                            &arc::words::Candidate {
+                                title: Some(&title),
+                                long_name: op_name,
+                                aliases: &[],
+                                sentence: c.help,
+                            },
+                        )
+                        .or_else(|| {
+                            arc::words::rank(
+                                query,
+                                &arc::words::Candidate {
+                                    title: Some(&title),
+                                    long_name: c.longname,
+                                    aliases: &[],
+                                    sentence: c.help,
+                                },
+                            )
+                        })?;
+                        c.tier = rank.tier;
+                        c.score = rank.score;
+                        c.title = Some(title);
+                        c.detail = Some(operation_detail(&rank.matched, op_name, c.help));
                         Some(c)
                     } else {
                         let rank = arc::words::rank(
@@ -620,7 +664,7 @@ struct HelpLine {
     row: HelpRow,
 }
 
-/// The keyboard help sheet: each built verb with its keys and help, grouped by
+/// The Keys sheet: each built verb by its label, with its keys and help, grouped by
 /// the altitudes it applies at, filterable, read-only. A reserved verb has no
 /// key and is left out. Enter dismisses — there is nothing to run from a
 /// reference sheet.
@@ -677,8 +721,11 @@ impl PickerDelegate for HelpSheet {
             .lines
             .iter()
             .enumerate()
+            // By the name the row shows, by the long name a person may know from the
+            // palette or a doc, and by the help line.
             .filter(|(_, l)| {
-                fuzzy_score(query, l.row.longname).is_some()
+                fuzzy_score(query, l.row.label).is_some()
+                    || fuzzy_score(query, l.row.longname).is_some()
                     || fuzzy_score(query, l.row.help).is_some()
             })
             .map(|(i, _)| i)
@@ -691,7 +738,7 @@ impl PickerDelegate for HelpSheet {
 
     fn row(&self, index: usize) -> PickerRow {
         let line = &self.lines[self.matches[index]];
-        let mut row = PickerRow::new(line.row.longname);
+        let mut row = PickerRow::new(line.row.label);
         row = match line.row.reserved_reason {
             Some(reason) => row.detail(format!("{}. {}.", line.row.help, reason.reason())),
             None => row.detail(line.row.help),
@@ -1921,7 +1968,14 @@ mod tests {
         let mut palette = palette_at(Altitude::Protocol);
         palette.update_query("open-steps-sheet");
         let keycap = Some(keys_label("shift-s", KeyPlatform::host()));
-        assert_eq!(sheet.row(0).label, "open-steps-sheet");
+        let label = registry()
+            .iter()
+            .find(|v| v.longname == "open-steps-sheet")
+            .map(|v| v.label)
+            .expect("the registry holds open-steps-sheet");
+        assert_ne!(label, "open-steps-sheet", "the label is the long name");
+        // Found by its long name, and named by its label.
+        assert_eq!(sheet.row(0).label, label);
         assert_eq!(sheet.row(0).keystroke, keycap);
         assert_eq!(palette.row(0).keystroke, keycap);
     }
@@ -1942,17 +1996,44 @@ mod tests {
         );
         for i in 0..hits {
             let row = sheet.row(i);
-            // The filter is the palette's fuzzy subsequence matcher over
-            // longname + help, so hold rows to that predicate, not to a
-            // substring the matcher never promised.
+            // The filter is the palette's fuzzy subsequence matcher over the
+            // label, the long name and the help, so hold rows to that
+            // predicate, not to a substring the matcher never promised.
+            let longname = registry()
+                .iter()
+                .find(|v| v.label == row.label)
+                .map(|v| v.longname)
+                .unwrap_or_else(|| panic!("{:?} is no command's label", row.label));
             assert!(
                 fuzzy_score("drill", &row.label).is_some()
+                    || fuzzy_score("drill", longname).is_some()
                     || fuzzy_score("drill", row.detail.as_deref().unwrap_or("")).is_some(),
                 "{:?} does not match the query",
                 row.label
             );
         }
         assert!(sheet.header_before(0).is_some(), "the first row is titled");
+    }
+
+    /// Every row is named by its command's label, the words a menu and the palette use, and
+    /// none by a long name.
+    #[test]
+    fn the_sheet_names_each_command_by_its_label() {
+        let mut sheet = HelpSheet::new();
+        sheet.update_query("");
+        let reg = registry();
+        for i in 0..sheet.match_count() {
+            let row = sheet.row(i);
+            assert!(
+                reg.iter().any(|v| v.label == row.label),
+                "{:?} is not a command's label",
+                row.label
+            );
+        }
+        let named_by_longname = (0..sheet.match_count())
+            .filter(|i| reg.iter().any(|v| v.longname == sheet.row(*i).label))
+            .count();
+        assert_eq!(named_by_longname, 0, "rows named by a long name");
     }
 
     // -- Jump lists ---------------------------------------------------------

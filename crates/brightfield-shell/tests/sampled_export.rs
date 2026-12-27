@@ -1072,9 +1072,9 @@ fn a_sampled_band_axis_lays_its_categories_out_where_the_complete_one_does() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A sampled dot mark sharing a plot with an aggregating hexbin whose `fill` is
-/// a count — a SEQUENTIAL ramp, anchored to the drawn extent.
-const SEQUENTIAL_SPEC: &str = "data:
+/// A sampled dot mark coloured by a number on a QUANTILE scale, whose cuts are
+/// taken from the rows drawn.
+const QUANTILE_SPEC: &str = "data:
   points:
     query: |
       SELECT (i * 7919 % 1009) / 10.0 AS a, (i * 104729 % 1013) / 10.0 AS b
@@ -1084,35 +1084,25 @@ plot:
     data: { from: points }
     x: a
     y: b
-  - mark: hexbin
-    data: { from: points }
-    x: a
-    y: b
-    fill: { count: }
-colorScheme: blues
+    fill: a
+colorScale: quantile
 width: 400
 height: 300
 ";
 
-/// **A sequential ramp is still refused under sampling, and says which
+/// **A quantile ramp is still refused under sampling, and says which
 /// channel.**
 ///
 /// The refusal narrowed; it did not go, and this is the case that keeps the
-/// narrowing honest — "the refusal was removed for the kinds a measurement
-/// covers" is a claim with a failing case beside it. A ramp is anchored to the
-/// `(min, max)` of what was drawn, so the same value takes a different colour
-/// in the two renders and no category list puts that back.
-///
-/// The plot is refused as a whole, which is deliberately conservative: the ramp
-/// belongs to the aggregating sibling, over bins the sample never reached. That
-/// costs an unusual spec a loud, actionable error, where erring the other way
-/// costs a reader a wrong picture they cannot see is wrong.
+/// narrowing honest. A linear, logarithmic or stepped scale is put back from the
+/// two ends of the unsampled rows, but a quantile scale's cuts sit between them,
+/// so the same value could take a different colour in the two renders.
 #[test]
-fn sampling_a_sequential_ramp_is_still_refused_with_a_reason() {
-    let dir = std::env::temp_dir().join(format!("bf-sampled-seq-{}", std::process::id()));
+fn sampling_a_quantile_ramp_is_still_refused_with_a_reason() {
+    let dir = std::env::temp_dir().join(format!("bf-sampled-quantile-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let spec = dir.join("sequential.yaml");
-    std::fs::write(&spec, SEQUENTIAL_SPEC).expect("write spec");
+    let spec = dir.join("quantile.yaml");
+    std::fs::write(&spec, QUANTILE_SPEC).expect("write spec");
     let path = spec.to_str().unwrap();
 
     // Unsampled, the very same spec composes fine. The refusal is scoped to
@@ -1122,7 +1112,7 @@ fn sampling_a_sequential_ramp_is_still_refused_with_a_reason() {
     let rate = SampleRate::from_modulus(64).expect("power of two");
     let err = compose_spec_sampled(path, Some(rate))
         .err()
-        .expect("sampling a plot carrying a sequential ramp must be refused, not drawn");
+        .expect("sampling a plot carrying a quantile ramp must be refused, not drawn");
     assert!(
         err.contains("refusing to sample"),
         "the refusal must say it is refusing: {err}"

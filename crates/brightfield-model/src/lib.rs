@@ -44,6 +44,7 @@
 pub mod arg_collector;
 pub mod boot;
 pub mod dock_state_file;
+pub mod inputs;
 pub mod log_model;
 pub mod menu;
 pub mod menu_resolve;
@@ -53,4 +54,5 @@ pub mod profile_model;
 pub mod reload_feedback;
 pub mod shell_model;
 pub mod spec_save;
+pub mod toggle;
 pub mod workspace;

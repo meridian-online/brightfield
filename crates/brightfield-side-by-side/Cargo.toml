@@ -15,6 +15,7 @@ description = "Compares Brightfield with Mosaic on each of Mosaic's published ex
 arrow = { workspace = true }
 brightfield-conformance = { path = "../brightfield-conformance" }
 brightfield-engine = { workspace = true }
+brightfield-model = { path = "../brightfield-model" }
 brightfield-render = { workspace = true }
 brightfield-shell = { path = "../brightfield-shell" }
 brightfield-spec = { workspace = true }

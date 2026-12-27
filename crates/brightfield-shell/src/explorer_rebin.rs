@@ -430,6 +430,7 @@ impl ExplorerRebins {
         let (stopped, held) = (Arc::clone(&stop), Arc::clone(&self.held));
         let spawned = std::thread::Builder::new()
             .name("explorer-rebin".to_owned())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 // Wakes the window however the worker ends, after the answer
                 // is sent or the channel dropped.

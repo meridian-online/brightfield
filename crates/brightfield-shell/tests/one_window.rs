@@ -396,10 +396,11 @@ const ULTRAWIDE: (f32, f32) = (3440.0, 1440.0);
 /// It used to be measured against the **boot** canvas, and it fitted that by
 /// construction and by nothing else — 1034×1120 into a 1034.4×1120.0 content
 /// box, under a point of slack in both axes. Every state one fold gesture away
-/// overflowed it and stayed overflowed, because a window is sized once at boot
-/// and nothing resizes it, and this binary has neither a zoom nor a fit-to-view
-/// to recover with. So the measure is now [`ProtocolModel::boot_extent`], the
-/// envelope of the states this view spends its time in.
+/// overflowed it, because a window is sized once at boot, nothing resizes it, and
+/// the graph opens at full size: a state larger than the window scrolls until
+/// the reader fits it to the pane with `f`. So the measure is now
+/// [`ProtocolModel::boot_extent`], the envelope of the states this view spends
+/// its time in.
 ///
 /// The no-fudge-factor rule is unchanged and is what keeps this honest: the
 /// slack against the envelope must still be under a logical point.
@@ -422,7 +423,6 @@ const ULTRAWIDE: (f32, f32) = (3440.0, 1440.0);
 fn the_protocol_window_it_asks_for_fits_the_states_it_is_sized_for() {
     let inputs = edgar();
     let (env_w, env_h) = ProtocolModel::boot_extent(&inputs, Flow::Vertical);
-    #[allow(clippy::cast_possible_truncation)]
     let (env_w, env_h) = (env_w as f32, env_h as f32);
     assert!(
         env_w > 0.0 && env_h > 0.0,
@@ -651,7 +651,6 @@ fn the_display_cap_bites_one_axis_at_a_time() {
 #[test]
 fn the_window_a_small_display_grants_leaves_the_canvas_short() {
     let (env_w, env_h) = ProtocolModel::boot_extent(&edgar(), Flow::Vertical);
-    #[allow(clippy::cast_possible_truncation)]
     let (env_w, env_h) = (env_w as f32, env_h as f32);
 
     let natural = Boot::protocol(edgar(), Flow::Vertical, None).window_size();

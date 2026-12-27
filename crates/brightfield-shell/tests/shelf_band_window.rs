@@ -429,7 +429,7 @@ fn cell_grounds(size: (f32, f32)) -> (Vec<[u8; 3]>, egui::Rect) {
             .expect("the band painted a fill over that rect")
     };
     let ground = at(drawn.rect);
-    let grounds = ShelfChannel::ALL
+    let grounds = ShelfChannel::STANDING
         .iter()
         .map(|c| composite(at(drawn.cells[c.index()]), ground))
         .collect();

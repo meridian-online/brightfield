@@ -678,9 +678,9 @@ fn paths(shapes: &[ClippedShape]) -> Vec<egui::epaint::PathShape> {
 fn every_shelf_cell_draws_its_chevron() {
     for mode in [Mode::Light, Mode::Dark] {
         let win = Window::rail_shut(mode);
-        let cells = win.app.shelf_drawn().expect("the band drew").cells;
+        let cells = &win.app.shelf_drawn().expect("the band drew").cells;
         let paths = paths(&win.shapes);
-        for channel in ShelfChannel::ALL {
+        for channel in ShelfChannel::STANDING {
             let cell = cells[channel.index()];
             // The chevron is a stroked path inside the cell's trailing 20 points.
             let drawn = paths
@@ -1043,7 +1043,6 @@ fn rightmost_mark(win: &Window) -> egui::Pos2 {
     let scales = &win.app.chart_doc().composed.plots[0].scales;
     let x = scales.get(Channel::X).expect("an x scale");
     let y = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     sample_marks()
         .into_iter()
         .map(|(lon, lat)| {
@@ -1119,7 +1118,6 @@ fn marks_on_screen(win: &Window) -> Vec<egui::Pos2> {
     let scales = &win.app.chart_doc().composed.plots[0].scales;
     let x = scales.get(Channel::X).expect("an x scale");
     let y = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     sample_marks()
         .into_iter()
         .map(|(lon, lat)| {
@@ -1397,6 +1395,7 @@ fn card_list(attrs: &str) -> ColumnList {
         x: Binding::Column("population".to_string()),
         y: Binding::Column("latitude".to_string()),
         colour: Binding::Column("median_income".to_string()),
+        own: None,
     };
     let settings = settings_of(attrs, &channels);
     let mut list = ColumnList::new(ColumnListRequest {

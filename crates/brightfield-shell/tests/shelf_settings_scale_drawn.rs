@@ -40,6 +40,7 @@ fn channels() -> ShelfChannels {
         x: Binding::Column("ocean_proximity".to_string()),
         y: Binding::Column("latitude".to_string()),
         colour: Binding::Unset,
+        own: None,
     }
 }
 
@@ -296,6 +297,7 @@ fn a_composed_date_chart_reads_time_on_line_area_dot_and_band_on_bar_and_cell() 
             x: Binding::Column("day".to_string()),
             y: Binding::Column(y_col.to_string()),
             colour: Binding::Unset,
+            own: None,
         };
         ChannelSettings::of_plot_drawn(&spec, plot, "root", &ch, &composed.plots[0].scales)
             .rows(ShelfChannel::X)

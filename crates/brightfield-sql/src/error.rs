@@ -14,6 +14,17 @@ pub enum EmitError {
         extension: String,
     },
 
+    /// A data source's `select:` or `where:` is not of a shape that can be SQL.
+    #[error("data source '{source_name}': `{key}` must be {expected}")]
+    InvalidSourceOption {
+        /// The source's name under `data:`.
+        source_name: String,
+        /// The option's key.
+        key: &'static str,
+        /// What the option takes.
+        expected: &'static str,
+    },
+
     /// Inline row count exceeds the 1000-row cap.
     #[error("inline row count {count} exceeds 1000 — use a file source")]
     InlineRowLimit {

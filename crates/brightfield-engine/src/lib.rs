@@ -21,6 +21,14 @@ pub mod semantic;
 pub mod sources;
 pub mod sql_ast;
 
+/// Stack size for worker threads that execute DuckDB queries, parse SQL, open or
+/// preview Protocols, compose dashboards, or render reports (8 MiB, matching the
+/// macOS main thread's default instead of Rust's 2 MiB worker default). Untouched
+/// virtual stack pages consume no resident memory, and matching the main thread
+/// prevents worker-only stack overflows on deeply nested queries or debug frames.
+pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+mod column_sources;
 mod execute;
 mod load;
 mod materialise;
@@ -35,7 +43,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use brightfield_spec::analysis::{ComponentPath, SpecAnalysis};
-use brightfield_spec::ast::{Component, MarkData, Spec};
+use brightfield_spec::ast::{Component, MarkData, Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_spec::vocab::MarkKind;
 #[cfg(test)]
@@ -45,12 +53,14 @@ use brightfield_sql::emit::collect_marks;
 pub use brightfield_sql::emit::RowsAudience;
 pub use brightfield_sql::ir::Predicate as SqlPredicate;
 use brightfield_sql::ir::{Predicate, SampleRate};
-use brightfield_sql::lower::GeometryKey;
+use brightfield_sql::lower::{GeometryKey, SourceFacts};
 // Re-export duckdb's Arrow types so consumers don't need a separate arrow dep.
 pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
+pub use brightfield_spec::ast::TableSource;
+pub use column_sources::ColumnSources;
 pub use extensions::Extensions;
 pub use join_profile::{
     compute_join_profile_in_db, compute_join_profile_on_conn,
@@ -66,19 +76,22 @@ pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
 pub use preview::{
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
-    preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
-    preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
-    sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
-    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds,
-    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
-    SinkOutputKind, VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE,
-    PREVIEW_FILE_LIMIT_BYTES,
+    preview_first_page_traced, preview_first_page_with_limit, preview_first_page_within,
+    preview_local_model_stoppable, preview_profile_stoppable, preview_row_count_stoppable,
+    preview_standalone_model_stoppable, sample_join_candidates_in_db, write_patch_parquet,
+    DdlPreview, FileReader, JoinColumnStats, JoinPairOverlap, JoinSampleRequest, JoinSampleStats,
+    JoinStorageFamily, LocalReader, PreviewBounds, PreviewExtensionRequest, PreviewExtensions,
+    PreviewOp, PreviewRefusal, PreviewStop, SinkOutputKind, VettedPolicy, VettedSource, WarmPage,
+    WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
     ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
 };
-pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
+pub use rows::{
+    CellLiteral, DistinctValues, RegionReader, RowsView, TableInputColumn, TableInputPage,
+    TableInputQuery, TableInputRow, Unmatched, UNMATCHED_BLANK,
+};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
 pub use sql_ast::{
     analyse_cursor, complete_sql, complete_sql_for_cursor, complete_sql_in_context, lex_sql,
@@ -91,7 +104,7 @@ pub use sql_gate::{
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
-    ProtocolRunGuard, StepPreviewResult, WarmSchema,
+    ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
 };
 
 use crate::error::EngineError;
@@ -247,6 +260,9 @@ fn escape_ident(name: &str) -> String {
 /// they are the same thing.
 pub type DispatchResult = (usize, Result<Vec<RecordBatch>, EngineError>);
 
+/// Cache key for [`Session::column_min_max`]: `(sql_source, column, compiled_filter)`.
+type ColumnMinMaxKey = (String, String, Option<String>);
+
 /// An active execution session. Owns a DuckDB connection, the loaded spec,
 /// analysis, and prepared statement cache.
 ///
@@ -308,6 +324,11 @@ pub struct Session {
     /// what it counted, `None` where DuckDB refused it. See
     /// `Session::bar_sum_marks`.
     bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
+    /// Cached `(min, max)` bounds for data-derived input sliders, keyed by
+    /// `(sql_source, column, compiled_filter_sql)` so repeated compositions and
+    /// slider drags do not re-scan the base table when source and filter are
+    /// unchanged (`column_min_max_cache_skips_repeat_scans_during_slider_drag`).
+    column_min_max_cache: std::cell::RefCell<HashMap<ColumnMinMaxKey, Option<(f64, f64)>>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -327,9 +348,10 @@ pub struct Session {
     ///
     /// Uncapped, unlike [`SqlCache`], because the KEY is the mark index and
     /// the statement rides in the value: a param drag replaces a mark's one
-    /// entry rather than adding another, so the LRU cap that bounds a cache
-    /// keyed by interpolated SQL has nothing to bound here.
-    facts_cache: HashMap<usize, (String, MarkFacts)>,
+    /// entry rather than adding another, so it needs no LRU cap of the kind
+    /// that bounds a cache keyed by interpolated SQL. The flag beside the
+    /// index marks the facts of the mark's rows without its selection.
+    facts_cache: HashMap<(usize, bool), (String, MarkFacts)>,
     /// The session's semantic type source, if [`LoadOptions::type_source`]
     /// named a bundle and it came up. `None` leaves every column's
     /// [`ColumnProfile::semantic`] at [`SemanticType::NotAsked`].
@@ -375,8 +397,10 @@ pub struct Session {
     /// [`Session::materialise_source`] and cleared by
     /// [`Session::reshape_copy`]), so profiling can read `rowid` directly.
     materialised_plain: BTreeSet<String>,
-    /// See [`Session::set_geometry_keys`].
-    geometry_keys: indexmap::IndexMap<String, GeometryKey>,
+    /// What the spec's tables hold that its text does not say: the keys
+    /// [`Session::set_geometry_keys`] names, and what
+    /// [`Session::read_source_facts`] reads.
+    source_facts: SourceFacts,
     /// Accumulated per-mark query durations (ms) recorded across chart mark
     /// queries (`execute_mark` and reactive re-queries), excluding row-table
     /// reads (`execute_step_rows`), since the last `clear_mark_query_timings` /
@@ -588,6 +612,7 @@ impl Session {
         // every pre-aggregation cube and serve, which were derived from the
         // old spec's plans (a cube never survives the state it came from).
         self.invalidate_derived_state();
+        self.read_source_facts();
     }
 
     /// Drop every artifact derived from the current (spec, data) pair: the
@@ -608,8 +633,24 @@ impl Session {
         self.sql_cache.invalidate();
         self.facts_cache.clear();
         self.bar_sums.borrow_mut().clear();
+        self.column_min_max_cache.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
+    }
+
+    /// Set DuckDB's session `TimeZone` (for example `'Australia/Sydney'`) and
+    /// invalidate cached query results so subsequent mark reads run under the
+    /// new zone.
+    ///
+    /// # Errors
+    ///
+    /// Returns DuckDB's error if `zone` is not a recognised time zone name.
+    pub fn set_time_zone(&mut self, zone: &str) -> Result<(), duckdb::Error> {
+        let escaped = zone.replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("SET TimeZone = '{escaped}'"))?;
+        self.invalidate_derived_state();
+        Ok(())
     }
 
     /// Clear accumulated per-mark query durations before an interaction or
@@ -746,19 +787,79 @@ impl Session {
     /// session emits after the call reads them. Empty, the default, emits
     /// every query as it was before keys could be named.
     pub fn set_geometry_keys(&mut self, keys: indexmap::IndexMap<String, GeometryKey>) {
-        if self.geometry_keys != keys {
+        if self.source_facts.geometry_keys != keys {
             // As for a new sample rate: the cached SQL was emitted under the
             // old keys.
             self.cache.clear();
             self.sql_cache = SqlCache::default();
         }
-        self.geometry_keys = keys;
+        self.source_facts.geometry_keys = keys;
+    }
+
+    /// Read the table each `from: $param` names now, and ask DuckDB which
+    /// columns a grid is cut over are dates, which decides how each is cut
+    /// ([`SourceFacts`]). A column DuckDB cannot describe is left out, and its
+    /// mark's own query then says why. Everything derived from the old answer
+    /// is dropped when the answer changes.
+    pub(crate) fn read_source_facts(&mut self) {
+        let mut facts = SourceFacts {
+            geometry_keys: self.source_facts.geometry_keys.clone(),
+            nav_domains: self.compute_nav_domains(),
+            ..SourceFacts::default()
+        };
+        for (name, val) in &self.param_state {
+            if let Some(bounds) = Self::domain_bounds_from_value(val) {
+                facts.domain_params.insert(name.clone(), Some(bounds));
+            } else if self.spec.params.contains_key(name) {
+                facts.domain_params.insert(name.clone(), None);
+            }
+        }
+        for mark in collect_marks(&self.spec) {
+            let Some(MarkData::From { source, .. }) = &mark.data else {
+                continue;
+            };
+            let Some(name) = brightfield_spec::ast::table_param(source) else {
+                continue;
+            };
+            if let Some(SpecValue::String(table)) = self.param_state.get(name) {
+                facts.tables.insert(name.to_string(), table.clone());
+            }
+        }
+        for operand in brightfield_sql::lower::grid_operands(&self.spec, &facts) {
+            let (table, value) = &operand;
+            let kind = self.conn.query_row(
+                &format!(
+                    "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\")",
+                    table.replace('"', "\"\"")
+                ),
+                [],
+                |row| row.get::<_, String>(0),
+            );
+            let Ok(kind) = kind else { continue };
+            if kind == "DATE" || kind.starts_with("TIMESTAMP") {
+                if kind.contains("TIME ZONE") || kind.starts_with("TIMESTAMPTZ") {
+                    facts.zoned.insert(operand.clone());
+                }
+                facts.dates.insert(operand);
+            }
+        }
+        if self.source_facts != facts {
+            self.source_facts = facts;
+            self.invalidate_derived_state();
+        }
+    }
+
+    /// The table a mark's `from` reads now: the one its parameter names, or
+    /// `from` itself.
+    #[must_use]
+    pub fn table_read<'a>(&'a self, from: &'a str) -> &'a str {
+        self.source_facts.table(from, &self.spec.params)
     }
 
     /// The tables [`Session::set_geometry_keys`] named.
     #[must_use]
     pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {
-        &self.geometry_keys
+        &self.source_facts.geometry_keys
     }
 
     /// The rate this session is sampling at, if any.
@@ -892,10 +993,12 @@ impl Session {
     ///
     /// **The funnels that hand a statement to the connection call it** — the
     /// mark execute, the cube serve, the unsampled facts, the colour category
-    /// read, the band order read, the count behind a summed bar, the cube
+    /// read, the colour ramp's extent read, the band order read, the count behind a summed bar, the cube
     /// build, `query_arrow_raw`, and the copy [`Session::materialise_source`]
-    /// makes. Each of those nine is driven once, and its contribution to the tally asserted, by
-    /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. Nobody is
+    /// makes. Each of those ten is driven once, and its contribution to the tally asserted, by
+    /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. The read of a
+    /// split column's values for small multiples calls it too, and that file
+    /// does not drive it. Nobody is
     /// counting unless [`Session::profile_sources_counting_scans`] or
     /// [`Session::begin_scan_tally`] is the enclosing caller; when one of them
     /// is, a statement is counted whether or not whoever wrote it knew about
@@ -946,8 +1049,8 @@ impl Session {
         if let Some(MarkData::From { source, .. }) = &mark.data {
             return self
                 .remote_sources
-                .get(source)
-                .map(|loc| (source.clone(), loc.clone()));
+                .get(self.table_read(source))
+                .map(|loc| (self.table_read(source).to_string(), loc.clone()));
         }
         None
     }

@@ -259,14 +259,12 @@ fn open_with_history(older: &Older, root: &Path) -> (MeridianApp, egui::Context)
         frame(app, &ctx, 0.0, vec![button(true), button(false)]);
         settle(app, &ctx);
     };
-    // A saved Protocol opens with the ledger rail shut.
-    if app.rail_is_collapsed(LEDGER_RAIL) {
-        let at = app
-            .rail_collapse_rect(LEDGER_RAIL)
-            .expect("the shut rail drew its control")
-            .center();
-        click(&mut app, at);
-    }
+    // A saved Protocol opens with the console put away, which its key opens.
+    crate::support::harness::open_console(
+        &mut app,
+        |app| app,
+        |app, events| frame(app, &ctx, 0.0, events),
+    );
     // The ledger's names are not at fixed places for a saved Protocol, so each is tried.
     for index in 0..8 {
         if app.rail_pane_title(LEDGER_RAIL).as_deref() == Some("Versions") {

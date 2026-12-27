@@ -11,7 +11,7 @@ use brightfield_workbench::{
     chrome, ItemId, PaneChrome, PaneKey, Request, Subject, Tone, Verb, Workspace,
 };
 use egui_tiles::Behavior;
-use meridian_design::{radius, semantic, spacing};
+use meridian_design::{semantic, spacing};
 
 use crate::app::{ChartDoc, CHART};
 use crate::data_grid::DATA;
@@ -221,11 +221,10 @@ pub(super) fn draw_canvas_chart_pane(
 
 /// The gap between two panes of the canvas's pane group, in logical points.
 ///
-/// [`brightfield_workbench::behavior::TILE_GAP`] — the hairline `egui_tiles`
-/// leaves between two sibling tiles — because these two panes are siblings in
-/// the same sense, and a group drawn by the shell that seamed differently from
-/// one drawn by the dock would read as two different kinds of pane.
-pub const CANVAS_PANE_GAP: f32 = brightfield_workbench::behavior::TILE_GAP;
+/// [`chrome::region_gap`], whole: each pane is a sheet of its own, and two
+/// sheets stand the same gap apart whether a region's edge or the canvas's
+/// split lies between them. The frame tone shows through it.
+pub const CANVAS_PANE_GAP: f32 = chrome::region_gap();
 
 /// The header the canvas's node pane draws, and what it did once drawn: the
 /// node's crumbs, activities and size going in, the header's clicks and rects
@@ -382,7 +381,7 @@ fn canvas_split_at(body: egui::Rect, edge_x: f32) -> f32 {
 ///
 /// egui resolves overlapping interactions in favour of the widget registered
 /// later, and the grab zone is [`egui::style::Interaction::resize_grab_radius_side`]
-/// wide on each side of a one-point gap — wider than the gap, so it laps over
+/// wide on each side of the gap's centre: wider than the gap, so it laps over
 /// each pane's frame. Registered before the panes it would be the pane
 /// contents that lapped over it. It does not reach either pane's *content*:
 /// the frame takes [`chrome::pane_content_inset`] off each side, which is
@@ -438,10 +437,11 @@ pub struct CanvasPaneRects {
 /// within a gap of each other.
 ///
 /// **Rounded to a whole logical point**, because this edge is a pane's own
-/// side frame: a hairline stroked at a fractional x is antialiased across two
-/// device columns at neither's full strength, and the pane beside it starts
-/// half a pixel into the gap. `the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in`
-/// reads that frame back off a capture and counts the columns it runs across.
+/// side: a sheet's edge at a fractional x is antialiased across two device
+/// columns at neither's full strength, and the pane beside it starts half a
+/// pixel into the gap. `the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in`
+/// reads the gap back off a capture and holds every device pixel of it, a
+/// pixel in from each sheet, to the frame's tone.
 ///
 /// `split` is clamped so that each pane keeps at least a point of width: the
 /// drag that writes it has its own floor, and this one is the arithmetic's,
@@ -741,7 +741,6 @@ pub(super) fn draw_canvas_pane_group(
     );
     let sb_reserve = super::grid_pane::header_buttons_width(ui, buttons);
     if sb_reserve > 0.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = sb_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         if grid_here {
             // In split view the right-hand Grid header has no trailing size
@@ -1102,10 +1101,11 @@ pub(super) fn draw_chart_body(
     }
 }
 
-/// The key an activity's switcher option draws, rendered for this platform:
-/// the verb's first binding, when that binding acts wherever the window's
-/// focus is. Every activity key is global, so a binding that is not would be
-/// a key the header could show while it does not act, and none is drawn.
+/// The key an activity's switcher option names on hover, rendered for this
+/// platform: the verb's first binding, when that binding acts wherever the
+/// window's focus is. Every activity key is global, so a binding that is not
+/// would be a key the header could name while it does not act, and none is
+/// named.
 fn activity_keycap(verb: &'static str) -> Option<String> {
     let registry = brightfield_keys::registry();
     let entry = registry.iter().find(|entry| entry.longname == verb)?;
@@ -1137,9 +1137,9 @@ pub(super) fn canvas_head(
     counts: Option<&str>,
     mode: Mode,
 ) {
+    // The band is the head of the canvas's sheet, which the caller has
+    // painted, so it takes no fill of its own.
     let sem = semantic(mode.is_dark());
-    ui.painter()
-        .rect_filled(head, radius::NONE, chrome::colour(sem.surfaces.header));
     let galley =
         ui.painter()
             .layout_no_wrap(name.to_owned(), ui_font(), chrome::colour(sem.text.primary));
@@ -1439,7 +1439,7 @@ impl MeridianApp {
     #[must_use]
     pub fn canvas_header_for(&self, holds: &CanvasHolds) -> NodeHeader {
         let breadcrumb = self.header_crumb_line_for(holds);
-        let shown = if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        let shown = if self.model.as_deref().is_some_and(ModelDoc::shown) {
             Some(crate::node_activity::NodeActivity::Model)
         } else {
             match holds {
@@ -1537,6 +1537,12 @@ impl MeridianApp {
         self.protocol.doc.viewport
     }
 
+    /// How large the canvas draws the Protocol's graph, `1.0` being full size.
+    #[must_use]
+    pub fn graph_scale(&self) -> f32 {
+        self.protocol.doc.graph_scale()
+    }
+
     /// **Where the edge between the hero pane and the grid pane stands**, as
     /// the hero's share of the room between them — [`EVEN_CANVAS_SPLIT`] on a
     /// fresh open.
@@ -1603,7 +1609,7 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return None;
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some(FocusedNode::Model);
         }
         let model = &self.protocol.doc.model;
@@ -1747,12 +1753,18 @@ impl MeridianApp {
         if self.split_partner().is_some() {
             use crate::node_activity::NodeActivity;
             match (verb, self.split_focus) {
-                (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => return true,
+                (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => {
+                    if std::mem::take(&mut self.versions_hold) {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
                 (SHOW_CHART, NodeActivity::Grid)
                     if table
                         .as_ref()
                         .is_some_and(|t| self.only_the_held_chart_reads(t)) =>
                 {
+                    self.versions_hold = false;
                     self.split_focus = NodeActivity::Chart;
                     ctx.request_repaint();
                     return true;
@@ -1791,10 +1803,11 @@ impl MeridianApp {
                     None => false,
                 }
             }
-            RELATE => self.model.as_ref().is_some_and(ModelDoc::shown) || self.back_to_model(),
+            RELATE => self.model.as_deref().is_some_and(ModelDoc::shown) || self.back_to_model(),
             _ => false,
         };
         if taken {
+            self.versions_hold = false;
             ctx.request_repaint();
         }
         taken
@@ -1822,7 +1835,7 @@ impl MeridianApp {
     /// canvas would hold.
     fn split_partner_of(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
         if self.tiles.is_some()
-            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
             || self.charts.doc.stacked_tiles().is_none()
         {
@@ -1868,7 +1881,7 @@ impl MeridianApp {
     fn standalone_chart_can_split(&self) -> bool {
         self.is_standalone_chart()
             && self.charts.doc.is_live()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
     }
 
@@ -1883,7 +1896,7 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
             && self.charts.doc.is_live()
             && self.charts.doc.stacked_tiles().is_some()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
     }
 
@@ -1928,7 +1941,7 @@ impl MeridianApp {
     #[must_use]
     pub fn focused_canvas_pane(&self) -> Option<crate::node_activity::NodeActivity> {
         use crate::node_activity::NodeActivity;
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some(NodeActivity::Model);
         }
         match &self.canvas_holds {

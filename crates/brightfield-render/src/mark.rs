@@ -4,7 +4,8 @@
 //! Each renderer consumes a `RecordBatch` + `ChannelMap` + `ScaleSet` and
 //! produces Vello scene fragments (fill/stroke operations).
 
-use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray};
+use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray, UInt32Array};
+use arrow::compute::take_record_batch;
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::vocab::MarkKind;
@@ -14,6 +15,7 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
+use crate::layout::Insets;
 use crate::scale::{
     apply_colour_override, ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
@@ -24,6 +26,7 @@ mod cell;
 mod contour;
 mod density;
 mod dot;
+mod drawn;
 mod geo;
 mod heatmap;
 mod hexbin;
@@ -43,6 +46,7 @@ pub use cell::CellRenderer;
 pub use contour::ContourRenderer;
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::DotRenderer;
+pub use drawn::{band_keys, elements, row_points};
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
@@ -413,6 +417,26 @@ pub trait MarkRenderer {
         None
     }
 
+    /// The colour channel this mark builds a ramp under when the channel names
+    /// a number column: `fill` for a dot, `stroke` for a line. `None` for a mark
+    /// that takes no ramp from its own column, whose numbers therefore do not
+    /// move the ends of a ramp it shares a plot with.
+    ///
+    /// A sampled plot asks it to know which ramps its sampled marks feed
+    /// ([`crate::scene::complete_ramps`]).
+    fn ramp_channel(&self) -> Option<Channel> {
+        None
+    }
+
+    /// How far, in pixels, this mark's drawing reaches past the place its row
+    /// stands at, on each side it is moved towards. The plot's inset keeps that
+    /// room at each end of a continuous axis, so the figure over the tallest bar
+    /// is inside the frame the marks are clipped at. Zero for a mark drawn where
+    /// its row stands, which the default inset has room for.
+    fn reach(&self, _batch: &RecordBatch, _channel_map: &ChannelMap) -> Insets {
+        Insets::default()
+    }
+
     /// Contribute positional scales this mark needs but that generic column
     /// inference can't supply from the executed batch. The scene builders call
     /// this once per mark after `infer_scales`/`infer_scales_multi`, before
@@ -614,6 +638,13 @@ const DENSITY_COUNT_COL: &str = "__bf_count";
 pub(crate) fn column_as_f64(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<f64>>> {
     let idx = batch.schema().index_of(col_name).ok()?;
     array_as_f64(batch.column(idx).as_ref())
+}
+
+/// Whether a mark can build a colour ramp from this column: the renderer reads
+/// it as numbers, so a text or boolean column is `false` and feeds no ramp.
+#[must_use]
+pub fn feeds_colour_ramp(batch: &RecordBatch, col_name: &str) -> bool {
+    column_as_f64(batch, col_name).is_some()
 }
 
 /// [`column_as_f64`] over an array already in hand.
@@ -1114,17 +1145,201 @@ fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
 }
 
 /// `channel_map` with the range of its opacity column over `batch` held, for a
-/// layer whose rows are drawn a panel at a time.
+/// layer whose rows are drawn a panel at a time or narrowed by a mark filter.
+/// Preserves any range already held on `channel_map` (such as a faceted plot's
+/// full-batch range when filtering a single panel).
 pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
     let mut held = channel_map.clone();
-    if let Some(range) = channel_map
-        .opacity_column()
-        .and_then(|col| column_as_f64(batch, col))
-        .and_then(|raw| opacity_range(&raw))
-    {
-        held.set_opacity_range(range);
+    if held.opacity_range().is_none() {
+        if let Some(range) = channel_map
+            .opacity_column()
+            .and_then(|col| column_as_f64(batch, col))
+            .and_then(|raw| opacity_range(&raw))
+        {
+            held.set_opacity_range(range);
+        }
     }
     held
+}
+
+/// Outcome of applying a mark's own `filter:` column to a batch before drawing.
+pub(crate) enum MarkFilterRows<'a> {
+    /// No `filter:` option (or every row passed); draw `batch` as-is.
+    Unfiltered,
+    /// The `filter:` column is absent from `batch`; draw nothing.
+    MissingColumn(&'a str),
+    /// Subset of rows where the `filter:` column is truthy, paired with each
+    /// kept row's original index in `batch`.
+    Filtered {
+        batch: RecordBatch,
+        rows: Vec<usize>,
+    },
+}
+
+/// Per-row Observable Plot truthiness of `column` in `batch`, or `None` when
+/// `batch` has no column by that name.
+///
+/// Matches JavaScript `Boolean(v)` semantics used by Observable Plot's `filter`
+/// channel: `null`, `false`, `0`, `-0.0`, `NaN`, and `""` are falsy; all other
+/// non-null values are truthy.
+pub(crate) fn row_filter_mask(batch: &RecordBatch, column: &str) -> Option<Vec<bool>> {
+    let idx = batch.schema().index_of(column).ok()?;
+    Some(array_truthiness(batch.column(idx).as_ref()))
+}
+
+fn array_truthiness(col: &dyn Array) -> Vec<bool> {
+    use arrow::array::{
+        BooleanArray, Decimal128Array, Decimal256Array, Float32Array, Int16Array, Int32Array,
+        Int64Array, Int8Array, LargeStringArray, StringViewArray, UInt16Array, UInt32Array,
+        UInt64Array, UInt8Array,
+    };
+
+    let len = col.len();
+    macro_rules! truthy {
+        ($ty:ty, $pred:expr) => {{
+            if let Some(arr) = col.as_any().downcast_ref::<$ty>() {
+                return (0..len)
+                    .map(|i| !arr.is_null(i) && ($pred)(arr.value(i)))
+                    .collect();
+            }
+        }};
+    }
+    match col.data_type() {
+        DataType::Null => vec![false; len],
+        DataType::Boolean => {
+            truthy!(BooleanArray, |v: bool| v);
+            vec![false; len]
+        }
+        DataType::Int8 => {
+            truthy!(Int8Array, |v: i8| v != 0);
+            vec![false; len]
+        }
+        DataType::Int16 => {
+            truthy!(Int16Array, |v: i16| v != 0);
+            vec![false; len]
+        }
+        DataType::Int32 => {
+            truthy!(Int32Array, |v: i32| v != 0);
+            vec![false; len]
+        }
+        DataType::Int64 => {
+            truthy!(Int64Array, |v: i64| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt8 => {
+            truthy!(UInt8Array, |v: u8| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt16 => {
+            truthy!(UInt16Array, |v: u16| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt32 => {
+            truthy!(UInt32Array, |v: u32| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt64 => {
+            truthy!(UInt64Array, |v: u64| v != 0);
+            vec![false; len]
+        }
+        DataType::Float16 => {
+            if let Ok(casted) = arrow::compute::cast(col, &DataType::Float64) {
+                array_truthiness(casted.as_ref())
+            } else {
+                (0..len).map(|i| !col.is_null(i)).collect()
+            }
+        }
+        DataType::Float32 => {
+            truthy!(Float32Array, |v: f32| v != 0.0 && !v.is_nan());
+            vec![false; len]
+        }
+        DataType::Float64 => {
+            truthy!(Float64Array, |v: f64| v != 0.0 && !v.is_nan());
+            vec![false; len]
+        }
+        DataType::Decimal128(_, _) => {
+            truthy!(Decimal128Array, |v: i128| v != 0);
+            vec![false; len]
+        }
+        DataType::Decimal256(_, _) => {
+            truthy!(Decimal256Array, |v: arrow::datatypes::i256| {
+                v != arrow::datatypes::i256::ZERO
+            });
+            vec![false; len]
+        }
+        DataType::Utf8 => {
+            truthy!(StringArray, |v: &str| !v.is_empty());
+            vec![false; len]
+        }
+        DataType::LargeUtf8 => {
+            truthy!(LargeStringArray, |v: &str| !v.is_empty());
+            vec![false; len]
+        }
+        DataType::Utf8View => {
+            truthy!(StringViewArray, |v: &str| !v.is_empty());
+            vec![false; len]
+        }
+        DataType::Dictionary(_, value_type) => {
+            if let Ok(casted) = arrow::compute::cast(col, value_type) {
+                array_truthiness(casted.as_ref())
+            } else {
+                (0..len).map(|i| !col.is_null(i)).collect()
+            }
+        }
+        _ => (0..len).map(|i| !col.is_null(i)).collect(),
+    }
+}
+
+/// Whether `batch` has at least one row that passes `channel_map`'s own
+/// `filter:` option (using the same predicate `render_entry` draws with).
+/// Returns `false` for an empty batch, a missing filter column, or a filter
+/// that evaluates falsy on every row.
+#[must_use]
+pub fn mark_draws_any_row(batch: &RecordBatch, channel_map: &ChannelMap) -> bool {
+    if batch.num_rows() == 0 {
+        return false;
+    }
+    match filter_rows_for_mark(batch, channel_map) {
+        MarkFilterRows::Unfiltered => true,
+        MarkFilterRows::MissingColumn(_) => false,
+        MarkFilterRows::Filtered { rows, .. } => !rows.is_empty(),
+    }
+}
+
+/// Filter `batch` to the rows passing `channel_map`'s own `filter:` column,
+/// keeping the original row indices for highlight remapping and element picking.
+pub(crate) fn filter_rows_for_mark<'a>(
+    batch: &'a RecordBatch,
+    channel_map: &'a ChannelMap,
+) -> MarkFilterRows<'a> {
+    let Some(col) = channel_map.filter_column() else {
+        return MarkFilterRows::Unfiltered;
+    };
+    let Some(mask) = row_filter_mask(batch, col) else {
+        return MarkFilterRows::MissingColumn(col);
+    };
+    let rows: Vec<usize> = mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &keep)| keep.then_some(i))
+        .collect();
+    if rows.len() == batch.num_rows() {
+        return MarkFilterRows::Unfiltered;
+    }
+    if rows.is_empty() {
+        return MarkFilterRows::Filtered {
+            batch: RecordBatch::new_empty(batch.schema()),
+            rows,
+        };
+    }
+    let indices = UInt32Array::from_iter_values(rows.iter().map(|&i| i as u32));
+    match take_record_batch(batch, &indices) {
+        Ok(filtered) => MarkFilterRows::Filtered {
+            batch: filtered,
+            rows,
+        },
+        Err(_) => MarkFilterRows::MissingColumn(col),
+    }
 }
 
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
@@ -1540,6 +1755,14 @@ impl MarkRenderer for ColourOverrideRenderer {
 
     fn zero_baseline_channel(&self) -> Option<Channel> {
         self.inner.zero_baseline_channel()
+    }
+
+    fn ramp_channel(&self) -> Option<Channel> {
+        self.inner.ramp_channel()
+    }
+
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        self.inner.reach(batch, channel_map)
     }
 
     fn augment_scales(
@@ -2224,6 +2447,42 @@ mod tests {
         assert!(find_renderer(&registry, MarkKind::Voronoi).is_none());
     }
 
+    /// Every renderer that turns a number column into a ramp says so, and no
+    /// other does: a sampled plot restores and judges ramps by the answer, so a
+    /// mark left out would draw colours a sample had moved.
+    #[test]
+    fn a_renderer_names_the_channel_it_builds_a_ramp_under() {
+        let schema = Arc::new(Schema::new(
+            ["x", "y", "v"]
+                .map(|name| Field::new(name, DataType::Float64, false))
+                .to_vec(),
+        ));
+        let column = || Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])) as _;
+        let batch = RecordBatch::try_new(schema, vec![column(), column(), column()]).unwrap();
+        let mut named = 0;
+        for (kind, renderer) in default_renderers() {
+            for channel in [Channel::Fill, Channel::Stroke] {
+                let mut cm = ChannelMap::new();
+                cm.insert(Channel::X, "x".to_string());
+                cm.insert(Channel::Y, "y".to_string());
+                cm.insert(channel, "v".to_string());
+                let mut scales = infer_scales(&batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                renderer.augment_scales(&mut scales, &batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                let built = matches!(scales.get(channel), Some(Scale::Sequential { .. }));
+                assert_eq!(
+                    built,
+                    renderer.ramp_channel() == Some(channel),
+                    "{kind:?} on {channel:?}"
+                );
+                named += usize::from(built);
+            }
+        }
+        assert!(
+            named > 0,
+            "no renderer built a ramp, so nothing was compared"
+        );
+    }
+
     #[test]
     fn zero_baseline_channel_for_matches_every_registered_renderer() {
         for (kind, renderer) in default_renderers() {
@@ -2685,5 +2944,235 @@ mod tests {
         let interp_drawn: std::collections::HashSet<u32> =
             interp_scene.encoding().draw_data.iter().copied().collect();
         assert_eq!(interp_drawn, expected_colours);
+    }
+
+    #[test]
+    fn row_filter_mask_follows_observable_plot_truthiness() {
+        use arrow::array::{
+            BooleanArray, Decimal128Array, Float64Array, Int64Array, NullArray, StringArray,
+        };
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("b", DataType::Boolean, true),
+            Field::new("i", DataType::Int64, true),
+            Field::new("f", DataType::Float64, true),
+            Field::new("s", DataType::Utf8, true),
+            Field::new("d", DataType::Decimal128(10, 2), true),
+            Field::new("n", DataType::Null, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(false),
+                    None,
+                    Some(true),
+                    Some(false),
+                ])),
+                Arc::new(Int64Array::from(vec![
+                    Some(1),
+                    Some(0),
+                    None,
+                    Some(-3),
+                    Some(0),
+                ])),
+                Arc::new(Float64Array::from(vec![
+                    Some(1.5),
+                    Some(0.0),
+                    Some(-0.0),
+                    Some(f64::NAN),
+                    Some(f64::INFINITY),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some("ok"),
+                    Some(""),
+                    None,
+                    Some("0"),
+                    Some(" "),
+                ])),
+                Arc::new(
+                    Decimal128Array::from(vec![Some(100), Some(0), None, Some(-1), Some(0)])
+                        .with_precision_and_scale(10, 2)
+                        .expect("decimal"),
+                ),
+                Arc::new(NullArray::new(5)),
+            ],
+        )
+        .expect("batch");
+
+        assert_eq!(
+            row_filter_mask(&batch, "b"),
+            Some(vec![true, false, false, true, false])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "i"),
+            Some(vec![true, false, false, true, false])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "f"),
+            Some(vec![true, false, false, false, true])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "s"),
+            Some(vec![true, false, false, true, true])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "d"),
+            Some(vec![true, false, false, true, false])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "n"),
+            Some(vec![false, false, false, false, false])
+        );
+        assert_eq!(row_filter_mask(&batch, "missing"), None);
+    }
+
+    #[test]
+    fn mark_filter_draws_only_matching_rows_while_scales_cover_every_row() {
+        use crate::layout::ChartLayout;
+        use crate::scene::{
+            build_chart_scene, layer_has_rows_to_draw, why_drew_nothing, ChartData,
+        };
+        use arrow::array::{BooleanArray, Float64Array, StringArray};
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new("label", DataType::Utf8, false),
+            Field::new("keep", DataType::Boolean, true),
+        ]));
+        // Row 0 (x=0, y=0) and row 3 (x=100, y=50) are filtered out; only row 1 ("AA")
+        // and row 2 ("BBB") pass. Axes must still cover [0, 100] and [0, 50].
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 25.0, 75.0, 100.0])),
+                Arc::new(Float64Array::from(vec![0.0, 10.0, 40.0, 50.0])),
+                Arc::new(StringArray::from(vec!["SKIP1", "AA", "BBB", "SKIP2"])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(false),
+                    Some(true),
+                    Some(true),
+                    None,
+                ])),
+            ],
+        )
+        .expect("batch");
+
+        let mut unfiltered_cm = ChannelMap::new();
+        unfiltered_cm.insert(Channel::X, "x".to_string());
+        unfiltered_cm.insert(Channel::Y, "y".to_string());
+        unfiltered_cm.insert(Channel::Text, "label".to_string());
+
+        let mut filtered_cm = unfiltered_cm.clone();
+        filtered_cm.set_filter_column("keep".to_string());
+
+        let layout = ChartLayout::new(400.0, 300.0);
+        fn make_entry<'a>(
+            batch: &'a RecordBatch,
+            cm: &'a ChannelMap,
+            layout: ChartLayout,
+        ) -> ChartData<'a> {
+            ChartData {
+                batch,
+                channel_map: cm,
+                renderer: &TextRenderer,
+                layout,
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            }
+        }
+
+        let (unfiltered_scene, unfiltered_scales) =
+            build_chart_scene(&make_entry(&batch, &unfiltered_cm, layout), ChartInk::LIGHT);
+        let (filtered_scene, filtered_scales) =
+            build_chart_scene(&make_entry(&batch, &filtered_cm, layout), ChartInk::LIGHT);
+
+        // Scales still cover the full [0, 100] x [0, 50] range of every row.
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_min),
+            Some(0.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_max),
+            Some(100.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::Y).and_then(Scale::domain_min),
+            Some(0.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::Y).and_then(Scale::domain_max),
+            Some(50.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_min),
+            unfiltered_scales
+                .get(Channel::X)
+                .and_then(Scale::domain_min)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_max),
+            unfiltered_scales
+                .get(Channel::X)
+                .and_then(Scale::domain_max)
+        );
+
+        // Unfiltered drew "SKIP1"+"AA"+"BBB"+"SKIP2" = 15 label glyphs (plus axis glyphs);
+        // filtered drops "SKIP1"+"SKIP2" = 10 glyphs, leaving exact difference of 10.
+        let unfiltered_glyphs = count_scene_glyphs(&unfiltered_scene);
+        let filtered_glyphs = count_scene_glyphs(&filtered_scene);
+        assert_eq!(
+            unfiltered_glyphs - filtered_glyphs,
+            10,
+            "filtered-out labels SKIP1 and SKIP2 must not be drawn"
+        );
+
+        // Pickable elements and nearest points keep only rows 1 and 2, with original row indices.
+        let elems = elements(MarkKind::Text, &batch, &filtered_cm, &filtered_scales);
+        let elem_rows: Vec<usize> = elems.iter().map(|e| e.row).collect();
+        assert_eq!(elem_rows, vec![1, 2]);
+        let points = row_points(&batch, &filtered_cm, &filtered_scales);
+        assert!(points[0].is_none());
+        assert!(points[1].is_some());
+        assert!(points[2].is_some());
+        assert!(points[3].is_none());
+
+        // Missing filter column fails closed and reports itself.
+        let mut missing_cm = unfiltered_cm.clone();
+        missing_cm.set_filter_column("nonexistent".to_string());
+        let missing_entry = make_entry(&batch, &missing_cm, layout);
+        assert!(layer_has_rows_to_draw(&missing_entry));
+        assert!(
+            why_drew_nothing(&missing_entry, &filtered_scales, MarkKind::Text)
+                .contains("nonexistent")
+        );
+        assert!(elements(MarkKind::Text, &batch, &missing_cm, &filtered_scales).is_empty());
+
+        // Valid filter that matches zero rows draws nothing and does not warn as blank.
+        let all_false = RecordBatch::try_new(
+            batch.schema(),
+            vec![
+                batch.column(0).clone(),
+                batch.column(1).clone(),
+                batch.column(2).clone(),
+                Arc::new(BooleanArray::from(vec![false, false, false, false])),
+            ],
+        )
+        .expect("all_false");
+        let empty_entry = ChartData {
+            batch: &all_false,
+            channel_map: &filtered_cm,
+            renderer: &TextRenderer,
+            layout,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        assert!(!layer_has_rows_to_draw(&empty_entry));
+        assert!(elements(MarkKind::Text, &all_false, &filtered_cm, &filtered_scales).is_empty());
     }
 }

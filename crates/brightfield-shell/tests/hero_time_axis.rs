@@ -111,14 +111,21 @@ fn drawn_x_axis_rects(
     let y_lo = plot.rect.y + plot.layout.plot_y_end() + f64::from(size) / 2.0;
     let y_hi = plot.rect.y + plot.rect.height + slack;
 
+    // Where the axis draws each label's left end: centred on its tick, and moved in so both
+    // ends stay inside the plot where the label fits it. A label wider than the plot is not
+    // drawn; its place here is where it would stand centred, so a run drawn there is still
+    // read as that label and fails below.
     let horiz: Vec<(f64, &str)> = ticks
         .iter()
         .map(|t| {
-            (
-                plot.rect.x + t.position
-                    - brightfield_render::text::measure_width(&t.label, size) / 2.0,
-                t.label.as_str(),
-            )
+            let width = brightfield_render::text::measure_width(&t.label, size);
+            let centre = if width <= plot.layout.width {
+                t.position
+                    .clamp(width / 2.0, plot.layout.width - width / 2.0)
+            } else {
+                t.position
+            };
+            (plot.rect.x + centre - width / 2.0, t.label.as_str())
         })
         .collect();
     let turned: Vec<(f64, &str)> = ticks

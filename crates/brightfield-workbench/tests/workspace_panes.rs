@@ -474,12 +474,36 @@ fn a_tab_title_is_read_from_the_document_for_a_pane_that_is_not_drawing() {
 /// nothing fails to compile.
 #[test]
 fn a_pane_under_a_tab_strip_gets_no_header_band() {
-    let header_ink = chrome::colour(meridian_design::semantic(false).surfaces.header);
+    fn bands_in(shape: &egui::Shape, raised: egui::Color32, found: &mut usize) {
+        match shape {
+            egui::Shape::Rect(r)
+                if r.fill == raised
+                    && r.corner_radius.nw > 0
+                    && r.corner_radius.ne > 0
+                    && r.corner_radius.sw == 0
+                    && r.corner_radius.se == 0 =>
+            {
+                *found += 1;
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    bands_in(shape, raised, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    // A header band is the head of its pane's sheet: the raised tone, rounded
+    // at its head and square at its foot, where the body carries on. No other
+    // rect a pane draws has that shape, so it is what a band is counted by.
     let raised = chrome::colour(meridian_design::semantic(false).surfaces.raised);
-    assert_ne!(
-        header_ink, raised,
-        "the header band and the pane body share an ink, so this test cannot see the band"
-    );
+    let bands = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+        let mut found = 0;
+        for clipped in shapes {
+            bands_in(&clipped.shape, raised, &mut found);
+        }
+        found
+    };
 
     let ws = workspace();
     let mut doc = Doc {
@@ -495,7 +519,7 @@ fn a_pane_under_a_tab_strip_gets_no_header_band() {
     let mut tree = ws.tree().clone();
     let mut requests = Vec::new();
     let mut affordances = Vec::new();
-    let (_, tabbed_pixels) = {
+    let tabbed_bands = {
         let ctx = egui::Context::default();
         let mut once = Some(());
         let full = ctx.run_ui(
@@ -518,7 +542,7 @@ fn a_pane_under_a_tab_strip_gets_no_header_band() {
                 }
             },
         );
-        ((), ctx.tessellate(full.shapes, full.pixels_per_point))
+        bands(&full.shapes)
     };
 
     // …and again with nothing declared tabbed, so every pane takes a band.
@@ -526,7 +550,7 @@ fn a_pane_under_a_tab_strip_gets_no_header_band() {
     let mut tree = ws.tree().clone();
     let mut requests = Vec::new();
     let mut affordances = Vec::new();
-    let untabbed_pixels = {
+    let untabbed_bands = {
         let ctx = egui::Context::default();
         let mut once = Some(());
         let full = ctx.run_ui(
@@ -549,34 +573,25 @@ fn a_pane_under_a_tab_strip_gets_no_header_band() {
                 }
             },
         );
-        ctx.tessellate(full.shapes, full.pixels_per_point)
+        bands(&full.shapes)
     };
 
     assert!(
         tabbed.contains(&canvas_tile),
         "the fixture's centre pane is supposed to be in a tab strip"
     );
-    // The rail is outside the strip either way, so header ink is present in
-    // both frames; what changes is the band over the tabbed panes. Assert on
-    // the count of distinct band tops instead of mere presence.
-    let bands = |primitives: &[egui::ClippedPrimitive]| -> usize {
-        let mut corners: std::collections::BTreeSet<(i32, i32)> = std::collections::BTreeSet::new();
-        for p in primitives {
-            let egui::epaint::Primitive::Mesh(mesh) = &p.primitive else {
-                continue;
-            };
-            for v in mesh.vertices.iter().filter(|v| v.color == header_ink) {
-                corners.insert(((v.pos.x * 4.0) as i32, (v.pos.y * 4.0) as i32));
-            }
-        }
-        corners.len()
-    };
+    // The rail is outside the strip either way, so it draws its band in both
+    // frames; what changes is the band over each tabbed pane.
     assert!(
-        bands(&untabbed_pixels) > bands(&tabbed_pixels),
-        "suppressing the tabbed panes' header bands painted no less header ink \
-         ({} vs {}) — the header flag is not reaching pane_frame",
-        bands(&tabbed_pixels),
-        bands(&untabbed_pixels)
+        tabbed_bands >= 1,
+        "the rail outside the strip drew no header band, so the count below \
+         compares nothing"
+    );
+    assert!(
+        untabbed_bands > tabbed_bands,
+        "suppressing the tabbed panes' header bands drew no fewer bands \
+         ({tabbed_bands} against {untabbed_bands}): the header flag is not \
+         reaching pane_frame"
     );
 }
 
@@ -934,7 +949,8 @@ fn settled() -> (egui::Context, Workspace, Doc, ItemMap<Doc>) {
 /// The bar is asserted to sit under the title in the primary ink, and to stand
 /// on the rule's own foot, so a bar drawn under the wrong tab or off the strip
 /// does not pass for one drawn right. Boxes are looked for in the tab bar's
-/// band alone: the pane frames below it draw borders of their own.
+/// band alone, and across the strip alone: the pane beside the strip draws a
+/// header band at the same height, rounded at its head as its sheet is.
 ///
 /// Watched failing: delete the `if state.active` bar in `PaneChrome::tab_ui` and
 /// no bar is found; delete `top_bar_right_ui` and no rule is; put the old
@@ -987,6 +1003,8 @@ fn a_panes_tabs_are_line_tabs_the_open_one_over_a_bar_with_no_box_and_no_outline
         .filter_map(|shape| match shape {
             egui::Shape::Rect(r)
                 if r.rect.bottom() <= bar.bottom() + 0.01
+                    && r.rect.left() < rule.right()
+                    && r.rect.right() > rule.left()
                     && (r.stroke.width > 0.0 || r.corner_radius != egui::CornerRadius::ZERO) =>
             {
                 Some(r.rect)
@@ -997,6 +1015,19 @@ fn a_panes_tabs_are_line_tabs_the_open_one_over_a_bar_with_no_box_and_no_outline
     assert!(
         boxed.is_empty(),
         "a rect with an outline or a corner was drawn in the tab bar: {boxed:?}"
+    );
+    // The pane beside the strip is what the strip's span leaves out, and it
+    // does draw a cornered rect there: its header band. Without one the span
+    // test above could be passing by reading no rect at all.
+    assert!(
+        shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Rect(r)
+                if r.rect.bottom() <= bar.bottom() + 0.01
+                    && r.rect.left() >= rule.right() - 0.01
+                    && r.corner_radius != egui::CornerRadius::ZERO
+        )),
+        "the pane beside the strip drew no header band at the strip's height"
     );
 }
 

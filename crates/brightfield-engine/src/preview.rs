@@ -72,6 +72,7 @@
 //! `tests/preview_sink.rs`). The step makes no table, so a step after it in the
 //! chain reads what the sink read.
 
+use crate::column_sources::{column_sources, ColumnSources};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -125,6 +126,48 @@ impl FileReader {
             Self::Csv => "read_csv",
             Self::Parquet => "read_parquet",
             Self::Json => "read_json_auto",
+        }
+    }
+}
+
+/// Which of arc's file readers a [`PreviewOp::ReadLocal`] step is. It settles
+/// the one table function the step's model may call before external access is
+/// shut, and the operation a refusal names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LocalReader {
+    /// `read-yaml`, over the `yaml` extension's `read_yaml`.
+    Yaml,
+    /// `read-ods`, over the `rusty_sheet` extension's `read_sheet`.
+    Ods,
+    /// `read-xml`, over the `webbed` extension's `read_xml`.
+    Xml,
+    /// `read-log`, over DuckDB's own `read_text`.
+    Log,
+    /// `read-elements`, over DuckDB's own `read_text` with `webbed` loaded pre-lock.
+    Elements,
+}
+
+impl LocalReader {
+    /// The long name of the arc operation.
+    #[must_use]
+    pub const fn long_name(self) -> &'static str {
+        match self {
+            Self::Yaml => "read-yaml",
+            Self::Ods => "read-ods",
+            Self::Xml => "read-xml",
+            Self::Log => "read-log",
+            Self::Elements => "read-elements",
+        }
+    }
+
+    /// The DuckDB table function arc's model reads the file with.
+    #[must_use]
+    pub const fn function(self) -> &'static str {
+        match self {
+            Self::Yaml => "read_yaml",
+            Self::Ods => "read_sheet",
+            Self::Xml => "read_xml",
+            Self::Log | Self::Elements => "read_text",
         }
     }
 }
@@ -195,6 +238,19 @@ pub enum PreviewOp {
         /// arc's SQL model with any relative path resolved against the Protocol folder.
         model: String,
     },
+    /// A `read-yaml`, `read-ods`, `read-xml` or `read-log` step over a local
+    /// file or glob, held as [`Self::ReadColumnar`] is: its path or matched
+    /// files to `file_limit_bytes`, and its arc-generated model to one call of
+    /// `reader`'s table function, run after pre-lock extension loading and
+    /// before external access is shut.
+    ReadLocal {
+        /// The operation, which names the table function the model may call.
+        reader: LocalReader,
+        /// The resolved local file or glob checked before execution.
+        path: PathBuf,
+        /// arc's SQL model with any relative path resolved against the Protocol folder.
+        model: String,
+    },
     /// A `manage-ddl` step run once external access is shut. `inspect` names
     /// the table or view to read after the DDL runs, or `None` for drop/index
     /// statements that validate cleanly and leave no table to display.
@@ -249,6 +305,13 @@ impl PreviewStop {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Clone the underlying atomic flag so crates without a dependency on
+    /// `brightfield-engine` can observe cancellation.
+    #[must_use]
+    pub fn raw_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
     }
 }
 
@@ -525,6 +588,38 @@ pub fn preview_first_page_stoppable(
     bounds: PreviewBounds<'_>,
     extensions: PreviewExtensions<'_>,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    preview_first_page_traced(
+        data,
+        reader,
+        root_table,
+        chain,
+        (root_table, 0),
+        limit,
+        bounds,
+        extensions,
+    )
+    .map(|(batches, _)| batches)
+}
+
+/// [`preview_first_page_stoppable`] that also says which column of a loaded
+/// table each result column is taken from. `loaded` names that table and how
+/// many of `chain`'s first steps only load it, such as the casts it is read
+/// through.
+///
+/// # Errors
+///
+/// As [`preview_first_page_stoppable`].
+#[allow(clippy::too_many_arguments)]
+pub fn preview_first_page_traced(
+    data: &Path,
+    reader: FileReader,
+    root_table: &str,
+    chain: &[(String, PreviewOp)],
+    loaded: (&str, usize),
+    limit: u64,
+    bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
+) -> Result<(Vec<RecordBatch>, ColumnSources), PreviewRefusal> {
     with_chain(
         ChainInput {
             data,
@@ -536,7 +631,10 @@ pub fn preview_first_page_stoppable(
         },
         bounds,
         |conn, last, refused, _| {
-            first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
+            let batches = first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)?;
+            let (table, loads) = loaded;
+            let steps = chain.get(loads..).unwrap_or_default();
+            Ok((batches, column_sources(conn, table, steps)))
         },
     )
 }
@@ -592,6 +690,7 @@ fn page_of_table(
             | PreviewOp::ReadDelimited { .. }
             | PreviewOp::ListFiles { .. }
             | PreviewOp::ReadColumnar { .. }
+            | PreviewOp::ReadLocal { .. }
             | PreviewOp::Ddl { .. }
             | PreviewOp::Sink { .. },
         ) => {
@@ -902,8 +1001,8 @@ const READ_COLUMNAR_FUNCS: &[&str] = &["read_parquet", "read_avro", "read_orc", 
 /// Sets the connection's limits, verifies and loads declared extensions, loads
 /// `input.data` as `input.root_table`, each [`PreviewOp::ReadFile`] of
 /// `input.steps`, and each AST-validated [`PreviewOp::ReadDelimited`],
-/// [`PreviewOp::ListFiles`], or [`PreviewOp::ReadColumnar`] model
-/// ([`validate_local_file_model`]), then shuts the connection to what is
+/// [`PreviewOp::ListFiles`], [`PreviewOp::ReadColumnar`], or
+/// [`PreviewOp::ReadLocal`] model ([`validate_local_file_model`]), then shuts the connection to what is
 /// outside it and locks it shut. Every other step's text runs after the shut.
 fn load_and_shut(
     conn: &Connection,
@@ -981,8 +1080,36 @@ fn load_and_shut(
                     path,
                     &loaded.all,
                 )?;
-                check_columnar_path_size(
+                check_reader_path_size(
                     conn,
+                    "read-columnar",
+                    path,
+                    &validated.reader_arg,
+                    input.file_limit_bytes,
+                    refused,
+                )?;
+                conn.execute_batch(&validated.sql).map_err(refused)?;
+                made_its_table(conn, name).map_err(|e| match e {
+                    Some(e) => refused(e),
+                    None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+                })?;
+            }
+            PreviewOp::ReadLocal {
+                reader,
+                path,
+                model,
+            } => {
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    &[reader.function()],
+                    path,
+                    &loaded.all,
+                )?;
+                check_reader_path_size(
+                    conn,
+                    reader.long_name(),
                     path,
                     &validated.reader_arg,
                     input.file_limit_bytes,
@@ -1548,7 +1675,8 @@ pub(crate) fn make_step(
         PreviewOp::ReadFile { .. }
         | PreviewOp::ReadDelimited { .. }
         | PreviewOp::ListFiles { .. }
-        | PreviewOp::ReadColumnar { .. } => return Ok(()),
+        | PreviewOp::ReadColumnar { .. }
+        | PreviewOp::ReadLocal { .. } => return Ok(()),
         PreviewOp::Sink { preview_sql, .. } => {
             return crate::read_only_statement(preview_sql).map_err(PreviewRefusal::Engine)
         }
@@ -1866,6 +1994,14 @@ impl WarmPreview {
         })
     }
 
+    /// Which column of the loaded table `loaded` each column of the last of
+    /// `steps` is taken from, asked after the read that made them. `steps` are
+    /// those after the load.
+    #[must_use]
+    pub fn column_sources(&self, loaded: &str, steps: &[(String, PreviewOp)]) -> ColumnSources {
+        column_sources(&self.conn, loaded, steps)
+    }
+
     /// **The profile of `table`**, a table the open or `steps` makes, with
     /// `steps` made as [`WarmPreview::chain_page`] makes them, measured as
     /// [`preview_profile_stoppable`] measures it.
@@ -2094,6 +2230,7 @@ impl WarmPreview {
                 | PreviewOp::ReadDelimited { .. }
                 | PreviewOp::ListFiles { .. }
                 | PreviewOp::ReadColumnar { .. }
+                | PreviewOp::ReadLocal { .. }
         ) {
             return Err(PreviewRefusal::Engine(
                 "a file is read when the preview opens, and not after".to_owned(),
@@ -2872,9 +3009,10 @@ pub struct DdlPreview<'a> {
     pub extensions: PreviewExtensions<'a>,
 }
 
-/// Run a local acquisition draft (`read-delimited`, `list-files`, or
-/// `read-columnar`) on a bounded in-memory DuckDB connection and return its
-/// preview page, row count, and per-column missing counts.
+/// Run a local acquisition draft (`read-delimited`, `list-files`,
+/// `read-columnar`, or one of [`LocalReader`]'s operations) on a bounded
+/// in-memory DuckDB connection and return its preview page, row count, and
+/// per-column missing counts.
 ///
 /// # Errors
 ///
@@ -2891,11 +3029,13 @@ pub fn preview_local_model_stoppable(
     }
     let bytes = match op {
         PreviewOp::ReadDelimited { path, .. } => size_within(path, bounds.file_limit_bytes)?,
-        PreviewOp::ListFiles { .. } | PreviewOp::ReadColumnar { .. } => 0,
+        PreviewOp::ListFiles { .. }
+        | PreviewOp::ReadColumnar { .. }
+        | PreviewOp::ReadLocal { .. } => 0,
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
         _ => {
             return Err(PreviewRefusal::Engine(
-                "local model preview expects read-delimited, list-files, or read-columnar"
+                "local model preview expects a step that reads a local file or lists files"
                     .to_owned(),
             ))
         }
@@ -2954,8 +3094,32 @@ pub fn preview_local_model_stoppable(
                 path,
                 &loaded.all,
             )?;
-            check_columnar_path_size(
+            check_reader_path_size(
                 &conn,
+                "read-columnar",
+                path,
+                &validated.reader_arg,
+                bounds.file_limit_bytes,
+                &refused,
+            )?;
+            conn.execute_batch(&validated.sql).map_err(&refused)?;
+        }
+        PreviewOp::ReadLocal {
+            reader,
+            path,
+            model,
+        } => {
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                &[reader.function()],
+                path,
+                &loaded.all,
+            )?;
+            check_reader_path_size(
+                &conn,
+                reader.long_name(),
                 path,
                 &validated.reader_arg,
                 bounds.file_limit_bytes,
@@ -3187,10 +3351,12 @@ fn check_list_files_size(
     Ok(())
 }
 
-/// Check that a local `read-columnar` target (single file or glob) fits within
-/// `file_limit_bytes` before executing the reader query.
-fn check_columnar_path_size(
+/// Check that the local target (single file or glob) of the file reader
+/// `long_name` (`read-columnar`, or one of [`LocalReader`]'s operations) fits
+/// within `file_limit_bytes` before executing the reader query.
+fn check_reader_path_size(
     conn: &Connection,
+    long_name: &str,
     path: &Path,
     reader_arg: &str,
     file_limit_bytes: u64,
@@ -3204,7 +3370,7 @@ fn check_columnar_path_size(
         .map_err(|e| PreviewRefusal::Engine(format!("{}: {e}", path.display())))?;
     if meta.is_dir() {
         return Err(PreviewRefusal::Engine(format!(
-            "{}: read-columnar preview expects a local file or glob, not a directory; Run reads it.",
+            "{}: {long_name} preview expects a local file or glob, not a directory; Run reads it.",
             path.display()
         )));
     }
@@ -3216,7 +3382,8 @@ fn check_columnar_path_size(
 }
 
 /// Verify that a pre-shut local acquisition model (`read-delimited`,
-/// `list-files`, or `read-columnar`) opens with optional verified pre-loaded
+/// `list-files`, `read-columnar`, or one of [`LocalReader`]'s operations)
+/// opens with optional verified pre-loaded
 /// `LOAD <ext>;` lines followed strictly by `CREATE OR REPLACE TABLE "<name>" AS`
 /// and one read-only `SELECT` whose sole external table function is in
 /// `allowed_funcs` and passes the checked string literal `expected_path`, with
@@ -4098,5 +4265,352 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The model arc's `read-log` writes for `format: access` over `__PATH__`,
+    /// under its two header lines.
+    const READ_LOG_ACCESS_MODEL: &str = r#"-- generated: read-log
+-- operation: {"operation":"read-log","arguments":{"path":"__PATH__","format":"access"}}
+CREATE OR REPLACE TABLE "table_log" AS
+WITH files AS (
+    SELECT filename, string_split(replace(content, chr(13) || chr(10), chr(10)), chr(10)) AS lines
+    FROM read_text('__PATH__')
+),
+numbered AS (
+    SELECT filename, generate_subscripts(lines, 1) AS line_number, unnest(lines) AS line
+    FROM files
+),
+matched AS (
+    SELECT
+        filename,
+        line_number,
+        line,
+        regexp_matches(line, '^(\S+) (\S+) (.+?) \[([^\]]+)\] "((?:[^"\\]|\\.)*)" (\d{3}|-) (\d+|-)(?: "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)")?\s*$') AS parsed,
+        regexp_extract(line, '^(\S+) (\S+) (.+?) \[([^\]]+)\] "((?:[^"\\]|\\.)*)" (\d{3}|-) (\d+|-)(?: "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)")?\s*$', ['host', 'ident', 'remote_user', 'at', 'request', 'status', 'bytes', 'referrer', 'user_agent']) AS f
+    FROM numbered
+    WHERE trim(line) <> ''
+)
+SELECT
+    line_number,
+    nullif(f.host, '') AS host,
+    nullif(nullif(f.ident, ''), '-') AS ident,
+    nullif(nullif(f.remote_user, ''), '-') AS remote_user,
+    try_strptime(nullif(f.at, ''), '%d/%b/%Y:%H:%M:%S %z') AS requested_at,
+    nullif(regexp_extract(f.request, '^(\S+) (\S+)(?: (\S+))?$', 1), '') AS method,
+    nullif(regexp_extract(f.request, '^(\S+) (\S+)(?: (\S+))?$', 2), '') AS url,
+    nullif(regexp_extract(f.request, '^(\S+) (\S+)(?: (\S+))?$', 3), '') AS protocol,
+    try_cast(f.status AS INTEGER) AS status,
+    try_cast(f.bytes AS BIGINT) AS bytes,
+    nullif(nullif(f.referrer, ''), '-') AS referrer,
+    nullif(nullif(f.user_agent, ''), '-') AS user_agent,
+    parsed,
+    line
+FROM matched
+ORDER BY matched.filename, line_number;
+"#;
+
+    /// The model arc writes for one of the extension-backed readers over
+    /// `path`: its `LOAD` line, then one read of the reader's table function.
+    fn reader_model(reader: LocalReader, extension: &str, path: &Path, options: &str) -> String {
+        format!(
+            "-- generated: {}\nLOAD {extension};\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM {}('{}'{options});\n",
+            reader.long_name(),
+            reader.function(),
+            path.display()
+        )
+    }
+
+    /// Why `model` is refused as the reader's read of `path`.
+    fn reader_refusal(
+        conn: &Connection,
+        reader: LocalReader,
+        model: &str,
+        path: &Path,
+        loaded: &BTreeSet<String>,
+    ) -> String {
+        match validate_local_file_model(conn, "t", model, &[reader.function()], path, loaded) {
+            Err(PreviewRefusal::Engine(why)) => why,
+            Err(other) => panic!("{}: refused another way: {other:?}", reader.long_name()),
+            Ok(_) => panic!("{}: the model was admitted", reader.long_name()),
+        }
+    }
+
+    #[test]
+    fn local_reader_preview_admits_each_reader_over_its_own_function_and_path_only() {
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let path = Path::new("/protocols/p/data/items.src");
+        let readers = [
+            (
+                LocalReader::Yaml,
+                "yaml",
+                ", records = 'spec.services', columns = {'id': 'BIGINT'}",
+            ),
+            (
+                LocalReader::Ods,
+                "rusty_sheet",
+                ", sheet = 'Data', range = 'A2:E100', header = true, columns = {'code': 'VARCHAR'}",
+            ),
+            (
+                LocalReader::Xml,
+                "webbed",
+                ", record_element = 'book', all_varchar = true, filename = true",
+            ),
+        ];
+        for (reader, extension, options) in readers {
+            let loaded = BTreeSet::from([extension.to_owned()]);
+            let model = reader_model(reader, extension, path, options);
+            let validated =
+                validate_local_file_model(&conn, "t", &model, &[reader.function()], path, &loaded)
+                    .unwrap_or_else(|why| panic!("{}: {why:?}", reader.long_name()));
+            assert_eq!(validated.reader_arg, path.to_string_lossy());
+
+            // Its extension was not loaded, so its `LOAD` line is not passed over.
+            let why = reader_refusal(&conn, reader, &model, path, &BTreeSet::new());
+            assert!(why.contains("must open with"), "{why}");
+
+            // The model reads a file other than the one that was checked.
+            let why = reader_refusal(
+                &conn,
+                reader,
+                &model,
+                Path::new("/protocols/p/data/other.src"),
+                &loaded,
+            );
+            assert!(
+                why.contains("does not match the checked local path"),
+                "{why}"
+            );
+
+            // A second read, of the same function, beside the first.
+            let twice = format!(
+                "LOAD {extension};\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM {f}('{p}')\nUNION ALL\nSELECT *\nFROM {f}('/protocols/p/data/other.src');\n",
+                f = reader.function(),
+                p = path.display()
+            );
+            let why = reader_refusal(&conn, reader, &twice, path, &loaded);
+            assert!(
+                why.contains("exactly one reader function, found 2"),
+                "{why}"
+            );
+
+            // Another reader's function, and one no reader has, over the same path.
+            let others = [
+                LocalReader::Yaml,
+                LocalReader::Ods,
+                LocalReader::Xml,
+                LocalReader::Log,
+                LocalReader::Elements,
+            ]
+            .into_iter()
+            .map(LocalReader::function)
+            .filter(|f| *f != reader.function())
+            .chain(["read_csv", "read_blob", "delta_scan"]);
+            for function in others {
+                let swapped = format!(
+                    "LOAD {extension};\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM {function}('{}');\n",
+                    path.display()
+                );
+                let why = reader_refusal(&conn, reader, &swapped, path, &loaded);
+                assert!(
+                    why.contains(function) && why.contains("not allowed"),
+                    "{}: {why}",
+                    reader.long_name()
+                );
+            }
+
+            // A scalar call that reads a file is refused wherever it stands.
+            let scalar = format!(
+                "LOAD {extension};\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *, read_text('/etc/hosts') AS leaked\nFROM {}('{}');\n",
+                reader.function(),
+                path.display()
+            );
+            let why = reader_refusal(&conn, reader, &scalar, path, &loaded);
+            assert!(why.contains("disallowed external function"), "{why}");
+        }
+    }
+
+    #[test]
+    fn local_reader_preview_admits_read_elements_html_and_xml_models() {
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let path = Path::new("/protocols/p/raw/page.html");
+        let loaded = BTreeSet::from(["webbed".to_owned()]);
+        let html_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, content AS text\n\
+               FROM read_text('{p}')\n\
+             ), found AS (\n\
+               SELECT file, text, unnest(range(1, html_extract_text(text, 'count(//tr)')[1]::BIGINT + 1)) AS position\n\
+               FROM files\n\
+             )\n\
+             SELECT\n\
+               html_extract_text(found.text, '(//tr)[' || found.position || ']/td[1]')[1] AS \"label\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = path.display()
+        );
+        let validated = validate_local_file_model(
+            &conn,
+            "t",
+            &html_model,
+            &[LocalReader::Elements.function()],
+            path,
+            &loaded,
+        )
+        .expect("html read-elements model validates");
+        assert_eq!(validated.reader_arg, path.to_string_lossy());
+
+        let xml_path = Path::new("/protocols/p/raw/items.xml");
+        let xml_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, CASE WHEN xml_valid(content) THEN content ELSE error(filename || ' is not well-formed XML') END AS text\n\
+               FROM (SELECT filename, regexp_replace(content, '^\\x{{FEFF}}?(<\\?xml[^>]*?)\\s+encoding\\s*=\\s*(\"[^\"]*\"|''[^'']*'')', '\\1') AS content FROM read_text('{p}'))\n\
+             ), found AS (\n\
+               SELECT file, generate_subscripts(elements, 1) AS position, unnest(elements) AS element\n\
+               FROM (SELECT file, xml_extract_elements(text, '//item') AS elements FROM files)\n\
+             )\n\
+             SELECT\n\
+               xml_extract_text(found.element, '/*/name')[1] AS \"name\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = xml_path.display()
+        );
+        let validated_xml = validate_local_file_model(
+            &conn,
+            "t",
+            &xml_model,
+            &[LocalReader::Elements.function()],
+            xml_path,
+            &loaded,
+        )
+        .expect("xml read-elements model validates");
+        assert_eq!(validated_xml.reader_arg, xml_path.to_string_lossy());
+
+        // Without webbed loaded, the `LOAD webbed;` line is refused.
+        let why = reader_refusal(
+            &conn,
+            LocalReader::Elements,
+            &html_model,
+            path,
+            &BTreeSet::new(),
+        );
+        assert!(why.contains("must open with"), "{why}");
+    }
+
+    #[test]
+    fn local_reader_preview_runs_a_read_log_model_as_arc_writes_it() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let log = dir.path().join("access.log");
+        std::fs::write(
+            &log,
+            "127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] \"GET /apache_pb.gif HTTP/1.0\" 200 2326\n\
+             192.0.2.7 - - [11/Oct/2000:08:01:02 +0000] \"POST /form HTTP/1.1\" 302 - \"https://example.org/\" \"Mozilla/5.0\"\n\
+             \n\
+             not a log line\n",
+        )
+        .expect("the log writes");
+        let op_over = |path: &Path| PreviewOp::ReadLocal {
+            reader: LocalReader::Log,
+            path: path.to_path_buf(),
+            model: READ_LOG_ACCESS_MODEL.replace("__PATH__", &path.to_string_lossy()),
+        };
+        let stop = PreviewStop::default();
+        let bounds = PreviewBounds::new(&stop);
+
+        let op = op_over(&log);
+        let page =
+            preview_local_model_stoppable("table_log", &op, 10, bounds, PreviewExtensions::none())
+                .expect("the log previews");
+        // The blank line is dropped and the line that fits no format is kept.
+        assert_eq!(page.rows, 3);
+        let columns: Vec<&str> = page.missing.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            columns,
+            [
+                "line_number",
+                "host",
+                "ident",
+                "remote_user",
+                "requested_at",
+                "method",
+                "url",
+                "protocol",
+                "status",
+                "bytes",
+                "referrer",
+                "user_agent",
+                "parsed",
+                "line"
+            ]
+        );
+
+        // In a chain the log is read as the preview opens, and a later step
+        // reads the table it made once access is shut.
+        let csv = dir.path().join("t.csv");
+        std::fs::write(&csv, "a\n1\n").expect("the CSV writes");
+        let chain = [
+            ("table_log".to_owned(), op.clone()),
+            (
+                "unparsed".to_owned(),
+                PreviewOp::Statement("SELECT line FROM table_log WHERE NOT parsed".to_owned()),
+            ),
+        ];
+        let batches =
+            preview_first_page(&csv, FileReader::Csv, "t", &chain, 10).expect("the chain previews");
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+
+        // The file is held to the preview's size limit.
+        let tiny = PreviewBounds {
+            file_limit_bytes: 4,
+            deadline: bounds.deadline,
+            stop: &stop,
+        };
+        assert!(matches!(
+            preview_local_model_stoppable("table_log", &op, 10, tiny, PreviewExtensions::none()),
+            Err(PreviewRefusal::TooLarge { .. })
+        ));
+
+        // A folder is refused in the operation's own name.
+        let folder = op_over(dir.path());
+        match preview_local_model_stoppable(
+            "table_log",
+            &folder,
+            10,
+            bounds,
+            PreviewExtensions::none(),
+        ) {
+            Err(PreviewRefusal::Engine(why)) => {
+                assert!(
+                    why.contains("read-log preview expects a local file"),
+                    "{why}"
+                );
+            }
+            other => panic!(
+                "a folder must be refused, got {:?}",
+                other.map(|page| page.rows)
+            ),
+        }
+
+        // Another file than the one checked is refused before anything is read.
+        let elsewhere = PreviewOp::ReadLocal {
+            reader: LocalReader::Log,
+            path: dir.path().join("other.log"),
+            model: READ_LOG_ACCESS_MODEL.replace("__PATH__", &log.to_string_lossy()),
+        };
+        assert!(matches!(
+            preview_local_model_stoppable(
+                "table_log",
+                &elsewhere,
+                10,
+                bounds,
+                PreviewExtensions::none()
+            ),
+            Err(PreviewRefusal::Engine(_))
+        ));
     }
 }

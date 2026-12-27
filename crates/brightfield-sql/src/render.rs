@@ -178,6 +178,18 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         QueryPlan::Singleton { columns } => {
             format!("SELECT {}", columns.join(", "))
         }
+        QueryPlan::InlineRows { columns, rows } => {
+            let quoted_cols: Vec<String> = columns.iter().map(|c| quoted_name(c)).collect();
+            let value_rows: Vec<String> = rows
+                .iter()
+                .map(|vals| format!("({})", vals.join(", ")))
+                .collect();
+            format!(
+                "SELECT * FROM (VALUES {}) AS _i({})",
+                value_rows.join(", "),
+                quoted_cols.join(", ")
+            )
+        }
         QueryPlan::Filter { input, predicate } => {
             let inner = render_query(input, bindings);
             let pred_sql = render_predicate(predicate, bindings);
@@ -376,9 +388,12 @@ fn render_predicate(predicate: &Predicate, bindings: &mut Vec<Binding>) -> Strin
                 format!("({})", parts.join(" OR "))
             }
         },
-        // No binding to record: the cell list and extent are literals, so it
-        // renders the way `Display` does.
-        Predicate::Cells { .. } => predicate.to_string(),
+        // No binding to record: the values in these are literals, so they
+        // render the way `Display` does.
+        Predicate::Cells { .. }
+        | Predicate::PointSet { .. }
+        | Predicate::Match { .. }
+        | Predicate::ListContains { .. } => predicate.to_string(),
     }
 }
 

@@ -1,6 +1,8 @@
 //! The navigator rail's Protocol spine, outline, places strip, uniform left
 //! stage headers, plumbing drawers, and thin spine.
 
+use std::collections::BTreeMap;
+
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind};
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject};
@@ -81,11 +83,13 @@ impl Item<ProtocolDoc> for OutlinePane {
                     .iter()
                     .find(|(_, n)| Some(&n.label) == o.selected_table.as_ref())
                     .map(|(id, _)| id.clone());
+                let empty_cte = BTreeMap::new();
                 let input = RailGraphInput {
                     graph: &o.graph,
                     statuses: &o.statuses,
                     marks: &o.marks,
                     row_counts: &o.row_counts,
+                    cte_measurements: &empty_cte,
                     warning_badges: &o.warning_badges,
                     picked_step: o.selected_step.as_ref(),
                     override_hash,
@@ -125,6 +129,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let row_counts = doc.model.graph_row_counts();
+                let cte_measurements = doc.model.cte_measurements().clone();
                 let warning_badges = doc.model.graph_warning_badges();
                 let focused = doc.model.selection_site();
                 let picked_step = doc.model.picked_step().cloned();
@@ -150,6 +155,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     statuses: &statuses,
                     marks: &marks,
                     row_counts: &row_counts,
+                    cte_measurements: &cte_measurements,
                     warning_badges: &warning_badges,
                     picked_step: picked_step.as_ref(),
                     override_hash: 0,
@@ -319,13 +325,18 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut ask: Option<SpineAsk> = None;
         let edit_refusal = doc.edit_step_refusal.clone();
         let holds_manifest = doc.holds_manifest;
-        // Each saved step, and whether it is an operator's.
+        // Each saved step, and whether **Edit step** opens it: an operator's, or one that
+        // writes a file through an operation with a form.
         let saved_steps: std::collections::BTreeMap<String, bool> = spine
             .rows
             .iter()
             .filter_map(|row| row.step_id())
             .filter(|step| doc.model.is_saved_step(step))
-            .map(|step| (step.to_string(), doc.model.is_saved_operator_step(step)))
+            .map(|step| {
+                let edited_in_a_form =
+                    doc.model.is_saved_operator_step(step) || doc.editable_sinks.contains(step);
+                (step.to_string(), edited_in_a_form)
+            })
             .collect();
         if doc.places.is_empty() {
             doc.spine_body = Some(ui.max_rect());
@@ -724,7 +735,8 @@ pub struct SpineListStyle<'a> {
 /// The menu of a saved step's row.
 #[derive(Clone, Copy, Debug)]
 pub struct StepMenu<'a> {
-    /// Whether the step is an operator's, which **Edit step** opens.
+    /// Whether **Edit step** opens the step: an operator's, or one that writes a
+    /// file through an operation with a form.
     pub operator: bool,
     /// Whether the step is in a file, which **Step settings** reads.
     pub settings: bool,
@@ -1022,7 +1034,8 @@ fn spine_head_row(
 }
 
 /// The `Compact` and `Expand all` fold controls row directly under the spine
-/// head row, sized to fit cleanly down to `NAVIGATOR_RAIL_MIN_WIDTH` (160 pt)
+/// head row, sized to fit cleanly down to the sheet's width at the rail's floor
+/// (160 pt, which is `NAVIGATOR_RAIL_MIN_WIDTH` less the gaps round the sheet)
 /// without clipping or registering off-screen hit rects.
 fn fold_controls_row(
     ui: &mut egui::Ui,
@@ -2339,6 +2352,12 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
 /// Draw the thin column of step marks (`meridian_egui::step_mark`) for the
 /// step rows in `spine` (`thin_shows_one_mark_per_step_with_the_focused_one_marked`),
 /// inside a vertical scroll area so tall Protocols scroll within the rail.
+///
+/// The column stands on the window's frame. The marks this file paints itself,
+/// a quarantine diamond and a pending cell, take the frame's hover fill. An
+/// ordinary mark is `step_mark`'s to paint, with the hover fill under it,
+/// and that fill is the one chosen for a row on a sheet: it is opaque, so a
+/// fill laid under it here would not show.
 pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
@@ -2596,7 +2615,9 @@ fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui
             painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
             painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
         } else if response.hovered() {
-            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+            // The thin column stands on the window's frame, where a row's
+            // hover fill all but vanishes.
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.surfaces.frame_hover));
         }
         let warn_ink = chrome::colour(sem.marks.stale);
         let d = t.step_mark_diamond_reach;
@@ -2642,7 +2663,8 @@ fn draw_thin_pending_cell(
                 painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
                 painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
             } else if response.hovered() {
-                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+                // On the window's frame, as the mark beside it is.
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.surfaces.frame_hover));
             }
             let accent = chrome::colour(sem.borders.focus);
             let r = t.step_mark / 2.0;
@@ -2736,10 +2758,12 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowD
             egui::Stroke::new(1.25, accent),
         );
     }
+    // At rest the disc takes the tone of the sheet the row stands on, so it hides the lane
+    // line behind it and the dashed ring reads as hollow.
     let circle_fill = if response.hovered() {
         sem.rows.hover_background
     } else {
-        sem.surfaces.sidebar
+        sem.surfaces.raised
     };
     painter.circle_filled(egui::pos2(mark_x, mark_y), r, chrome::colour(circle_fill));
     paint_dashed_circle(

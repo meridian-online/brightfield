@@ -120,8 +120,19 @@ pub fn menu_bar() -> Vec<Menu> {
                 acts("step-back"),
                 acts("undo"),
                 Separator,
+                acts("copy-cell"),
+                acts("copy-row"),
+                acts("copy-column"),
+                acts("copy-rows"),
                 acts("copy-chart-picture"),
+                asks("paste-table"),
                 acts("yank-address"),
+                Separator,
+                acts("mark-row-selected"),
+                acts("mark-row-flagged"),
+                acts("mark-row-starred"),
+                asks("mark-rows-shown"),
+                asks("show-marked-rows"),
                 Separator,
                 acts("clear-selection"),
                 acts("keep-selection-as-filter"),
@@ -149,6 +160,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 acts("show-model-file"),
                 Separator,
                 acts("open-steps-sheet"),
+                acts("fit-graph"),
                 Separator,
                 acts("toggle-ribbon"),
             ],
@@ -331,7 +343,9 @@ mod tests {
                     .find(|v| v.longname == longname)
                     .unwrap_or_else(|| panic!("{}: {longname} is not in the registry", menu.title));
                 assert!(!verb.is_reserved(), "{longname} is reserved");
-                if !crate::operations::is_operator_verb(longname) {
+                if !crate::operations::is_operator_verb(longname)
+                    && !crate::operations::is_unbound_operation(longname)
+                {
                     assert!(!verb.binding_specs.is_empty(), "{longname} binds no key");
                 }
             }
@@ -417,5 +431,31 @@ mod tests {
     fn item_title_adds_the_ellipsis_only_when_it_asks() {
         assert_eq!(item_title("open", true), "Open…");
         assert_eq!(item_title("run-protocol", false), "Run");
+    }
+
+    #[test]
+    fn data_menu_lists_publish_sink_operations_and_parquet_export() {
+        let data = menu_bar()
+            .into_iter()
+            .find(|m| m.title == "Data")
+            .expect("Data menu");
+        for longname in [
+            "write-file",
+            "write-delimited",
+            "write-json",
+            "write-columnar",
+            "op-parquet-export",
+        ] {
+            assert!(
+                data.items.iter().any(|item| matches!(
+                    item,
+                    MenuItem::Command {
+                        longname: name,
+                        asks: true
+                    } if *name == longname
+                )),
+                "Data menu must list {longname} with asks: true"
+            );
+        }
     }
 }

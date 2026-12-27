@@ -292,7 +292,6 @@ fn number_text(value: Option<f64>) -> String {
     };
     if v.fract() == 0.0 && v.abs() < 1e15 {
         // Whole and well inside an i64, so the cast is exact.
-        #[allow(clippy::cast_possible_truncation)]
         let whole = v as i64;
         let grouped = group_digits(whole.unsigned_abs());
         if whole < 0 {

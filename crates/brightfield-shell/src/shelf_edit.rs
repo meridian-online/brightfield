@@ -56,6 +56,7 @@
 //! the axis titles a projected plot does not draw may appear, which is the
 //! reload-from-disk gate's refusal and not this path's.
 
+mod own;
 mod summary;
 
 use std::fmt;
@@ -64,7 +65,7 @@ use brightfield_engine::ColumnProfile;
 use brightfield_render::scale::SequentialScheme;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{
-    Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
+    declared_table, Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
@@ -76,6 +77,8 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
 use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
+pub use own::{put_label_layer, put_size_layer};
+pub(crate) use own::{LABEL_KEY, SIZE_KEY};
 pub(crate) use summary::holds_no_numbers;
 pub use summary::{
     axis_summary, put_summary, summary_word, AxisSummary, NO_SUMMARY, SUMMARY_STEPS,
@@ -110,6 +113,20 @@ pub enum ShelfRefusal {
         /// back to and so no none to set.
         counts_rows: bool,
     },
+    /// The chart cannot print this column's values as a label.
+    NotALabel(String),
+    /// The mark draws one figure a group, and the column put on its label has
+    /// many values a group.
+    LabelSplitsSummary,
+    /// This column, put on a dot's size, holds no numbers.
+    SizeNeedsNumbers(String),
+    /// Each dot stands for a group, and the column put on its size has many
+    /// values a group.
+    SizeSplitsSummary {
+        /// Whether the figure is a count of rows, which has no column to go
+        /// back to and so no none to set.
+        counts_rows: bool,
+    },
 }
 
 impl fmt::Display for ShelfRefusal {
@@ -122,6 +139,23 @@ impl fmt::Display for ShelfRefusal {
             ),
             ShelfRefusal::ColourSplitsSummary { counts_rows: false } => f.write_str(
                 "This chart draws one figure for each group, so it cannot be split by a colour column. Set the summary on its x or y to none first.",
+            ),
+            ShelfRefusal::NotALabel(name) => write!(
+                f,
+                "The chart cannot print {name} as a label. Choose a column of numbers, words or dates with no time."
+            ),
+            ShelfRefusal::LabelSplitsSummary => f.write_str(
+                "This chart draws one figure for each group, so its label can be a column of numbers or the column it is grouped by.",
+            ),
+            ShelfRefusal::SizeNeedsNumbers(name) => write!(
+                f,
+                "A dot is sized by a number, and {name} holds none. Choose a column of numbers."
+            ),
+            ShelfRefusal::SizeSplitsSummary { counts_rows: true } => f.write_str(
+                "This chart counts the rows in each group, so its dots cannot be sized by a column.",
+            ),
+            ShelfRefusal::SizeSplitsSummary { counts_rows: false } => f.write_str(
+                "This chart draws one figure for each group, so its dots cannot be sized by a column. Set the summary on its x or y to none first.",
             ),
             ShelfRefusal::AmbiguousColourLegend => f.write_str(
                 "This dashboard shows saved charts beside a colour legend that names no chart, so the chart shelf cannot move the legend. Say which chart the legend belongs to (`for:`) in the dashboard's file.",
@@ -322,6 +356,21 @@ pub fn put_column_over(
     if !table.iter().any(|c| c.name == column) {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
+    own::with_labels_off(spec, plot, table, |spec| {
+        place_column(spec, plot, axis, column, table, old)
+    })
+}
+
+/// [`put_column_over`] for a `column` the table has, on a plot whose text marks
+/// have no label.
+fn place_column(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    axis: PlotAxis,
+    column: &str,
+    table: &[ColumnProfile],
+    old: &RuleWritten,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let channel = channel_key(axis);
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
@@ -434,6 +483,25 @@ pub fn put_column_layer(
     if !table.iter().any(|c| c.name == column) {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
+    own::with_labels_off(spec, plot, table, |spec| {
+        place_column_on_layer(spec, plot, layer_index, axis, column, table, old)
+    })
+}
+
+/// [`put_column_layer`] for a `column` the table has, on a plot of more than
+/// one layer whose text marks have no label.
+fn place_column_on_layer(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    axis: PlotAxis,
+    column: &str,
+    table: &[ColumnProfile],
+    old: &RuleWritten,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let layers = shelf_layers(target);
     let channel = channel_key(axis);
     let marks = marks_of(target);
     if marks.is_empty() {
@@ -587,7 +655,6 @@ pub fn range_key(axis: PlotAxis) -> &'static str {
 /// A number as the file spells it: a whole number as an integer, so `0` is not
 /// written `0.0`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn number_value(n: f64) -> SpecValue {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         SpecValue::Integer(n as i64)
@@ -907,16 +974,17 @@ fn names_key(plot: &PlotNode, key: &str) -> bool {
 /// its colour held, as `column` takes its place.
 ///
 /// A domain and a pivot belong to the column they were set against: a new column
-/// takes a set domain out and a diverging scale's pivot is read afresh.
+/// takes a set domain out and a diverging scale's pivot is read afresh when the
+/// chart's data-coloured marks actually draw diverging (`diverging`).
 fn scale_leaves_column(
     spec: &Spec,
     plot: &ComponentPath,
     target: &PlotNode,
     column: &str,
     table: &[ColumnProfile],
+    diverging: bool,
 ) -> Vec<ChartEdit> {
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
     let unset = |key: &str| unset_key(spec, plot, key);
     let mut edits = Vec::new();
     // A domain the domain row writes goes, `Fixed` or two ends, as
@@ -1010,10 +1078,18 @@ fn paint_marks(
         .collect();
 
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let coloured_marks: Vec<MarkKind> = marks
+        .iter()
+        .enumerate()
+        .filter(|&(i, mark)| painted.contains(&i) || crate::shelf::mark_reads_colour_data(mark))
+        .map(|(_, mark)| mark.kind)
+        .collect();
+    let diverging = resolve_colour_scale_diverging(target, &spec.params)
+        && brightfield_render::scene::colour_diverging_applies(&coloured_marks);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
-    // and a written range are drawn without a scheme, so neither is given one.
+    // drawn by these marks and a written range are drawn without a scheme, so
+    // neither is given one.
     let names_scheme = !edits.is_empty()
         && ramp
         && !diverging
@@ -1028,7 +1104,9 @@ fn paint_marks(
     }
 
     if !edits.is_empty() {
-        edits.extend(scale_leaves_column(spec, plot, target, column, table));
+        edits.extend(scale_leaves_column(
+            spec, plot, target, column, table, diverging,
+        ));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
@@ -1296,7 +1374,6 @@ fn own_pair_value() -> SpecValue {
 }
 
 /// `#rrggbb` for a colour, alpha dropped.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn hex(c: [f32; 4]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))
@@ -1529,7 +1606,9 @@ pub fn offer_marks_for_layer(
 /// hexbin draws no literal ink, so a ghost retyped with it would stand as solid
 /// hexagons around the counted ones. A mark that becomes a bar over a number in
 /// `table` starts on the average, a summary or a bar order the new kind cannot
-/// draw comes out, and a summary it can draw stays. Asking for the kind the plot
+/// draw comes out, and a summary it can draw stays. A mark that becomes a text
+/// prints the figure it stood at, and one that stops being a text or a dot
+/// leaves its label or the column it was sized by. Asking for the kind the plot
 /// already carries yields no edits and leaves `spec` equal.
 ///
 /// # Errors
@@ -1577,6 +1656,7 @@ pub fn put_mark_layer(
     let mut edits: Vec<ChartEdit> = Vec::new();
     for &mark_ordinal in &ordinals {
         let mark = marks[mark_ordinal];
+        edits.extend(own::leave_behind(plot, mark_ordinal, mark, new_kind));
         edits.extend(summary::undrawable(plot, mark_ordinal, mark, new_kind));
         if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
             mark.options.get("sort")
@@ -1607,6 +1687,15 @@ pub fn put_mark_layer(
     };
     edits.extend(summary::settle(&mut edited, &changed)?);
     edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
+    if new_kind == MarkKind::Text {
+        edits.extend(own::start_labels(
+            &mut edited,
+            plot,
+            &ordinals,
+            &before,
+            table,
+        )?);
+    }
     *spec = edited;
     Ok(edits)
 }
@@ -1719,8 +1808,9 @@ pub fn put_mark_setting(
 /// - otherwise an unbound `dot` mark ready for the shelf's column pickers.
 ///
 /// Over a table the plot draws already, the mark reads through the selection the
-/// last mark on that table does (`filterBy:`) and is split into the same small
-/// charts (`fx`, `fy`), so both draw the same rows.
+/// last mark on that table does (`filterBy:`), keeps the rows its `filter:`
+/// keeps, and is split into the same small charts (`fx`, `fy`), so both draw the
+/// same rows.
 ///
 /// # Errors
 ///
@@ -1734,19 +1824,28 @@ pub fn add_layer(
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
     let mark_ordinal = marks_of(target).len();
+    let resolved = declared_table(table_name, &spec.params);
     let beside = marks_of(target).into_iter().rev().find(|m| {
-        !is_backdrop(m) && mark_source_table(m).is_some_and(|t| t.eq_ignore_ascii_case(table_name))
+        !is_backdrop(m)
+            && mark_source_table(m)
+                .is_some_and(|t| declared_table(t, &spec.params).eq_ignore_ascii_case(resolved))
     });
+    let (filter_by, filter) = match beside.and_then(|m| m.data.as_ref()) {
+        Some(MarkData::From {
+            filter_by, extras, ..
+        }) => (filter_by.clone(), extras.get("filter").cloned()),
+        _ => (None, None),
+    };
     let mut mark = Mark {
         kind: MarkKind::Dot,
         status: MarkKind::Dot.status(),
         data: Some(MarkData::From {
             source: table_name.to_string(),
-            filter_by: beside.and_then(|m| match &m.data {
-                Some(MarkData::From { filter_by, .. }) => filter_by.clone(),
-                _ => None,
-            }),
-            extras: Default::default(),
+            filter_by,
+            extras: filter
+                .map(|f| ("filter".to_string(), f))
+                .into_iter()
+                .collect(),
         }),
         options: Default::default(),
     };
@@ -2124,11 +2223,11 @@ fn mark_reason_for_layer(
             None
         }
         MarkKind::Text => {
-            if !has_opt("text") {
-                return Some("needs a text channel".to_string());
-            }
             if !x.is_positionable() || !y.is_positionable() {
                 return Some("needs x and y columns".to_string());
+            }
+            if !has_opt(LABEL_KEY) && own::starting_label(primary, table).is_none() {
+                return Some("needs a column it can print on x or y".to_string());
             }
             None
         }
@@ -2190,10 +2289,7 @@ fn summarised_reason(
     axis: &str,
     across: ChannelState,
 ) -> Option<String> {
-    let retyped = Mark {
-        kind,
-        ..primary.clone()
-    };
+    let retyped = own::retyped(primary, kind);
     if !brightfield_spec::analysis::mark_could_summarise(&retyped, axis) {
         let names_a_column = summary::column_drawn(primary, axis).is_some();
         return Some(if names_a_column {
@@ -2676,6 +2772,107 @@ mod layer_tests {
         assert!(reads_selection(&mark), "a brush narrows the bars alone");
         assert_eq!(column_of(&mark, "fx"), Some("month"));
         assert_eq!(layers, [vec![0, 1], vec![2]]);
+    }
+
+    /// A `filter:` is part of which rows a mark draws, so a layer over the same
+    /// table takes it, with its param, and Save writes it. That holds when the
+    /// existing mark reads the table through a parameter (`from: $data`) as
+    /// well as by name, keeping `filterBy:`, `fx` and `fy` alongside `filter:`.
+    /// A table new to the plot has other columns, and starts unfiltered.
+    #[test]
+    fn a_layer_over_a_filtered_table_keeps_the_filter_and_another_table_does_not() {
+        let data_of = |spec: &Spec, at: usize| {
+            marks_of(plot_at_path(spec, "root").expect("plot"))[at]
+                .data
+                .clone()
+        };
+        let plot = ComponentPath("root".to_string());
+        let columns = [
+            col("weather", "VARCHAR"),
+            col("month", "VARCHAR"),
+            col("season", "VARCHAR"),
+            col("wind", "DOUBLE"),
+        ];
+        for filter in ["wind > $threshold", "wind > 3"] {
+            let text = format!(
+                "params:\n  threshold: 3\nplot:\n  - mark: barY\n    data: {{ from: days, filter: \"{filter}\" }}\n    x: weather\n    y: {{ avg: wind }}\n"
+            );
+            let first = parse_spec(&text, Format::Yaml).expect("parses").spec;
+
+            let mut same = first.clone();
+            let (edits, _) = add_layer(&mut same, &plot, "days", &columns).expect("add");
+            assert_eq!(data_of(&same, 1), data_of(&first, 0), "{filter}");
+
+            let saved =
+                brightfield_protocol::chart_text::write_chart_edit(&text, &edits[0]).expect("save");
+            let reopened = parse_spec(&saved, Format::Yaml).expect("reads back").spec;
+            assert_eq!(data_of(&reopened, 1), data_of(&first, 0), "{saved}");
+
+            let mut other = first.clone();
+            add_layer(&mut other, &plot, "targets", &columns).expect("add");
+            let Some(MarkData::From { extras, .. }) = data_of(&other, 1) else {
+                panic!("the layer reads a table");
+            };
+            assert!(extras.is_empty(), "{extras:?}");
+        }
+
+        // A mark whose `from:` names a parameter (`from: $data` with `$data: days`)
+        // still matches `days`, keeping `filter`, `filterBy`, `fx` and `fy`.
+        for filter in ["wind > $threshold", "wind > 3"] {
+            let param_text = format!(
+                "params:\n  data: days\n  threshold: 3\n  brush: {{ select: crossfilter }}\nplot:\n  - mark: barY\n    data: {{ from: $data, filter: \"{filter}\", filterBy: $brush }}\n    x: weather\n    y: {{ avg: wind }}\n    fx: month\n    fy: season\n"
+            );
+            let first = parse_spec(&param_text, Format::Yaml).expect("parses").spec;
+            let Some(MarkData::From {
+                filter_by: expected_filter_by,
+                extras: expected_extras,
+                ..
+            }) = data_of(&first, 0)
+            else {
+                panic!("first mark reads a table");
+            };
+            assert!(expected_filter_by.is_some());
+            assert!(expected_extras.contains_key("filter"));
+
+            let mut same = first.clone();
+            let (edits, _) = add_layer(&mut same, &plot, "days", &columns).expect("add");
+            let same_mark = marks_of(plot_at_path(&same, "root").expect("plot"))[1].clone();
+            let Some(MarkData::From {
+                source,
+                filter_by,
+                extras,
+            }) = same_mark.data.clone()
+            else {
+                panic!("the layer reads a table");
+            };
+            assert_eq!(source, "days", "{filter}");
+            assert_eq!(filter_by, expected_filter_by, "{filter}");
+            assert_eq!(extras, expected_extras, "{filter}");
+            assert_eq!(column_of(&same_mark, "fx"), Some("month"), "{filter}");
+            assert_eq!(column_of(&same_mark, "fy"), Some("season"), "{filter}");
+
+            let saved = brightfield_protocol::chart_text::write_chart_edit(&param_text, &edits[0])
+                .expect("save");
+            let reopened = parse_spec(&saved, Format::Yaml).expect("reads back").spec;
+            let reopened_mark = marks_of(plot_at_path(&reopened, "root").expect("plot"))[1];
+            assert_eq!(reopened_mark.data, same_mark.data, "{saved}");
+            assert_eq!(column_of(reopened_mark, "fx"), Some("month"));
+            assert_eq!(column_of(reopened_mark, "fy"), Some("season"));
+
+            let mut other = first.clone();
+            add_layer(&mut other, &plot, "targets", &columns).expect("add");
+            let other_mark = marks_of(plot_at_path(&other, "root").expect("plot"))[1];
+            let Some(MarkData::From {
+                filter_by, extras, ..
+            }) = &other_mark.data
+            else {
+                panic!("the layer reads a table");
+            };
+            assert!(filter_by.is_none(), "{filter_by:?}");
+            assert!(extras.is_empty(), "{extras:?}");
+            assert_eq!(column_of(other_mark, "fx"), None);
+            assert_eq!(column_of(other_mark, "fy"), None);
+        }
     }
 
     #[test]

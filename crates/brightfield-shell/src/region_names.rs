@@ -287,7 +287,6 @@ fn storage_role(column: &ColumnProfile) -> Option<LabelRole> {
         .unwrap_or_default()
         .trim()
         .to_ascii_uppercase();
-    #[allow(clippy::cast_precision_loss)]
     let near_unique = column.non_null > 0
         && column.distinct as f64 >= IDENTIFIER_MIN_DISTINCT_SHARE * column.non_null as f64;
     if is_temporal_type(&column.type_name) {
@@ -607,7 +606,6 @@ fn name_by_term(
     at: Region,
 ) -> Option<String> {
     let classes = summary.rows.values().filter(|&&n| n > 0.0).count();
-    #[allow(clippy::cast_precision_loss)]
     let average = summary.view_rows() / classes.max(1) as f64;
     let mut best: Option<(f64, usize, &str)> = None;
     for (term, &n) in facts.counts.get(&at.region)? {
@@ -682,7 +680,6 @@ fn range_text(rep: &Representation, lo: f64, hi: f64) -> Option<String> {
         let exponent = largest.log10().floor() - 1.0;
         let step = 10_f64.powf(exponent);
         // The clamp keeps the float within `0..=12` before the cast.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let decimals = (-exponent).clamp(0.0, 12.0) as usize;
         let round = |v: f64| (v / step).round() * step;
         (round(lo), round(hi), decimals)

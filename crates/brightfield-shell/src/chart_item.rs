@@ -58,6 +58,7 @@ use brightfield_render::channel::Channel;
 use brightfield_render::mark::Projection;
 use brightfield_render::scale::Scale;
 use brightfield_spec::analysis::{BrushKind, ChannelField};
+use brightfield_spec::ast::SpecValue;
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::ir::ScalarValue;
@@ -80,8 +81,9 @@ use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
+use crate::pick::{as_value, Pick};
 use crate::pipeline::{
-    AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
+    AxisBound, AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
 use crate::starts;
 use crate::window::HERO_PLOT;
@@ -196,7 +198,7 @@ pub fn mark_icon(kind: Option<MarkKind>) -> Icon {
 
 /// Which gesture class a brush binding drives on a plot of this mark kind —
 /// the behavioural half of the parameterisation. Interval brushes sweep a
-/// range on continuous axes; point toggles pick a category off a band axis.
+/// range on continuous axes; the other three read the elements the marks drew.
 /// The *spec's* interactor decides which was asked for; the mark kind decides
 /// nothing extra today, and taking it as a parameter anyway is what keeps
 /// this the one place a kind-specific gesture rule would land.
@@ -204,8 +206,12 @@ pub fn mark_icon(kind: Option<MarkKind>) -> Icon {
 pub enum GestureClass {
     /// Drag sweeps an interval (x, y, or both).
     Interval,
-    /// Click toggles a categorical member.
+    /// Click on a drawn element chooses its values, or on a shape its rows.
     Point,
+    /// Resting the pointer picks the row nearest it.
+    Rest,
+    /// Drag picks the drawn elements the rectangle touches.
+    Region,
 }
 
 /// The gesture class of a brush kind. Total, so a new interactor kind is a
@@ -219,6 +225,8 @@ pub fn gesture_for(kind: BrushKind) -> GestureClass {
         BrushKind::Point | BrushKind::PointX | BrushKind::PointY | BrushKind::Shape => {
             GestureClass::Point
         }
+        BrushKind::Nearest(_) => GestureClass::Rest,
+        BrushKind::Region => GestureClass::Region,
     }
 }
 
@@ -310,6 +318,14 @@ struct Drag {
 }
 
 impl Drag {
+    /// Whether the hand travelled far enough on either axis to be a sweep and
+    /// not a click.
+    fn swept(&self) -> bool {
+        const CLICK_SLOP: f64 = 3.0;
+        (self.current.x - self.start.x).abs() > CLICK_SLOP
+            || (self.current.y - self.start.y).abs() > CLICK_SLOP
+    }
+
     /// The two opposite corners `drag_rect` resolves the rectangle against,
     /// for the paint and for the commit (`resolve_gesture` reads
     /// `drag_rect`): the moved committed rectangle for a move, the press and
@@ -331,8 +347,10 @@ impl Drag {
     }
 }
 
-/// An in-progress secondary-button pan: the plot it started on, where the
-/// pointer was last frame, and the page origin the press latched.
+/// An in-progress pan: the plot it started on, where the press landed, where
+/// the pointer was last frame, the page origin the press latched, and whether
+/// it is driven by the primary button (declared pan/zoom with no brush) or the
+/// secondary button.
 ///
 /// The latch is here for the same reason it is on [`Drag`] — the pan's step is
 /// `p - last`, and `last` was read a frame ago.
@@ -340,10 +358,17 @@ impl Drag {
 struct Pan {
     /// The plot index the pan is moving.
     plot: usize,
+    /// Where the button went down, in the latched origin.
+    start: kurbo::Point,
     /// Where the pointer was last frame, in the latched origin.
     last: kurbo::Point,
     /// The offset [`crate::app::page_offset`] answered at the press edge.
     by: egui::Vec2,
+    /// Whether the primary button owns this pan (declared pan/zoom without a
+    /// brush on the same plot).
+    primary: bool,
+    /// Whether the hand has stepped the frame at least once during this pan.
+    moved: bool,
 }
 
 /// The chart pane. See the module docs for what this one type replaces.
@@ -390,6 +415,211 @@ pub struct ChartItem {
     hover_read_at: Option<egui::Pos2>,
 }
 
+/// The rectangle a region was drawn as, kept for as long as the clause it
+/// published is the one its contributor holds.
+#[derive(Clone, Debug)]
+pub(crate) struct RegionDrawn {
+    selection: String,
+    contributor: brightfield_spec::analysis::ComponentPath,
+    clause: SqlPredicate,
+    x: Span,
+    y: Span,
+}
+
+impl RegionDrawn {
+    /// Whether `other` is a later rectangle of the same interaction.
+    pub(crate) fn replaced_by(&self, other: &Self) -> bool {
+        (&self.selection, &self.contributor) == (&other.selection, &other.contributor)
+    }
+
+    /// The rectangle a released region covers, where [`region_clause`] has one.
+    fn of(binding: &GestureBinding, pick: &Pick, plot: &PlotHandle, drag: Drag) -> Option<Self> {
+        let (area, clause) = region_clause(binding.kind, pick, plot, drag)?;
+        Some(Self {
+            selection: binding.selection.clone(),
+            contributor: binding.contributor.clone(),
+            clause,
+            x: Span::of(plot, Channel::X, area.x0, area.x1),
+            y: Span::of(plot, Channel::Y, area.y0, area.y1),
+        })
+    }
+
+    /// The rectangle on the page, over `plot`: the part of it inside the data
+    /// area, or `None` when it lies outside, as after a zoom elsewhere.
+    fn on(&self, plot: &PlotHandle) -> Option<kurbo::Rect> {
+        let (x0, x1) = self.x.on(plot, Channel::X)?;
+        let (y0, y1) = self.y.on(plot, Channel::Y)?;
+        let drawn = kurbo::Rect::new(x0, y0, x1, y1) + kurbo::Vec2::new(plot.rect.x, plot.rect.y);
+        let area = plot.data_area();
+        let shown = drawn.intersect(kurbo::Rect::new(
+            area.x,
+            area.y,
+            area.x + area.width,
+            area.y + area.height,
+        ));
+        (shown.width() > 0.0 && shown.height() > 0.0).then_some(shown)
+    }
+}
+
+/// One side of a region's rectangle, kept so it stays over the marks it was
+/// drawn around when the plot is resized, zoomed or given new axis limits.
+#[derive(Clone, Debug)]
+enum Span {
+    /// The axis values at the two edges.
+    Values(f64, f64),
+    /// On an axis with no value at a pixel, the edges as shares of its length,
+    /// for as long as it shows the same categories.
+    Shares(f64, f64, Vec<String>),
+}
+
+impl Span {
+    /// The span from `p0` to `p1`, in the plot's own pixels.
+    fn of(plot: &PlotHandle, axis: Channel, p0: f64, p1: f64) -> Self {
+        let scale = plot.scales.get(axis);
+        let value = |p| scale.and_then(|s| s.inverse_f64(p));
+        if let (Some(v0), Some(v1)) = (value(p0), value(p1)) {
+            return Self::Values(v0, v1);
+        }
+        let (start, length) = Self::length(plot, axis);
+        Self::Shares(
+            (p0 - start) / length,
+            (p1 - start) / length,
+            Self::categories(plot, axis),
+        )
+    }
+
+    /// Where the span lies on `plot` now, in its own pixels, low edge first.
+    fn on(&self, plot: &PlotHandle, axis: Channel) -> Option<(f64, f64)> {
+        let (a, b) = match self {
+            Self::Values(v0, v1) => {
+                let scale = plot.scales.get(axis)?;
+                scale.inverse_f64(0.0)?;
+                (scale.map_f64(*v0), scale.map_f64(*v1))
+            }
+            Self::Shares(s0, s1, categories) => {
+                if *categories != Self::categories(plot, axis) {
+                    return None;
+                }
+                let (start, length) = Self::length(plot, axis);
+                (start + s0 * length, start + s1 * length)
+            }
+        };
+        Some(min_max(a, b))
+    }
+
+    /// Where the data area starts along `axis`, and how long it is.
+    fn length(plot: &PlotHandle, axis: Channel) -> (f64, f64) {
+        let area = plot.data_area();
+        match axis {
+            Channel::Y => (area.y - plot.rect.y, area.height),
+            _ => (area.x - plot.rect.x, area.width),
+        }
+    }
+
+    fn categories(plot: &PlotHandle, axis: Channel) -> Vec<String> {
+        match plot.scales.get(axis) {
+            Some(Scale::Band { categories, .. }) => categories.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// How a standing region is drawn. With no `brush:` it is a dotted line in the
+/// page's own ink with no fill. A `brush:` that leaves out the fill or the line
+/// has a grey fill at 0.3 and a solid white line for them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RegionStyle {
+    fill: Option<egui::Color32>,
+    stroke: Option<egui::Color32>,
+    width: f32,
+    /// The lengths of a dash and of the gap after it, or `None` for a solid line.
+    dash: Option<(f32, f32)>,
+}
+
+impl RegionStyle {
+    fn of(brush: Option<&SpecValue>, mode: Mode) -> Self {
+        let ink = chrome::colour(match mode {
+            Mode::Light => INK_LIGHT.ink_primary,
+            Mode::Dark => INK_DARK.ink_primary,
+        });
+        let written = |key: &str| match brush {
+            Some(SpecValue::Object(style)) => match style.get(key)? {
+                SpecValue::String(text) => Some(text.clone()),
+                SpecValue::Integer(n) => Some(n.to_string()),
+                SpecValue::Float(n) => Some(n.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let share = |key: &str, unset: f32| {
+            written(key)
+                .and_then(|text| text.parse::<f32>().ok())
+                .map_or(unset, |share| share.clamp(0.0, 1.0))
+        };
+        let whole = share("opacity", 1.0);
+        let colour = |key: &str, unset: &str, alpha: f32| {
+            let name = written(key).unwrap_or_else(|| unset.to_string());
+            if name.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            // `currentColor`, and a name this build cannot paint, is the ink.
+            let base = brightfield_render::mark::parse_colour_literal(&name).map_or(ink, |c| {
+                let [r, g, b, a] = c.to_rgba8().to_u8_array();
+                egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+            });
+            Some(base.gamma_multiply(alpha * whole))
+        };
+        let numbers = |text: String| -> Vec<f32> {
+            text.split([',', ' '])
+                .filter_map(|n| n.trim().parse().ok())
+                .collect()
+        };
+        Self {
+            fill: match brush {
+                Some(_) => colour("fill", "#777777", share("fillOpacity", 0.3)),
+                None => None,
+            },
+            stroke: match brush {
+                Some(_) => colour("stroke", "#ffffff", share("strokeOpacity", 1.0)),
+                None => Some(ink),
+            },
+            width: written("strokeWidth")
+                .and_then(|w| w.parse().ok())
+                .unwrap_or(1.0),
+            dash: match written("strokeDasharray").map(numbers).as_deref() {
+                Some([dash, gap, ..]) => Some((*dash, *gap)),
+                Some([dash]) => Some((*dash, *dash)),
+                Some([]) => None,
+                None => brush.is_none().then_some((1.0, 1.0)),
+            }
+            .filter(|(dash, gap)| *dash > 0.0 && *gap > 0.0),
+        }
+    }
+
+    fn paint(&self, painter: &egui::Painter, r: egui::Rect) {
+        if let Some(fill) = self.fill {
+            painter.rect_filled(r, 0.0, fill);
+        }
+        let Some(colour) = self.stroke else { return };
+        let stroke = egui::Stroke::new(self.width, colour);
+        let corners = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        match self.dash {
+            Some((dash, gap)) => {
+                painter.extend(egui::Shape::dashed_line(&corners, stroke, dash, gap));
+            }
+            None => {
+                painter.add(egui::Shape::line(corners.to_vec(), stroke));
+            }
+        }
+    }
+}
+
 impl ChartItem {
     /// A chart pane with no gesture in progress.
     #[must_use]
@@ -404,6 +634,24 @@ impl ChartItem {
             hover_at: None,
             hover_read_at: None,
         }
+    }
+
+    /// The rectangle `binding`'s region stands as on `plot`, while the clause it
+    /// published is still held.
+    fn region_on(
+        doc: &ChartDoc,
+        binding: &GestureBinding,
+        plot: &PlotHandle,
+    ) -> Option<kurbo::Rect> {
+        let held = doc.held_clause(&binding.selection, &binding.contributor)?;
+        doc.regions_drawn()
+            .iter()
+            .find(|r| {
+                r.contributor == binding.contributor
+                    && r.selection == binding.selection
+                    && r.clause == held
+            })
+            .and_then(|r| r.on(plot))
     }
 
     /// The pane's toolbar, declared once and read twice — `describe` puts it
@@ -425,7 +673,7 @@ impl ChartItem {
     /// navigation extent is held. Whether a visible control can *act* right
     /// now is `enabled`, which is where "can" belongs.
     fn toolbar_entries(doc: &ChartDoc) -> Vec<ToolbarEntry> {
-        let bindable = doc.composed.plots.iter().any(|p| p.gesture.is_some());
+        let bindable = doc.composed.plots.iter().any(|p| !p.gestures.is_empty());
         let mut entry = ToolbarEntry::button(
             "chart-clear-selection",
             "Clear selection",
@@ -546,6 +794,7 @@ impl ChartItem {
             doc.scale_switches.iter().any(|s| s.rect.contains(at))
                 || doc.normalise_switches.iter().any(|s| s.rect.contains(at))
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
+                || doc.page_inputs.contains_pointer(at)
         });
 
         // **A press on something drawn over the canvas is not the canvas's**,
@@ -587,39 +836,101 @@ impl ChartItem {
                     let axis = axis_target_under(doc, plot, p);
                     self.axis_press = axis;
                     let handle = &doc.composed.plots[plot];
-                    if axis.is_none() && handle.gesture.is_some() && doc.is_live() {
-                        // A press inside the plot's own committed rectangle
-                        // moves it instead of starting a fresh sweep. Gated on
-                        // `GestureClass::Interval`, so a point-toggle binding —
-                        // whose commitment is a set of categories rather than
-                        // a rectangle a press can land inside — takes the
-                        // ordinary draw path below unchanged.
-                        let move_from = handle
-                            .gesture
-                            .as_ref()
-                            .filter(|g| gesture_for(g.kind) == GestureClass::Interval)
-                            .and(handle.committed_rect)
-                            .filter(|r| surface_rect_contains(*r, p))
-                            .map(surface_rect_corners);
-                        self.drag = Some(Drag {
-                            plot,
-                            start: p,
-                            current: p,
-                            by,
-                            move_from,
-                        });
+                    let has_pan = !handle.pan_zoom.is_empty();
+                    let has_brush = brush_of(handle).is_some();
+                    let pressed = handle
+                        .gestures
+                        .iter()
+                        .any(|g| gesture_for(g.kind) != GestureClass::Rest);
+                    if axis.is_none() && doc.is_live() {
+                        if has_pan && !has_brush {
+                            // A plot that declares pan/zoom and no brush pans
+                            // on a plain primary drag. If it also declares a
+                            // click toggle, keep a pending drag until the hand
+                            // travels past click slop so clicks still toggle.
+                            self.pan = Some(Pan {
+                                plot,
+                                start: p,
+                                last: p,
+                                by,
+                                primary: true,
+                                moved: false,
+                            });
+                            if pressed {
+                                self.drag = Some(Drag {
+                                    plot,
+                                    start: p,
+                                    current: p,
+                                    by,
+                                    move_from: None,
+                                });
+                            }
+                        } else if pressed {
+                            // A press inside the plot's own committed rectangle
+                            // moves it instead of starting a fresh sweep. Gated on
+                            // the plot having a brush, so a point toggle alone,
+                            // whose commitment is a set of categories rather than
+                            // a rectangle a press can land inside, takes the
+                            // ordinary draw path below unchanged.
+                            let move_from = brush_of(handle)
+                                .and_then(|brush| match gesture_for(brush.kind) {
+                                    GestureClass::Region => Self::region_on(doc, brush, handle),
+                                    _ => handle.committed_rect.map(surface_rect_corners),
+                                })
+                                .filter(|r| holds(*r, p));
+                            self.drag = Some(Drag {
+                                plot,
+                                start: p,
+                                current: p,
+                                by,
+                                move_from,
+                            });
+                        }
                     }
                 }
             }
         } else if down {
-            // The origin the press latched, not this frame's: a sweep that
-            // crosses into the other view is still the sweep the hand made.
-            if let (Some(drag), Some(p)) = (self.drag.as_mut(), drag_pointer) {
+            if let Some(mut pan) = self.pan.filter(|p| p.primary) {
+                if let Some(p) = pan_pointer {
+                    let past_slop = pan.moved
+                        || self.drag.is_none()
+                        || (p.x - pan.start.x).abs() > 3.0
+                        || (p.y - pan.start.y).abs() > 3.0;
+                    let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
+                    if past_slop && (dx.abs() > f64::EPSILON || dy.abs() > f64::EPSILON) {
+                        self.drag = None;
+                        let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
+                            let lock = handle.declared_pan_lock()?;
+                            let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
+                                || (lock.moves_y() && dy.abs() > f64::EPSILON);
+                            moves_allowed.then(|| navigation::pan(&handle.scales, lock, dx, dy))
+                        });
+                        if let Some(outcome) = outcome {
+                            if doc.note_navigation(pan.plot, &outcome) {
+                                pan.moved = true;
+                            }
+                        }
+                        pan.last = p;
+                    } else if let Some(drag) = self.drag.as_mut() {
+                        drag.current = p;
+                    }
+                    self.pan = Some(pan);
+                }
+            } else if let (Some(drag), Some(p)) = (self.drag.as_mut(), drag_pointer) {
+                // The origin the press latched, not this frame's: a sweep that
+                // crosses into the other view is still the sweep the hand made.
                 drag.current = p;
             }
         }
         let released = !down && self.was_down;
         self.was_down = down;
+        if released && self.pan.is_some_and(|p| p.primary) {
+            if let Some(pan) = self.pan.take() {
+                if pan.moved {
+                    doc.settle_navigation();
+                }
+            }
+        }
         // **The click on an axis part is the release**, as a button's is, and
         // it is asked of the window then rather than on the press: the list it
         // opens is drawn as a card that backs out
@@ -651,38 +962,58 @@ impl ChartItem {
         // has no wheel to turn.
         let mut scrolled = false;
         if doc.is_live() {
-            // A secondary-button drag pans the plot it started on. The
-            // delta is measured against the pointer's own previous
-            // position rather than against the gesture's origin, so each
-            // step moves the frame by exactly what the hand moved.
-            // A press on a layer over the chart starts no pan, for the reason
-            // it selects no tile; a pan already under way is still followed
-            // and settled wherever the hand goes.
-            if secondary_down && !self.was_secondary_down && covered {
-                self.pan = None;
-            } else if secondary_down && !self.was_secondary_down {
-                self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
-                    plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
-                });
-            } else if secondary_down {
-                // Both points in the origin the press latched, so a pan that
-                // leaves the hero pane keeps stepping by the hand's travel
-                // rather than stopping where the page is not drawn.
-                if let (Some(pan), Some(p)) = (self.pan, pan_pointer) {
-                    let lock = doc.axis_lock;
-                    let outcome = doc.composed.plots.get(pan.plot).map(|handle| {
-                        navigation::pan(&handle.scales, lock, p.x - pan.last.x, p.y - pan.last.y)
+            // A secondary-button drag pans the plot it started on (used for
+            // plots with no declared pan/zoom, and for plots that declare both
+            // a brush and a pan). A primary-button pan already in progress is
+            // left undisturbed.
+            if !self.pan.is_some_and(|p| p.primary) {
+                if secondary_down && !self.was_secondary_down && covered {
+                    self.pan = None;
+                } else if secondary_down && !self.was_secondary_down {
+                    self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
+                        plot_at(&doc.composed.plots, p).map(|plot| Pan {
+                            plot,
+                            start: p,
+                            last: p,
+                            by,
+                            primary: false,
+                            moved: false,
+                        })
                     });
-                    if let Some(outcome) = outcome {
-                        doc.note_navigation(pan.plot, &outcome);
+                } else if secondary_down {
+                    // Both points in the origin the press latched, so a pan that
+                    // leaves the hero pane keeps stepping by the hand's travel
+                    // rather than stopping where the page is not drawn.
+                    if let (Some(mut pan), Some(p)) = (self.pan.filter(|p| !p.primary), pan_pointer)
+                    {
+                        let fallback = doc.axis_lock;
+                        let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
+                        let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
+                            let lock = if !handle.pan_zoom.is_empty() {
+                                handle.declared_pan_lock()?
+                            } else {
+                                fallback
+                            };
+                            let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
+                                || (lock.moves_y() && dy.abs() > f64::EPSILON);
+                            moves_allowed.then(|| navigation::pan(&handle.scales, lock, dx, dy))
+                        });
+                        if let Some(outcome) = outcome {
+                            if doc.note_navigation(pan.plot, &outcome) {
+                                pan.moved = true;
+                            }
+                        }
+                        self.pan = Some(Pan { last: p, ..pan });
                     }
-                    self.pan = Some(Pan { last: p, ..pan });
                 }
-            }
-            if !secondary_down && self.was_secondary_down {
-                // Release IS the settle.
-                self.pan = None;
-                doc.settle_navigation();
+                if !secondary_down && self.was_secondary_down {
+                    // Release IS the settle.
+                    if let Some(pan) = self.pan.take() {
+                        if pan.moved {
+                            doc.settle_navigation();
+                        }
+                    }
+                }
             }
 
             // The wheel zooms about the pointer. Read from THIS frame's wheel
@@ -707,31 +1038,40 @@ impl ChartItem {
             // layer settles on that frame, as on one with no wheel event.
             let scroll = wheel_travel(ctx);
             let scrolling = !covered && scroll.abs() > f64::EPSILON;
+            let mut zoomed = false;
             if scrolling {
                 if let Some(p) = pointer {
                     if let Some(plot) = plot_at(&doc.composed.plots, p) {
-                        let lock = doc.axis_lock;
-                        let outcome = doc.composed.plots.get(plot).map(|handle| {
+                        let fallback = doc.axis_lock;
+                        let outcome = doc.composed.plots.get(plot).and_then(|handle| {
+                            let lock = if !handle.pan_zoom.is_empty() {
+                                handle.declared_zoom_lock()?
+                            } else {
+                                fallback
+                            };
                             let local = (p.x - handle.rect.x, p.y - handle.rect.y);
-                            navigation::zoom(
+                            Some(navigation::zoom(
                                 &handle.scales,
                                 lock,
                                 Some(local),
                                 (scroll / WHEEL_ZOOM_PIXELS).exp(),
-                            )
+                            ))
                         });
                         if let Some(outcome) = outcome {
-                            doc.note_navigation(plot, &outcome);
+                            if doc.note_navigation(plot, &outcome) {
+                                zoomed = true;
+                            }
                         }
                     }
                 }
-            } else if self.was_scrolling {
+            }
+            if !zoomed && self.was_scrolling {
                 // A frame with no wheel travel after one that had some is
                 // the end of the gesture — no clock in it.
                 doc.settle_navigation();
             }
-            self.was_scrolling = scrolling;
-            scrolled = scrolling;
+            self.was_scrolling = zoomed;
+            scrolled = zoomed;
         }
         self.was_secondary_down = secondary_down;
         // Release: resolve the gesture to a structured predicate and push
@@ -762,35 +1102,62 @@ impl ChartItem {
 
         if released {
             if let Some(drag) = self.drag.take() {
-                // The rows of the shape under a click on a map, read before the
-                // plot is borrowed below, since the read queries the session.
-                let shape = doc.composed.plots[drag.plot]
-                    .gesture
-                    .as_ref()
-                    .is_some_and(|g| g.kind == BrushKind::Shape)
-                    .then(|| doc.shape_clause_at(drag.plot, drag.current))
-                    .flatten();
-                let plot = &doc.composed.plots[drag.plot];
-                if let Some(binding) = plot.gesture.clone() {
+                // Every gesture the plot declares hears the release, in file
+                // order: a sweep is the brush's, a click is each point
+                // gesture's and clears the brush. All are resolved against the
+                // picture the hand was over before any is applied, since
+                // applying one composes a new picture.
+                let gestures = doc.composed.plots[drag.plot].gestures.clone();
+                let adding = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
+                let mut resolved = Vec::new();
+                let mut drawn = Vec::new();
+                for binding in &gestures {
+                    if let Some(pick) = &binding.pick {
+                        let plot = &doc.composed.plots[drag.plot];
+                        let (selection, by) = (&binding.selection, &binding.contributor);
+                        resolved.extend(match gesture_for(binding.kind) {
+                            GestureClass::Point => {
+                                let standing = doc.standing_clause(selection, by);
+                                resolve_click(binding, pick, plot, drag, standing.as_ref(), adding)
+                            }
+                            GestureClass::Region => {
+                                let held = doc.held_clause(selection, by);
+                                if drag.swept() {
+                                    drawn.extend(RegionDrawn::of(binding, pick, plot, drag));
+                                }
+                                resolve_region(binding, pick, plot, drag, held.as_ref())
+                            }
+                            GestureClass::Interval | GestureClass::Rest => None,
+                        });
+                        continue;
+                    }
+                    // The rows a click means that no scale says: the shape under
+                    // it on a map, or the region under it on a plot whose brush
+                    // takes both axes. A region's clause names both of its
+                    // columns, and only a two-axis selection is listened for
+                    // that way.
+                    let picked = match binding.kind {
+                        BrushKind::Shape => doc.shape_clause_at(drag.plot, drag.current),
+                        BrushKind::IntervalXY => doc.region_clause_at(drag.plot, drag.start),
+                        _ => None,
+                    };
                     // What this contributor is holding right now, read out of
                     // the live session rather than remembered here — see
-                    // `ChartDoc::held_clause`. Taken before `apply_interaction`
-                    // borrows the document mutably, and before the gesture
-                    // that is about to replace it.
+                    // `ChartDoc::held_clause`.
                     let held = doc.held_clause(&binding.selection, &binding.contributor);
-                    // The region under the press, on a plot whose brush takes
-                    // both axes: a region's clause names both of its columns,
-                    // and only a two-axis selection is listened for that way.
-                    let region = (binding.kind == BrushKind::IntervalXY)
-                        .then(|| doc.region_clause_at(drag.plot, drag.start))
-                        .flatten()
-                        .or(shape);
-                    if let Some(interaction) =
-                        resolve_gesture(&binding, plot, drag, held.as_ref(), region)
-                    {
-                        doc.apply_interaction(interaction);
-                        repaint = true;
-                    }
+                    let plot = &doc.composed.plots[drag.plot];
+                    let interaction = resolve_gesture(binding, plot, drag, held.as_ref(), picked);
+                    // A click clears a brush only where there is one to clear.
+                    let idle = held.is_none()
+                        && matches!(interaction, Some(Interaction::ClearSelect { .. }));
+                    resolved.extend(interaction.filter(|_| !idle));
+                }
+                for region in drawn {
+                    doc.keep_region(region);
+                }
+                for interaction in clears_first(resolved) {
+                    doc.apply_interaction(interaction);
+                    repaint = true;
                 }
             }
         }
@@ -830,6 +1197,14 @@ impl ChartItem {
 
         let moved = at != self.hover_at;
         self.hover_at = at;
+        // A row picked by a resting pointer is let go the moment the pointer is
+        // off its plot. A layer over the chart is not off it.
+        if !gesturing && !occluded {
+            for interaction in rest_left(doc, pointer) {
+                doc.apply_interaction(interaction);
+                repaint = true;
+            }
+        }
         if moved || gesturing || on_outer_axis || occluded {
             // What is on screen names a pixel the pointer has left (or an outer
             // axis part, where the axis tooltip owns the pointer instead of a
@@ -843,6 +1218,10 @@ impl ChartItem {
             }
         } else if at.is_some() && at != self.hover_read_at {
             self.hover_read_at = at;
+            for interaction in clears_first(pointer.map_or_else(Vec::new, |p| rest_on(doc, p))) {
+                doc.apply_interaction(interaction);
+                repaint = true;
+            }
             doc.hover_readout = pointer.zip(at).and_then(|(p, at)| hover_read(doc, p, at));
         }
 
@@ -909,20 +1288,19 @@ fn axis_target_under(
     Some(hit)
 }
 
-/// Cheap, query-free mark checks at `p` (page-local logical pixels): a point
-/// category slot or an interactive/tipped shape.
+/// Cheap, query-free mark checks at `p` (page-local logical pixels): an element
+/// a click would choose, or an interactive/tipped shape.
 fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
-    if let Some(binding) = &handle.gesture {
-        if gesture_for(binding.kind) == GestureClass::Point
-            && point_predicate(binding, handle, p).is_some()
-        {
-            return true;
-        }
+    if handle.gestures.iter().any(|binding| {
+        gesture_for(binding.kind) == GestureClass::Point
+            && binding
+                .pick
+                .as_ref()
+                .is_some_and(|pick| pick.at(&handle.scales, on_plot(handle, p)).is_some())
+    }) {
+        return true;
     }
-    let shapes_answer = handle
-        .gesture
-        .as_ref()
-        .is_some_and(|b| b.kind == BrushKind::Shape);
+    let shapes_answer = handle.gestures.iter().any(|b| b.kind == BrushKind::Shape);
     handle
         .shapes
         .as_ref()
@@ -931,7 +1309,7 @@ fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
 }
 
 /// Whether a mark of `plot` is under `p` (page-local logical pixels): the
-/// category slot a point click would select, a shape that answers the press
+/// element a click would choose, a shape that answers the press
 /// with a tip or a selection, or a row the hover reads within [`HOVER_RADIUS`]
 /// of it.
 ///
@@ -1050,15 +1428,19 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
             let facts = doc.column_facts();
+            let generated_scale = doc.generated_scale(&read.source_column);
             Some(HoverReadout {
                 at,
                 lines: bin_hover_lines(
                     facts.shown(),
+                    generated_scale,
                     &layer.tick_formats,
-                    axis,
-                    expression.as_deref(),
-                    nonlinear_bin,
-                    normalised_stack,
+                    BinHoverAxis {
+                        axis,
+                        expression: expression.as_deref(),
+                        nonlinear_bin,
+                        normalised_stack,
+                    },
                     &read,
                 ),
             })
@@ -1084,18 +1466,30 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
     Some(BinProbe { bin_at, value_at })
 }
 
+/// Axis geometry of a hovered histogram bin.
+struct BinHoverAxis<'a> {
+    axis: Channel,
+    expression: Option<&'a str>,
+    nonlinear_bin: bool,
+    normalised_stack: bool,
+}
+
 /// The readout lines for a hovered histogram bin: the column's bin range at the
 /// bin step's precision, its count, and (for a stacked histogram) its group
 /// category.
 fn bin_hover_lines(
     shown: &crate::data_grid::Shown,
+    generated_scale: Option<crate::representation::Scale>,
     tick_formats: &brightfield_spec::layout::TickFormats,
-    axis: Channel,
-    expression: Option<&str>,
-    nonlinear_bin: bool,
-    normalised_stack: bool,
+    bin_axis: BinHoverAxis<'_>,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
+    let BinHoverAxis {
+        axis,
+        expression,
+        nonlinear_bin,
+        normalised_stack,
+    } = bin_axis;
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
         Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
         _ => None,
@@ -1115,20 +1509,29 @@ fn bin_hover_lines(
         ),
     };
     let raw_rep = shown.get(&read.source_column);
+    let mut restored_scaled_rep = None;
     let (rep, scaled_bin) = match expression {
         None => (raw_rep, false),
         Some(expr) => {
-            let matches_scale = raw_rep.and_then(|r| r.scale).is_some_and(|scale| {
+            let active_scale = raw_rep.and_then(|r| r.scale).or(generated_scale);
+            let matched = active_scale.filter(|scale| {
                 crate::representation::matches_scale_expression(
                     expr,
                     &read.source_column,
                     scale.divisor,
                 )
             });
-            if matches_scale {
-                (raw_rep, true)
-            } else {
-                (None, false)
+            match (matched, raw_rep) {
+                (Some(scale), Some(rep)) if rep.scale == Some(scale) => (Some(rep), true),
+                (Some(scale), Some(rep)) => {
+                    let restored =
+                        restored_scaled_rep.insert(crate::representation::Representation {
+                            scale: Some(scale),
+                            ..rep.clone()
+                        });
+                    (Some(&*restored), true)
+                }
+                _ => (None, false),
             }
         }
     };
@@ -1403,7 +1806,6 @@ fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
 /// The tinted rect for `part` on `channel`'s axis in window space, clamped
 /// strictly outside `data` so the axis line's 8 px hit reach into the data area
 /// draws no ink there.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_part_tint_rect(
     channel: Channel,
     part: AxisPart,
@@ -1520,7 +1922,6 @@ fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: Option<&str>) -
 
 /// Place the axis action tooltip hanging from `pointer`, clear of the axis's
 /// tick labels and strictly outside `data`.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_tooltip_anchor(
     channel: Channel,
     pointer: egui::Pos2,
@@ -1622,7 +2023,6 @@ fn axis_tooltip(
 /// Returns early when [`ChartDoc::axis_targets_live`] is false (presentation,
 /// captures, bandless and published dashboards; held by
 /// `no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard`).
-#[allow(clippy::cast_possible_truncation)]
 fn draw_axis_chrome(
     doc: &mut ChartDoc,
     ui: &mut egui::Ui,
@@ -1950,14 +2350,21 @@ impl Item<ChartDoc> for ChartItem {
         // went on filtering the picture, which is the one dismissal a readout
         // like this must not have.
         if let Some(text) = doc.selection_sql() {
+            let dismiss = if !doc.selection_active()
+                && doc
+                    .live_dashboard()
+                    .is_some_and(crate::pipeline::LiveDashboard::has_pan_zoom_selection)
+            {
+                Verb::new(RESET_EXTENT)
+            } else {
+                Verb::new("clear-selection")
+            };
             subject = subject.with_status(brightfield_workbench::subject::StatusEntry {
                 id: PREDICATE_READOUT,
                 side: brightfield_workbench::subject::StatusSide::Leading,
                 text,
                 tone: brightfield_workbench::subject::Tone::Neutral,
-                hide: brightfield_workbench::subject::HideAffordance::Verb(Verb::new(
-                    "clear-selection",
-                )),
+                hide: brightfield_workbench::subject::HideAffordance::Verb(dismiss),
             });
         }
         subject
@@ -2023,6 +2430,7 @@ impl Item<ChartDoc> for ChartItem {
             // would aim this frame's gestures at a raster that is not there.
             doc.raster_rect = None;
             doc.gesture_ink = None;
+            doc.region_ink.clear();
             // **The hero pane's own clip.** A page laid out wider than the
             // hero pane (`ChartDoc::hero_pane`) reaches past the pane's right
             // edge into the grid pane beside it. The clip is narrowed to the
@@ -2096,6 +2504,14 @@ impl Item<ChartDoc> for ChartItem {
             // regions switch takes the right of.
             doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
 
+            // Spec-declared inputs (`menu`, `slider`, `search`, `table`) drawn
+            // at the rects layout placed them in on the page. Drawn before
+            // `drive_gestures` so pointer presses on a page input register as
+            // `on_chrome` rather than starting a plot brush underneath.
+            if crate::inputs::draw_page_inputs(doc, ui, rect, mode) {
+                cx.request_repaint();
+            }
+
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
             //
@@ -2132,6 +2548,42 @@ impl Item<ChartDoc> for ChartItem {
             if let Some((plot, on)) = regions_picked {
                 if doc.set_plot_regions(plot, on) {
                     cx.request_repaint();
+                }
+            }
+
+            // The regions that stand, each as the rectangle it was drawn as and
+            // in the style the file gives it. One being moved is drawn as the
+            // drag below.
+            let standing: Vec<(kurbo::Rect, RegionStyle)> = doc
+                .composed
+                .plots
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.drag.is_none_or(|d| d.plot != *i))
+                .flat_map(|(_, plot)| plot.gestures.iter().map(move |g| (plot, g)))
+                .filter_map(|(plot, g)| {
+                    let rect = Self::region_on(doc, g, plot)?;
+                    let brush = g.pick.as_ref()?.source.brush.as_ref();
+                    Some((rect, RegionStyle::of(brush, mode)))
+                })
+                .collect();
+            doc.region_ink = standing
+                .iter()
+                .filter_map(|(r, _)| {
+                    let page = page?;
+                    Some(egui::Rect::from_min_max(
+                        page.min + egui::vec2(r.x0 as f32, r.y0 as f32),
+                        page.min + egui::vec2(r.x1 as f32, r.y1 as f32),
+                    ))
+                })
+                .collect();
+            if textured {
+                for (at, (_, style)) in doc.region_ink.iter().zip(&standing) {
+                    let clip = doc.hero_pane.unwrap_or(rect);
+                    style.paint(
+                        &ui.painter().with_clip_rect(clip.intersect(ui.clip_rect())),
+                        *at,
+                    );
                 }
             }
 
@@ -2380,7 +2832,6 @@ struct HeadBounds {
 }
 
 impl HeadBounds {
-    #[allow(clippy::cast_possible_truncation)]
     fn for_plot(tile: egui::Rect, plot: &PlotHandle) -> Self {
         Self {
             tile,
@@ -2401,7 +2852,6 @@ impl HeadBounds {
 /// span, drops below the title's measured ink box (`title_box.y1 + inset`) so
 /// the control sits in the clear top margin above the plot frame rather than
 /// painting over the heading.
-#[allow(clippy::cast_possible_truncation)]
 fn head_control_top(
     bounds: HeadBounds,
     left: f32,
@@ -2945,7 +3395,6 @@ fn draw_regions_switches(
         }
         // The axes report their parts in the plot's own pixels from its
         // top-left corner, which is where the tile's rect starts.
-        #[allow(clippy::cast_possible_truncation)]
         let placed = |r: kurbo::Rect| {
             egui::Rect::from_min_max(
                 tile.min + egui::vec2(r.x0 as f32, r.y0 as f32),
@@ -2954,7 +3403,6 @@ fn draw_regions_switches(
         };
         // Below the tick labels the axis reports, or, on a map, which reports
         // none, below its graticule labels, which sit where tick labels do.
-        #[allow(clippy::cast_possible_truncation)]
         let labels_bottom =
             tile.top() + brightfield_render::axis::x_tick_labels_bottom(&plot.layout) as f32;
         let x_axis = plot.axes.x;
@@ -2966,7 +3414,6 @@ fn draw_regions_switches(
         let title = x_axis.and_then(|axis| axis.title).map(placed);
         // A sampled plot paints its notice band across the tile's foot, below
         // the tick labels and any x title, so the switch stops at its top.
-        #[allow(clippy::cast_possible_truncation)]
         let floor = if plot.sample.is_some() {
             let band = brightfield_render::sample_notice::NOTICE_BAND;
             tile.bottom()
@@ -3152,9 +3599,20 @@ fn crosshair_segments(
 /// for a move — so this reads identically for both and the axis lock applies
 /// the same way to either: an x-interval's rectangle is the data area's full
 /// height whether it was just swept or is being slid sideways.
+///
+/// The kind is the plot's brush, or its first gesture where it declares none.
 fn drag_rect(plot: &PlotHandle, drag: Drag) -> brightfield_render::canvas_host::SurfaceRect {
+    let kind = brush_of(plot).or(plot.gestures.first()).map(|g| g.kind);
+    drag_rect_of(kind, plot, drag)
+}
+
+/// [`drag_rect`] for one of the plot's gestures.
+fn drag_rect_of(
+    kind: Option<BrushKind>,
+    plot: &PlotHandle,
+    drag: Drag,
+) -> brightfield_render::canvas_host::SurfaceRect {
     use brightfield_render::canvas_host::SurfaceRect;
-    let kind = plot.gesture.as_ref().map(|g| g.kind);
     let (a, b) = drag.corners();
     let (x0, x1) = min_max(a.x, b.x);
     let (y0, y1) = min_max(a.y, b.y);
@@ -3174,6 +3632,16 @@ fn drag_rect(plot: &PlotHandle, drag: Drag) -> brightfield_render::canvas_host::
     let (x0, x1) = within(x0, x1, px0, px1);
     let (y0, y1) = within(y0, y1, py0, py1);
     SurfaceRect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// The brush a sweep on `plot` draws, the first the file declares.
+pub(crate) fn brush_of(plot: &PlotHandle) -> Option<&GestureBinding> {
+    plot.gestures.iter().find(|g| {
+        matches!(
+            gesture_for(g.kind),
+            GestureClass::Interval | GestureClass::Region
+        )
+    })
 }
 
 fn min_max(a: f64, b: f64) -> (f64, f64) {
@@ -3198,10 +3666,10 @@ fn within(a: f64, b: f64, lo: f64, hi: f64) -> (f64, f64) {
     (a, b.min(hi).max(a))
 }
 
-/// Whether raster-local point `p` falls inside `r` — the press-inside-the-
-/// committed-rectangle test the move gesture is gated on.
-fn surface_rect_contains(r: brightfield_render::canvas_host::SurfaceRect, p: kurbo::Point) -> bool {
-    p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
+/// Whether raster-local point `p` falls inside `r`, its edges included — the
+/// press-inside-the-committed-rectangle test the move gesture is gated on.
+fn holds(r: kurbo::Rect, p: kurbo::Point) -> bool {
+    p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1
 }
 
 /// `r`'s two opposite corners, as [`Drag::move_from`] stores them.
@@ -3230,8 +3698,6 @@ fn surface_rect_corners(r: brightfield_render::canvas_host::SurfaceRect) -> kurb
 ///   of whatever the plot held, and a click that would publish the clause already held clears
 ///   it, the point click's toggle below. A press on a committed rectangle
 ///   still leaves the rectangle alone.
-/// - A **point** click becomes [`SqlPredicate::Point`] over the category the
-///   band scale places under the pointer.
 /// - A click on a **shape** becomes the clause the caller read for the shape
 ///   under the pointer, offered as `region` on a plot whose binding is
 ///   [`BrushKind::Shape`], and a click on the sea publishes nothing
@@ -3245,10 +3711,7 @@ fn resolve_gesture(
     held: Option<&SqlPredicate>,
     region: Option<SqlPredicate>,
 ) -> Option<Interaction> {
-    /// A drag shorter than this on both axes is a click, not a sweep.
-    const CLICK_SLOP: f64 = 3.0;
-    let swept = (drag.current.x - drag.start.x).abs() > CLICK_SLOP
-        || (drag.current.y - drag.start.y).abs() > CLICK_SLOP;
+    let swept = drag.swept();
     match gesture_for(binding.kind) {
         GestureClass::Interval => {
             if !swept {
@@ -3271,7 +3734,7 @@ fn resolve_gesture(
             // sees covered: a sweep the hand carried past the plot's data
             // area, into the grid pane or off a zoomed plot's edge, stops at
             // that edge in the clause as it does on the screen.
-            let inked = drag_rect(plot, drag);
+            let inked = drag_rect_of(Some(binding.kind), plot, drag);
             // Ink with no width on an axis the brush sweeps covers no row:
             // a drag wholly past the data area's edge, in its margin, or a
             // level drag on a brush that sweeps both axes. A sweep then
@@ -3305,11 +3768,7 @@ fn resolve_gesture(
             if swept {
                 return None;
             }
-            let predicate = if binding.kind == BrushKind::Shape {
-                region?
-            } else {
-                point_predicate(binding, plot, drag.current)?
-            };
+            let predicate = region?;
             // A click that would publish the clause this contributor is
             // already holding retracts it instead. That is Mosaic's toggle,
             // and it is what a reader who filtered by clicking reaches for
@@ -3333,7 +3792,154 @@ fn resolve_gesture(
                 predicate,
             })
         }
+        GestureClass::Rest | GestureClass::Region => None,
     }
+}
+
+/// `p`, a point on the page, in `plot`'s own pixels.
+fn on_plot(plot: &PlotHandle, p: kurbo::Point) -> kurbo::Point {
+    kurbo::Point::new(p.x - plot.rect.x, p.y - plot.rect.y)
+}
+
+/// `resolved` with its clears ahead of what it publishes. Under a `single`
+/// selection a clear removes whichever clause stands, so one applied last would
+/// take away what another interaction of the same gesture had just chosen.
+fn clears_first(mut resolved: Vec<Interaction>) -> Vec<Interaction> {
+    resolved.sort_by_key(|i| !matches!(i, Interaction::ClearSelect { .. }));
+    resolved
+}
+
+/// What a click publishes from the element under it. `standing` is the clause it
+/// adds to or takes from, and `adding` is whether Shift or Command was held.
+/// See [`brightfield_model::toggle::after_click`]; a click that leaves nothing
+/// chosen clears what stands.
+fn resolve_click(
+    binding: &GestureBinding,
+    pick: &Pick,
+    plot: &PlotHandle,
+    drag: Drag,
+    standing: Option<&SqlPredicate>,
+    adding: bool,
+) -> Option<Interaction> {
+    if drag.swept() {
+        return None;
+    }
+    let chosen = standing.map(|c| pick.chosen(c)).unwrap_or_default();
+    let hit = pick.at(&plot.scales, on_plot(plot, drag.start));
+    match brightfield_model::toggle::after_click(&chosen, hit.as_ref(), adding) {
+        Some(tuples) => Some(Interaction::Select {
+            name: binding.selection.clone(),
+            contributor: binding.contributor.clone(),
+            predicate: pick.clause(tuples),
+        }),
+        None => standing.map(|_| Interaction::ClearSelect {
+            name: binding.selection.clone(),
+            contributor: binding.contributor.clone(),
+        }),
+    }
+}
+
+/// The rectangle a region drag covers, in the plot's own pixels, and the clause
+/// for the elements it touches. `None` for a drag outside the data area, such
+/// as one along the tick labels, and for a mark whose rows lack a column the
+/// region reads, which would otherwise keep no row anywhere.
+fn region_clause(
+    kind: BrushKind,
+    pick: &Pick,
+    plot: &PlotHandle,
+    drag: Drag,
+) -> Option<(kurbo::Rect, SqlPredicate)> {
+    let inked = drag_rect_of(Some(kind), plot, drag);
+    if inked.width <= 0.0 || inked.height <= 0.0 || !pick.is_readable() {
+        return None;
+    }
+    let area = surface_rect_corners(inked) - kurbo::Vec2::new(plot.rect.x, plot.rect.y);
+    let clause = pick.clause(pick.touching(&plot.scales, area));
+    Some((area, clause))
+}
+
+/// What a released region publishes. A click off its rectangle clears it, and a
+/// drag that touches the same elements as before, or covers none of the data
+/// area, publishes nothing.
+fn resolve_region(
+    binding: &GestureBinding,
+    pick: &Pick,
+    plot: &PlotHandle,
+    drag: Drag,
+    held: Option<&SqlPredicate>,
+) -> Option<Interaction> {
+    let (name, contributor) = (binding.selection.clone(), binding.contributor.clone());
+    if !drag.swept() {
+        return (drag.move_from.is_none() && held.is_some())
+            .then_some(Interaction::ClearSelect { name, contributor });
+    }
+    let (_, predicate) = region_clause(binding.kind, pick, plot, drag)?;
+    (held != Some(&predicate)).then_some(Interaction::Select {
+        name,
+        contributor,
+        predicate,
+    })
+}
+
+/// Each nearest-row pick of the plots drawn, with the plot's index.
+fn rests(doc: &ChartDoc) -> impl Iterator<Item = (usize, &PlotHandle, &GestureBinding, &Pick)> {
+    doc.composed
+        .plots
+        .iter()
+        .enumerate()
+        .flat_map(|(i, plot)| plot.gestures.iter().map(move |g| (i, plot, g)))
+        .filter(|(_, _, g)| gesture_for(g.kind) == GestureClass::Rest)
+        .filter_map(|(i, plot, g)| Some((i, plot, g, g.pick.as_ref()?)))
+}
+
+/// What a pointer resting at `p` publishes: the row nearest it, for each nearest
+/// pick of the plot it is on, where that is not what is held already. A row out
+/// of reach clears a selection and leaves a plain value as it was.
+fn rest_on(doc: &ChartDoc, p: kurbo::Point) -> Vec<Interaction> {
+    let Some(under) = plot_at(&doc.composed.plots, p) else {
+        return Vec::new();
+    };
+    rests(doc)
+        .filter(|(i, ..)| *i == under)
+        .filter_map(|(_, plot, binding, pick)| {
+            let BrushKind::Nearest(along) = binding.kind else {
+                return None;
+            };
+            let picked = pick.nearest(&plot.scales, along, on_plot(plot, p));
+            let name = binding.selection.clone();
+            if pick.source.to_value {
+                let value = as_value(&picked?);
+                return (doc.param_value(&name) != Some(&value))
+                    .then_some(Interaction::SetParam { name, value });
+            }
+            let contributor = binding.contributor.clone();
+            let held = doc.held_clause(&name, &contributor);
+            match picked.map(|tuple| pick.clause(vec![tuple])) {
+                Some(predicate) => {
+                    (held.as_ref() != Some(&predicate)).then_some(Interaction::Select {
+                        name,
+                        contributor,
+                        predicate,
+                    })
+                }
+                None => held.map(|_| Interaction::ClearSelect { name, contributor }),
+            }
+        })
+        .collect()
+}
+
+/// The clears for each nearest pick still held by a plot the pointer is not on.
+/// A plain value has no clear and keeps what it was last set to.
+fn rest_left(doc: &ChartDoc, pointer: Option<kurbo::Point>) -> Vec<Interaction> {
+    let under = pointer.and_then(|p| plot_at(&doc.composed.plots, p));
+    rests(doc)
+        .filter(|(i, _, _, pick)| Some(*i) != under && !pick.source.to_value)
+        .filter(|(_, _, g, _)| doc.held_clause(&g.selection, &g.contributor).is_some())
+        .map(|(_, _, g, _)| Interaction::ClearSelect {
+            name: g.selection.clone(),
+            contributor: g.contributor.clone(),
+        })
+        .collect()
 }
 
 /// The structured interval clause(s) a sweep from `a` to `b` (raster-local)
@@ -3349,27 +3955,23 @@ fn interval_predicate(
     let mut clauses = Vec::new();
     if matches!(binding.kind, BrushKind::IntervalX | BrushKind::IntervalXY) {
         let field = binding.x_field.as_ref()?;
-        let scale = plot.scales.get(Channel::X)?;
         clauses.push(axis_interval(
             field,
-            scale,
-            plot.scales.projection(),
+            binding.x_bound,
+            plot,
             Channel::X,
-            a.x - plot.rect.x,
-            b.x - plot.rect.x,
+            (a.x - plot.rect.x, b.x - plot.rect.x),
             cut,
         )?);
     }
     if matches!(binding.kind, BrushKind::IntervalY | BrushKind::IntervalXY) {
         let field = binding.y_field.as_ref()?;
-        let scale = plot.scales.get(Channel::Y)?;
         clauses.push(axis_interval(
             field,
-            scale,
-            plot.scales.projection(),
+            binding.y_bound,
+            plot,
             Channel::Y,
-            a.y - plot.rect.y,
-            b.y - plot.rect.y,
+            (a.y - plot.rect.y, b.y - plot.rect.y),
             cut,
         )?);
     }
@@ -3385,7 +3987,7 @@ fn interval_predicate(
 ///
 /// The clause names a column as a SQL **identifier** rather than by the
 /// spelling the binding carries — see [`crate::sql_ident`], and
-/// `point_predicate` below for the failure that made it matter. Both clause
+/// [`Pick::clause`] for the failure that made it matter. Both clause
 /// producers on this path quote, because a file column named with a space is as
 /// legal in an interval as in a point. A binned expression is not a name and is
 /// not quoted: it is written in parentheses, as the histogram's query bins it.
@@ -3429,13 +4031,14 @@ fn interval_predicate(
 /// string DuckDB runs, only without the sixteen digits no pointer chose.
 fn axis_interval(
     field: &ChannelField,
-    scale: &Scale,
-    projection: Option<Projection>,
+    kind: AxisBound,
+    plot: &PlotHandle,
     axis: Channel,
-    p0: f64,
-    p1: f64,
+    (p0, p1): (f64, f64),
     cut: Cut,
 ) -> Option<SqlPredicate> {
+    let scale = plot.scales.get(axis)?;
+    let projection = plot.scales.projection();
     let globe = match (projection, axis) {
         (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
             Some((-90.0, 90.0))
@@ -3464,9 +4067,12 @@ fn axis_interval(
         (Some(a), Some(b)) => (b - a).abs(),
         _ => f64::NAN,
     };
-    let bound = |v: f64, px: f64, toward: Toward| match scale {
-        Scale::Time { .. } => ScalarValue::TimestampMicros(v.round() as i64),
-        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
+    let bound = |v: f64, px: f64, toward: Toward| match (kind, scale) {
+        (AxisBound::Time { zoned: true }, _) => ScalarValue::TimestampTzMicros(v.round() as i64),
+        (AxisBound::Time { zoned: false }, _) | (_, Scale::Time { .. }) => {
+            ScalarValue::TimestampMicros(v.round() as i64)
+        }
+        (AxisBound::Number, _) => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
     };
     let (down, up) = match cut {
         Cut::Outward => (Toward::Down, Toward::Up),
@@ -3534,62 +4140,6 @@ fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
     format!("{whole}e{}", -digits).parse().unwrap_or(v)
 }
 
-/// The structured point clause a click at `p` (raster-local) means: the
-/// category whose band slot contains the pointer, on the binding's axis.
-///
-/// The column is written as a SQL identifier. A [`SqlPredicate::Point`] renders
-/// its column verbatim, and the names reaching here are file column names and
-/// [`crate::resample`]'s bucket columns — which always carry spaces
-/// (`observed by hour`), so the unquoted form was a parser error that took
-/// every OTHER query over the table down with it. The spaces are the ` by ` a bucket
-/// name is built around, pinned by the test
-/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture whose
-/// clause no other query could read without the quoting is
-/// `a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads` in
-/// `tests/data_file.rs`.
-fn point_predicate(
-    binding: &GestureBinding,
-    plot: &PlotHandle,
-    p: kurbo::Point,
-) -> Option<SqlPredicate> {
-    let (field, channel, pixel) = match binding.kind {
-        BrushKind::PointY => (binding.y_field.as_ref()?, Channel::Y, p.y - plot.rect.y),
-        _ => (binding.x_field.as_ref()?, Channel::X, p.x - plot.rect.x),
-    };
-    let category = band_category(plot.scales.get(channel)?, pixel)?;
-    Some(SqlPredicate::Point {
-        column: field.clause(crate::sql_ident::quote),
-        values: vec![ScalarValue::Text(category)],
-        meta: None,
-    })
-}
-
-/// The category whose band slot contains `pixel`, on a band scale.
-fn band_category(scale: &Scale, pixel: f64) -> Option<String> {
-    let Scale::Band {
-        categories,
-        range_start,
-        range_end,
-        ..
-    } = scale
-    else {
-        return None;
-    };
-    if categories.is_empty() {
-        return None;
-    }
-    let span = range_end - range_start;
-    if span.abs() < f64::EPSILON {
-        return None;
-    }
-    let slot = span / categories.len() as f64;
-    let idx = ((pixel - range_start) / slot).floor();
-    if idx < 0.0 || idx >= categories.len() as f64 {
-        return None;
-    }
-    Some(categories[idx as usize].clone())
-}
-
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
@@ -3651,13 +4201,17 @@ mod tests {
             scales,
             layout: ChartLayout::new(100.0, 100.0),
             marks: vec![MarkKind::Dot],
-            gesture: Some(GestureBinding {
+            gestures: vec![GestureBinding {
                 selection: "brush".to_string(),
                 contributor: ComponentPath("root".to_string()),
                 kind,
                 x_field: Some(ChannelField::Column("x".to_string())),
                 y_field: Some(ChannelField::Column("y".to_string())),
-            }),
+                x_bound: AxisBound::Number,
+                y_bound: AxisBound::Number,
+                pick: None,
+            }],
+            pan_zoom: Vec::new(),
             x_column: Some("x".to_string()),
             y_column: Some("y".to_string()),
             group_column: None,
@@ -3695,7 +4249,7 @@ mod tests {
         let mut scales = ScaleSet::new();
         scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
         let plot = plot(scales, BrushKind::IntervalX);
-        let binding = plot.gesture.clone().expect("bound");
+        let binding = plot.gestures[0].clone();
         let predicate = interval_predicate(
             &binding,
             &plot,
@@ -3723,7 +4277,7 @@ mod tests {
         let mut scales = ScaleSet::new();
         scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
         let plot = plot(scales, BrushKind::IntervalX);
-        let binding = plot.gesture.clone().expect("bound");
+        let binding = plot.gestures[0].clone();
         let SqlPredicate::Interval { lo, hi, .. } = interval_predicate(
             &binding,
             &plot,
@@ -3747,7 +4301,7 @@ mod tests {
         // y pixel range runs top-down: pixel 0 is the domain max.
         scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 50.0)));
         let plot = plot(scales, BrushKind::IntervalXY);
-        let binding = plot.gesture.clone().expect("bound");
+        let binding = plot.gestures[0].clone();
         let predicate = interval_predicate(
             &binding,
             &plot,
@@ -3795,7 +4349,7 @@ mod tests {
         scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, v_top)));
         scales.set_projection(Projection::Mercator, None);
         let plot = plot(scales, BrushKind::IntervalY);
-        let binding = plot.gesture.clone().expect("bound");
+        let binding = plot.gestures[0].clone();
         let SqlPredicate::Interval { lo, hi, .. } = interval_predicate(
             &binding,
             &plot,
@@ -3841,7 +4395,7 @@ mod tests {
         scales.insert(Channel::Y, linear((100.0, 0.0), (-140.0, 140.0)));
         scales.set_projection(Projection::Equirectangular, None);
         let plot = plot(scales, BrushKind::IntervalXY);
-        let binding = plot.gesture.clone().expect("bound");
+        let binding = plot.gestures[0].clone();
         // From the top-left corner to a point inside: x from -250°, past 180°W,
         // and y from 140°, past 90°N.
         let predicate = interval_predicate(
@@ -3899,7 +4453,7 @@ mod tests {
         scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
         scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
         let plot = plot(scales, BrushKind::IntervalX);
-        let binding = plot.gesture.clone().expect("bound");
+        let binding = plot.gestures[0].clone();
         let bounds = |a: f64, b: f64, cut: Cut| {
             let SqlPredicate::Interval { lo, hi, .. } = interval_predicate(
                 &binding,
@@ -3977,7 +4531,7 @@ mod tests {
         scales.insert(Channel::Y, linear((100.0, 0.0), (-1.0, 1.0)));
         scales.set_projection(Projection::Orthographic, None);
         let curved = plot(scales, BrushKind::IntervalXY);
-        let binding = curved.gesture.clone().expect("bound");
+        let binding = curved.gestures[0].clone();
         assert!(
             interval_predicate(
                 &binding,
@@ -3995,7 +4549,7 @@ mod tests {
         cartesian.insert(Channel::X, linear((0.0, 100.0), (-1.0, 1.0)));
         cartesian.insert(Channel::Y, linear((100.0, 0.0), (-1.0, 1.0)));
         let unprojected = plot(cartesian, BrushKind::IntervalXY);
-        let binding = unprojected.gesture.clone().expect("bound");
+        let binding = unprojected.gestures[0].clone();
         assert!(
             interval_predicate(
                 &binding,
@@ -4009,10 +4563,11 @@ mod tests {
         );
     }
 
-    /// A click on a band axis resolves the category under the pointer to a
-    /// structured Point clause — a quoted equality, not a between.
-    #[test]
-    fn a_band_click_resolves_to_a_structured_point_clause() {
+    /// A plot of three bars, `North` 4, `South` 8 and `East` 2, over a pixel
+    /// range of 90 by 100, with one gesture that picks from them.
+    fn bars(kind: BrushKind) -> PlotHandle {
+        use arrow::array::{Float64Array, StringArray};
+        use brightfield_spec::analysis::{PickField, PickSource};
         let mut scales = ScaleSet::new();
         scales.insert(
             Channel::X,
@@ -4023,34 +4578,195 @@ mod tests {
                 padding: 0.1,
             },
         );
-        let plot = plot(scales, BrushKind::PointX);
-        let binding = plot.gesture.clone().expect("bound");
-        let predicate = point_predicate(&binding, &plot, kurbo::Point::new(45.0, 50.0))
-            .expect("the middle band is under the pointer");
-        assert_eq!(
-            predicate,
-            SqlPredicate::Point {
-                column: "\"x\"".to_string(),
-                values: vec![ScalarValue::Text("South".to_string())],
-                meta: None,
-            }
+        scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
+        let rows = arrow::record_batch::RecordBatch::try_from_iter([
+            (
+                "x",
+                std::sync::Arc::new(StringArray::from(vec!["North", "South", "East"]))
+                    as arrow::array::ArrayRef,
+            ),
+            (
+                "y",
+                std::sync::Arc::new(Float64Array::from(vec![4.0, 8.0, 2.0])),
+            ),
+        ])
+        .expect("two columns of three rows");
+        let mut channels = brightfield_render::channel::ChannelMap::new();
+        channels.insert(Channel::X, "x".to_string());
+        channels.insert(Channel::Y, "y".to_string());
+        let mut plot = plot(scales, kind);
+        // The data area is the whole plot, so a region can miss every bar.
+        plot.layout = ChartLayout::with_margins(
+            100.0,
+            100.0,
+            brightfield_render::layout::Margins {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            },
         );
-        assert_eq!(predicate.to_string(), "\"x\" = 'South'");
+        plot.gestures[0].pick = Some(Pick {
+            source: PickSource {
+                mark: ComponentPath("root/plot[0]/mark[barY]".to_string()),
+                behind: Vec::new(),
+                fields: vec![PickField {
+                    column: "x".to_string(),
+                    clause: ChannelField::Column("x".to_string()),
+                }],
+                max_radius: 40.0,
+                to_value: false,
+                brush: None,
+            },
+            mark: Some(crate::pick::DrawnMark {
+                kind: MarkKind::BarY,
+                rows,
+                channels,
+            }),
+            behind: Vec::new(),
+        });
+        plot
     }
 
-    /// A click outside every band resolves to nothing rather than to the
-    /// nearest category — a miss is a miss.
+    /// A chart set aside for a draft comes back with its region where it was
+    /// drawn, and the draft shows none.
     #[test]
-    fn a_click_off_the_band_axis_selects_nothing() {
-        let scale = Scale::Band {
-            categories: vec!["a".into(), "b".into()],
-            range_start: 10.0,
-            range_end: 50.0,
-            padding: 0.0,
+    fn a_region_comes_back_with_a_chart_that_was_set_aside() {
+        let spec = "data:\n  t: [{ a: 1, b: 1, name: p }, { a: 9, b: 9, name: q }]\n\
+                    width: 400\nheight: 300\nplot:\n\
+                    - { mark: dot, data: { from: t }, x: a, y: b, z: name }\n\
+                    - { select: region, channels: [z], as: $pick }\n";
+        let spec = brightfield_spec::parse_spec(spec, brightfield_spec::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let mut live = crate::pipeline::LiveDashboard::load(spec, None).expect("loads");
+        let composed = live.present().expect("composes");
+        let plot = &composed.plots[0];
+        let area = plot.data_area();
+        // The whole plot, so both rows are in it.
+        let whole = from_to(
+            (area.x + 1.0, area.y + 1.0),
+            (area.x + area.width - 1.0, area.y + area.height - 1.0),
+        );
+        let binding = plot.gestures[0].clone();
+        let pick = binding.pick.clone().expect("a region picks");
+        let chosen = resolve_region(&binding, &pick, plot, whole, None).expect("publishes");
+        let region = RegionDrawn::of(&binding, &pick, plot, whole).expect("has a rectangle");
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.keep_region(region);
+        assert!(doc.apply_interaction(chosen));
+        let drawn = ChartItem::region_on(&doc, &binding, &doc.composed.plots[0]);
+        assert!(drawn.is_some());
+
+        let aside = doc.stash();
+        assert!(doc.regions_drawn().is_empty());
+        doc.unstash(aside);
+        assert_eq!(
+            ChartItem::region_on(&doc, &binding, &doc.composed.plots[0]),
+            drawn
+        );
+    }
+
+    fn from_to(start: (f64, f64), current: (f64, f64)) -> Drag {
+        Drag {
+            plot: 0,
+            start: start.into(),
+            current: current.into(),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        }
+    }
+
+    /// A click on a bar publishes its category as a quoted equality. Shift adds
+    /// a second bar and takes one away, a click on the only bar chosen clears,
+    /// and so does a click above the bars, in a bar's slot and not on it.
+    #[test]
+    fn a_click_on_a_bar_chooses_it_and_empty_space_clears() {
+        let plot = bars(BrushKind::PointX);
+        let binding = plot.gestures[0].clone();
+        let pick = binding.pick.clone().expect("it picks");
+        let click = |at: (f64, f64), standing: Option<&SqlPredicate>, adding| {
+            resolve_click(&binding, &pick, &plot, from_to(at, at), standing, adding)
         };
-        assert_eq!(band_category(&scale, 5.0), None);
-        assert_eq!(band_category(&scale, 55.0), None);
-        assert_eq!(band_category(&scale, 15.0), Some("a".to_string()));
+        let clause = |interaction| match interaction {
+            Some(Interaction::Select { predicate, .. }) => predicate,
+            other => panic!("expected a clause, got {other:?}"),
+        };
+        let (south, north, above_south) = ((45.0, 60.0), (15.0, 80.0), (45.0, 10.0));
+
+        let one = clause(click(south, None, false));
+        assert_eq!(one.to_string(), "\"x\" = 'South'");
+        let two = clause(click(north, Some(&one), true));
+        assert_eq!(two.to_string(), "(\"x\" = 'South' OR \"x\" = 'North')");
+        assert_eq!(
+            clause(click(south, Some(&two), true)).to_string(),
+            "\"x\" = 'North'"
+        );
+        assert_eq!(
+            clause(click(north, Some(&one), false)).to_string(),
+            "\"x\" = 'North'"
+        );
+        for (at, adding) in [(south, false), (south, true), (above_south, false)] {
+            assert!(
+                matches!(
+                    click(at, Some(&one), adding),
+                    Some(Interaction::ClearSelect { .. })
+                ),
+                "{at:?} with adding {adding}"
+            );
+        }
+        assert_eq!(click(above_south, None, false), None);
+    }
+
+    /// A region publishes each category it touches once, publishes nothing when
+    /// they are the ones held, keeps no row when it touches none, and is cleared
+    /// by a click off it.
+    #[test]
+    fn a_region_publishes_what_it_touches() {
+        let plot = bars(BrushKind::Region);
+        let binding = plot.gestures[0].clone();
+        let pick = binding.pick.clone().expect("it picks");
+        let release =
+            |drag, held: Option<&SqlPredicate>| resolve_region(&binding, &pick, &plot, drag, held);
+        let area = plot.data_area();
+        let (left, right) = (area.x, area.x + area.width);
+        let mid = |share: f64| area.y + area.height * share;
+
+        let wide = from_to((left, mid(0.0)), (right, mid(1.0)));
+        let Some(Interaction::Select { predicate, .. }) = release(wide, None) else {
+            panic!("a region over the bars publishes");
+        };
+        let SqlPredicate::Point { values, .. } = &predicate else {
+            panic!("one field, no nulls: {predicate}");
+        };
+        assert!(
+            values.contains(&ScalarValue::Text("South".to_string())),
+            "{predicate}"
+        );
+        assert_eq!(release(wide, Some(&predicate)), None);
+
+        let empty = from_to((left, area.y), (right, area.y + 4.0));
+        let Some(Interaction::Select {
+            predicate: nothing, ..
+        }) = release(empty, Some(&predicate))
+        else {
+            panic!("a region over nothing still publishes");
+        };
+        assert_eq!(nothing.to_string(), "FALSE");
+
+        // Along the tick labels, past the data area's lower edge.
+        let below = area.y + area.height + 5.0;
+        let margin = from_to((left, below), (right, below + 10.0));
+        assert_eq!(release(margin, None), None);
+
+        let click = from_to((left, mid(0.5)), (left, mid(0.5)));
+        assert!(matches!(
+            release(click, Some(&predicate)),
+            Some(Interaction::ClearSelect { .. })
+        ));
+        assert_eq!(release(click, None), None);
     }
 
     /// An interval click (no sweep) retracts the plot's contribution — the
@@ -4067,22 +4783,20 @@ mod tests {
             by: egui::Vec2::ZERO,
             move_from: None,
         };
-        let binding = interval.gesture.clone().expect("bound");
+        let binding = interval.gestures[0].clone();
         assert!(matches!(
             resolve_gesture(&binding, &interval, click, None, None),
             Some(Interaction::ClearSelect { .. })
         ));
 
-        let point = plot(scales, BrushKind::PointX);
-        let sweep = Drag {
-            plot: 0,
-            start: kurbo::Point::new(10.0, 10.0),
-            current: kurbo::Point::new(90.0, 90.0),
-            by: egui::Vec2::ZERO,
-            move_from: None,
-        };
-        let binding = point.gesture.clone().expect("bound");
-        assert_eq!(resolve_gesture(&binding, &point, sweep, None, None), None);
+        let point = bars(BrushKind::PointX);
+        let sweep = from_to((10.0, 90.0), (80.0, 90.0));
+        let binding = point.gestures[0].clone();
+        let pick = binding.pick.clone().expect("it picks");
+        assert_eq!(
+            resolve_click(&binding, &pick, &point, sweep, None, false),
+            None
+        );
     }
 
     /// **A sweep or a move whose ink has no width on a swept axis commits
@@ -4100,7 +4814,7 @@ mod tests {
         scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
         for kind in [BrushKind::IntervalX, BrushKind::IntervalXY] {
             let p = plot(scales.clone(), kind);
-            let binding = p.gesture.clone().expect("bound");
+            let binding = p.gestures[0].clone();
             let area = p.data_area();
             let (left, right) = (area.x, area.x + area.width);
             let (top, bottom) = (area.y, area.y + area.height);
@@ -4164,7 +4878,7 @@ mod tests {
         // A two-axis brush swept, or moved, wholly below the area: its y has
         // no height.
         let xy = plot(scales, BrushKind::IntervalXY);
-        let binding = xy.gesture.clone().expect("bound");
+        let binding = xy.gestures[0].clone();
         let area = xy.data_area();
         let bottom = area.y + area.height;
         let below = Drag {
@@ -4215,7 +4929,7 @@ mod tests {
         scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
         scales.insert(Channel::Y, linear((0.0, 100.0), (0.0, 10.0)));
         let xy = plot(scales, BrushKind::IntervalXY);
-        let binding = xy.gesture.clone().expect("bound");
+        let binding = xy.gestures[0].clone();
         let extent = brightfield_sql::regions::GridExtent {
             x: (0.0, 10.0),
             y: (0.0, 10.0),
@@ -4422,6 +5136,20 @@ mod tests {
             (BrushKind::Point, GestureClass::Point),
             (BrushKind::PointX, GestureClass::Point),
             (BrushKind::PointY, GestureClass::Point),
+            (BrushKind::Shape, GestureClass::Point),
+            (
+                BrushKind::Nearest(brightfield_spec::analysis::Along::X),
+                GestureClass::Rest,
+            ),
+            (
+                BrushKind::Nearest(brightfield_spec::analysis::Along::Y),
+                GestureClass::Rest,
+            ),
+            (
+                BrushKind::Nearest(brightfield_spec::analysis::Along::Both),
+                GestureClass::Rest,
+            ),
+            (BrushKind::Region, GestureClass::Region),
         ] {
             assert_eq!(gesture_for(kind), class);
         }
@@ -4461,13 +5189,16 @@ mod tests {
             crate::pipeline::compose_spec_str(source, None).expect("the titled plot composes");
         assert_eq!(composed.plots.len(), 1, "one plot placed");
         let mut plot = composed.plots.remove(0);
-        plot.gesture = Some(GestureBinding {
+        plot.gestures = vec![GestureBinding {
             selection: "brush".to_string(),
             contributor: ComponentPath("root".to_string()),
             kind,
             x_field: Some(ChannelField::Column("temp".to_string())),
             y_field: Some(ChannelField::Column("power".to_string())),
-        });
+            x_bound: AxisBound::Number,
+            y_bound: AxisBound::Number,
+            pick: None,
+        }];
         plot
     }
 
@@ -4495,13 +5226,14 @@ mod tests {
         )
     }
 
-    const ALL_BRUSH_KINDS: [BrushKind; 6] = [
+    const ALL_BRUSH_KINDS: [BrushKind; 7] = [
         BrushKind::IntervalX,
         BrushKind::IntervalY,
         BrushKind::IntervalXY,
         BrushKind::Point,
         BrushKind::PointX,
         BrushKind::PointY,
+        BrushKind::Region,
     ];
 
     /// The margins the rectangle must stay out of are really there: the data
@@ -4618,7 +5350,11 @@ mod tests {
                         "{kind:?} follows the pointer down: {painted:?}"
                     );
                 }
-                BrushKind::IntervalXY | BrushKind::Point | BrushKind::Shape => {
+                BrushKind::IntervalXY
+                | BrushKind::Point
+                | BrushKind::Shape
+                | BrushKind::Region
+                | BrushKind::Nearest(_) => {
                     assert!(!full_width && !full_height, "{kind:?}: {painted:?}");
                 }
             }
@@ -4626,19 +5362,25 @@ mod tests {
     }
 
     /// **A plot placed smaller than its margins paints no band.** The parse
-    /// refuses a spec that declares such a plot, but the window can still
-    /// place one smaller than it declared, and then the data area is inverted.
-    /// No kind may panic there, and none may turn its locked axis into a band
-    /// across the margins — the axis-locked rectangle has no data area to span.
+    /// refuses a spec that declares such a plot, and [`ChartLayout`] collapses
+    /// a tile smaller than its margins to zero width and height inside the tile
+    /// rather than inverting it. No kind may panic there, and none may turn its
+    /// locked axis into a band across the margins — the axis-locked rectangle
+    /// has no data area to span. `within` also stays panic-free if handed an
+    /// inverted `(lo, hi)` directly.
     #[test]
     fn an_inverted_data_area_paints_nothing_and_does_not_panic() {
+        assert_eq!(within(-10.0, 60.0, 40.0, 30.0), (30.0, 30.0));
         for kind in ALL_BRUSH_KINDS {
             let mut plot = plot(ScaleSet::new(), kind);
             // Default margins are 40 + 20 across and 20 + 30 down.
             plot.rect = Rect::new(0.0, 0.0, 50.0, 40.0);
             plot.layout = ChartLayout::new(50.0, 40.0);
             let area = plot.data_area();
-            assert!(area.width < 0.0 && area.height < 0.0, "inverted: {area:?}");
+            assert!(
+                area.width == 0.0 && area.height == 0.0,
+                "collapsed: {area:?}"
+            );
             let painted = drag_rect(
                 &plot,
                 sweep(
@@ -4648,7 +5390,7 @@ mod tests {
             );
             assert!(
                 painted.width == 0.0 && painted.height == 0.0,
-                "{kind:?}: an inverted data area {area:?} painted {painted:?}"
+                "{kind:?}: a collapsed data area {area:?} painted {painted:?}"
             );
         }
     }
@@ -4810,9 +5552,9 @@ hconcat:
         let histogram = composed
             .plots
             .iter()
-            .find(|p| p.gesture.is_some())
+            .find(|p| !p.gestures.is_empty())
             .expect("the histogram carries the brush");
-        let binding = histogram.gesture.clone().expect("bound");
+        let binding = histogram.gestures[0].clone();
         let scale = histogram.scales.get(Channel::X).expect("an x scale");
         let at = |v: f64| kurbo::Point::new(histogram.rect.x + scale.map_f64(v), histogram.rect.y);
         let predicate = interval_predicate(&binding, histogram, at(1.0), at(2.0), Cut::Outward)
@@ -4864,6 +5606,129 @@ hconcat:
         assert!(
             (band.x - swept.0).abs() < 1.0 && (band.x + band.width - swept.1).abs() < 1.0,
             "the band spans the swept x range {swept:?}, got {band:?}"
+        );
+    }
+
+    /// A brush can sweep a later mark's column than the one that named the axis:
+    /// here bars of row counts name x, and the brush takes the dots' `price`.
+    /// Its committed band is still drawn, over the range swept.
+    #[test]
+    fn a_sweep_over_a_later_marks_column_draws_its_band() {
+        const SPEC: &str = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    - { shop: a, price: 1.0 }
+    - { shop: a, price: 2.0 }
+    - { shop: b, price: 3.0 }
+    - { shop: b, price: 4.0 }
+plot:
+  - { mark: barX, data: { from: t }, x: { count: }, y: shop }
+  - { mark: dot, data: { from: t }, x: price, y: shop }
+  - { select: intervalX, as: $brush }
+"#;
+        let mut live = crate::pipeline::LiveDashboard::load_str(SPEC, None).expect("loads");
+        let composed = live.present().expect("presents");
+        let plot = &composed.plots[0];
+        let binding = plot
+            .gestures
+            .first()
+            .cloned()
+            .expect("the plot carries the brush");
+        assert_eq!(
+            binding.x_field.as_ref().and_then(ChannelField::column),
+            Some("price")
+        );
+        assert!(
+            plot.x_column.as_deref().is_some_and(|c| c != "price"),
+            "the bars name the axis, got {:?}",
+            plot.x_column
+        );
+        let scale = plot.scales.get(Channel::X).expect("an x scale");
+        let at = |v: f64| kurbo::Point::new(plot.rect.x + scale.map_f64(v), plot.rect.y);
+        let predicate = interval_predicate(&binding, plot, at(1.5), at(3.5), Cut::Outward)
+            .expect("a sweep inverts");
+        let swept = (at(1.5).x, at(3.5).x);
+
+        let composed = live
+            .apply(Interaction::Select {
+                name: binding.selection.clone(),
+                contributor: binding.contributor.clone(),
+                predicate,
+            })
+            .expect("the plot re-presents under the brush");
+        let band = composed.plots[0]
+            .committed_rect
+            .expect("the committed band is drawn");
+        assert!(
+            (band.x - swept.0).abs() < 1.0 && (band.x + band.width - swept.1).abs() < 1.0,
+            "the band spans the swept x range {swept:?}, got {band:?}"
+        );
+    }
+
+    /// A vertical brush on a second layer whose y column shares its name with
+    /// the first layer's x column draws its committed band horizontally along y
+    /// rather than stealing x.
+    #[test]
+    fn a_y_brush_whose_column_matches_an_earlier_layers_x_draws_on_y() {
+        const SPEC: &str = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    - { price: 1.0, score: 10.0, target: 100.0 }
+    - { price: 5.0, score: 50.0, target: 200.0 }
+    - { price: 9.0, score: 90.0, target: 300.0 }
+width: 400
+height: 300
+plot:
+  - { mark: dot, data: { from: t }, x: price, y: score }
+  - { mark: dot, data: { from: t }, x: target, y: price }
+  - { select: intervalY, as: $brush }
+"#;
+        let mut live = crate::pipeline::LiveDashboard::load_str(SPEC, None).expect("loads");
+        let composed = live.present().expect("presents");
+        let plot = &composed.plots[0];
+        let binding = plot
+            .gestures
+            .first()
+            .cloned()
+            .expect("the plot carries the y brush");
+        assert_eq!(binding.kind, BrushKind::IntervalY);
+        assert_eq!(
+            binding.y_field.as_ref().and_then(ChannelField::column),
+            Some("price")
+        );
+        assert_eq!(plot.x_column.as_deref(), Some("price"));
+        assert_eq!(plot.y_column.as_deref(), Some("score"));
+
+        let y_scale = plot.scales.get(Channel::Y).expect("a y scale");
+        let at_y = |v: f64| kurbo::Point::new(plot.rect.x, plot.rect.y + y_scale.map_f64(v));
+        let predicate = interval_predicate(&binding, plot, at_y(2.0), at_y(8.0), Cut::Outward)
+            .expect("a y sweep inverts");
+        let y_lo = at_y(8.0).y.min(at_y(2.0).y);
+        let y_hi = at_y(8.0).y.max(at_y(2.0).y);
+        let data_area = plot.data_area();
+
+        let composed = live
+            .apply(Interaction::Select {
+                name: binding.selection.clone(),
+                contributor: binding.contributor.clone(),
+                predicate,
+            })
+            .expect("the plot re-presents under the y brush");
+        let band = composed.plots[0]
+            .committed_rect
+            .expect("the committed y band is drawn");
+        assert!(
+            (band.x - data_area.x).abs() < 1.0 && (band.width - data_area.width).abs() < 1.0,
+            "a y brush spans the full plot width ({:?}), not a slice of x: {band:?}",
+            data_area
+        );
+        assert!(
+            (band.y - y_lo).abs() < 1.0 && (band.y + band.height - y_hi).abs() < 1.0,
+            "the band spans the swept y range ({y_lo}, {y_hi}), got {band:?}"
         );
     }
 
@@ -5145,5 +6010,288 @@ hconcat:
             ),
             None
         );
+    }
+
+    fn int_column(batches: &[arrow::record_batch::RecordBatch], name: &str) -> Vec<i64> {
+        use arrow::array::Int64Array;
+        let mut out = Vec::new();
+        for batch in batches {
+            let col = batch
+                .column_by_name(name)
+                .expect("column present")
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("i64 column");
+            out.extend(col.values().iter().copied());
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// A brush over a `TIMESTAMPTZ` axis writes UTC bounds
+    /// (`make_timestamp(us) AT TIME ZONE 'UTC'`), so under a non-UTC session
+    /// `TimeZone` (here `Australia/Sydney`, UTC+11 in January) the filtered
+    /// chart keeps the exact brushed hours rather than shifting by the UTC
+    /// offset.
+    #[test]
+    fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { select: intervalX, as: $brush }
+    width: 480
+    height: 240
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
+    width: 480
+    height: 240
+"#;
+        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("dashboard presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+
+        let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+        let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
+        let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+
+        let drag = Drag {
+            plot: 0,
+            start: kurbo::Point::new(px_of(10), mid_y),
+            current: kurbo::Point::new(px_of(14), mid_y),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        let interaction =
+            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+        let Interaction::Select { ref predicate, .. } = interaction else {
+            panic!("expected Select interaction, got {interaction:?}");
+        };
+        let SqlPredicate::Interval { lo, hi, .. } = predicate else {
+            panic!("expected Interval predicate, got {predicate:?}");
+        };
+        assert!(
+            matches!(lo, ScalarValue::TimestampTzMicros(_))
+                && matches!(hi, ScalarValue::TimestampTzMicros(_)),
+            "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
+        );
+
+        let after = dash.apply(interaction).expect("brush applies");
+        assert!(
+            after.plots[0].committed_rect.is_some(),
+            "committed brush ink must draw for TimestampTzMicros bounds"
+        );
+        let filtered = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark executes");
+        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+    }
+
+    /// A `TIMESTAMPTZ` column on the y axis (`intervalY` and `intervalXY`)
+    /// writes UTC bounds too, so filtering under `Australia/Sydney` keeps the
+    /// exact brushed hours.
+    #[test]
+    fn a_y_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT i AS v, make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: at }
+      - { select: intervalY, as: $brush }
+    width: 300
+    height: 480
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: at }
+    width: 300
+    height: 480
+"#;
+        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("dashboard presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.y_bound, AxisBound::Time { zoned: true });
+
+        let y_scale = plot0.scales.get(Channel::Y).expect("y time scale");
+        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+        let py_of = |h: i64| plot0.rect.y + y_scale.map_f64(hour_us(h) as f64);
+        let mid_x = plot0.data_area().x + plot0.data_area().width / 2.0;
+
+        let drag = Drag {
+            plot: 0,
+            start: kurbo::Point::new(mid_x, py_of(10)),
+            current: kurbo::Point::new(mid_x, py_of(14)),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        let interaction =
+            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+        let Interaction::Select { ref predicate, .. } = interaction else {
+            panic!("expected Select interaction");
+        };
+        assert!(
+            matches!(
+                predicate,
+                SqlPredicate::Interval {
+                    lo: ScalarValue::TimestampTzMicros(_),
+                    hi: ScalarValue::TimestampTzMicros(_),
+                    ..
+                }
+            ),
+            "y brush on TIMESTAMPTZ must emit TimestampTzMicros, got {predicate:?}"
+        );
+
+        dash.apply(interaction).expect("brush applies");
+        let filtered = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark executes");
+        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+    }
+
+    /// Naive `TIMESTAMP` and `DATE` columns stay unzoned (`make_timestamp(us)`),
+    /// so under `Australia/Sydney` DuckDB does not shift them by the local UTC
+    /// offset either.
+    #[test]
+    fn a_brush_over_naive_times_and_dates_stays_unzoned_under_another_zone() {
+        let cases = [
+            (
+                "naive TIMESTAMP",
+                "SELECT make_timestamp(1704067200000000 + i * 3600000000) AS at, i AS v FROM range(48) r(i)",
+                3_600_000_000_i64,
+                10_i64,
+                14_i64,
+                vec![10, 11, 12, 13, 14],
+            ),
+            (
+                "DATE",
+                "SELECT DATE '2024-01-01' + i::INTEGER AS at, i AS v FROM range(30) r(i)",
+                86_400_000_000_i64,
+                5_i64,
+                9_i64,
+                vec![5, 6, 7, 8, 9],
+            ),
+        ];
+        for (label, query, step_us, lo_i, hi_i, expected) in cases {
+            let yaml = format!(
+                "params:\n\
+                 \x20 brush: {{ select: crossfilter }}\n\
+                 data:\n\
+                 \x20 t:\n\
+                 \x20   query: {query}\n\
+                 hconcat:\n\
+                 \x20 - plot:\n\
+                 \x20     - {{ mark: dot, data: {{ from: t }}, x: at, y: v }}\n\
+                 \x20     - {{ select: intervalX, as: $brush }}\n\
+                 \x20   width: 480\n\
+                 \x20   height: 240\n\
+                 \x20 - plot:\n\
+                 \x20     - {{ mark: dot, data: {{ from: t, filterBy: $brush }}, x: at, y: v }}\n\
+                 \x20   width: 480\n\
+                 \x20   height: 240\n"
+            );
+            let mut dash =
+                crate::pipeline::LiveDashboard::load_str(&yaml, None).expect("spec loads");
+            dash.coordinator()
+                .session_mut()
+                .set_time_zone("Australia/Sydney")
+                .expect("set Sydney time zone");
+            let composed = dash.present().expect("dashboard presents");
+            let plot0 = &composed.plots[0];
+            let binding = &plot0.gestures[0];
+            assert_eq!(
+                binding.x_bound,
+                AxisBound::Time { zoned: false },
+                "{label} must be unzoned"
+            );
+
+            let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+            let at_us = |k: i64| 1_704_067_200_000_000_i64 + k * step_us;
+            let px_of = |k: i64| plot0.rect.x + x_scale.map_f64(at_us(k) as f64);
+            let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+
+            let drag = Drag {
+                plot: 0,
+                start: kurbo::Point::new(px_of(lo_i), mid_y),
+                current: kurbo::Point::new(px_of(hi_i), mid_y),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+            let interaction =
+                resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+            let Interaction::Select { ref predicate, .. } = interaction else {
+                panic!("{label}: expected Select");
+            };
+            assert!(
+                matches!(
+                    predicate,
+                    SqlPredicate::Interval {
+                        lo: ScalarValue::TimestampMicros(_),
+                        hi: ScalarValue::TimestampMicros(_),
+                        ..
+                    }
+                ),
+                "{label}: expected naive TimestampMicros, got {predicate:?}"
+            );
+
+            dash.apply(interaction).expect("brush applies");
+            let filtered = dash
+                .coordinator()
+                .session_mut()
+                .execute_mark(1)
+                .expect("filtered mark executes");
+            assert_eq!(
+                int_column(&filtered, "v"),
+                expected,
+                "{label}: wrong filtered rows under Australia/Sydney"
+            );
+        }
+    }
+
+    /// When a plot layers two marks with the same column name and different
+    /// time types, the interactor reads the type of the mark nearest before it,
+    /// matching `interactor_channels`.
+    #[test]
+    fn a_brush_over_zoned_times_uses_the_mark_before_the_interactor() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  naive:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AS at, i AS v FROM range(6) r(i)
+  zoned:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(6) r(i)
+plot:
+  - { mark: dot, data: { from: naive }, x: at, y: v }
+  - { mark: dot, data: { from: zoned }, x: at, y: v }
+  - { select: intervalX, as: $brush }
+width: 400
+height: 240
+"#;
+        let composed = crate::pipeline::compose_spec_str(yaml, None).expect("spec composes");
+        let binding = &composed.plots[0].gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
     }
 }

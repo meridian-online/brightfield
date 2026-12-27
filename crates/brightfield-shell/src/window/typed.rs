@@ -65,6 +65,9 @@ pub(crate) struct DraftExtras {
     pub(crate) extensions: Vec<String>,
     pub(crate) patch: Option<crate::typed_sql::PatchStep>,
     pub(crate) join_config: Option<crate::typed_sql::KeptJoinStep>,
+    /// Where the step writes, with the saved credential set picked for it
+    /// ([`TypedStep::destination`]).
+    pub(crate) destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl MeridianApp {
@@ -124,7 +127,7 @@ impl MeridianApp {
         if let Some(left) = typed.pause_left(now) {
             ctx.request_repaint_after(left);
         }
-        self.typed = Some(typed);
+        self.typed = Some(Box::new(typed));
     }
 
     /// Extension preview policy for the open Protocol: manifest pins (when
@@ -318,7 +321,7 @@ impl MeridianApp {
         // A part at the caret that cannot be read on its own is said over the
         // whole statement's rows, which a filter's own grid has no line for.
         let part_refused = matches!(
-            self.typed.as_ref().and_then(TypedReads::part_view),
+            self.typed.as_deref().and_then(TypedReads::part_view),
             Some(PartView::Refused(..))
         );
         let faded = self.typed.as_ref()?.faded();
@@ -473,7 +476,7 @@ impl MeridianApp {
             self.charts.doc.set_typed_preview_statistics(&profile);
             self.typed_profile_in_grid = Some(profile);
         }
-        let faded = self.typed.as_ref().is_some_and(TypedReads::part_faded);
+        let faded = self.typed.as_deref().is_some_and(TypedReads::part_faded);
         self.charts.doc.set_typed_faded(faded);
         Some(step)
     }
@@ -588,6 +591,7 @@ impl MeridianApp {
                 operator: None,
                 join_config: None,
                 extensions: Vec::new(),
+                destination: None,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -628,6 +632,7 @@ impl MeridianApp {
             extensions,
             patch,
             join_config,
+            destination,
         } = extras;
         if !self.charts.doc.views_are_steps() {
             self.notifications.raise(
@@ -704,6 +709,7 @@ impl MeridianApp {
             self.charts
                 .doc
                 .replace_draft(&name, request, model, extensions, patch, join_config);
+            self.charts.doc.set_kept_destination(&name, destination);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -716,6 +722,7 @@ impl MeridianApp {
                 operator: None,
                 join_config,
                 extensions,
+                destination,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -823,6 +830,7 @@ impl MeridianApp {
                 operator: Some(operator),
                 join_config: None,
                 extensions: Vec::new(),
+                destination: None,
             });
         }
         self.lay_out_typed_steps();
@@ -890,6 +898,7 @@ impl MeridianApp {
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Not);
+                self.say_possible_copies();
                 self.wire_chart_columns();
             }
             Err(e) => eprintln!("the Protocol could not be laid out with its typed steps: {e}"),
@@ -1066,7 +1075,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_part_pending(&self) -> bool {
-        self.typed.as_ref().is_some_and(TypedReads::reading_part)
+        self.typed.as_deref().is_some_and(TypedReads::reading_part)
     }
 
     /// The statement form's text marked on the last frame, with the query
@@ -1085,7 +1094,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_names_pending(&self) -> bool {
-        self.typed.as_ref().is_some_and(TypedReads::names_pending)
+        self.typed.as_deref().is_some_and(TypedReads::names_pending)
     }
 
     /// How many reads of the statement form's text were stopped because the
@@ -1093,7 +1102,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_reads_superseded(&self) -> Option<usize> {
-        self.typed.as_ref().map(TypedReads::superseded)
+        self.typed.as_deref().map(TypedReads::superseded)
     }
 
     /// Whether the rows of the statement on the form are being profiled for
@@ -1101,7 +1110,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_profile_pending(&self) -> bool {
-        self.typed.as_ref().is_some_and(TypedReads::profiling)
+        self.typed.as_deref().is_some_and(TypedReads::profiling)
     }
 
     /// How many counts of kept statements' rows are under way — a test hook.

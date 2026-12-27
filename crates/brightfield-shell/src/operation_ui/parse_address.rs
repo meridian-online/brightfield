@@ -3,7 +3,7 @@
 //! parts with DuckDB's `us_address_standardizer` extension, asked in a form in
 //! the inspector's Operation section.
 //!
-//! It starts from `ctrl-u` on a cell, from "Split US addresses" on a column
+//! It has no key. It starts from "Split US addresses" on a column
 //! header's menu, from the Shape ribbon tab, from the Data menu, or from the
 //! palette. It opens on the cursor's column with arc's defaults (the `address_`
 //! prefix, the source column kept), so its preview is an answer as it opens.

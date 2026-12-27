@@ -691,3 +691,362 @@ fn a_copy_drops_every_version_of_a_fetch_step_and_keeps_the_rest() {
         "both fetch steps went and the SQL step stayed"
     );
 }
+
+/// **A panel inside a Protocol that reads its table through a param (`from: $data`)**
+/// snapshots the declared table and every table an input can switch `$data` to, passes
+/// the chart check, draws initially, and switches cleanly to the other table live.
+#[test]
+fn a_panel_reading_its_table_through_a_param_draws_and_switches_tables() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::protocol_panels::{load_report_charts, ReportChartSource};
+    use brightfield_spec::ast::SpecValue;
+
+    let fixture = ran_fixture(CO2);
+    let db = arc::spec::protocol_db_path(&fixture.dir).unwrap();
+    // Create a second table with the same schema so switching `$data` live draws real rows.
+    {
+        let conn = duckdb::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE co2_change_alt AS \
+             SELECT country, change_pct * 2.0 AS change_pct, grouping \
+             FROM co2_per_capita_change LIMIT 3",
+        )
+        .unwrap();
+    }
+
+    let param_panel = "\
+title: Switchable CO2 change
+params:
+  data: co2_per_capita_change
+vconcat:
+  - input: menu
+    label: Table
+    as: $data
+    options:
+      - { value: co2_per_capita_change, label: Full }
+      - { value: co2_change_alt, label: Subset }
+  - plot:
+      - mark: barX
+        data: { from: $data }
+        x: change_pct
+        y: country
+        fill: grouping
+";
+    std::fs::write(fixture.dir.join("panels/param_switch.yaml"), param_panel).unwrap();
+
+    // Inline table referenced through `$data` also passes the chart check and draws.
+    std::fs::write(
+        fixture.dir.join("panels/param_inline.yaml"),
+        "\
+data:
+  local_pts:
+    - { x: 1, y: 2 }
+    - { x: 2, y: 4 }
+params:
+  data: local_pts
+plot:
+  - mark: dot
+    data: { from: $data }
+    x: x
+    y: y
+",
+    )
+    .unwrap();
+
+    // Missing resolved table reports the resolved table name, not `$data`.
+    std::fs::write(
+        fixture.dir.join("panels/param_missing_target.yaml"),
+        "\
+params:
+  data: no_such_table
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_pct
+    y: country
+",
+    )
+    .unwrap();
+
+    // Missing table in an input option is reported by name too.
+    std::fs::write(
+        fixture.dir.join("panels/param_missing_option.yaml"),
+        "\
+params:
+  data: co2_per_capita_change
+vconcat:
+  - input: menu
+    as: $data
+    options:
+      - { value: co2_per_capita_change, label: Full }
+      - { value: missing_alt, label: Missing }
+  - plot:
+      - mark: barX
+        data: { from: $data }
+        x: change_pct
+        y: country
+",
+    )
+    .unwrap();
+
+    // Unbound `$data` keeps reporting `$data` missing, including when an input exists without `params.data`.
+    std::fs::write(
+        fixture.dir.join("panels/param_unbound.yaml"),
+        "\
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_pct
+    y: country
+",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.dir.join("panels/param_input_only.yaml"),
+        "\
+vconcat:
+  - input: menu
+    as: $data
+    value: co2_per_capita_change
+    options: [co2_per_capita_change, co2_change_alt]
+  - plot:
+      - mark: barX
+        data: { from: $data }
+        x: change_pct
+        y: country
+",
+    )
+    .unwrap();
+
+    // Missing column on a param-backed table reports `MissingColumn`, not a draw-time failure.
+    std::fs::write(
+        fixture.dir.join("panels/param_missing_col.yaml"),
+        "\
+params:
+  data: co2_per_capita_change
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_percent
+    y: country
+    stroke: \"var(--plot-background)\"
+",
+    )
+    .unwrap();
+
+    // Derived menu backed by an inline choices table supplies the second Protocol table too.
+    std::fs::write(
+        fixture.dir.join("panels/param_derived_menu.yaml"),
+        "\
+data:
+  choices:
+    - { tbl: co2_per_capita_change }
+    - { tbl: co2_change_alt }
+params:
+  data: co2_per_capita_change
+vconcat:
+  - input: menu
+    as: { selection: data }
+    from: choices
+    column: tbl
+  - plot:
+      - mark: barX
+        data: { from: $data }
+        x: change_pct
+        y: country
+        fill: grouping
+",
+    )
+    .unwrap();
+
+    let panels = loaded(&fixture.dir);
+    assert_draws(&panels, "panels/param_switch.yaml");
+    assert_draws(&panels, "panels/param_inline.yaml");
+    assert_draws(&panels, "panels/param_derived_menu.yaml");
+
+    let snapshot: Vec<String> = std::fs::read_dir(panels.tables_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        snapshot
+            .iter()
+            .any(|n| n == "co2_per_capita_change.parquet")
+            && snapshot.iter().any(|n| n == "co2_change_alt.parquet"),
+        "both tables supplied: {snapshot:?}"
+    );
+    assert!(
+        !snapshot
+            .iter()
+            .any(|n| n.contains("%24data") || n.contains("$data")),
+        "never write a $data parquet: {snapshot:?}"
+    );
+
+    assert_eq!(
+        problems(&panels, "panels/param_missing_target.yaml"),
+        [PanelProblem::MissingTable {
+            from: "no_such_table".into(),
+        }]
+    );
+    assert_eq!(
+        problems(&panels, "panels/param_missing_option.yaml"),
+        [PanelProblem::MissingTable {
+            from: "missing_alt".into(),
+        }]
+    );
+    assert_eq!(
+        problems(&panels, "panels/param_unbound.yaml"),
+        [PanelProblem::MissingTable {
+            from: "$data".into(),
+        }]
+    );
+    assert_eq!(
+        problems(&panels, "panels/param_input_only.yaml"),
+        [PanelProblem::MissingTable {
+            from: "$data".into(),
+        }]
+    );
+    assert_eq!(
+        problems(&panels, "panels/param_missing_col.yaml"),
+        [PanelProblem::MissingColumn {
+            from: "co2_per_capita_change".into(),
+            column: "change_percent".into(),
+        }]
+    );
+
+    // Switching `$data` live on the derived-menu tile also works against `co2_change_alt`.
+    let derived_idx = panels
+        .tiles
+        .iter()
+        .position(|t| t.file == Path::new("panels/param_derived_menu.yaml"))
+        .expect("param_derived_menu tile");
+    let (mut derived_live, _) = panels.live_tile(derived_idx).expect("derived tile loads");
+    let derived_switched = derived_live
+        .apply(Interaction::SetParam {
+            name: "data".to_string(),
+            value: SpecValue::String("co2_change_alt".to_string()),
+        })
+        .expect("switching derived menu $data to co2_change_alt composes");
+    assert!(
+        derived_switched.mark_faults.is_empty(),
+        "{:?}",
+        derived_switched.mark_faults
+    );
+    let derived_rows: usize = derived_live
+        .coordinator()
+        .chart_rows(0)
+        .expect("derived switched rows")
+        .iter()
+        .map(|b| b.num_rows())
+        .sum();
+    assert_eq!(derived_rows, 3);
+
+    // Switching `$data` live on the opened tile queries `co2_change_alt` without error.
+    let idx = panels
+        .tiles
+        .iter()
+        .position(|t| t.file == Path::new("panels/param_switch.yaml"))
+        .expect("param_switch tile");
+    let (mut live, _) = panels.live_tile(idx).expect("live tile loads");
+    let initial_rows: usize = live
+        .coordinator()
+        .chart_rows(0)
+        .expect("initial rows")
+        .iter()
+        .map(|b| b.num_rows())
+        .sum();
+    let switched = live
+        .apply(Interaction::SetParam {
+            name: "data".to_string(),
+            value: SpecValue::String("co2_change_alt".to_string()),
+        })
+        .expect("switching $data to co2_change_alt composes");
+    assert!(
+        switched.mark_faults.is_empty(),
+        "{:?}",
+        switched.mark_faults
+    );
+    let switched_rows: usize = live
+        .coordinator()
+        .chart_rows(0)
+        .expect("switched rows")
+        .iter()
+        .map(|b| b.num_rows())
+        .sum();
+    assert_eq!(switched_rows, 3);
+    assert_ne!(initial_rows, switched_rows);
+
+    // Report chart and dashboard loading against the Protocol database resolves `$data` the same way.
+    std::fs::create_dir_all(fixture.dir.join("charts")).unwrap();
+    std::fs::create_dir_all(fixture.dir.join("dashboards")).unwrap();
+    std::fs::write(
+        fixture.dir.join("dashboards/param_dashboard.yaml"),
+        param_panel,
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.dir.join("charts/param_chart.yaml"),
+        "\
+params:
+  data: co2_per_capita_change
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_pct
+    y: country
+",
+    )
+    .unwrap();
+    let report_tiles = load_report_charts(
+        &fixture.dir,
+        &[
+            "charts/param_chart.yaml".to_string(),
+            "dashboards/param_dashboard.yaml".to_string(),
+        ],
+        ReportChartSource::Database(&db),
+        viewport(),
+        Mode::Light,
+        false,
+    )
+    .expect("report chart and dashboard reading through $data load cleanly");
+    assert_eq!(report_tiles.len(), 2);
+    assert!(report_tiles
+        .iter()
+        .all(|t| t.composed.mark_faults.is_empty()));
+
+    // A report chart whose `$data` resolves to a missing table still fails with that name.
+    std::fs::write(
+        fixture.dir.join("charts/param_missing.yaml"),
+        "\
+params:
+  data: absent_table
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_pct
+    y: country
+",
+    )
+    .unwrap();
+    let report_err = load_report_charts(
+        &fixture.dir,
+        &["charts/param_missing.yaml".to_string()],
+        ReportChartSource::Database(&db),
+        viewport(),
+        Mode::Light,
+        false,
+    )
+    .err()
+    .expect("missing resolved table must fail report chart check");
+    assert_eq!(
+        report_err,
+        vec![format!(
+            "charts/param_missing.yaml: {}",
+            PanelProblem::MissingTable {
+                from: "absent_table".into(),
+            }
+            .message()
+        )]
+    );
+}

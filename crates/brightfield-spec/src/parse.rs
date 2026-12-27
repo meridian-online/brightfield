@@ -342,7 +342,7 @@ fn maybe_lift(v: &serde_yaml::Value) -> Option<ParamRef> {
 }
 
 /// If `s` is exactly `$ident` (nothing else), return the identifier.
-fn dollar_ident(s: &str) -> Option<&str> {
+pub(crate) fn dollar_ident(s: &str) -> Option<&str> {
     let b = s.as_bytes();
     if b.len() < 2 || b[0] != b'$' {
         return None;

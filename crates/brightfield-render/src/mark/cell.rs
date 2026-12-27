@@ -31,6 +31,10 @@ pub struct CellRenderer {
 }
 
 impl MarkRenderer for CellRenderer {
+    fn ramp_channel(&self) -> Option<Channel> {
+        Some(Channel::Fill)
+    }
+
     fn render(
         &self,
         scene: &mut Scene,

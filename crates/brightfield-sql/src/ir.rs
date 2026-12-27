@@ -8,6 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+use crate::clause::{list_sql, match_sql, point_set_sql, ListMatch, MatchMethod};
 use crate::regions::GridExtent;
 
 /// Resolution strategy for multi-view selections.
@@ -60,6 +61,9 @@ pub enum ScalarValue {
     Float(f64),
     /// An exact integer value — bare literal.
     Int(i64),
+    /// An exact numeric SQL literal (e.g. high-precision `DECIMAL` or
+    /// `UBIGINT` exceeding `i64::MAX`) emitted verbatim without `f64` rounding.
+    RawNumber(String),
     /// A string / categorical value — single-quoted, embedded quotes doubled.
     Text(String),
     /// A naive-`TIMESTAMP` microsecond epoch — `make_timestamp(us)`.
@@ -67,6 +71,8 @@ pub enum ScalarValue {
     /// A `TIMESTAMPTZ` UTC microsecond epoch —
     /// `make_timestamp(us) AT TIME ZONE 'UTC'`.
     TimestampTzMicros(i64),
+    /// A boolean: `TRUE` or `FALSE`.
+    Bool(bool),
 }
 
 impl ScalarValue {
@@ -77,9 +83,11 @@ impl ScalarValue {
         match self {
             Self::Float(n) => n.to_string(),
             Self::Int(i) => i.to_string(),
+            Self::RawNumber(s) => s.clone(),
             Self::Text(s) => format!("'{}'", s.replace('\'', "''")),
             Self::TimestampMicros(us) => format!("make_timestamp({us})"),
             Self::TimestampTzMicros(us) => format!("make_timestamp({us}) AT TIME ZONE 'UTC'"),
+            Self::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         }
     }
 }
@@ -89,9 +97,11 @@ impl PartialEq for ScalarValue {
         match (self, other) {
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::RawNumber(a), Self::RawNumber(b)) => a == b,
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::TimestampMicros(a), Self::TimestampMicros(b)) => a == b,
             (Self::TimestampTzMicros(a), Self::TimestampTzMicros(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
             _ => false,
         }
     }
@@ -105,7 +115,8 @@ impl Hash for ScalarValue {
         match self {
             Self::Float(n) => n.to_bits().hash(state),
             Self::Int(i) | Self::TimestampMicros(i) | Self::TimestampTzMicros(i) => i.hash(state),
-            Self::Text(s) => s.hash(state),
+            Self::RawNumber(s) | Self::Text(s) => s.hash(state),
+            Self::Bool(b) => b.hash(state),
         }
     }
 }
@@ -238,6 +249,26 @@ pub enum Predicate {
         extent: GridExtent,
         cells: Vec<u32>,
     },
+    /// Rows whose `fields` together equal one of `tuples`, a null (`None`)
+    /// equalling a null. Every tuple has one value for each field. No tuples is
+    /// `FALSE`, as for a rectangle drawn over no mark.
+    PointSet {
+        /// Trusted SQL expressions, as [`Predicate::Point`]'s column is.
+        fields: Vec<String>,
+        tuples: Vec<Vec<Option<ScalarValue>>>,
+    },
+    /// Rows whose `column` matches `text`, whatever the case of either.
+    Match {
+        column: String,
+        method: MatchMethod,
+        text: String,
+    },
+    /// Rows whose list `column` holds any, or all, of `values`.
+    ListContains {
+        column: String,
+        how: ListMatch,
+        values: Vec<ScalarValue>,
+    },
 }
 
 impl Predicate {
@@ -320,6 +351,17 @@ impl fmt::Display for Predicate {
                     )
                 )
             }
+            Self::PointSet { fields, tuples } => f.write_str(&point_set_sql(fields, tuples)),
+            Self::Match {
+                column,
+                method,
+                text,
+            } => f.write_str(&match_sql(column, *method, text)),
+            Self::ListContains {
+                column,
+                how,
+                values,
+            } => f.write_str(&list_sql(column, *how, values)),
         }
     }
 }
@@ -511,6 +553,17 @@ pub enum QueryPlan {
     Singleton {
         /// Column expressions (e.g. `"1 AS __bf_hexgrid"`).
         columns: Vec<String>,
+    },
+
+    /// Inline row literals carried directly on a mark (`data: [{ ... }]`).
+    /// Renders `SELECT * FROM (VALUES (...), ...) AS _i("col1", ...)`, so a
+    /// mark carrying its own literal rows (such as annotation labels) executes
+    /// through the same batch and channel pipeline as a named table.
+    InlineRows {
+        /// Unquoted column names, in table order.
+        columns: Vec<String>,
+        /// Pre-formatted SQL literal expressions for each row, matching `columns`.
+        rows: Vec<Vec<String>>,
     },
 
     /// `WHERE` clause with a predicate tree.

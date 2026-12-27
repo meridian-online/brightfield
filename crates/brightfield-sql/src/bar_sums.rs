@@ -51,6 +51,9 @@ impl BarSumPass {
         params: Option<&ParamValues>,
         facets: &MarkFacets,
     ) -> Option<Self> {
+        if brightfield_spec::layout::resolve_mark_filter(mark).is_some() {
+            return None;
+        }
         let StackedBar { band, value } = stacked_bar(mark)?;
         let mut keys = vec![band];
         for facet in facets.columns() {
@@ -134,5 +137,31 @@ impl Pass for BarSumPass {
             }),
             keys: vec![(ROW_COL.to_string(), SortDir::Asc)],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_spec::{parse_spec, Format};
+
+    #[test]
+    fn stacked_bar_with_mark_filter_declines_bar_sum_pass() {
+        let plain = parse_spec(
+            "plot:\n  - mark: barY\n    data: { from: t }\n    x: cat\n    y: val\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let filtered = parse_spec(
+            "plot:\n  - mark: barY\n    data: { from: t }\n    x: cat\n    y: val\n    filter: active\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let plain_mark = crate::emit::collect_marks(&plain)[0];
+        let filtered_mark = crate::emit::collect_marks(&filtered)[0];
+        assert!(BarSumPass::for_mark(plain_mark, None, &MarkFacets::default()).is_some());
+        assert!(BarSumPass::for_mark(filtered_mark, None, &MarkFacets::default()).is_none());
     }
 }

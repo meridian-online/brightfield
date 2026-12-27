@@ -6,9 +6,9 @@ use peniko::{Color, Fill};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::scale::{merge_linear_scale, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
-use super::density::build_kde_grid;
+use super::density::{build_kde_grid_with_steps, kde_cell_steps};
 use super::raster::bin_step;
 use super::{HighlightState, MarkOpacity, MarkRenderer};
 
@@ -51,7 +51,9 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 
@@ -127,7 +129,9 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 
@@ -138,7 +142,7 @@ impl MarkRenderer for HeatmapRenderer {
         let draw_dy = bin_step(&grid.y_centres).unwrap_or(grid.dy);
 
         if let (Some(&x_lo), Some(&x_hi)) = (grid.x_centres.first(), grid.x_centres.last()) {
-            merge_linear_scale(
+            merge_cell_extent(
                 scales,
                 Channel::X,
                 x_lo - draw_dx / 2.0,
@@ -147,7 +151,7 @@ impl MarkRenderer for HeatmapRenderer {
             );
         }
         if let (Some(&y_lo), Some(&y_hi)) = (grid.y_centres.first(), grid.y_centres.last()) {
-            merge_linear_scale(
+            merge_cell_extent(
                 scales,
                 Channel::Y,
                 y_lo - draw_dy / 2.0,

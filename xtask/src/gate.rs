@@ -889,6 +889,7 @@ pub const MANAGED_DUCKDB_PATHS: &[&str] = &[
     "scripts/check-duckdb-parity-selftest.sh",
     "scripts/fetch-duckdb-cli.sh",
     "packaging/finetype-pin.env",
+    "deny.toml",
     "vendor/libduckdb-sys/**",
     "Cargo.lock",
     ".github/workflows/managed-duckdb.yml",
@@ -1335,6 +1336,10 @@ mod tests {
         assert_eq!(
             packaging_hints(&["scripts/duckdb-managed/extensions.cmake"], "b"),
             ["this pull request touches scripts/duckdb-managed/extensions.cmake; run gh workflow run managed-duckdb.yml --ref b for its macOS check"]
+        );
+        assert_eq!(
+            packaging_hints(&["deny.toml"], "b"),
+            ["this pull request touches deny.toml; run gh workflow run managed-duckdb.yml --ref b for its macOS check"]
         );
         let fetch = packaging_hints(&["scripts/fetch-duckdb-cli.sh"], "b");
         assert!(

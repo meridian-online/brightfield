@@ -60,14 +60,18 @@ fn counted_geo(table: &str, filter: Option<&str>) -> Mark {
 fn lowered(mark: &Mark, keys: &IndexMap<String, GeometryKey>) -> String {
     let data_sources = IndexMap::new();
     let params = IndexMap::new();
+    let dates = std::collections::BTreeSet::new();
     let ctx = LowerCtx {
         data_sources: &data_sources,
         params: &params,
         plot_px: None,
         scales: PlotScales::default(),
+        domains: brightfield_spec::layout::DomainReadings::default(),
         stack_offset: StackOffset::default(),
         facets: brightfield_spec::layout::MarkFacets::default(),
         geometry_keys: keys,
+        dates: &dates,
+        zoned: &dates,
     };
     let plan = GeoLowerer.lower(mark, &ctx).expect("lowers");
     brightfield_sql::render::render_query(&plan, &mut Vec::new())

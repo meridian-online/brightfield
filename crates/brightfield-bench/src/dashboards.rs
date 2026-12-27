@@ -1200,7 +1200,7 @@ fn build_crossfilter_driver(
                     let (lo, hi) = Drag::Brush.interval_in((min_val, max_val), i);
                     Interaction::Select {
                         name: binding.selection.clone(),
-                        contributor: binding.parent_plot.clone(),
+                        contributor: binding.contributor.clone(),
                         predicate: SqlPredicate::Interval {
                             column: column.clone(),
                             lo: ScalarValue::Float(lo),
@@ -1228,7 +1228,7 @@ fn build_crossfilter_driver(
                 .into_iter()
                 .map(|subset| Interaction::Select {
                     name: binding.selection.clone(),
-                    contributor: binding.parent_plot.clone(),
+                    contributor: binding.contributor.clone(),
                     predicate: SqlPredicate::Point {
                         column: column.clone(),
                         values: subset.into_iter().map(ScalarValue::Text).collect(),

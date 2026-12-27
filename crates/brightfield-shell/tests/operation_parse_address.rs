@@ -1,6 +1,6 @@
 //! `parse-address` in the window: split a column of United States addresses
 //! into its parts with pre-lock `us_address_standardizer` extension loading,
-//! from its key, the palette and a header's menu; keep on Enter, Save, reopen
+//! from the palette and a header's menu (it has no key); keep on Enter, Save, reopen
 //! and run.
 
 use std::time::{Duration, Instant};
@@ -44,16 +44,16 @@ fn until_making(win: &mut OpWindow, mut start: impl FnMut(&mut OpWindow)) {
     panic!("arc's description never came");
 }
 
-fn start_with_key(win: &mut OpWindow) {
+fn start(win: &mut OpWindow) {
     win.cursor_on("addr");
-    until_making(win, |win| win.press("ctrl-u"));
+    until_making(win, |win| win.palette("Split US addresses"));
     win.settle_reads();
 }
 
 #[test]
 fn us_addresses_are_split_previewed_kept_saved_reopened_and_run() {
     let mut win = offices();
-    start_with_key(&mut win);
+    start(&mut win);
     let draft = win.making().expect("parse-address draft");
     assert_eq!(draft.long_name, "parse-address");
     assert_eq!(draft.value("column"), Some("addr"));
@@ -176,7 +176,7 @@ fn us_addresses_are_split_previewed_kept_saved_reopened_and_run() {
 #[test]
 fn us_addresses_start_from_the_palette_and_a_header_menu_with_the_same_draft() {
     let mut win = offices();
-    start_with_key(&mut win);
+    start(&mut win);
     let from_key = win.making().expect("draft from key");
     win.key(egui::Key::Escape);
     win.settle();
@@ -200,7 +200,7 @@ fn us_addresses_start_from_the_palette_and_a_header_menu_with_the_same_draft() {
 #[test]
 fn a_table_that_holds_a_parts_name_says_why_and_keeps_nothing() {
     let mut win = OpWindow::on_inline_csv_prepared(FIXTURE, OFFICES_WITH_CITY, |_| {});
-    start_with_key(&mut win);
+    start(&mut win);
     assert!(win.making().is_some(), "the draft is open");
 
     // arc renames a new column to `address_city`, which the table already holds, and

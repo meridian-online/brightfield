@@ -44,6 +44,23 @@ pub struct Making {
     /// set picked there. Its form may have changed the path since: ask
     /// [`Making::credential_for`].
     pub destination: Option<crate::destination_picker::ChosenDestination>,
+    /// The saved step the draft edits in place, when it was opened from one: keeping
+    /// it rewrites that step through arc and keeps no new step.
+    pub edits: Option<SavedEdit>,
+}
+
+/// **A saved step open in its operation's form**, as it stood when the form opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedEdit {
+    /// The step's name.
+    pub step: String,
+    /// The entries of the Protocol file's `secrets:` the step names.
+    pub secrets: Vec<String>,
+    /// The saved credential set those entries stand for on this computer, by its id
+    /// in the vault, when they stand for one.
+    pub credential: Option<String>,
+    /// Where the step writes.
+    pub destination: String,
 }
 
 impl Making {
@@ -57,6 +74,29 @@ impl Making {
         (RemoteService::of_address(&chosen.path) == Some(store))
             .then_some(chosen.credential.as_deref())
             .flatten()
+    }
+
+    /// **Where the draft writes as it stands, with the saved credential set
+    /// that still goes with it**: what a kept step holds for its Save. `None`
+    /// when no set was picked, or the path has since left the store the set
+    /// was picked for.
+    #[must_use]
+    pub fn chosen_destination(&self) -> Option<crate::destination_picker::ChosenDestination> {
+        let picked = self.destination.as_ref()?;
+        let store = crate::destination_picker::RemoteService::of_address(&picked.path)?;
+        self.draft
+            .values
+            .iter()
+            .map(|(_, value)| value)
+            .find(|value| {
+                crate::destination_picker::RemoteService::of_address(value) == Some(store)
+            })
+            .and_then(|path| {
+                Some(crate::destination_picker::ChosenDestination {
+                    path: path.clone(),
+                    credential: Some(self.credential_for(path)?.to_string()),
+                })
+            })
     }
 
     /// **The form the operation asks with now**, when it has one: always for an
@@ -74,8 +114,9 @@ impl Making {
             &crate::operation_ui::FormCx<'_>,
         ) -> crate::operation_ui::FormEvent,
     > {
-        let asks =
-            self.spec.keeps == crate::operation_ui::Keeps::OnEnter || self.corrects.is_some();
+        let asks = self.spec.keeps == crate::operation_ui::Keeps::OnEnter
+            || self.corrects.is_some()
+            || self.edits.is_some();
         self.spec.form.filter(|_| asks)
     }
 }
@@ -686,6 +727,18 @@ impl ChartDoc {
         }
     }
 
+    /// Hold `destination` as where the kept step `name` writes
+    /// ([`crate::typed_sql::TypedStep::destination`]).
+    pub(crate) fn set_kept_destination(
+        &mut self,
+        name: &str,
+        destination: Option<crate::destination_picker::ChosenDestination>,
+    ) {
+        if let Some(step) = self.typed.iter_mut().find(|s| s.name == name) {
+            step.destination = destination;
+        }
+    }
+
     /// **Take the kept step `name` back**: it leaves the kept steps, and no
     /// file is touched, since the step is in no file. A step no longer kept is left
     /// alone.
@@ -1089,6 +1142,8 @@ impl ChartDoc {
     pub fn begin_controls_frame(&mut self) {
         self.controls.clear();
         self.column_bar = None;
+        self.input_dragging = false;
+        self.page_inputs.dragging = false;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {
