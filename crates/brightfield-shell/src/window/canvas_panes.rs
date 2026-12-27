@@ -741,7 +741,6 @@ pub(super) fn draw_canvas_pane_group(
     );
     let sb_reserve = super::grid_pane::header_buttons_width(ui, buttons);
     if sb_reserve > 0.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = sb_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         if grid_here {
             // In split view the right-hand Grid header has no trailing size
@@ -1440,7 +1439,7 @@ impl MeridianApp {
     #[must_use]
     pub fn canvas_header_for(&self, holds: &CanvasHolds) -> NodeHeader {
         let breadcrumb = self.header_crumb_line_for(holds);
-        let shown = if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        let shown = if self.model.as_deref().is_some_and(ModelDoc::shown) {
             Some(crate::node_activity::NodeActivity::Model)
         } else {
             match holds {
@@ -1610,7 +1609,7 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return None;
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some(FocusedNode::Model);
         }
         let model = &self.protocol.doc.model;
@@ -1754,12 +1753,18 @@ impl MeridianApp {
         if self.split_partner().is_some() {
             use crate::node_activity::NodeActivity;
             match (verb, self.split_focus) {
-                (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => return true,
+                (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => {
+                    if std::mem::take(&mut self.versions_hold) {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
                 (SHOW_CHART, NodeActivity::Grid)
                     if table
                         .as_ref()
                         .is_some_and(|t| self.only_the_held_chart_reads(t)) =>
                 {
+                    self.versions_hold = false;
                     self.split_focus = NodeActivity::Chart;
                     ctx.request_repaint();
                     return true;
@@ -1798,10 +1803,11 @@ impl MeridianApp {
                     None => false,
                 }
             }
-            RELATE => self.model.as_ref().is_some_and(ModelDoc::shown) || self.back_to_model(),
+            RELATE => self.model.as_deref().is_some_and(ModelDoc::shown) || self.back_to_model(),
             _ => false,
         };
         if taken {
+            self.versions_hold = false;
             ctx.request_repaint();
         }
         taken
@@ -1829,7 +1835,7 @@ impl MeridianApp {
     /// canvas would hold.
     fn split_partner_of(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
         if self.tiles.is_some()
-            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
             || self.charts.doc.stacked_tiles().is_none()
         {
@@ -1875,7 +1881,7 @@ impl MeridianApp {
     fn standalone_chart_can_split(&self) -> bool {
         self.is_standalone_chart()
             && self.charts.doc.is_live()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
     }
 
@@ -1890,7 +1896,7 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
             && self.charts.doc.is_live()
             && self.charts.doc.stacked_tiles().is_some()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
     }
 
@@ -1935,7 +1941,7 @@ impl MeridianApp {
     #[must_use]
     pub fn focused_canvas_pane(&self) -> Option<crate::node_activity::NodeActivity> {
         use crate::node_activity::NodeActivity;
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some(NodeActivity::Model);
         }
         match &self.canvas_holds {

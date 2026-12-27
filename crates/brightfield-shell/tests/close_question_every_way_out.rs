@@ -961,6 +961,10 @@ fn a_file_that_asks(name: &str) -> PathBuf {
     let mut maker = Window::opened(&format!("{name}_maker"));
     maker.app.open_queue().push(OpenRequest::Path(pair));
     maker.settle();
+    if maker.app.sources_browser().is_some() {
+        maker.key(egui::Key::Enter, egui::Modifiers::NONE);
+        maker.settle();
+    }
     assert!(maker.app.model_pane().is_some(), "{}", maker.said());
     left
 }

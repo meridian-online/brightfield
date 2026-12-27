@@ -146,11 +146,23 @@ impl MeridianApp {
     /// Read `answer` from what the chart is, as it is kept.
     fn with_change_facts<R>(&mut self, answer: impl FnOnce(&Facts<'_>) -> R) -> Option<R> {
         let (table, _) = self.active_layer_profiles();
+        let prefs = self
+            .active_layer_reads_held_table()
+            .then(|| self.cached_column_preferences())
+            .flatten();
         let layer = self.charts.shelf.active_layer;
         let doc = &self.charts.doc;
         let (live, composed) = doc.shelf_kept_page()?;
         let channels = page_shelf_channels_for_layer(live, composed, layer)?;
-        let settings = page_axis_settings(doc, live, composed, layer, &channels, &table)?;
+        let settings = page_axis_settings(
+            doc,
+            live,
+            composed,
+            layer,
+            &channels,
+            &table,
+            prefs.as_deref(),
+        )?;
         let path = ComponentPath(composed.plots.get(HERO_PLOT)?.path.clone());
         Some(answer(&Facts {
             spec: live.spec(),

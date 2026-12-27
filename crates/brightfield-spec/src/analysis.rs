@@ -64,21 +64,71 @@ impl WidgetOutputType {
     /// One key separates the legal spec from the broken one, so one key is
     /// what the classification reads.
     ///
-    /// **Today this arm is a guard rather than a live path**, and the honest
-    /// version of that is worth writing down: `walk_component` tests `select`
-    /// *before* `input`, so a node carrying both parses as an interactor and
-    /// never reaches `Input` at all —
-    /// `input_carrying_select_parses_as_an_interactor` pins that. The guard
-    /// is here because the classification must not depend on which of two
-    /// discriminators the parser happens to check first: if that order ever
-    /// changes, this already answers correctly instead of newly mislabelling
-    /// every clause-publishing widget as a scalar.
+    /// `walk_component` tests `input` *before* `select`, so a slider carrying
+    /// `select:` parses as an `Input` (`input_carrying_select_parses_as_an_input`)
+    /// and reaches this classifier directly. Reading `select:` here is what
+    /// distinguishes a clause-publishing slider from a scalar slider.
     #[must_use]
     pub fn from_input(input: &Input) -> Self {
         if input.options.contains_key("select") {
             return WidgetOutputType::Selection;
         }
         Self::from_input_kind(input.kind)
+    }
+
+    /// Classify `input` in the context of `spec`'s declared parameters.
+    ///
+    /// Per Mosaic 0.36.0, an `input: slider` targeting a declared `Selection`
+    /// with a `field:` or `column:` defaults `select:` to `'point'` and
+    /// therefore publishes a `Selection` clause even when `select:` is omitted.
+    #[must_use]
+    pub fn from_input_for_spec(input: &Input, params: &IndexMap<String, ParamNode>) -> Self {
+        if slider_selection_mode_in(input, params).is_some() {
+            return WidgetOutputType::Selection;
+        }
+        Self::from_input(input)
+    }
+}
+
+/// Resolve whether an `input: slider` publishes a selection clause
+/// (`Some(is_point)`, where `true` = `point` and `false` = `interval`) or a
+/// scalar parameter (`None`).
+///
+/// Shared by `build_interval_sliders`, `check_param_type_mismatches`, and
+/// `PageSliderModel` so analysis, rail controls, and page widgets agree on one
+/// rule (Mosaic 0.36.0 defaults omitted `select:` to `point` whenever `as:` is
+/// a selection and `field:` or `column:` is supplied).
+#[must_use]
+pub fn slider_selection_mode(spec: &Spec, input: &Input) -> Option<bool> {
+    slider_selection_mode_in(input, &spec.params)
+}
+
+fn slider_selection_mode_in(input: &Input, params: &IndexMap<String, ParamNode>) -> Option<bool> {
+    if input.kind != InputKind::Slider {
+        return None;
+    }
+    let select_opt = match input.options.get("select") {
+        Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(s.as_str()),
+        _ => None,
+    };
+    if let Some(kind) = select_opt {
+        return match kind {
+            "interval" | "intervalX" | "intervalY" | "intervalXY" => Some(false),
+            "point" => Some(true),
+            _ => None,
+        };
+    }
+    let has_field = input.options.contains_key("field") || input.options.contains_key("column");
+    let targets_selection = match input.as_param.as_ref().and_then(|p| params.get(&p.0)) {
+        Some(ParamNode::Selection(_)) => true,
+        Some(ParamNode::Value(_)) => false,
+        // Undeclared `as: $s` with a `column:`/`field:` creates a selection in Mosaic.
+        None => input.as_param.is_some() && has_field,
+    };
+    if targets_selection && has_field {
+        Some(true)
+    } else {
+        None
     }
 }
 
@@ -133,12 +183,7 @@ impl ParamDeclaredType {
     /// rule — with `select:` read, the slider outputs a Selection and the
     /// rule passes it. Reading the widget's KIND instead classifies it
     /// ScalarNumeric, and the only way to keep it quiet is to delete the
-    /// second rule outright, which takes the genuine mismatch with it. The
-    /// second rule was deleted for exactly that reason, on the stated grounds
-    /// that it fired on the vendored `athlete-height.yaml`. It never did:
-    /// `walk_component` tests `select` before `input`, so that slider parses
-    /// as an interactor and `check_type_mismatches_in` — which visits only
-    /// `Component::Input` — never sees it.
+    /// second rule outright, which takes the genuine mismatch with it.
     pub fn is_incompatible_with(&self, widget: WidgetOutputType) -> bool {
         match (self, widget) {
             // A selection/clause-producing widget writing to a scalar param.
@@ -305,6 +350,19 @@ fn collect_subscribers(component: &Component, path: &str, graph: &mut Subscriber
                     .or_default()
                     .push(ComponentPath(format!("{path}/interactor")));
             }
+            // Pan/zoom interactors bind selections via `x:` and `y:`.
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            graph
+                                .entry(pr.0.clone())
+                                .or_default()
+                                .push(ComponentPath(format!("{path}/interactor")));
+                        }
+                    }
+                }
+            }
             // filterBy on interactor
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("filterBy") {
                 graph
@@ -316,9 +374,30 @@ fn collect_subscribers(component: &Component, path: &str, graph: &mut Subscriber
         Component::Plot(p) => {
             // A param a plot attribute names (`xTicks: $n`, `xDomain: [$lo, $hi]`)
             // is read by the plot, so it is not dead. The path is not a mark's,
-            // so the engine's mark-only dispatch leaves it alone.
+            // so the engine's mark-only dispatch leaves it alone — except for
+            // `xDomain` / `yDomain` / `xyDomain`, which bound grid marks' SQL
+            // queries and therefore also subscribe any grid mark in this plot.
             for (key, value) in &p.attributes {
                 collect_spec_value_subscribers(value, &format!("{path}/plot/{key}"), graph);
+                if matches!(key.as_str(), "xDomain" | "yDomain" | "xyDomain") {
+                    for (i, item) in p.items.iter().enumerate() {
+                        if let Component::Mark(m) = item {
+                            if matches!(
+                                m.kind,
+                                MarkKind::Density
+                                    | MarkKind::DensityX
+                                    | MarkKind::DensityY
+                                    | MarkKind::Raster
+                                    | MarkKind::Heatmap
+                                    | MarkKind::Contour
+                            ) {
+                                let mark_path =
+                                    format!("{path}/plot[{i}]/mark[{}]", m.kind.wire_name());
+                                collect_spec_value_subscribers(value, &mark_path, graph);
+                            }
+                        }
+                    }
+                }
             }
             for (i, item) in p.items.iter().enumerate() {
                 collect_subscribers(item, &format!("{path}/plot[{i}]"), graph);
@@ -386,6 +465,10 @@ fn collect_mark_subscribers(mark: &Mark, path: &str, graph: &mut SubscriberGraph
         }
         if let Some(filter) = extras.get("filter") {
             collect_spec_value_subscribers(filter, &mark_path, graph);
+        }
+    } else if let Some(crate::ast::MarkData::Inline(rows)) = &mark.data {
+        for row in rows {
+            collect_spec_value_subscribers(row, &mark_path, graph);
         }
     }
 
@@ -723,7 +806,7 @@ fn check_type_mismatches_in(
                     // clause, and reading the kind alone gets one of the two
                     // scalar↔selection directions wrong whichever way it is
                     // resolved.
-                    let widget_type = WidgetOutputType::from_input(inp);
+                    let widget_type = WidgetOutputType::from_input_for_spec(inp, params);
                     let param_type = ParamDeclaredType::from_param_node(param_node);
                     if param_type.is_incompatible_with(widget_type) {
                         warnings.push(ParseWarning::ParamTypeMismatch {
@@ -769,6 +852,15 @@ fn collect_as_names(component: &Component, names: &mut IndexSet<String>) {
         Component::Interactor(i) => {
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
                 names.insert(pr.0.clone());
+            }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            names.insert(pr.0.clone());
+                        }
+                    }
+                }
             }
         }
         Component::Input(inp) => {
@@ -935,9 +1027,9 @@ struct InlineSubscriber {
 /// # Soundness
 ///
 /// The check fires only when the subscriber's source schema is fully known —
-/// i.e. an **inline** (`data: [{…}]`) source, whose columns are the first row's
-/// keys (matching the `VALUES … AS t(cols)` view the SQL layer builds). File,
-/// query, and remote sources have no statically-knowable schema, so a
+/// i.e. an **inline** (`data: [{…}]`) source, whose columns are the union of
+/// its rows' keys (matching the `VALUES … AS t(cols)` view the SQL layer
+/// builds). File, query, and remote sources have no statically-knowable schema, so a
 /// cross-filter onto them is left to the runtime binder as an honest fallback
 /// (never a false positive here).
 ///
@@ -996,6 +1088,24 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
                 plot: lb.plot_path.0.clone(),
                 column: lb.colour_column.clone(),
             });
+    }
+    // Pan/zoom producers publish interval predicates on their `x:` / `y:`
+    // selections over `xfield`/`yfield` or the prior mark's channel column.
+    for pz in build_pan_zoom_bindings(spec) {
+        for (sel, field) in [
+            (&pz.x_selection, &pz.x_field),
+            (&pz.y_selection, &pz.y_field),
+        ] {
+            if let (Some(sel), Some(col)) = (sel, field.as_ref().and_then(ChannelField::column)) {
+                producers
+                    .entry(sel.clone())
+                    .or_default()
+                    .push(ProducerColumn {
+                        plot: pz.parent_plot.0.clone(),
+                        column: col.to_string(),
+                    });
+            }
+        }
     }
     // Interval sliders dispatch an interval over their OWN `column:`, which is
     // not any plot's channel — so `build_brushable_bindings` above cannot see
@@ -1107,10 +1217,12 @@ fn collect_inline_filter_by_marks(
 /// The columns an inline-rows data source exposes, or `None` when the named
 /// source is not inline (schema not statically knowable) or is malformed.
 ///
-/// Mirrors the SQL layer's inline-view construction exactly: object rows take
-/// the FIRST row's keys (insertion order); array rows synthesise `c0, c1, …`.
-/// A scalar first row is malformed (the SQL layer errors on it) and yields
-/// `None` here — no schema to check against.
+/// Mirrors the SQL layer's inline-view construction (`inline_rows_table`):
+/// object rows take the union of keys across their rows in first-seen insertion
+/// order (`inline_crossfilter_validation_unions_keys_across_heterogeneous_rows`);
+/// array rows synthesise `c0, c1, …`. Mixed row shapes, zero-column rows, or
+/// scalar rows are malformed (the SQL layer errors on them) and yield `None`
+/// here — no schema to check against.
 fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let ds = spec.data.get(source)?;
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {
@@ -1121,8 +1233,33 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
         return None;
     }
     match rows.first()? {
-        SpecValue::Object(first) => Some(first.keys().cloned().collect()),
-        SpecValue::Array(first) => Some((0..first.len()).map(|i| format!("c{i}")).collect()),
+        SpecValue::Object(_) => {
+            let mut cols: Vec<String> = Vec::new();
+            for row in rows {
+                let SpecValue::Object(obj) = row else {
+                    return None;
+                };
+                for k in obj.keys() {
+                    if !cols.iter().any(|existing| existing == k) {
+                        cols.push(k.clone());
+                    }
+                }
+            }
+            (!cols.is_empty()).then_some(cols)
+        }
+        SpecValue::Array(first) => {
+            let width = first.len();
+            if width == 0 {
+                return None;
+            }
+            if !rows
+                .iter()
+                .all(|r| matches!(r, SpecValue::Array(a) if a.len() == width))
+            {
+                return None;
+            }
+            Some((0..width).map(|i| format!("c{i}")).collect())
+        }
         _ => None,
     }
 }
@@ -1131,9 +1268,10 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
 // Interval sliders
 // ---------------------------------------------------------------------------
 
-/// One spec-declared **interval slider**: a node carrying BOTH `input: slider`
-/// and an interval `select:`, whose single handle pushes an interval over
-/// `column:` into the selection named by `as:`.
+/// One spec-declared **selection slider**: an `input: slider` node carrying
+/// `select: interval` (or `intervalX`/`intervalY`/`intervalXY`/`point`), whose
+/// handle pushes a clause over `field:` (or `column:`) into the selection named
+/// by `as:`.
 ///
 /// This lives here rather than in the shell because two things need the same
 /// answer and must not derive it twice. The shell builds a widget from it; the
@@ -1154,45 +1292,43 @@ pub struct IntervalSlider {
     pub path: ComponentPath,
     /// The selection it contributes to (`as: $window` → `"window"`).
     pub selection: String,
-    /// The column the pushed interval is over (`column: elapsed`).
+    /// The column the pushed clause is over (`field:` if given, else `column:`).
     pub column: String,
+    /// The source table (`from:`) when the slider's range can be read from data.
+    pub from: Option<crate::ast::TableSource>,
+    /// The column in `from:` whose min/max sets the range (`column:`).
+    pub source_column: Option<String>,
+    /// Optional `filterBy:` selection filtering the range query.
+    pub filter_by: Option<String>,
     /// The widget's `label:`, when it declared one.
     pub label: Option<String>,
-    /// The interval's FIXED end, from `min:` — a slider's value is one bound,
-    /// so the other has to come from the declared range.
-    pub min: f64,
-    /// The top of the handle's travel, from `max:`.
-    pub max: f64,
-    /// The widget's `step:` (`None` = continuous).
+    /// The interval's fixed lower bound (`min:`), or `None` when read from data.
+    pub min: Option<f64>,
+    /// The upper bound (`max:`), or `None` when read from data.
+    pub max: Option<f64>,
+    /// The widget's `step:` (`None` = continuous or 1/500th of data range).
     pub step: Option<f64>,
-    /// The handle's value as the spec declared it (`value:`, defaulting to
-    /// `max:` — the whole range admitted, which is what an untouched slider
-    /// should mean).
-    pub value: f64,
+    /// The handle's initial value as the spec declared it (`value:`).
+    pub value: Option<f64>,
+    /// `true` when `select: point` (equality clause), `false` for an interval clause.
+    pub is_point: bool,
 }
 
-/// Every interval slider the spec declares, and a warning for every node that
-/// asked for one and will not get one.
-///
-/// Everything is read off the spec and nothing is derived from data: a slider
-/// whose range came from a domain query would put a query failure on the
-/// compose path at the one moment a hand is already on the control. A range
-/// the spec did not declare is refused — and, since this function is the only
-/// place that refusal happens, refused **out loud**: the returned warnings name
-/// the node and the literals it lacks, so a dropped control never again looks
-/// like a control that was never asked for.
+/// Every selection slider the spec declares, and a warning for every node that
+/// asked for one and lacks both a literal range and a data source (`from:` +
+/// `column:`) to derive one from.
 pub fn build_interval_sliders(
     spec: &Spec,
     warnings: &mut Vec<ParseWarning>,
 ) -> Vec<IntervalSlider> {
     let mut out = Vec::new();
     if let Some(root) = &spec.root {
-        collect_interval_sliders(root, "root", &mut out, warnings);
+        collect_interval_sliders(root, &spec.params, "root", &mut out, warnings);
     }
     out
 }
 
-/// Walk `component`, appending one slider per interval slider found.
+/// Walk `component`, appending one slider per selection slider found.
 ///
 /// The path scheme is [`crate::analysis::plot_node_path`]'s address space —
 /// each container contributes `/<container>[i]` per item — so the paths this
@@ -1200,21 +1336,13 @@ pub fn build_interval_sliders(
 /// against.
 fn collect_interval_sliders(
     component: &Component,
+    params: &IndexMap<String, ParamNode>,
     path: &str,
     out: &mut Vec<IntervalSlider>,
     warnings: &mut Vec<ParseWarning>,
 ) {
     match component {
-        Component::Interactor(node) => {
-            // Only the interval kinds: a slider writes an interval, and a
-            // toggle/highlight node that happened to carry `input:` would mean
-            // something this control cannot express.
-            if !matches!(
-                node.kind,
-                InteractorKind::IntervalX | InteractorKind::IntervalY | InteractorKind::IntervalXY
-            ) {
-                return;
-            }
+        Component::Input(node) if node.kind == InputKind::Slider => {
             let literal = |key: &str| match node.options.get(key) {
                 Some(ValueOrParamRef::Value(v)) => Some(v),
                 _ => None,
@@ -1228,66 +1356,88 @@ fn collect_interval_sliders(
                 Some(SpecValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
-            if text("input").as_deref() != Some("slider") {
+            let Some(is_point) = slider_selection_mode_in(node, params) else {
+                return;
+            };
+            // Do not build a selection slider targeting a declared scalar param.
+            if let Some(ParamNode::Value(_)) = node.as_param.as_ref().and_then(|p| params.get(&p.0))
+            {
                 return;
             }
             let widget_path = ComponentPath(format!("{path}/input[slider]"));
-            let selection = match node.options.get("as") {
-                Some(ValueOrParamRef::Param(p)) => Some(p.0.clone()),
-                _ => None,
-            };
-            let (column, min, max) = (text("column"), number("min"), number("max"));
-            // One pass over the four literals, in the order they are read, so
-            // the warning itemises everything wrong rather than the first
-            // thing wrong — an author fixing `min:` only to be told about
-            // `max:` has been told half the truth twice.
+            let selection = node.as_param.as_ref().map(|p| p.0.clone());
+            let source_column = text("column");
+            let field = text("field").or_else(|| source_column.clone());
+            let min = number("min");
+            let max = number("max");
+            let from = crate::ast::TableSource::from_input(node);
+            let has_data_range = from.is_some() && source_column.is_some();
+
             let mut missing: Vec<String> = Vec::new();
             if selection.is_none() {
                 missing.push("as".to_string());
             }
-            if column.is_none() {
+            if field.is_none() {
                 missing.push("column".to_string());
             }
-            if min.is_none() {
-                missing.push("min".to_string());
+            if !has_data_range {
+                if min.is_none() {
+                    missing.push("min".to_string());
+                }
+                if max.is_none() {
+                    missing.push("max".to_string());
+                }
             }
-            if max.is_none() {
-                missing.push("max".to_string());
-            }
-            let (Some(selection), Some(column), Some(min), Some(max)) =
-                (selection, column, min, max)
-            else {
+            if !missing.is_empty() {
                 warnings.push(ParseWarning::IntervalSliderIncomplete {
                     path: widget_path.0,
                     missing,
                 });
+                return;
+            }
+            let (Some(selection), Some(column)) = (selection, field) else {
                 return;
             };
             out.push(IntervalSlider {
                 path: widget_path,
                 selection,
                 column,
+                from,
+                source_column,
+                filter_by: node.filter_by.as_ref().map(|p| p.0.clone()),
                 label: text("label"),
                 min,
                 max,
                 step: number("step"),
-                // An untouched slider admits its whole declared range.
-                value: number("value").unwrap_or(max),
+                value: number("value"),
+                is_point,
             });
         }
         Component::Plot(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/plot[{i}]"), out, warnings);
+                collect_interval_sliders(item, params, &format!("{path}/plot[{i}]"), out, warnings);
             }
         }
         Component::HConcat(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/hconcat[{i}]"), out, warnings);
+                collect_interval_sliders(
+                    item,
+                    params,
+                    &format!("{path}/hconcat[{i}]"),
+                    out,
+                    warnings,
+                );
             }
         }
         Component::VConcat(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/vconcat[{i}]"), out, warnings);
+                collect_interval_sliders(
+                    item,
+                    params,
+                    &format!("{path}/vconcat[{i}]"),
+                    out,
+                    warnings,
+                );
             }
         }
         _ => {}
@@ -1325,11 +1475,35 @@ pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
                 && !spec
                     .root
                     .as_ref()
-                    .is_some_and(|root| highlight_names(root, name))
+                    .is_some_and(|root| highlight_names(root, name) || pan_zoom_names(root, name))
         }
         _ => true,
     });
     warnings
+}
+
+/// Whether a plot's pan/zoom interactor names `selection` on an active axis.
+fn pan_zoom_names(component: &Component, selection: &str) -> bool {
+    match component {
+        Component::Interactor(i) => {
+            PanAxes::from_interactor_kind(i.kind).is_some_and(|(axes, _)| {
+                [("x", axes.moves_x()), ("y", axes.moves_y())]
+                    .into_iter()
+                    .any(|(key, active)| {
+                        active
+                            && matches!(
+                                i.options.get(key),
+                                Some(ValueOrParamRef::Param(pr)) if pr.0 == selection
+                            )
+                    })
+            })
+        }
+        Component::Plot(p) => p.items.iter().any(|c| pan_zoom_names(c, selection)),
+        Component::HConcat(c) | Component::VConcat(c) => {
+            c.items.iter().any(|c| pan_zoom_names(c, selection))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a plot's `highlight` names `selection`, whether or not the plot has
@@ -1374,6 +1548,20 @@ fn validate_interactor_bindings_in(
                         });
                     }
                     Some(ParamNode::Selection(_)) => {} // valid
+                }
+            }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if !active {
+                        continue;
+                    }
+                    if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                        if matches!(params.get(&pr.0), Some(ParamNode::Value(_))) {
+                            warnings.push(ParseWarning::InteractorBindingNonSelection {
+                                name: pr.0.clone(),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1666,6 +1854,21 @@ fn collect_interactor_bindings(
                     selection: pr.0.clone(),
                 });
             }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            bindings.push(InteractorBinding {
+                                path: ComponentPath(format!(
+                                    "{path}/interactor[{}]",
+                                    i.kind.wire_name()
+                                )),
+                                selection: pr.0.clone(),
+                            });
+                        }
+                    }
+                }
+            }
         }
         Component::Plot(p) => {
             for (i, item) in p.items.iter().enumerate() {
@@ -1690,12 +1893,9 @@ fn collect_interactor_bindings(
 // Brushable interactor bindings
 // ---------------------------------------------------------------------------
 
-/// The kind of brush an interactor draws. Lives in brightfield-spec so
-/// `SpecAnalysis` can name brushable interactor variants.
-///
-/// `Point` is forward-compat for input-widget-driven point selections;
-/// the spec-side analysis filters it out of `brushable_bindings`
-/// because no chart-side dispatch path exists for it in v3.
+/// The kind of gesture a brush, click, hover or region interactor draws. Lives
+/// in `brightfield-spec` so [`SpecAnalysis`] can name each variant in
+/// `brushable_bindings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrushKind {
     /// X-only interval brush (intervalX).
@@ -2328,6 +2528,196 @@ fn option_string(mark: &Mark, key: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Pan and zoom interactor bindings
+// ---------------------------------------------------------------------------
+
+/// Which axes a declared pan or pan-and-zoom interactor moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanAxes {
+    /// Horizontal axis (`panX`, `panZoomX`).
+    X,
+    /// Vertical axis (`panY`, `panZoomY`).
+    Y,
+    /// Both axes (`pan`, `panZoom`).
+    Both,
+}
+
+impl PanAxes {
+    /// Map an `InteractorKind` to `(axes, allows_zoom)`, or `None` for any
+    /// non-pan/zoom interactor.
+    #[must_use]
+    pub fn from_interactor_kind(kind: InteractorKind) -> Option<(Self, bool)> {
+        match kind {
+            InteractorKind::Pan => Some((Self::Both, false)),
+            InteractorKind::PanX => Some((Self::X, false)),
+            InteractorKind::PanY => Some((Self::Y, false)),
+            InteractorKind::PanZoom => Some((Self::Both, true)),
+            InteractorKind::PanZoomX => Some((Self::X, true)),
+            InteractorKind::PanZoomY => Some((Self::Y, true)),
+            _ => None,
+        }
+    }
+
+    /// Whether this interactor moves the x axis.
+    #[must_use]
+    pub fn moves_x(self) -> bool {
+        matches!(self, Self::X | Self::Both)
+    }
+
+    /// Whether this interactor moves the y axis.
+    #[must_use]
+    pub fn moves_y(self) -> bool {
+        matches!(self, Self::Y | Self::Both)
+    }
+}
+
+/// A declared pan or pan-and-zoom interactor binding — one entry per
+/// `(plot, pan/panZoom interactor)` pair.
+///
+/// Built by [`build_pan_zoom_bindings`] during [`analyse_spec`]. Split plots
+/// are excluded because their scales place only the first panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanZoomBinding {
+    /// Component path of the interactor (e.g. `root/hconcat[0]/plot[2]/interactor[panZoom]`).
+    pub interactor_path: ComponentPath,
+    /// Component path of the parent plot (e.g. `root/hconcat[0]`).
+    pub parent_plot: ComponentPath,
+    /// The contributor name this interactor publishes clauses under, sparing
+    /// its own plot under a crossfilter ([`crate::contributor`]).
+    pub contributor: ComponentPath,
+    /// Which axes this interactor moves.
+    pub axes: PanAxes,
+    /// Whether wheel zoom is enabled in addition to drag panning.
+    pub zoom: bool,
+    /// Selection name bound to `x:` (e.g. `x: $xs` → `Some("xs")`), or `None`
+    /// when omitted, inactive for `axes`, or bound to a plain scalar param.
+    pub x_selection: Option<String>,
+    /// Selection name bound to `y:` (e.g. `y: $ys` → `Some("ys")`), or `None`
+    /// when omitted, inactive for `axes`, or bound to a plain scalar param.
+    pub y_selection: Option<String>,
+    /// Field published in the `x` interval clause (`xfield:` if given, else
+    /// the nearest prior mark's `x` channel field).
+    pub x_field: Option<ChannelField>,
+    /// Field published in the `y` interval clause (`yfield:` if given, else
+    /// the nearest prior mark's `y` channel field).
+    pub y_field: Option<ChannelField>,
+    /// The plot's own drawn x column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot even when `xfield:` names
+    /// another column.
+    pub plot_x_column: Option<String>,
+    /// The plot's own drawn y column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot even when `yfield:` names
+    /// another column.
+    pub plot_y_column: Option<String>,
+}
+
+/// Walk the spec tree and build the list of declared pan/zoom interactor
+/// bindings.
+#[must_use]
+pub fn build_pan_zoom_bindings(spec: &Spec) -> Vec<PanZoomBinding> {
+    let mut bindings = Vec::new();
+    if let Some(root) = &spec.root {
+        collect_pan_zoom_bindings(root, &spec.params, "root", &mut bindings);
+    }
+    bindings
+}
+
+fn collect_pan_zoom_bindings(
+    component: &Component,
+    params: &IndexMap<String, ParamNode>,
+    path: &str,
+    bindings: &mut Vec<PanZoomBinding>,
+) {
+    match component {
+        Component::Plot(p) => {
+            let split = crate::layout::plot_is_split(p);
+            for (i, item) in p.items.iter().enumerate() {
+                let item_path = format!("{path}/plot[{i}]");
+                match item {
+                    Component::Interactor(intc) => {
+                        let Some((axes, zoom)) = PanAxes::from_interactor_kind(intc.kind) else {
+                            continue;
+                        };
+                        if split {
+                            continue;
+                        }
+                        let channels = interactor_channels(&p.items, i);
+                        let sel_for = |key: &str, active: bool| -> Option<String> {
+                            if !active {
+                                return None;
+                            }
+                            match intc.options.get(key) {
+                                Some(ValueOrParamRef::Param(pr))
+                                    if !matches!(params.get(&pr.0), Some(ParamNode::Value(_))) =>
+                                {
+                                    Some(pr.0.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        let field_for = |key: &str,
+                                         fallback: Option<&ChannelField>,
+                                         active: bool|
+                         -> Option<ChannelField> {
+                            if !active {
+                                return None;
+                            }
+                            match intc.options.get(key) {
+                                Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                                    Some(ChannelField::Column(s.clone()))
+                                }
+                                _ => fallback.cloned(),
+                            }
+                        };
+                        let x_field = field_for("xfield", channels.x.as_ref(), axes.moves_x());
+                        let y_field = field_for("yfield", channels.y.as_ref(), axes.moves_y());
+                        bindings.push(PanZoomBinding {
+                            interactor_path: ComponentPath(format!(
+                                "{item_path}/interactor[{}]",
+                                intc.kind.wire_name()
+                            )),
+                            parent_plot: ComponentPath(path.to_string()),
+                            contributor: contributor(&item_path, &Spares::Plot),
+                            axes,
+                            zoom,
+                            x_selection: sel_for("x", axes.moves_x()),
+                            y_selection: sel_for("y", axes.moves_y()),
+                            x_field,
+                            y_field,
+                            plot_x_column: channels
+                                .x
+                                .as_ref()
+                                .and_then(ChannelField::column)
+                                .map(str::to_string),
+                            plot_y_column: channels
+                                .y
+                                .as_ref()
+                                .and_then(ChannelField::column)
+                                .map(str::to_string),
+                        });
+                    }
+                    Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
+                        collect_pan_zoom_bindings(item, params, &item_path, bindings);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Component::HConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_pan_zoom_bindings(item, params, &format!("{path}/hconcat[{i}]"), bindings);
+            }
+        }
+        Component::VConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_pan_zoom_bindings(item, params, &format!("{path}/vconcat[{i}]"), bindings);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Legend producer bindings
 // ---------------------------------------------------------------------------
 
@@ -2622,12 +3012,15 @@ pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
 }
 
 /// Whether `mark` could draw a summary on its `value` channel (`x` or `y`) as
-/// its other options stand, whatever that channel holds now.
+/// its options stand.
 ///
 /// The conditions are the parser's for lifting `value: {avg: col}`
 /// (`parse::transforms::banded_aggregate`), asked of a parsed mark, so an
 /// editor can tell before it writes one that the file will read back as a
-/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`).
+/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`). A non-count
+/// aggregate (or plain column) on `value` naming the group column or a mark
+/// facet (`fx`/`fy`) is refused because its output alias would collide with the
+/// group key.
 #[must_use]
 pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
@@ -2637,6 +3030,27 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     else {
         return false;
     };
+    let facets = crate::layout::named_mark_facets(mark);
+    let is_grouped_col = |col: &str| col == group_column || facets.columns().contains(&col);
+    let names_group = match mark.options.get(value) {
+        Some(ValueOrParamRef::Value(SpecValue::String(col))) => is_grouped_col(col),
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column })) => {
+            *func != AggregateFunc::Count && column.as_deref().is_some_and(is_grouped_col)
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Object(map))) if map.len() == 1 => {
+            map.iter().next().is_some_and(|(k, v)| {
+                matches!(
+                    (AggregateFunc::from_wire(k), v),
+                    (Some(func), SpecValue::String(col))
+                        if func != AggregateFunc::Count && is_grouped_col(col)
+                )
+            })
+        }
+        _ => false,
+    };
+    if names_group {
+        return false;
+    }
     if ["x1", "x2", "y1", "y2"]
         .iter()
         .any(|end| mark.options.contains_key(*end))
@@ -3026,6 +3440,8 @@ pub struct SpecAnalysis {
     /// `interactor_bindings` to brush-compatible kinds and pairing each with
     /// resolved channel columns.
     pub brushable_bindings: Vec<BrushableBinding>,
+    /// Declared pan and pan-and-zoom interactor bindings.
+    pub pan_zoom_bindings: Vec<PanZoomBinding>,
     /// Legend producer bindings — one per standalone `legend: color` node
     /// bound `as:` a selection, resolved to its `for:` plot (legend
     /// click-to-filter).
@@ -3051,6 +3467,15 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
             Component::Interactor(i) => {
                 if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
                     produced.insert(pr.0.clone());
+                }
+                if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                    for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                        if active {
+                            if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                                produced.insert(pr.0.clone());
+                            }
+                        }
+                    }
                 }
             }
             Component::Legend(l) => {
@@ -3201,6 +3626,9 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
     // filtered to brush-compatible kinds, paired with parent plot channels.
     let brushable_bindings = build_brushable_bindings(spec);
 
+    // Declared pan and pan-and-zoom bindings.
+    let pan_zoom_bindings = build_pan_zoom_bindings(spec);
+
     // Legend producer bindings — pushes LegendBinding*
     // warnings for `as:` targets that fail the crossfilter precondition.
     let legend_bindings = build_legend_bindings(spec, &mut warnings);
@@ -3217,6 +3645,7 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
         selection_subscribers,
         interactor_bindings,
         brushable_bindings,
+        pan_zoom_bindings,
         legend_bindings,
         highlight_bindings,
         warnings,
@@ -3248,6 +3677,7 @@ mod tests {
             selection_subscribers: SelectionSubscriberGraph::new(),
             interactor_bindings: Vec::new(),
             brushable_bindings: Vec::new(),
+            pan_zoom_bindings: Vec::new(),
             legend_bindings: Vec::new(),
             highlight_bindings: Vec::new(),
             warnings: Vec::new(),
@@ -3685,14 +4115,9 @@ vconcat:
     #[test]
     fn a_slider_bound_to_a_selection_warns_only_without_select() {
         // Arm 1: WITH `select:` — the vendored athlete-height.yaml shape. The
-        // slider publishes an interval clause into the selection it names,
-        // which is upstream-legal, so no mismatch may be raised.
-        //
-        // Note WHY this arm is quiet, because it is not the rule doing it:
-        // `walk_component` tests `select` before `input`, so this parses as an
-        // interactor and the type checker never visits it. That is pinned
-        // separately in `input_carrying_select_parses_as_an_interactor` —
-        // asserted here so this arm cannot be read as evidence about the rule.
+        // slider parses as an `Input` and publishes an interval clause into the
+        // selection it names, which is upstream-legal, so no mismatch may be
+        // raised.
         let legal = r#"
 params:
   brush: { select: crossfilter }
@@ -3707,23 +4132,43 @@ from: t
             "a slider carrying `select:` publishes a clause — upstream-legal"
         );
 
-        // Arm 2: the SAME spec with `select:` dropped, which is also what
-        // turns it into an `Input` the checker walks. The slider now publishes
-        // a bare number into a clause list — the genuine mismatch, and the one
-        // the deleted rule used to catch.
+        // Arm 2: a bare slider with neither `select:` nor a column/field to
+        // predicate over publishes a bare number into a clause list — the
+        // genuine mismatch.
         let bare = r#"
 params:
   brush: { select: crossfilter }
+input: slider
+as: $brush
+min: 0
+max: 10
+"#;
+        assert!(
+            warns_on(bare, "brush"),
+            "a bare slider with no `select:` or `column:`/`field:` publishes a \
+             number, and a number is not a clause — must warn"
+        );
+
+        // Arm 2b: per Mosaic 0.36.0, a slider targeting a selection with a
+        // `column:` and omitted `select:` defaults to `select: point`.
+        let implicit_point = r#"
+params:
+  brush: { select: single }
 input: slider
 as: $brush
 column: batch
 from: t
 "#;
         assert!(
-            warns_on(bare, "brush"),
-            "a slider with no `select:` publishes a number, and a number is \
-             not a clause — dropping `select:` must re-warn"
+            !warns_on(implicit_point, "brush"),
+            "a selection-bound slider with `column:` defaults `select:` to point"
         );
+        let parsed = parse_spec(implicit_point, Format::Yaml).expect("parses");
+        let mut slider_warnings = Vec::new();
+        let sliders = build_interval_sliders(&parsed.spec, &mut slider_warnings);
+        assert!(slider_warnings.is_empty(), "{slider_warnings:?}");
+        assert_eq!(sliders.len(), 1);
+        assert!(sliders[0].is_point, "omitted select defaults to point");
 
         // Arm 3: the other direction, unchanged — a selection-producing
         // widget cannot write into a scalar param.
@@ -3739,17 +4184,11 @@ as: $count
         );
     }
 
-    /// **A node carrying both `input:` and `select:` is an interactor, not an
-    /// input** — `walk_component` tests `select` first.
-    ///
-    /// The reason the vendored `athlete-height.yaml` analyses clean, and the
-    /// reason it always did: its clause-publishing slider is never an `Input`,
-    /// so `check_type_mismatches_in` never classifies it and no rule over
-    /// widget output types can fire on it either way. Pinned because the
-    /// slider-to-selection rule was removed on the stated grounds that it fired
-    /// here, and this is what refutes that.
+    /// **A node carrying both `input:` and `select:` is an input, not an
+    /// interactor** — `walk_component` tests `input` first, giving a slider
+    /// carrying `select: interval` or `select: point` a place on the page.
     #[test]
-    fn input_carrying_select_parses_as_an_interactor() {
+    fn input_carrying_select_parses_as_an_input() {
         let src = r#"
 params:
   brush: { select: crossfilter }
@@ -3761,19 +4200,30 @@ from: t
 "#;
         let out = parse_spec(src, Format::Yaml).expect("parses");
         assert!(
-            matches!(out.spec.root, Some(Component::Interactor(_))),
-            "`select` wins the discriminator: {:?}",
+            matches!(out.spec.root, Some(Component::Input(_))),
+            "`input` wins the discriminator: {:?}",
+            out.spec.root
+        );
+
+        let point_src = r#"
+params:
+  brush: { select: single }
+input: slider
+select: point
+as: $brush
+column: batch
+from: t
+"#;
+        let out = parse_spec(point_src, Format::Yaml).expect("select: point parses");
+        assert!(
+            matches!(out.spec.root, Some(Component::Input(_))),
+            "`select: point` parses as an input: {:?}",
             out.spec.root
         );
     }
 
     /// `select:` reclassifies the widget itself, whatever its kind — the unit
     /// the rule above rests on.
-    ///
-    /// Built by hand rather than by parsing, because the parser cannot produce
-    /// this shape today (see `input_carrying_select_parses_as_an_interactor`).
-    /// The classification is asserted anyway: it is what stops the
-    /// discriminator's ordering from being load-bearing for correctness.
     #[test]
     fn select_makes_a_widget_publish_a_selection_whatever_its_kind() {
         let mut options = IndexMap::new();
@@ -3813,9 +4263,7 @@ from: t
     }
 
     /// The vendored, byte-for-byte unmodified upstream spec analyses clean of
-    /// `ParamTypeMismatch`. True before the slider-to-selection rule was
-    /// removed and true after — see
-    /// `input_carrying_select_parses_as_an_interactor` for why.
+    /// `ParamTypeMismatch`.
     #[test]
     fn vendored_athlete_height_raises_no_param_type_mismatch() {
         let source = include_str!("../vendor/mosaic-specs/yaml/athlete-height.yaml");
@@ -4419,6 +4867,32 @@ plot:
             ),
             (Some("day".into()), Some("price".into()))
         );
+    }
+
+    /// A brush reads the last mark before it on each axis and ignores a mark
+    /// written after it, matching Mosaic's placement rule.
+    #[test]
+    fn a_brush_reads_the_last_mark_before_it_and_ignores_later_ones() {
+        let after_rule = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                          - { mark: dot, data: { from: t }, x: price, y: weight }\n  \
+                          - { mark: ruleX, data: { from: t }, x: target }\n  \
+                          - { select: intervalX, as: $sel }\n";
+        let before_rule = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                           - { mark: dot, data: { from: t }, x: price, y: weight }\n  \
+                           - { select: intervalX, as: $sel }\n  \
+                           - { mark: ruleX, data: { from: t }, x: target }\n";
+        let x_of = |yaml: &str| {
+            let bindings =
+                build_brushable_bindings(&parse_spec(yaml, Format::Yaml).expect("parses").spec);
+            assert_eq!(bindings.len(), 1);
+            bindings[0]
+                .channels
+                .x
+                .as_ref()
+                .map(|f| f.name().to_string())
+        };
+        assert_eq!(x_of(after_rule).as_deref(), Some("target"));
+        assert_eq!(x_of(before_rule).as_deref(), Some("price"));
     }
 
     /// A plot whose marks name no column on an axis has nothing there to sweep.
@@ -5735,6 +6209,202 @@ plot:
                     if interactor == "region" && channel == "x"
             )),
             "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn pan_zoom_bindings_resolve_axes_zoom_selections_and_field_overrides() {
+        let yaml = r#"
+data:
+  t:
+    - { a: 1, b: 2, c: 3, d: 4 }
+vconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoom, x: $xs, y: $ys, xfield: c, yfield: d }
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panX, x: $xs, y: $ignored }
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomY, y: $ys }
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $xs }, x: c, y: b }
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let analysis = analyse_spec(&out.spec).expect("analyses");
+        assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+        assert_eq!(analysis.pan_zoom_bindings.len(), 3);
+
+        let b0 = &analysis.pan_zoom_bindings[0];
+        assert_eq!(b0.axes, PanAxes::Both);
+        assert!(b0.zoom);
+        assert_eq!(b0.x_selection.as_deref(), Some("xs"));
+        assert_eq!(b0.y_selection.as_deref(), Some("ys"));
+        assert_eq!(b0.x_field, Some(ChannelField::Column("c".to_string())));
+        assert_eq!(b0.y_field, Some(ChannelField::Column("d".to_string())));
+        assert_eq!(b0.plot_x_column.as_deref(), Some("a"));
+        assert_eq!(b0.plot_y_column.as_deref(), Some("b"));
+
+        let b1 = &analysis.pan_zoom_bindings[1];
+        assert_eq!(b1.axes, PanAxes::X);
+        assert!(!b1.zoom);
+        assert_eq!(b1.x_selection.as_deref(), Some("xs"));
+        assert_eq!(b1.y_selection, None);
+        assert_eq!(b1.x_field, Some(ChannelField::Column("a".to_string())));
+        assert_eq!(b1.y_field, None);
+
+        let b2 = &analysis.pan_zoom_bindings[2];
+        assert_eq!(b2.axes, PanAxes::Y);
+        assert!(b2.zoom);
+        assert_eq!(b2.x_selection, None);
+        assert_eq!(b2.y_selection.as_deref(), Some("ys"));
+        assert_eq!(b2.y_field, Some(ChannelField::Column("b".to_string())));
+
+        // `$xs` is created implicitly so `filterBy: $xs` subscribes mark 3.
+        assert!(
+            analysis
+                .selection_subscribers
+                .get("xs")
+                .is_some_and(|subs| subs.iter().any(|p| p.0.contains("vconcat[3]"))),
+            "{:?}",
+            analysis.selection_subscribers
+        );
+    }
+
+    #[test]
+    fn pan_zoom_bound_to_scalar_param_warns_and_drops_selection() {
+        let yaml = r#"
+params:
+  val: 10
+data:
+  t:
+    - { a: 1, b: 2 }
+plot:
+  - { mark: dot, data: { from: t }, x: a, y: b }
+  - { select: panZoomX, x: $val }
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analyses");
+        assert!(
+            analysis.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::InteractorBindingNonSelection { name } if name == "val"
+            )),
+            "{:?}",
+            analysis.warnings
+        );
+        assert_eq!(analysis.pan_zoom_bindings.len(), 1);
+        assert_eq!(analysis.pan_zoom_bindings[0].x_selection, None);
+    }
+
+    #[test]
+    fn grid_mark_subscribes_to_plot_domain_param_and_inline_rows_subscribe_to_param() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+params:
+  ends: [0, 100]
+  caption: Hello
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+  - mark: text
+    data: [{ label: $caption }]
+    text: label
+    frameAnchor: top-left
+xDomain: $ends
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let graph = build_subscriber_graph(&spec);
+        let ends_subs: Vec<&str> = graph
+            .get("ends")
+            .expect("ends subscribers")
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect();
+        assert!(
+            ends_subs.contains(&"root/plot[0]/mark[raster]"),
+            "raster mark must subscribe to plot xDomain param: {ends_subs:?}"
+        );
+        let caption_subs: Vec<&str> = graph
+            .get("caption")
+            .expect("caption subscribers")
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect();
+        assert!(
+            caption_subs.contains(&"root/plot[1]/mark[text]"),
+            "inline text mark must subscribe to param inside data rows: {caption_subs:?}"
+        );
+    }
+
+    #[test]
+    fn inline_crossfilter_validation_unions_keys_across_heterogeneous_rows() {
+        let yaml = r#"
+data:
+  pts:
+    - { a: 1, b: 2 }
+    - { a: 3, c: 4 }
+params:
+  sel: { select: crossfilter }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: pts }
+        x: a
+        y: c
+      - select: intervalY
+        as: $sel
+  - plot:
+      - mark: dot
+        data: { from: pts, filterBy: $sel }
+        x: a
+        y: b
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        assert!(
+            validate_crossfilter_columns(&spec).is_ok(),
+            "column `c` present only on row 2 must be recognised in inline source schema"
+        );
+    }
+
+    #[test]
+    fn schema_qualified_interval_slider_parses_without_warning() {
+        let yaml = r#"
+params:
+  q: { select: intersect }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: [sales, orders]
+    column: amount
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let mut warnings = Vec::new();
+        let sliders = build_interval_sliders(&spec, &mut warnings);
+        assert!(
+            warnings.is_empty(),
+            "schema-qualified data-derived slider must not warn: {warnings:?}"
+        );
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(
+            sliders[0].from,
+            Some(crate::ast::TableSource::Qualified(vec![
+                "sales".to_string(),
+                "orders".to_string(),
+            ]))
         );
     }
 }

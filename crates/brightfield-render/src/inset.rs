@@ -72,7 +72,17 @@ pub fn resolve_insets_for_marks(
         bottom: default,
     };
     for (batch, channels, renderer) in entries {
-        let reach = renderer.reach(batch, channels);
+        let reach = match crate::mark::filter_rows_for_mark(batch, channels) {
+            crate::mark::MarkFilterRows::Unfiltered => renderer.reach(batch, channels),
+            crate::mark::MarkFilterRows::MissingColumn(_) => Insets::default(),
+            crate::mark::MarkFilterRows::Filtered { batch, rows } => {
+                if rows.is_empty() {
+                    Insets::default()
+                } else {
+                    renderer.reach(&batch, channels)
+                }
+            }
+        };
         room.left = room.left.max(reach.left);
         room.right = room.right.max(reach.right);
         room.top = room.top.max(reach.top);

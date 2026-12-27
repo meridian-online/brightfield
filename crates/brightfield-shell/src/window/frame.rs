@@ -132,9 +132,22 @@ impl MeridianApp {
         }
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
-        if let Some((paths, how)) = self.pending_open.take() {
-            self.telemetry_open_how = how;
-            self.open_paths_now(&ctx, &paths);
+        if let Some(pending) = self.pending_open.take() {
+            match pending {
+                super::open::PendingOpen::Paths { paths, how } => {
+                    self.telemetry_open_how = how;
+                    self.open_paths_now(&ctx, &paths);
+                }
+                super::open::PendingOpen::Selected {
+                    paths,
+                    joins,
+                    name_as,
+                    how,
+                } => {
+                    self.telemetry_open_how = how;
+                    self.open_selected_now(&ctx, paths, joins, name_as);
+                }
+            }
         }
         // The Protocol the last launch ended on, held aside until the app has finished launching,
         // by which the files the system launched it with are on the queue. A request that arrives
@@ -172,6 +185,9 @@ impl MeridianApp {
         } else if !matches!(
             self.overlay,
             Some(Overlay::CloseQuestion(_) | Overlay::WhichProtocol(_))
+        ) && !matches!(
+            &self.overlay,
+            Some(Overlay::SourcesBrowser(open)) if open.sheet.browser.picked_folder().is_some()
         ) && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
             && self.opening.is_none()
@@ -212,6 +228,10 @@ impl MeridianApp {
             && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
             && !matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
+            && !matches!(
+                &self.overlay,
+                Some(Overlay::SourcesBrowser(open)) if open.sheet.browser.picked_folder().is_some()
+            )
         {
             let Some((request, how)) = self.open_queue.pop_with_how() else {
                 break;
@@ -265,15 +285,20 @@ impl MeridianApp {
         // run they let go starts on this frame.
         self.poll_asset_runs(&ctx);
         self.poll_downloaded_assets(&ctx);
+        self.poll_reference_joins(&ctx);
         self.check_assets_on_open(&ctx);
         // The secrets the Protocol it holds needs and nothing supplies, read in-process for the
-        // canvas banner, and any held run waiting on its secrets check or sheet.
+        // canvas banner, any held run waiting on its secrets check or sheet, and the cached
+        // runnable-secrets check for the model pane's Run availability.
         self.check_secrets_on_open();
         self.poll_secret_runs(&ctx);
+        self.check_model_run_secrets(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // Live SQL editor preview replies for `StepPane`.
         self.poll_step_preview(&ctx);
+        // Background read-only DuckDB DESCRIBE/EXPLAIN measurements for expanded CTEs.
+        self.poll_cte_measurements(&ctx);
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -457,6 +482,13 @@ impl MeridianApp {
         // …and the canvas's record of the chips and drawers it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
         self.protocol.doc.canvas_drawers.clear();
+        self.protocol.doc.last_flow_dots_drawn = 0;
+        self.protocol.doc.last_ambient_segments_drawn = 0;
+        self.protocol.doc.last_motion_requested_repaint = false;
+        self.protocol.doc.ambient_field = self.ambient_field;
+        self.protocol.doc.reduce_motion = self.effective_reduce_motion();
+        self.protocol.doc.window_focused =
+            ctx.input(|i| i.focused && i.viewport().focused.unwrap_or(true));
         // …and the chart pane's record of its controls and the grid pane's two
         // switches, which a frame with the graph or the front door on the
         // canvas does not draw.
@@ -709,7 +741,8 @@ impl MeridianApp {
         if graph_on_canvas && !door {
             let typing = (self.keyboard_held || ctx.egui_wants_keyboard_input())
                 && !self.protocol.doc.model.filter_search_focused;
-            if self.overlay.is_none() && !typing {
+            let versions_holding = self.versions_hold && self.versions_are_shown();
+            if self.overlay.is_none() && !typing && !versions_holding {
                 let events = ctx.input(|i| i.events.clone());
                 let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                 self.protocol
@@ -741,6 +774,7 @@ impl MeridianApp {
         // Column Explorer's mini-map card (if expanded) composes and rasters
         // `HERO_PLOT` once at mini-card dimensions inside `INSPECTOR_RAIL`.
         if graph_on_canvas {
+            self.protocol.doc.overlay_open = self.overlay.is_some();
             self.protocol.doc.present(ctx.pixels_per_point(), mode);
         } else if canvas_holds.view() != Some(NodeView::Grid) {
             self.charts.doc.present(ctx.pixels_per_point(), mode);
@@ -778,6 +812,17 @@ impl MeridianApp {
         // front door draws no canvas panes, and a rect left standing from the
         // last frame would answer a test about a pane that is not there.
         self.canvas_panes = CanvasPanes::default();
+
+        // Refresh the model pane's spine before the title band draws so `filled_button()` reads
+        // this frame's step marks rather than the previous frame's (for example after a key
+        // handler invalidated the spine or a manifest edit landed on disk). On an unchanged
+        // frame this is a cache hit against the build `sync_places` already checked.
+        if !door {
+            if let Some(model) = self.model.as_mut() {
+                let _ = model.spine(&mut self.protocol.doc.model.fold_state, &[]);
+            }
+        }
+        let filled_for_title = self.filled_button();
 
         let mut bar = TopBar::default();
         let title = plan.expect_region(arrangement::TITLE_BAND);
@@ -1040,6 +1085,9 @@ impl MeridianApp {
         } else {
             None
         };
+        if self.filled_button() != filled_for_title {
+            ctx.request_repaint();
+        }
         // The status band is a fixed bottom band, added before the ledger rail
         // so it spans full width along the window's foot on every workspace
         // frame. Its panel reserves the band and paints `band_frame`; its text
@@ -1205,7 +1253,7 @@ impl MeridianApp {
                 });
             });
             self.regions.push((canvas.id, drawn.response.rect));
-        } else if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
+        } else if self.model.as_deref().is_some_and(super::ModelDoc::shown) {
             // The model pane takes the canvas region, with the navigator rail beside it listing
             // the Protocol's spine; the ledger and inspector rails are not drawn, since both
             // documents are empty and they would show only their empty states. No stale door
@@ -1243,11 +1291,33 @@ impl MeridianApp {
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
-            let adding = self
-                .model
-                .as_ref()
-                .is_some_and(|m| self.adding_to(&m.doc.protocol.dir));
+            let adding = self.model.as_ref().is_some_and(|m| {
+                self.adding_to(&m.doc.protocol.dir)
+                    || self.reference_joins.preview_runs_in(&m.doc.protocol.dir)
+            });
+            let model_ref_suggestions = {
+                let target = self.model.as_ref().and_then(|m| {
+                    let brightfield_render::model_scene::Selection::Dataset(name) =
+                        m.doc.focus.selected.as_ref()?
+                    else {
+                        return None;
+                    };
+                    let ds = m
+                        .doc
+                        .model
+                        .datasets
+                        .iter()
+                        .find(|d| d.name == *name)?
+                        .clone();
+                    Some((m.doc.protocol.dir.clone(), ds))
+                });
+                match target {
+                    Some((dir, ds)) => self.reference_suggestions_for_model_table(&ctx, &dir, &ds),
+                    None => crate::reference_joins::TableReferenceSuggestions::default(),
+                }
+            };
             let model = self.model.as_mut().expect("checked shown above");
+            model.doc.set_reference_joins(model_ref_suggestions);
             model.doc.suppress_join_inspector = true;
             let (rail_strip, rail_rect, rail_clicked) = draw_model_navigator_rail(
                 ui,
@@ -1268,6 +1338,7 @@ impl MeridianApp {
 
             let mut model_join_actions = Vec::new();
             let mut model_drop_choice = None;
+            let mut model_silver_ran = false;
             let join_wb = &mut self.join_workbench;
             let drawn = CentralPanel::default()
                 .frame(
@@ -1289,10 +1360,7 @@ impl MeridianApp {
                                 let full = ui.max_rect();
                                 let base_h = join_wb.state.as_ref().map_or(0.0, |s| {
                                     if s.expanded {
-                                        s.height.clamp(
-                                            crate::join_profile_ui::MIN_WORKBENCH_HEIGHT,
-                                            crate::join_profile_ui::MAX_WORKBENCH_HEIGHT,
-                                        )
+                                        s.expanded_height(full.height() * 0.55)
                                     } else {
                                         crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT
                                     }
@@ -1302,10 +1370,7 @@ impl MeridianApp {
                                 } else {
                                     0.0
                                 };
-                                let wb_h = (base_h + extra_h).min(
-                                    (full.height() * 0.55)
-                                        .max(crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT),
-                                );
+                                let wb_h = (base_h + extra_h).min(full.height());
                                 let split_y = (full.max.y - wb_h).max(full.min.y + 80.0);
                                 let top_rect = egui::Rect::from_min_max(
                                     full.min,
@@ -1321,7 +1386,13 @@ impl MeridianApp {
                                         .layout(egui::Layout::top_down(egui::Align::Min)),
                                 );
                                 top_ui.shrink_clip_rect(top_rect);
-                                draw_model_pane(&mut top_ui, model, mode, adding, &mut requests);
+                                model_silver_ran |= draw_model_pane(
+                                    &mut top_ui,
+                                    model,
+                                    mode,
+                                    adding,
+                                    &mut requests,
+                                );
 
                                 let mut bottom_ui = ui.new_child(
                                     egui::UiBuilder::new()
@@ -1360,7 +1431,8 @@ impl MeridianApp {
                                     join_wb.drawn = Some(wb_drawn);
                                 }
                             } else {
-                                draw_model_pane(ui, model, mode, adding, &mut requests);
+                                model_silver_ran =
+                                    draw_model_pane(ui, model, mode, adding, &mut requests);
                             }
                         },
                     );
@@ -1368,6 +1440,12 @@ impl MeridianApp {
             self.regions.push((canvas.id, drawn.response.rect));
             model_actions = model.doc.take_actions();
             model_row_clicked = rail_clicked;
+            if model_silver_ran {
+                self.refresh_model_possible_copies();
+            }
+            if self.filled_button() != filled_for_title {
+                ctx.request_repaint();
+            }
             if let Some(id) = rail_collapse_toggled {
                 self.toggle_rail_collapsed(id);
             }
@@ -1441,6 +1519,7 @@ impl MeridianApp {
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
             self.declare_format_offer();
+            let held_ref_joins = self.declare_column_reference_joins(&ctx);
             let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
@@ -1543,10 +1622,15 @@ impl MeridianApp {
                     }
                     self.last_picked_step = picked_step;
                 }
+                let on_sink = self
+                    .canvas_holds
+                    .node()
+                    .and_then(|node| self.protocol.doc.model.exporting_step(node))
+                    .is_some();
                 let on_graph_or_step = matches!(
                     self.canvas_holds,
                     CanvasHolds::Graph | CanvasHolds::Step { .. }
-                );
+                ) || on_sink;
                 let selection = crate::inspector::InspectorSelection {
                     operation,
                     change: self.charts.change.is_some() && !on_graph_or_step,
@@ -1576,6 +1660,34 @@ impl MeridianApp {
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
             self.protocol.doc.editable_sinks = self.editable_sink_steps();
+            let sink_dir = self.step_values_dir();
+            let inspected_is_source = self.protocol.doc.model.pick().is_none()
+                && self
+                    .canvas_holds
+                    .node()
+                    .and_then(|id| self.protocol.doc.model.kind_of(id))
+                    == Some(brightfield_protocol::graph::AssetKind::Source)
+                || matches!(
+                    self.protocol.doc.model.pick(),
+                    Some(crate::protocol::Pick::Asset(id))
+                        if self.protocol.doc.model.kind_of(id)
+                            == Some(brightfield_protocol::graph::AssetKind::Source)
+                );
+            self.protocol.doc.sink_output = if inspected_is_source {
+                None
+            } else {
+                self.protocol
+                    .doc
+                    .model
+                    .inspected_step(self.canvas_holds.node())
+                    .and_then(|step| {
+                        self.protocol.doc.model.sink_output_summary(
+                            step,
+                            sink_dir.as_deref(),
+                            Some(&mut self.sink_output_dir_cache),
+                        )
+                    })
+            };
             self.protocol.doc.holds_manifest = self
                 .step_values_dir()
                 .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
@@ -1720,6 +1832,9 @@ impl MeridianApp {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
                         Some(preview_run::PreviewPane::NeedsSecrets) => UnheldGrid::NeedsSecrets,
+                        Some(preview_run::PreviewPane::ReadsServer(connection)) => {
+                            UnheldGrid::ReadsServer(connection.clone())
+                        }
                         // A Protocol Brightfield did not make holds a table
                         // only from a run of it, and only once trusted.
                         None if self
@@ -1848,7 +1963,7 @@ impl MeridianApp {
                 .running_here()
                 .map(|pending| pending.fetching.clone())
                 .or_else(|| self.asset_run_fetching());
-            let report_run_filled_in_band = self.filled_button() == super::Filled::Run;
+            let report_screen_has_filled = self.filled_button() != super::Filled::None;
             let report_can_run = self.restricted.is_none()
                 && self.held_untrusted().is_none()
                 && !self.run_in_progress();
@@ -1933,6 +2048,9 @@ impl MeridianApp {
                 && matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
                 && matches!(explorer_feed, explorer_rail::ExplorerFeed::Columns { .. })
                 && self.charts.doc.has_auto_hero();
+            let show_held_ref_joins =
+                matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
+                    && !held_ref_joins.is_empty();
             let mini_map_state = self.explorer.mini_map;
             let mini_map_active = show_mini_map
                 && !inspector_collapsed
@@ -2281,6 +2399,7 @@ impl MeridianApp {
                                     mini_map,
                                     mode,
                                     takes_keys: explorer_takes_keys,
+                                    reference_joins: show_held_ref_joins.then_some(&held_ref_joins),
                                 },
                             ));
                         }
@@ -2361,7 +2480,7 @@ impl MeridianApp {
                                         export_unavailable_reason: report_export_unavailable_reason,
                                         can_run: report_can_run,
                                         run_unavailable_reason: report_run_unavailable_reason,
-                                        run_filled_in_band: report_run_filled_in_band,
+                                        screen_has_filled: report_screen_has_filled,
                                         has_panels: tiles.is_some(),
                                         mode,
                                     },
@@ -2921,7 +3040,7 @@ impl MeridianApp {
                 self.inspector_drawn = inspector_sections;
             }
             if let Some(edit) = &inspector_answer.param_edit {
-                self.apply_param_edit(edit);
+                self.apply_param_edit(&ctx, edit);
             }
             if let Some(section) = inspector_answer.toggled {
                 self.toggle_inspector_section(section);
@@ -3015,6 +3134,19 @@ impl MeridianApp {
         if let Some(step) = self.protocol.doc.take_step_settings_ask() {
             self.start_step_settings(&step, &ctx);
         }
+        // **Reveal in Finder** from a fresh sink step's Step section.
+        if let Some(path) = self.protocol.doc.take_reveal_output_ask() {
+            self.reveal_sink_output(&path);
+        }
+        // **Copy URI** from a fresh remote sink step's Step section.
+        if let Some(uri) = self.protocol.doc.take_copy_uri_ask() {
+            self.last_copied_uri = Some(uri.clone());
+            ctx.copy_text(uri);
+            self.toasts.push(meridian_egui::Toast::new(
+                meridian_egui::Severity::Success,
+                "Copied URI",
+            ));
+        }
         // An edit of the condition field in the Step section.
         if let Some(edit) = self.protocol.doc.take_condition_edit() {
             self.apply_condition_edit(&ctx, &edit);
@@ -3040,6 +3172,8 @@ impl MeridianApp {
         // A format chosen in the Column section's format drop-down: kept in the column's record, and
         // the file read again so every surface is drawn from it.
         self.take_inspector_format(&ctx);
+        // A reference join Join or Undo clicked in the Column section of Inspector.
+        self.take_inspector_reference_join(&ctx);
         // Cmd+S, after the panes have drawn: the YAML editor takes the chord while its text holds
         // the keyboard, saves its buffer and raises the window's Save, applied just above, so
         // what reaches here is a press from anywhere else.
@@ -3321,9 +3455,19 @@ impl MeridianApp {
         if self.charts.doc.shelf_keep_landed() {
             ctx.request_repaint();
         }
+        if self.protocol.doc.last_motion_requested_repaint {
+            // `egui::Context::request_repaint_after` subtracts `predicted_dt`
+            // (~16.67 ms at 60 Hz) from the requested delay, so a 16 ms delay
+            // saturates to `Duration::ZERO` and traps headless settle loops.
+            // 34 ms (~30 fps) keeps a positive `repaint_delay` (~17 ms), runs
+            // smoothly on live focused windows, and idles at 0 fps when
+            // unfocused or under Reduce motion.
+            ctx.request_repaint_after(std::time::Duration::from_millis(34));
+        }
         if !self.telemetry_first_frame_done {
             self.telemetry_first_frame_done = true;
             self.telemetry.start_after_first_frame();
+            self.maybe_start_reference_index_refresh(&ctx);
         }
     }
 

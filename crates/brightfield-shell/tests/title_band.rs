@@ -288,6 +288,64 @@ fn a_press_on_the_name_while_the_fields_are_open_closes_them() {
     assert_eq!(win.app.place_field(), Some(PlaceField::Name));
 }
 
+/// **A single-frame click on the name while its fields are open closes them without reopening
+/// them, and pressing on the open name and dragging off clears the guard so the next click opens
+/// them again.**
+#[test]
+fn a_single_frame_click_on_the_open_name_closes_its_fields() {
+    let mut win = scenes::data_file();
+    win.key(egui::Key::F2);
+    win.settle();
+    assert_eq!(
+        win.app.place_field(),
+        Some(PlaceField::Name),
+        "F2 opened the fields"
+    );
+
+    let at = name_rect(&win).center();
+    win.run(vec![vec![
+        egui::Event::PointerMoved(at),
+        button(at, true),
+        button(at, false),
+    ]]);
+    win.settle();
+    assert_eq!(
+        win.app.place_field(),
+        None,
+        "a single-frame click on the open name reopened its fields"
+    );
+    assert_eq!(
+        win.app.title_place_rects(),
+        None,
+        "a single-frame click left the fields drawn"
+    );
+
+    // Reopen, press on the name, drag off before releasing (no click), close with Escape, then
+    // click the name again: the temporary press-closing guard must have been cleared on release
+    // so the next click opens the fields.
+    win.key(egui::Key::F2);
+    win.settle();
+    assert_eq!(win.app.place_field(), Some(PlaceField::Name));
+    let at = name_rect(&win).center();
+    let away = at + egui::vec2(0.0, 120.0);
+    win.run(vec![
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(at, true)],
+        vec![egui::Event::PointerMoved(away)],
+        vec![button(away, false)],
+    ]);
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert_eq!(win.app.place_field(), None, "Escape closed the fields");
+    win.click(name_rect(&win).center());
+    win.settle();
+    assert_eq!(
+        win.app.place_field(),
+        Some(PlaceField::Name),
+        "a click after dragging off the open name did not open the fields"
+    );
+}
+
 /// **The fields open over one Protocol are closed when another document takes the window**, so
 /// what was typed for one is not entered against the other.
 #[test]

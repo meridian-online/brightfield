@@ -1215,6 +1215,16 @@ fn cmd_s_on_a_protocol_opened_as_a_folder_of_two_tables() {
     };
     win.app.open_queue().push(OpenRequest::Path(dir));
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        win.settle();
+    }
     assert!(
         win.app.model_pane().is_some(),
         "two tables open the model: {}",

@@ -71,7 +71,7 @@ fn unique(stem: &str) -> String {
 /// single-window tests that do not invoke an operation do not wait on it.
 static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
 
-fn runner() -> Runner {
+pub fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
@@ -301,6 +301,12 @@ impl Window {
         self.run(vec![Vec::new(), Vec::new()]);
     }
 
+    /// Let `secs` pass, as for a toast to expire, and settle.
+    pub fn wait(&mut self, secs: f64) {
+        self.time += secs;
+        self.settle();
+    }
+
     /// Press `key`, then a frame for what it did.
     pub fn key(&mut self, key: egui::Key) {
         self.run(vec![vec![press(key)], Vec::new()]);
@@ -361,16 +367,16 @@ impl Window {
     }
 
     /// Ask the window's queue to open `path`, run the frames that take it, and
-    /// close the sources browser if the open left it over the window.
+    /// confirm the Add sources sheet if opening a multi-file folder raised it.
     pub fn open_path(&mut self, path: &Path) {
         self.app
             .open_queue()
             .push(OpenRequest::Path(path.to_path_buf()));
         self.settle();
-        self.settle();
         if self.app.sources_browser().is_some() {
-            self.key(egui::Key::Escape);
+            self.key(egui::Key::Enter);
         }
+        self.settle();
     }
 
     /// What the window raised and toasted, for a failed assertion to quote.

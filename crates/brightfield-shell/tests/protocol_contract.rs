@@ -58,6 +58,7 @@ fn ran() -> ProtocolDoc {
         params: Vec::new(),
         param_sources: std::collections::BTreeMap::new(),
         checks: brightfield_protocol::contract::ChecksSummary::default(),
+        possible_copies: Vec::new(),
     });
     ProtocolDoc::headless(ProtocolModel::new(inputs, Flow::Vertical))
 }

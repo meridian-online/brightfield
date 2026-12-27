@@ -1182,12 +1182,12 @@ impl ProtocolModel {
         if self.filter.kind.is_some() {
             return false;
         }
-        let q = self.filter.query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        let stage_label = ResolvedStage::Model.display_label().to_ascii_lowercase();
-        MODEL_STEP.contains(&q) || stage_label.contains(&q)
+        let stage_label = ResolvedStage::Model.display_label();
+        brightfield_protocol::selector::matches_synthetic_step(
+            &self.filter.query,
+            MODEL_STEP,
+            &stage_label,
+        )
     }
 
     fn push_synthetic_model_band(&self, rows: &mut Vec<SpineRow>) {
@@ -1841,6 +1841,9 @@ impl ProtocolModel {
                         .assets
                         .get(node_id)
                         .is_some_and(|meta| meta.materialized || meta.in_place)
+                    || producer.is_some_and(|step| {
+                        self.is_sink_step(step) && self.step_produced_output_exists(step)
+                    })
             }
         };
         let (kind, marker) = match typed {
@@ -2860,6 +2863,118 @@ steps:
     }
 
     #[test]
+    fn synthetic_model_row_matches_structured_selectors() {
+        let yaml = r"
+name: multi_src
+steps:
+  - name: load_orders
+    stage: shape
+    sql: models/orders.sql
+  - name: load_customers
+    stage: shape
+    sql: models/customers.sql
+";
+        let sql = [
+            (
+                "models/orders.sql",
+                "CREATE TABLE orders AS SELECT 1 AS id;",
+            ),
+            (
+                "models/customers.sql",
+                "CREATE TABLE customers AS SELECT 1 AS id;",
+            ),
+        ];
+        let mut inputs =
+            crate::protocol::load_protocol_str(yaml, &sql).expect("load multi_src protocol");
+        inputs.model_joins = Some(super::ModelJoins {
+            tables: vec!["orders".to_string(), "customers".to_string()],
+            joins: vec![("orders".to_string(), "customers".to_string())],
+        });
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        let model_row_dimmed = |m: &ProtocolModel| {
+            m.spine()
+                .into_iter()
+                .find(|r| r.role == SpineRole::Model)
+                .expect("synthetic model row")
+                .dimmed
+        };
+        let model_header_dimmed = |m: &ProtocolModel| {
+            m.spine()
+                .into_iter()
+                .find(|r| r.role == SpineRole::StageHeader && r.label == "Model")
+                .expect("synthetic Model stage header")
+                .dimmed
+        };
+
+        for matching in [
+            "model",
+            "stage:model",
+            "step:model",
+            "model*",
+            "model orders",
+        ] {
+            model.set_filter_query(matching.to_string());
+            assert!(
+                !model_row_dimmed(&model),
+                "synthetic model row must stay undimmed under {matching:?}"
+            );
+            assert!(
+                !model_header_dimmed(&model),
+                "synthetic Model stage header must stay undimmed under {matching:?}"
+            );
+            assert_eq!(
+                model.filter_matches.selector_issue, None,
+                "matching synthetic model query {matching:?} must not emit an unresolved warning"
+            );
+        }
+
+        for non_matching in [
+            "stage:shape",
+            "op:splink",
+            "+model",
+            "stage:model,stage:shape",
+            "unknown:foo",
+        ] {
+            model.set_filter_query(non_matching.to_string());
+            assert!(
+                model_row_dimmed(&model),
+                "synthetic model row must dim under {non_matching:?}"
+            );
+            assert!(
+                model_header_dimmed(&model),
+                "synthetic Model stage header must dim under {non_matching:?}"
+            );
+        }
+
+        model.set_filter_query("model +no_such_table+".to_string());
+        assert!(!model_row_dimmed(&model));
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Unresolved { .. })
+            ),
+            "partial union with missing term must still report unresolved"
+        );
+        model.set_filter_query("stage:model,stage:shape".to_string());
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Unresolved { .. })
+            ),
+            "empty intersection with synthetic model must still report unresolved"
+        );
+        model.set_filter_query("unknown:foo".to_string());
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Invalid { .. })
+            ),
+            "syntax error must remain SelectorIssue::Invalid"
+        );
+    }
+
+    #[test]
     fn open_asset_row_surfaces_node_issue_as_warn_badge_and_hover_mark() {
         use std::collections::BTreeMap;
 
@@ -3465,6 +3580,9 @@ steps:
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         };
         // The operator, the issue beside it and the join; then, once the
         // table holds rows, those.

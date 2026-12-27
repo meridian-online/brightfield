@@ -102,6 +102,10 @@ impl Window {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
+        let _ = self.frame_output(events);
+    }
+
+    fn frame_output(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 1.0;
         let raw = egui::RawInput {
             time: Some(self.time),
@@ -116,7 +120,7 @@ impl Window {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        self.ctx.run_ui(raw, |ui| self.app.draw(ui))
     }
 
     fn rows(&self) -> Vec<SpineRow> {
@@ -289,16 +293,40 @@ fn run_is_filled_over_the_model_pane_while_its_spine_owes_a_run() {
         .unwrap();
     file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
         .unwrap();
-    win.frame(Vec::new());
-    win.frame(Vec::new());
+    let out = win.frame_output(Vec::new());
     assert_eq!(
         win.app.filled_button(),
         Filled::Run,
-        "with a step the manifest holds and no run made, the window reads {:?}",
+        "one frame after a manifest edit, the window reads {:?}",
         win.app.filled_screen()
     );
-
     let run = win.app.run_control_rect().expect("the title band drew Run");
+    let run_key = brightfield_keys::keys_label("cmd-enter", brightfield_keys::KeyPlatform::host());
+    let mut run_words = Vec::new();
+    fn collect_in(shape: &egui::Shape, rect: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                if rect.expand(1.0).contains_rect(bounds) {
+                    out.push(text.galley.text().to_owned());
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_in(child, rect, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &out.shapes {
+        collect_in(&clipped.shape, run, &mut run_words);
+    }
+    assert!(
+        run_words.contains(&run_key),
+        "Run was not drawn filled with {run_key} on the first frame after the manifest edit: {run_words:?}"
+    );
+
     win.click(run.center());
     for _ in 0..200 {
         if win.app.model_pane_run().is_some() {

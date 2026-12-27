@@ -8,28 +8,23 @@
   mosaic: linear 1.21 to 2.22752
   brightfield: linear 1.21 to 2.21
   cause: fit-band
-- layer: 3
-  at: input 4 (table)
-  mosaic: drawn
-  brightfield: not drawn
-  cause: inputs
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $category is aquatics
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (dot)
+  mosaic: changed
+  brightfield: as it opened
+  cause: selection-options
 - layer: 4
-  at: input 2 (menu), choose
-  mosaic: $category is female
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 2 (regressionY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: selection-options
 - layer: 4
-  at: input 3 (search), type
-  mosaic: $query is a
-  brightfield: no control drawn
-  cause: inputs
+  at: input 2 (menu), choose, plot 1 mark 1 (dot)
+  mosaic: changed
+  brightfield: as it opened
+  cause: selection-options
 - layer: 4
-  at: input 4 (table), point at
-  mosaic: $hover is [[A Jesus Garcia, ESP, male, 1.72, 64, athletics]]
-  brightfield: no control drawn
-  cause: inputs
+  at: input 2 (menu), choose, plot 1 mark 2 (regressionY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: selection-options

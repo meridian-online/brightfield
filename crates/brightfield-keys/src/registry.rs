@@ -308,6 +308,8 @@ const NEEDS_UNTRUST: &[Requirement] = &[
         "This Protocol is not trusted.",
     ),
 ];
+const NEEDS_PROTOCOL_FOLDER: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ProtocolFolder))];
 const NEEDS_FILE_TO_RELOAD: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::FileToReload))];
 const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
@@ -2492,6 +2494,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 2, mnemonic: 2, convention: 3, motor_note: "cmd-y is history in Safari and Chrome; shift keeps it off redo" }),
         },
         VerbEntry {
+            longname: "open-protocol-versions",
+            label: "Protocol versions",
+            needs: NEEDS_PROTOCOL_FOLDER,
+            tier: CommandTier::View,
+            binding_specs: vec![versions("p")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "List the Protocol's own versions in the console, to step back to one; again lists the chart's",
+            scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "p = Protocol, in the Versions panel's own context" }),
+        },
+        VerbEntry {
             longname: "open-run-log",
             label: "Run log",
             needs: &[A_PROTOCOL],
@@ -3432,6 +3447,7 @@ mod tests {
             "prev-place",
             "close-place",
             "open-chart-versions",
+            "open-protocol-versions",
             "open-run-log",
             "open-run-quality",
             "toggle-gallery",
@@ -3794,6 +3810,7 @@ mod tests {
             ("up", "move-version-cursor-up"),
             ("enter", "step-back-to-version"),
             ("escape", "return-to-now"),
+            ("p", "open-protocol-versions"),
         ];
         for (keys, longname) in expected {
             assert_eq!(
@@ -4129,8 +4146,9 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML, YAML, a Google
-            // Sheet, OpenDocument, SAS, SPSS, Stata, Windows) and no other word.
+            // (Protocol, Brightfield, Ossie, Excel, CSV, JSON, Parquet, PDF, XML,
+            // YAML, a Google Sheet, OpenDocument, SAS, SPSS, Stata, Windows) and
+            // no other word.
             for word in v.label.split(' ').skip(1) {
                 let word = word.trim_end_matches(',');
                 assert!(
@@ -4141,8 +4159,11 @@ mod tests {
                             "Ossie",
                             "Excel",
                             "CSV",
+                            "JSON",
+                            "Parquet",
                             "PDF",
                             "XML",
+                            "HTML",
                             "YAML",
                             "Google",
                             "Sheet",
@@ -4150,7 +4171,10 @@ mod tests {
                             "SAS",
                             "SPSS",
                             "Stata",
-                            "Windows"
+                            "Windows",
+                            "HTTP",
+                            "REST",
+                            "API"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

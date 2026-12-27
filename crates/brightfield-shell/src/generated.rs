@@ -1147,6 +1147,23 @@ fn sink_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
     op
 }
 
+/// Cached destination path/URI and [`brightfield_engine::SinkOutputKind`] for a
+/// generated file-writing step, reusing [`sink_op`]'s `(step_name, model)`
+/// cache so UI repaints do not re-run `arc::spec::operation_model`.
+pub(crate) fn sink_destination(
+    step_name: &str,
+    model: &str,
+) -> Option<(String, brightfield_engine::SinkOutputKind)> {
+    match sink_op(step_name, model) {
+        brightfield_engine::PreviewOp::Sink {
+            destination,
+            output_kind,
+            ..
+        } => Some((destination, output_kind)),
+        _ => None,
+    }
+}
+
 /// Table or view name produced by `step`, or `None` for checks, steps that
 /// write a file, and non-producing `manage-ddl` actions (`drop_table`, `drop_view`,
 /// `create_index`, `drop_index`, non-rename `alter_table`, `truncate_table`).
@@ -1558,6 +1575,12 @@ pub(crate) fn read_xml_op(model: &str, dir: Option<&Path>) -> brightfield_engine
     local_reader_op(brightfield_engine::LocalReader::Xml, model, dir)
 }
 
+/// How a `read-elements` step previews: a local file or glob runs arc's
+/// `read_text` + `webbed` model ([`local_reader_op`]).
+pub(crate) fn read_elements_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    local_reader_op(brightfield_engine::LocalReader::Elements, model, dir)
+}
+
 /// How a `read-google-sheet` step previews: it does not. The step reads the
 /// sheet's export address, and a preview would ask Google for it at each
 /// keystroke, so the read is left to a Run. `dir` is taken so the six readers
@@ -1598,6 +1621,7 @@ pub(crate) fn is_file_read(long_name: &str) -> bool {
         "read-delimited"
             | "list-files"
             | "read-columnar"
+            | "read-elements"
             | "read-yaml"
             | "read-log"
             | "read-ods"
@@ -1620,6 +1644,7 @@ pub(crate) fn file_read_op(
         "read-delimited" => read_delimited_op(model, dir),
         "list-files" => list_files_op(model, dir),
         "read-columnar" => read_columnar_op(model, dir),
+        "read-elements" => read_elements_op(model, dir),
         "read-yaml" => read_yaml_op(model, dir),
         "read-log" => read_log_op(model, dir),
         "read-ods" => read_ods_op(model, dir),
@@ -3520,6 +3545,7 @@ steps:
             ("read-ods", LocalReader::Ods, "LOAD rusty_sheet;\n"),
             ("read-xml", LocalReader::Xml, "LOAD webbed;\n"),
             ("read-log", LocalReader::Log, ""),
+            ("read-elements", LocalReader::Elements, "LOAD webbed;\n"),
         ] {
             let model = |path: &str| {
                 format!(
@@ -3584,6 +3610,94 @@ steps:
             file_read_op("unpivot-columns", "SELECT 1", Some(dir)),
             PreviewOp::Model("SELECT 1".to_string())
         );
+    }
+
+    #[test]
+    fn read_elements_arc_models_resolve_local_paths_for_html_and_xml() {
+        use brightfield_engine::{LocalReader, PreviewOp};
+        let dir = Path::new("/protocols/p");
+
+        let html_model = arc_model(
+            "read-elements",
+            "table_elements",
+            &serde_json::json!({
+                "path": "raw/prices.html",
+                "format": "html",
+                "rows": "//table//tr",
+                "fields": [
+                    { "name": "item", "path": "td[1]" },
+                    { "name": "price", "path": "td[2]", "type": "DOUBLE" }
+                ]
+            }),
+        );
+        let parsed_html =
+            parse_generated("table_elements", &html_model).expect("html model parses");
+        assert_eq!(
+            parsed_html.effect,
+            StepEffect::Generated("read-elements".to_string())
+        );
+        match file_read_op("read-elements", &html_model, Some(dir)) {
+            PreviewOp::ReadLocal {
+                reader,
+                path,
+                model,
+            } => {
+                assert_eq!(reader, LocalReader::Elements);
+                assert_eq!(path, dir.join("raw/prices.html"));
+                assert!(model.contains("read_text('/protocols/p/raw/prices.html')"));
+            }
+            other => panic!("expected ReadLocal for html, got {other:?}"),
+        }
+
+        let xml_model = arc_model(
+            "read-elements",
+            "table_xml_elements",
+            &serde_json::json!({
+                "path": "raw/catalog.xml",
+                "format": "xml",
+                "rows": "//ns:item",
+                "fields": [
+                    { "name": "sku", "path": "@sku" },
+                    { "name": "title", "path": "ns:title" }
+                ],
+                "namespaces": [
+                    { "prefix": "ns", "uri": "https://example.org/catalog" }
+                ]
+            }),
+        );
+        let parsed_xml =
+            parse_generated("table_xml_elements", &xml_model).expect("xml model parses");
+        assert_eq!(
+            parsed_xml.effect,
+            StepEffect::Generated("read-elements".to_string())
+        );
+        match file_read_op("read-elements", &xml_model, Some(dir)) {
+            PreviewOp::ReadLocal {
+                reader,
+                path,
+                model,
+            } => {
+                assert_eq!(reader, LocalReader::Elements);
+                assert_eq!(path, dir.join("raw/catalog.xml"));
+                assert!(model.contains("read_text('/protocols/p/raw/catalog.xml')"));
+            }
+            other => panic!("expected ReadLocal for xml, got {other:?}"),
+        }
+
+        let remote_model = arc_model(
+            "read-elements",
+            "table_remote",
+            &serde_json::json!({
+                "path": "https://example.org/page.html",
+                "format": "html",
+                "rows": "//tr",
+                "fields": [{ "name": "val", "path": "." }]
+            }),
+        );
+        assert!(matches!(
+            file_read_op("read-elements", &remote_model, Some(dir)),
+            PreviewOp::NotPreviewed(ref why) if why.contains("read-elements")
+        ));
     }
 
     /// The model the pinned arc writes for the step `name` of `long_name`.

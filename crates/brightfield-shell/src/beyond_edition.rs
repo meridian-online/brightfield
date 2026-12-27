@@ -25,9 +25,9 @@
 //!   through its `azure` extension. A copy to a local path, or to S3, R2 or Google Cloud Storage
 //!   through the built-in `httpfs`, runs;
 //! - a step or top-level `connections:` entry (or a non-DuckDB `engine:`) whose database type
-//!   requires a DuckDB extension the app does not have built in (such as `postgres`, `mysql`,
-//!   `motherduck`, `bigquery`, `snowflake`, `athena`, or `redshift`; `duckdb`, `sqlite`, and
-//!   `ducklake` run because their extensions are built in);
+//!   requires a DuckDB extension the app does not have built in (such as `motherduck`, `bigquery`,
+//!   `snowflake`, `athena`, or `redshift`; `duckdb`, `sqlite`, `ducklake`, `postgres`, and `mysql`
+//!   run because their extensions are built in);
 //! - a top-level `secrets:` entry (or a step referencing one) whose service type requires a DuckDB
 //!   extension the app does not have built in (such as `ai` or `azure`; `httpfs`-backed secrets
 //!   like `s3`, `r2`, `gcs`, `http`, `huggingface`, and `bearer` run because `httpfs` is built in).
@@ -633,8 +633,8 @@ mod tests {
             Reason::OutsideProgram("dlt".into()),
             Reason::Extension("h3".into()),
             Reason::ConnectionExtension {
-                name: "app_db".into(),
-                extension: "postgres".into(),
+                name: "warehouse".into(),
+                extension: "snowflake".into(),
             },
             Reason::SecretExtension {
                 name: "blob".into(),

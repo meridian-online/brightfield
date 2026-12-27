@@ -154,6 +154,29 @@ fn entry(
     }
 }
 
+/// An unbound operation's entry: palette-, ribbon-, and menu-first once single
+/// grid keys are allocated.
+fn unbound_entry(
+    longname: &'static str,
+    label: &'static str,
+    needs: &'static [Requirement],
+    help: &'static str,
+) -> VerbEntry {
+    VerbEntry {
+        longname,
+        label,
+        needs,
+        tier: CommandTier::View,
+        binding_specs: Vec::new(),
+        scope_applicability: vec![Altitude::View],
+        drives: Drives::Navigation,
+        status: VerbStatus::Built,
+        reserved_reason: None,
+        help,
+        scores: None,
+    }
+}
+
 // ---- hide-column ----
 const HIDE_COLUMN_BUILT: bool = true;
 fn hide_column() -> VerbEntry {
@@ -921,6 +944,17 @@ fn read_columnar() -> VerbEntry {
     )
 }
 
+// ---- read-elements ----
+const READ_ELEMENTS_BUILT: bool = true;
+fn read_elements() -> VerbEntry {
+    unbound_entry(
+        "read-elements",
+        "Read HTML or XML elements",
+        NEEDS_PROTOCOL,
+        "Extract rows by XPath from saved HTML or XML files into a table",
+    )
+}
+
 // ---- parse-xml ----
 const PARSE_XML_BUILT: bool = true;
 fn parse_xml() -> VerbEntry {
@@ -946,6 +980,50 @@ fn tokenise_text() -> VerbEntry {
         "Split text into word tokens or n-grams, stem words with Snowball, or compute per-document TF-IDF term weights",
         (2, 4, 2),
         "ctrl-l = lex / language tokenise; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- write-file ----
+const WRITE_FILE_BUILT: bool = true;
+fn write_file() -> VerbEntry {
+    unbound_entry(
+        "write-file",
+        "Write a file",
+        NEEDS_TABLE,
+        "Write a table to a CSV, TSV, JSON or Parquet file, picking the format from the file's ending",
+    )
+}
+
+// ---- write-delimited ----
+const WRITE_DELIMITED_BUILT: bool = true;
+fn write_delimited() -> VerbEntry {
+    unbound_entry(
+        "write-delimited",
+        "Write a CSV or delimited file",
+        NEEDS_TABLE,
+        "Write a table to a CSV, TSV, custom-delimited or fixed-width text file with explicit formatting options",
+    )
+}
+
+// ---- write-json ----
+const WRITE_JSON_BUILT: bool = true;
+fn write_json() -> VerbEntry {
+    unbound_entry(
+        "write-json",
+        "Write a JSON file",
+        NEEDS_TABLE,
+        "Write a table to a JSON file, as one array of objects or as one object per line",
+    )
+}
+
+// ---- write-columnar ----
+const WRITE_COLUMNAR_BUILT: bool = true;
+fn write_columnar() -> VerbEntry {
+    unbound_entry(
+        "write-columnar",
+        "Write a columnar file or lake table",
+        NEEDS_TABLE,
+        "Write a table to an Avro or ORC file, or to a new Apache Iceberg or Delta Lake table folder",
     )
 }
 
@@ -1092,8 +1170,13 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (GENERATE_ROWS_BUILT, generate_rows()),
         (MANAGE_DDL_BUILT, manage_ddl()),
         (READ_COLUMNAR_BUILT, read_columnar()),
+        (READ_ELEMENTS_BUILT, read_elements()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
+        (WRITE_FILE_BUILT, write_file()),
+        (WRITE_DELIMITED_BUILT, write_delimited()),
+        (WRITE_JSON_BUILT, write_json()),
+        (WRITE_COLUMNAR_BUILT, write_columnar()),
         (READ_YAML_BUILT, read_yaml()),
         (READ_LOG_BUILT, read_log()),
         (READ_ODS_BUILT, read_ods()),
@@ -1119,10 +1202,9 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-yaml"
-        | "read-log" | "read-ods" | "read-google-sheet" | "read-xml" | "read-html-table" => {
-            Some(Stage::Connect)
-        }
+        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-elements"
+        | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
+        | "read-html-table" => Some(Stage::Connect),
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1143,6 +1225,7 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         | "classify-neighbours"
         | "resample-series"
         | "tokenise-text" => Some(Stage::Model),
+        "write-file" | "write-delimited" | "write-json" | "write-columnar" => Some(Stage::Publish),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -1163,6 +1246,15 @@ pub fn is_operation_verb(longname: &str) -> bool {
         .any(|(_, entry)| entry.longname == longname)
 }
 
+/// Whether `longname` is an intentionally unbound operation verb (reached via
+/// palette, ribbon, and menu bar rather than a Grid key).
+#[must_use]
+pub fn is_unbound_operation(longname: &str) -> bool {
+    all_operation_entries()
+        .iter()
+        .any(|(_, entry)| entry.longname == longname && entry.binding_specs.is_empty())
+}
+
 // ---------------------------------------------------------------------------
 // Packaged operators (`op:` steps)
 // ---------------------------------------------------------------------------
@@ -1170,9 +1262,10 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // Production slots flip on when their reviewed window slot lands in
 // `brightfield_shell::operator_ui` (`only_built_operators_join_the_registry_and_entries_are_well_formed`).
 
-const OP_HTTP_FETCH_BUILT: bool = false;
-const OP_OPENDAL_FETCH_BUILT: bool = false;
-const OP_DLT_BUILT: bool = false;
+const OP_HTTP_FETCH_BUILT: bool = true;
+const OP_OPENDAL_FETCH_BUILT: bool = true;
+const OP_DLT_BUILT: bool = true;
+const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
 const OP_UV_BUILT: bool = false;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
@@ -1184,10 +1277,10 @@ const OP_SPLINK_BUILT: bool = false;
 const OP_YDF_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
-const OP_PARQUET_EXPORT_BUILT: bool = false;
+const OP_PARQUET_EXPORT_BUILT: bool = true;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
-const OP_OPENDAL_LIST_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = true;
 const OP_STATISTICS_READ_BUILT: bool = true;
 const OP_PDF_READ_BUILT: bool = true;
 const OP_EVTX_READ_BUILT: bool = true;
@@ -1196,7 +1289,7 @@ const OP_UVR_BUILT: bool = false;
 const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
-const OP_OPENDAL_PUT_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = true;
 const OP_ARCHIVE_CREATE_BUILT: bool = false;
 const OP_STATA_WRITE_BUILT: bool = false;
 const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
@@ -1230,6 +1323,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
+            ),
+        ),
+        (
+            OP_HTML_LINK_DISCOVER_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-html-link-discover",
+                "Discover links on a web page",
+                "Fetch an index page and list links matching a pattern, one address per line",
             ),
         ),
         (
@@ -1674,8 +1776,13 @@ mod tests {
             "generate-rows",
             "manage-ddl",
             "read-columnar",
+            "read-elements",
             "parse-xml",
             "tokenise-text",
+            "write-file",
+            "write-delimited",
+            "write-json",
+            "write-columnar",
             "read-yaml",
             "read-log",
             "read-ods",
@@ -1689,10 +1796,17 @@ mod tests {
         for (_, entry) in &entries {
             assert_eq!(entry.tier, CommandTier::View, "{}", entry.longname);
             assert!(is_operation_verb(entry.longname));
-            assert_eq!(entry.binding_specs.len(), 1, "{}", entry.longname);
-            let scores = entry.scores.as_ref().expect("a bound key has scores");
-            for score in [scores.frequency, scores.mnemonic, scores.convention] {
-                assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+            assert!(entry.binding_specs.len() <= 1, "{}", entry.longname);
+            assert_eq!(
+                entry.is_bound(),
+                entry.scores.is_some(),
+                "{} must be scored iff bound",
+                entry.longname
+            );
+            if let Some(scores) = entry.scores.as_ref() {
+                for score in [scores.frequency, scores.mnemonic, scores.convention] {
+                    assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+                }
             }
         }
         assert!(!is_operation_verb("filter-rows-at-cursor"));
@@ -1749,12 +1863,16 @@ mod tests {
     fn with_test_operator_verbs_registers_and_restores_cleanly() {
         let (_, stage, entry) = all_operator_entries()
             .into_iter()
-            .find(|(_, _, v)| v.longname == "op-parquet-export")
-            .expect("op-parquet-export entry");
-        assert!(!registry().iter().any(|v| v.longname == "op-parquet-export"));
+            .find(|(_, _, v)| v.longname == "op-ducklake-publish")
+            .expect("op-ducklake-publish entry");
+        assert!(!registry()
+            .iter()
+            .any(|v| v.longname == "op-ducklake-publish"));
         with_test_operator_verbs(vec![(stage, entry)], || {
             assert!(has_test_operator_verbs());
-            assert!(registry().iter().any(|v| v.longname == "op-parquet-export"));
+            assert!(registry()
+                .iter()
+                .any(|v| v.longname == "op-ducklake-publish"));
             let data_menu = crate::menus::menu_bar()
                 .into_iter()
                 .find(|m| m.title == "Data")
@@ -1762,12 +1880,14 @@ mod tests {
             assert!(data_menu.items.iter().any(|i| matches!(
                 i,
                 crate::menus::MenuItem::Command {
-                    longname: "op-parquet-export",
+                    longname: "op-ducklake-publish",
                     asks: true
                 }
             )));
         });
         assert!(!has_test_operator_verbs());
-        assert!(!registry().iter().any(|v| v.longname == "op-parquet-export"));
+        assert!(!registry()
+            .iter()
+            .any(|v| v.longname == "op-ducklake-publish"));
     }
 }

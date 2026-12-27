@@ -42,6 +42,16 @@ impl StatementHelp for Option<TypedReads> {
     }
 }
 
+impl StatementHelp for Option<Box<TypedReads>> {
+    fn names_at(&mut self, text: &str, caret: usize, asked: bool) -> Option<NamesOffered> {
+        self.as_deref_mut()?.names_at(text, caret, asked)
+    }
+
+    fn focus_at(&mut self, text: &str, caret: usize) -> Option<CaretFocus> {
+        self.as_deref_mut()?.focus_at(text, caret)
+    }
+}
+
 /// The area the card is drawn in, which is also how the frame names it.
 pub const STATEMENT_CARD_ID: &str = "bf-overlay-statement";
 

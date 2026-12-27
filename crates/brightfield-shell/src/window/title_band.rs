@@ -291,9 +291,10 @@ fn title_name_ui(
             ui.data_mut(|d| d.insert_temp(closing, true));
         }
         if response.clicked() {
-            opens = !ui.data_mut(|d| d.remove_temp::<bool>(closing).unwrap_or(false));
+            let was_closing = ui.data_mut(|d| d.remove_temp::<bool>(closing).unwrap_or(false));
+            opens = !open && !was_closing;
         } else if !response.is_pointer_button_down_on() {
-            ui.data_mut(|d| d.remove::<bool>(closing));
+            ui.data_mut(|d| d.remove_temp::<bool>(closing));
         }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)

@@ -59,6 +59,7 @@ mod outline_list;
 mod pane_reflow;
 mod part_of_whole_histogram;
 mod point_map_baseline;
+mod protocol_canvas_motion_gpu;
 mod protocol_degrade_channel;
 mod protocol_frame_crop;
 mod ranked_category_bars;

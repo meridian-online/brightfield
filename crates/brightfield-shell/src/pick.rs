@@ -185,6 +185,11 @@ pub fn as_value(tuple: &Tuple) -> SpecValue {
         None => SpecValue::Null,
         Some(ScalarValue::Float(f)) => SpecValue::Float(*f),
         Some(ScalarValue::Int(i)) => SpecValue::Integer(*i),
+        Some(ScalarValue::RawNumber(s)) => s
+            .parse::<i64>()
+            .map(SpecValue::Integer)
+            .or_else(|_| s.parse::<f64>().map(SpecValue::Float))
+            .unwrap_or_else(|_| SpecValue::String(s.clone())),
         Some(ScalarValue::Text(s)) => SpecValue::String(s.clone()),
         Some(ScalarValue::Bool(b)) => SpecValue::Bool(*b),
         Some(instant @ (ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us))) => {

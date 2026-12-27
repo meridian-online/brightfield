@@ -647,7 +647,7 @@ impl ColumnProfiles {
         let stopped = stop.clone();
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("column-profiles", move || {
             let ctx = crate::extensions_ensure::EnsureContext {
                 runner: runner.as_ref(),
                 protocol_dir: protocol_dir.as_deref(),
@@ -1286,7 +1286,7 @@ mod tests {
 
         // First visit: fails and records as passing (not permanently kept).
         let wait_failed = |profiles: &mut ColumnProfiles| -> String {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
             loop {
                 match profiles.read(key.clone(), &source, &hooks, true) {
                     ProfileRead::Failed(sentence) => return sentence,

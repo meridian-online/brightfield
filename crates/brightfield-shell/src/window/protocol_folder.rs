@@ -227,7 +227,7 @@ impl MeridianApp {
         let Some(dir) = self.open_protocol_dir() else {
             return;
         };
-        if self.run_outstanding() {
+        if self.run_outstanding() || self.reference_joins.preview_runs_in(&dir) {
             self.say_not_moved(
                 to,
                 "A run is writing into its folder. Try again once it finishes.".to_string(),

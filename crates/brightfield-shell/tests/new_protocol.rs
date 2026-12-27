@@ -1341,3 +1341,114 @@ fn a_model_edit_whose_file_cannot_be_written_stops_the_save() {
         "the edit is in the model"
     );
 }
+
+#[test]
+fn add_source_opens_on_the_renamed_folder_after_pasting_into_a_new_protocol() {
+    let parent = place("paste-then-add-source");
+    let mut win = Window::made_in(&parent);
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None, "the initial browser closed");
+
+    win.run(vec![egui::Event::Paste(
+        "id\tregion\n1\tNorth\n2\tSouth\n".to_owned(),
+    )]);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("paste-table"));
+    win.key(egui::Key::Enter);
+
+    let dir = parent.join("pasted");
+    assert_eq!(win.dir(), Some(dir.clone()), "{}", win.said());
+    assert!(!parent.join("Untitled").exists(), "the folder was renamed");
+    let protocol = win
+        .app
+        .own_protocol()
+        .unwrap_or_else(|| panic!("one source opens its grid: {}", win.said()));
+    assert_eq!(
+        protocol.sources.tables.len(),
+        1,
+        "one pasted table was added"
+    );
+    assert_eq!(
+        protocol.sources.tables[0].file,
+        dir.join("pasted.csv"),
+        "the in-memory source follows the rename"
+    );
+
+    win.run(vec![press_with(egui::Key::A, egui::Modifiers::SHIFT)]);
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("sources-browser"),
+        "Shift+A opens Add source in the same window"
+    );
+    let browser = &win
+        .app
+        .sources_browser()
+        .expect("the sources browser is open")
+        .browser;
+    assert!(
+        browser.dir().is_dir(),
+        "the browser opened on a folder that exists: {}",
+        browser.dir().display()
+    );
+    assert_eq!(
+        browser.dir().canonicalize().expect("browser dir"),
+        dir.canonicalize().expect("renamed dir"),
+        "the browser opened on the renamed Protocol folder"
+    );
+    assert!(
+        !browser.entries().is_empty(),
+        "the browser lists the renamed folder rather than an empty missing one"
+    );
+    assert_eq!(
+        browser
+            .current()
+            .map(brightfield_shell::sources_browser::Entry::name),
+        Some("pasted.csv".to_string()),
+        "the pasted source is selected in the list"
+    );
+}
+
+#[test]
+fn first_add_reroot_moves_in_folder_sources_and_keeps_external_sources() {
+    let runner = runner();
+    let discovery = brightfield_shell::discovery::StandIn;
+
+    // In-folder source first, external source second: folder renames after the first, the
+    // in-folder path re-roots, and the external path stays where it was.
+    let parent = place("reroot-inside-first");
+    let mut p = own_files::create_empty(&parent).expect("an empty Protocol");
+    let inside = p.dir.join("inside.csv");
+    std::fs::write(&inside, CUSTOMERS).expect("inside csv");
+    let outside = csv("reroot-inside-first", "outside.csv", ORDERS);
+    let outside_abs = std::path::absolute(&outside).expect("absolute outside path");
+
+    own_files::add_sources_with(&mut p, &[inside, outside], &[], &runner, &discovery)
+        .expect("both sources add");
+
+    let renamed = parent.join("inside");
+    assert_eq!(p.dir, renamed);
+    assert_eq!(p.sources.tables.len(), 2);
+    assert_eq!(p.sources.tables[0].file, renamed.join("inside.csv"));
+    assert!(p.sources.tables[0].file.is_file());
+    assert_eq!(p.sources.tables[1].file, outside_abs);
+
+    // External source first, in-folder source second: folder renames after the external file,
+    // the external path stays where it was, and the in-folder path still re-roots.
+    let parent = place("reroot-outside-first");
+    let mut p = own_files::create_empty(&parent).expect("an empty Protocol");
+    let inside = p.dir.join("local.csv");
+    std::fs::write(&inside, CUSTOMERS).expect("local csv");
+    let outside = csv("reroot-outside-first", "orders.csv", ORDERS);
+    let outside_abs = std::path::absolute(&outside).expect("absolute outside path");
+
+    own_files::add_sources_with(&mut p, &[outside, inside], &[], &runner, &discovery)
+        .expect("both sources add");
+
+    let renamed = parent.join("orders");
+    assert_eq!(p.dir, renamed);
+    assert_eq!(p.sources.tables.len(), 2);
+    assert_eq!(p.sources.tables[0].file, outside_abs);
+    assert_eq!(p.sources.tables[1].file, renamed.join("local.csv"));
+    assert!(p.sources.tables[1].file.is_file());
+}

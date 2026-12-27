@@ -232,7 +232,7 @@ impl MarkRenderer for Density1DRenderer {
 /// `density`, `heatmap`, and `contour` renderers (density marks).
 ///
 /// The density lowerer emits one `(x centre, y centre, __bf_count)` row per
-/// OCCUPIED bin; [`build_kde_grid`] reconstructs the dense rectangular
+/// OCCUPIED bin; [`build_kde_grid_with_steps`] reconstructs the dense rectangular
 /// histogram from those rows, picks bandwidths, and runs [`kde_2d`]. Each
 /// consumer then draws the smoothed field its own way: density as
 /// alpha-encoded circles, heatmap as ramp-filled cells, contour as iso-lines.
@@ -269,22 +269,54 @@ impl KdeGrid {
     }
 }
 
-/// Reconstruct the 2D histogram from a density-lowerer batch and smooth it
-/// with [`kde_2d`] — extracted verbatim from `Density2DRenderer::render` so
-/// heatmap and contour ride the identical grid (behaviour-identity is pinned
-/// by the byte-identical density example PNGs).
-///
-/// `bandwidth`, when present (the mark's `bandwidth:` attribute, in data
-/// units), is applied to both axes; otherwise Silverman's rule runs per axis
-/// over the reconstructed samples. Returns `None` whenever the inline path
-/// would have early-returned: a missing/non-numeric column, fewer than two
-/// distinct centres on either axis, a non-positive pitch or bandwidth, or an
-/// all-zero smoothed field.
+/// Reconstruct the smoothed 2D KDE grid without declared cell-step hints.
+#[cfg(test)]
 pub(crate) fn build_kde_grid(
     batch: &RecordBatch,
     x_col: &str,
     y_col: &str,
     bandwidth: Option<f64>,
+) -> Option<KdeGrid> {
+    build_kde_grid_with_steps(batch, x_col, y_col, bandwidth, (None, None))
+}
+
+/// Declared grid cell pitches `(dx, dy)` for KDE-backed marks (`density`,
+/// `heatmap`, `contour`), dropping axes that are navigated or `Scale::Time`
+/// so temporal microsecond lattices fall back to `bin_step`.
+pub(super) fn kde_cell_steps(
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> (Option<f64>, Option<f64>) {
+    let (dx, dy) = channel_map.grid_cell_size();
+    let numeric = |ch: Channel, step: Option<f64>| {
+        if scales.axis_navigated(ch) || matches!(scales.get(ch), Some(Scale::Time { .. })) {
+            None
+        } else {
+            step
+        }
+    };
+    (numeric(Channel::X, dx), numeric(Channel::Y, dy))
+}
+
+/// Reconstruct the 2D histogram from a density-lowerer batch and smooth it
+/// with [`kde_2d`] — extracted verbatim from `Density2DRenderer::render` so
+/// heatmap and contour ride the identical grid (behaviour-identity is pinned
+/// by the byte-identical density example PNGs).
+///
+/// Uses known SQL bin pitches `cell_steps` `(dx, dy)` when the plot fixed
+/// numeric domains on either axis instead of inferring spacing solely from
+/// occupied centres. `bandwidth`, when present (the mark's `bandwidth:`
+/// attribute, in data units), is applied to both axes; otherwise Silverman's
+/// rule runs per axis over the reconstructed samples. Returns `None` whenever
+/// the inline path would have early-returned: a missing/non-numeric column,
+/// fewer than two distinct centres on either axis, a non-positive pitch or
+/// bandwidth, or an all-zero smoothed field.
+pub(crate) fn build_kde_grid_with_steps(
+    batch: &RecordBatch,
+    x_col: &str,
+    y_col: &str,
+    bandwidth: Option<f64>,
+    cell_steps: (Option<f64>, Option<f64>),
 ) -> Option<KdeGrid> {
     let x_vals = column_as_f64(batch, x_col)?;
     let y_vals = column_as_f64(batch, y_col)?;
@@ -319,8 +351,32 @@ pub(crate) fn build_kde_grid(
     // adjacency) and gives contour true gap geometry. Before this fix the grid
     // held only the occupied centres, so a sparse axis read as densely packed
     // (the deliberate density-family re-baseline).
-    let dx = bin_step(&x_occ)?;
-    let dy = bin_step(&y_occ)?;
+    let is_temporal = |col: &str| {
+        batch.schema().field_with_name(col).is_ok_and(|f| {
+            matches!(
+                f.data_type(),
+                arrow::datatypes::DataType::Date32
+                    | arrow::datatypes::DataType::Date64
+                    | arrow::datatypes::DataType::Timestamp(_, _)
+            )
+        })
+    };
+    let resolve_step = |col: &str, occ: &[f64], hint: Option<f64>| -> Option<f64> {
+        let observed = bin_step(occ);
+        if is_temporal(col) {
+            return observed;
+        }
+        let valid_hint = hint.filter(|s| s.is_finite() && *s > 0.0).filter(|&s| {
+            // Reject a hint that is coarser than the batch's own bin
+            // spacing (would collapse bins) or would explode the lattice.
+            let finer_batch = observed.is_some_and(|obs| obs < s * (1.0 - 1e-6));
+            let span_cells = (occ[occ.len() - 1] - occ[0]) / s;
+            !finer_batch && span_cells.is_finite() && span_cells <= 2000.0
+        });
+        valid_hint.or(observed)
+    };
+    let dx = resolve_step(x_col, &x_occ, cell_steps.0)?;
+    let dy = resolve_step(y_col, &y_occ, cell_steps.1)?;
     if dx <= 0.0 || dy <= 0.0 {
         return None;
     }
@@ -423,7 +479,8 @@ impl MarkRenderer for Density2DRenderer {
             None => return,
         };
 
-        let grid = match build_kde_grid(batch, x_col, y_col, None) {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let grid = match build_kde_grid_with_steps(batch, x_col, y_col, None, cell_steps) {
             Some(g) => g,
             None => return,
         };
@@ -770,5 +827,47 @@ mod tests {
         );
         assert_eq!(g.cols(), 5, "five columns span the gapped axis");
         assert_eq!(g.rows(), 2, "the ungapped y axis is untouched");
+    }
+
+    #[test]
+    fn kde_grid_ignores_numeric_cell_step_on_timestamp_column() {
+        use arrow::array::TimestampMicrosecondArray;
+        use arrow::datatypes::TimeUnit;
+
+        let step_us = 3_600_000_000_i64; // 1 hour in microseconds
+        let base_us = 1_706_227_200_000_000_i64;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                false,
+            ),
+            Field::new("y_bin", DataType::Float64, false),
+            Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(TimestampMicrosecondArray::from(vec![
+                    base_us,
+                    base_us + step_us,
+                    base_us,
+                    base_us + step_us,
+                ])) as _,
+                Arc::new(Float64Array::from(vec![10.0, 10.0, 20.0, 20.0])) as _,
+                Arc::new(Float64Array::from(vec![2.0, 3.0, 4.0, 5.0])) as _,
+            ],
+        )
+        .unwrap();
+
+        // A numeric xDomain hint (e.g. step=1.0 from xDomain: [0, 100]) must
+        // be ignored on a Timestamp column rather than exploding the lattice.
+        let grid =
+            super::build_kde_grid_with_steps(&batch, "ts", "y_bin", None, (Some(1.0), Some(10.0)))
+                .expect("grid builds using microsecond bin_step");
+        assert_eq!(grid.cols(), 2);
+        assert_eq!(grid.dx, step_us as f64);
+        assert_eq!(grid.rows(), 2);
+        assert_eq!(grid.dy, 10.0);
     }
 }

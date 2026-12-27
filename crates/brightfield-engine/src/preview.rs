@@ -72,6 +72,7 @@
 //! `tests/preview_sink.rs`). The step makes no table, so a step after it in the
 //! chain reads what the sink read.
 
+use crate::column_sources::{column_sources, ColumnSources};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -142,6 +143,8 @@ pub enum LocalReader {
     Xml,
     /// `read-log`, over DuckDB's own `read_text`.
     Log,
+    /// `read-elements`, over DuckDB's own `read_text` with `webbed` loaded pre-lock.
+    Elements,
 }
 
 impl LocalReader {
@@ -153,6 +156,7 @@ impl LocalReader {
             Self::Ods => "read-ods",
             Self::Xml => "read-xml",
             Self::Log => "read-log",
+            Self::Elements => "read-elements",
         }
     }
 
@@ -163,7 +167,7 @@ impl LocalReader {
             Self::Yaml => "read_yaml",
             Self::Ods => "read_sheet",
             Self::Xml => "read_xml",
-            Self::Log => "read_text",
+            Self::Log | Self::Elements => "read_text",
         }
     }
 }
@@ -301,6 +305,13 @@ impl PreviewStop {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Clone the underlying atomic flag so crates without a dependency on
+    /// `brightfield-engine` can observe cancellation.
+    #[must_use]
+    pub fn raw_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
     }
 }
 
@@ -577,6 +588,38 @@ pub fn preview_first_page_stoppable(
     bounds: PreviewBounds<'_>,
     extensions: PreviewExtensions<'_>,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    preview_first_page_traced(
+        data,
+        reader,
+        root_table,
+        chain,
+        (root_table, 0),
+        limit,
+        bounds,
+        extensions,
+    )
+    .map(|(batches, _)| batches)
+}
+
+/// [`preview_first_page_stoppable`] that also says which column of a loaded
+/// table each result column is taken from. `loaded` names that table and how
+/// many of `chain`'s first steps only load it, such as the casts it is read
+/// through.
+///
+/// # Errors
+///
+/// As [`preview_first_page_stoppable`].
+#[allow(clippy::too_many_arguments)]
+pub fn preview_first_page_traced(
+    data: &Path,
+    reader: FileReader,
+    root_table: &str,
+    chain: &[(String, PreviewOp)],
+    loaded: (&str, usize),
+    limit: u64,
+    bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
+) -> Result<(Vec<RecordBatch>, ColumnSources), PreviewRefusal> {
     with_chain(
         ChainInput {
             data,
@@ -588,7 +631,10 @@ pub fn preview_first_page_stoppable(
         },
         bounds,
         |conn, last, refused, _| {
-            first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
+            let batches = first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)?;
+            let (table, loads) = loaded;
+            let steps = chain.get(loads..).unwrap_or_default();
+            Ok((batches, column_sources(conn, table, steps)))
         },
     )
 }
@@ -1946,6 +1992,14 @@ impl WarmPreview {
                 count_rows(conn, table, refused)
             })
         })
+    }
+
+    /// Which column of the loaded table `loaded` each column of the last of
+    /// `steps` is taken from, asked after the read that made them. `steps` are
+    /// those after the load.
+    #[must_use]
+    pub fn column_sources(&self, loaded: &str, steps: &[(String, PreviewOp)]) -> ColumnSources {
+        column_sources(&self.conn, loaded, steps)
     }
 
     /// **The profile of `table`**, a table the open or `steps` makes, with
@@ -4345,10 +4399,11 @@ ORDER BY matched.filename, line_number;
                 LocalReader::Ods,
                 LocalReader::Xml,
                 LocalReader::Log,
+                LocalReader::Elements,
             ]
             .into_iter()
-            .filter(|other| *other != reader)
             .map(LocalReader::function)
+            .filter(|f| *f != reader.function())
             .chain(["read_csv", "read_blob", "delta_scan"]);
             for function in others {
                 let swapped = format!(
@@ -4372,6 +4427,79 @@ ORDER BY matched.filename, line_number;
             let why = reader_refusal(&conn, reader, &scalar, path, &loaded);
             assert!(why.contains("disallowed external function"), "{why}");
         }
+    }
+
+    #[test]
+    fn local_reader_preview_admits_read_elements_html_and_xml_models() {
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let path = Path::new("/protocols/p/raw/page.html");
+        let loaded = BTreeSet::from(["webbed".to_owned()]);
+        let html_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, content AS text\n\
+               FROM read_text('{p}')\n\
+             ), found AS (\n\
+               SELECT file, text, unnest(range(1, html_extract_text(text, 'count(//tr)')[1]::BIGINT + 1)) AS position\n\
+               FROM files\n\
+             )\n\
+             SELECT\n\
+               html_extract_text(found.text, '(//tr)[' || found.position || ']/td[1]')[1] AS \"label\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = path.display()
+        );
+        let validated = validate_local_file_model(
+            &conn,
+            "t",
+            &html_model,
+            &[LocalReader::Elements.function()],
+            path,
+            &loaded,
+        )
+        .expect("html read-elements model validates");
+        assert_eq!(validated.reader_arg, path.to_string_lossy());
+
+        let xml_path = Path::new("/protocols/p/raw/items.xml");
+        let xml_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, CASE WHEN xml_valid(content) THEN content ELSE error(filename || ' is not well-formed XML') END AS text\n\
+               FROM (SELECT filename, regexp_replace(content, '^\\x{{FEFF}}?(<\\?xml[^>]*?)\\s+encoding\\s*=\\s*(\"[^\"]*\"|''[^'']*'')', '\\1') AS content FROM read_text('{p}'))\n\
+             ), found AS (\n\
+               SELECT file, generate_subscripts(elements, 1) AS position, unnest(elements) AS element\n\
+               FROM (SELECT file, xml_extract_elements(text, '//item') AS elements FROM files)\n\
+             )\n\
+             SELECT\n\
+               xml_extract_text(found.element, '/*/name')[1] AS \"name\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = xml_path.display()
+        );
+        let validated_xml = validate_local_file_model(
+            &conn,
+            "t",
+            &xml_model,
+            &[LocalReader::Elements.function()],
+            xml_path,
+            &loaded,
+        )
+        .expect("xml read-elements model validates");
+        assert_eq!(validated_xml.reader_arg, xml_path.to_string_lossy());
+
+        // Without webbed loaded, the `LOAD webbed;` line is refused.
+        let why = reader_refusal(
+            &conn,
+            LocalReader::Elements,
+            &html_model,
+            path,
+            &BTreeSet::new(),
+        );
+        assert!(why.contains("must open with"), "{why}");
     }
 
     #[test]

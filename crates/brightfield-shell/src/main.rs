@@ -1856,6 +1856,7 @@ fn main() -> Result<(), String> {
                 .with_credentials_vault(credentials_vault)
                 .with_credentials_load_error(credentials_load_error)
                 .with_appearance(appearance)
+                .with_ambient_field(brightfield_shell::preferences::load_ambient_field())
                 .with_initial_system_mode(initial_system_mode)
                 .with_system_mode_reader(brightfield_shell::appearance::system_mode)
                 .persisting_appearance()
@@ -1876,6 +1877,7 @@ fn main() -> Result<(), String> {
                 } else {
                     brightfield_shell::telemetry::Telemetry::inactive()
                 })
+                .with_reference_index_auto_refresh(shot_after.is_none() && !exit_after_first_frame)
                 .restoring_at_launch(spec.as_deref())
                 .running_with(brightfield_shell::run::Runner::this_binary())
                 .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),

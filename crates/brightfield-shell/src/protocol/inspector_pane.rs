@@ -1,6 +1,8 @@
 //! The inspector rail's Step section: node facts, run state, operator step
 //! values, and table checks and measures.
 
+use std::path::{Path, PathBuf};
+
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract::CheckSection;
@@ -15,7 +17,88 @@ use crate::design::Mode;
 use super::run_state::{
     check_message, human_bytes, run_state_recorded, step_status_gloss, step_status_word,
 };
+use super::spine::counted;
 use super::{mono_font, ui_font, ProtocolDoc, StepValuesView, ICON_INSPECTOR, INSPECTOR};
+
+/// Button label revealing a written local file or folder in the system file browser.
+#[cfg(target_os = "macos")]
+pub const REVEAL_IN_FINDER: &str = "Reveal in Finder";
+
+/// Button label revealing a written local file or folder in the system file browser.
+#[cfg(not(target_os = "macos"))]
+pub const REVEAL_IN_FINDER: &str = "Reveal folder";
+
+/// Button label copying a remote sink's written URI to the clipboard.
+pub const COPY_URI: &str = "Copy URI";
+
+/// What a file-writing sink step wrote on its last fresh or up-to-date run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SinkOutputTarget {
+    /// A single local file on disk.
+    File {
+        /// Destination as declared in the step (relative to the Protocol folder, or absolute).
+        destination: String,
+        /// Resolved path on disk used by **Reveal in Finder**.
+        full_path: PathBuf,
+        /// Exact byte size written, from the run record or filesystem metadata.
+        bytes: Option<u64>,
+    },
+    /// A local directory tree on disk (for example a partitioned `COPY ... TO` export).
+    Directory {
+        /// Destination as declared in the step.
+        destination: String,
+        /// Resolved directory path on disk used by **Reveal in Finder**.
+        full_path: PathBuf,
+        /// Number of regular files written inside the directory tree, or `None`
+        /// if the directory (or a subdirectory) could not be read on disk.
+        file_count: Option<usize>,
+        /// Total bytes across the directory tree, when measured.
+        bytes: Option<u64>,
+    },
+    /// A remote object-store or web URI (`s3://`, `r2://`, `gcs://`, `az://`, ...).
+    Remote {
+        /// Full URI written on Run, copied by **Copy URI**.
+        uri: String,
+    },
+}
+
+/// Post-Run output summary shown in the Inspector's Step section for a fresh or
+/// up-to-date file-writing sink step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SinkOutputSummary {
+    /// Name of the step that wrote the output.
+    pub step: String,
+    /// Written destination, measurements, and platform action target.
+    pub target: SinkOutputTarget,
+}
+
+/// Count regular files inside `dir` recursively without following symlinks,
+/// also summing their byte lengths. Returns `None` if `dir` or any traversed
+/// subdirectory cannot be read on disk so missing or unreadable folders fail
+/// closed instead of reporting zero files.
+pub(crate) fn measure_directory_tree(dir: &Path) -> Option<(usize, Option<u64>)> {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut saw_any = false;
+    while let Some(current) = stack.pop() {
+        let entries = std::fs::read_dir(&current).ok()?;
+        for entry in entries {
+            let entry = entry.ok()?;
+            let ft = entry.file_type().ok()?;
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                files += 1;
+                saw_any = true;
+                if let Ok(meta) = entry.metadata() {
+                    bytes = bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    Some((files, saw_any.then_some(bytes)))
+}
 
 /// The inspector rail: the selected asset's detail, each field with a
 /// plain-language explainer.
@@ -59,9 +142,21 @@ impl Item<ProtocolDoc> for InspectorPane {
         // area scrolls it and keeps its bar clear of the rows' ends.
         let mut asset_facts_present = false;
         let mut jump_to: Option<AssetId> = None;
+        let mut sink_action: Option<SinkOutputAction> = None;
+        let sink_output = doc.sink_output.clone();
         if let Some(super::Pick::Step(step)) = doc.model.pick() {
             if let Some(step_facts) = doc.model.step_facts(step) {
-                jump_to = step_inspector_body(ui, &step_facts, doc.step_values.as_ref(), mode);
+                let stale_state = doc.model.step_stale_state(step);
+                let (jumped, action) = step_inspector_body(
+                    ui,
+                    &step_facts,
+                    doc.step_values.as_ref(),
+                    sink_output.as_ref(),
+                    mode,
+                    stale_state,
+                );
+                jump_to = jumped;
+                sink_action = action;
             } else {
                 let sem = semantic(mode.is_dark());
                 ui.label(
@@ -89,13 +184,32 @@ impl Item<ProtocolDoc> for InspectorPane {
             let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
             if facts.present {
                 let step_values = doc.step_values.as_ref();
-                let stale = doc.model.node_stale_state(&facts.address).is_some();
-                inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+                let stale_state = doc.model.node_stale_state(&facts.address);
+                sink_action = inspector_body(
+                    ui,
+                    &facts,
+                    step_values,
+                    sink_output.as_ref(),
+                    mode,
+                    key_grammar_fed,
+                    stale_state,
+                );
             }
         }
         if let Some(id) = jump_to {
             doc.ask_asset_jump(&id);
             cx.request_repaint();
+        }
+        match sink_action {
+            Some(SinkOutputAction::Reveal(path)) => {
+                doc.ask_reveal_output(&path);
+                cx.request_repaint();
+            }
+            Some(SinkOutputAction::CopyUri(uri)) => {
+                doc.ask_copy_uri(&uri);
+                cx.request_repaint();
+            }
+            None => {}
         }
         // A saved operator step is edited in place from under its values, the
         // same schema form that made it opening over what the manifest holds.
@@ -237,6 +351,9 @@ pub(super) fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode)
 /// The heading the Step section draws over a picked step's reason.
 pub const REASON_LABEL: &str = "Why";
 
+/// The heading the Step section draws over an asset's recorded content hash.
+pub const CONTENT_HASH_LABEL: &str = "Content hash";
+
 /// The Step section's button that opens a saved operator step's form to
 /// change its `with:` and description in place.
 pub const EDIT_STEP: &str = "Edit step";
@@ -353,6 +470,98 @@ fn condition_ui(
 /// Muted line drawn in the Step section while `arc step describe` is in flight.
 pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
 
+/// Action requested by clicking the post-Run button in [`sink_output_ui`].
+enum SinkOutputAction {
+    Reveal(PathBuf),
+    CopyUri(String),
+}
+
+/// Render the compact post-Run output summary in the Step section header for
+/// a fresh or up-to-date file-writing sink step: destination path or URI,
+/// measured byte size (for files) or file count (for directories), and
+/// **Reveal in Finder** (local) or **Copy URI** (remote).
+fn sink_output_ui(
+    ui: &mut egui::Ui,
+    summary: &SinkOutputSummary,
+    mode: Mode,
+) -> Option<SinkOutputAction> {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    ui.label(
+        egui::RichText::new("OUTPUT")
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+    match &summary.target {
+        SinkOutputTarget::File {
+            destination,
+            full_path,
+            bytes,
+        } => {
+            ui.label(
+                egui::RichText::new(destination)
+                    .font(mono_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+            if let Some(b) = bytes {
+                ui.label(
+                    egui::RichText::new(human_bytes(*b))
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+            }
+            ui.add_space(spacing::SPACE_1);
+            let clicked = ui
+                .button(REVEAL_IN_FINDER)
+                .on_hover_text(full_path.display().to_string())
+                .clicked();
+            clicked.then(|| SinkOutputAction::Reveal(full_path.clone()))
+        }
+        SinkOutputTarget::Directory {
+            destination,
+            full_path,
+            file_count,
+            bytes,
+        } => {
+            ui.label(
+                egui::RichText::new(destination)
+                    .font(mono_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+            let detail = match (*file_count, *bytes) {
+                (Some(n), Some(b)) => format!("{} \u{b7} {}", counted(n, "file"), human_bytes(b)),
+                (Some(n), None) => counted(n, "file"),
+                (None, Some(b)) => format!("{} \u{b7} folder unavailable on disk", human_bytes(b)),
+                (None, None) => "Folder unavailable on disk.".to_string(),
+            };
+            ui.label(
+                egui::RichText::new(detail)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            ui.add_space(spacing::SPACE_1);
+            let clicked = ui
+                .button(REVEAL_IN_FINDER)
+                .on_hover_text(full_path.display().to_string())
+                .clicked();
+            clicked.then(|| SinkOutputAction::Reveal(full_path.clone()))
+        }
+        SinkOutputTarget::Remote { uri } => {
+            ui.label(
+                egui::RichText::new(uri)
+                    .font(mono_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+            ui.add_space(spacing::SPACE_1);
+            let clicked = ui
+                .button(COPY_URI)
+                .on_hover_text("Copy this remote address to the clipboard.")
+                .clicked();
+            clicked.then(|| SinkOutputAction::CopyUri(uri.clone()))
+        }
+    }
+}
+
 /// Render the selected asset's fields with explainers.
 ///
 /// The asset's label used to be a `heading()` here — a second type size inside
@@ -365,17 +574,21 @@ pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
 /// draws on a data-file window too, where no keystroke reaches the model,
 /// and a hint for a key that does nothing is worse than no hint.
 ///
-/// `stale` is whether an edit since the run has made the producing step stale
-/// ([`super::ProtocolModel::node_stale_state`]), which takes back the Status field's
-/// claim that a skipped step is up to date.
+/// `stale_state` is the stale run-state verdict from
+/// [`super::ProtocolModel::node_stale_state`] when an edit since the run has
+/// made the producing step stale, which overrides the Status field's claim
+/// that a skipped step is up to date and updates the `DATA` field from fresh
+/// to stale.
 fn inspector_body(
     ui: &mut egui::Ui,
     facts: &InspectorFacts,
     step_values: Option<&StepValuesView>,
+    sink_output: Option<&SinkOutputSummary>,
     mode: Mode,
     key_grammar_fed: bool,
-    stale: bool,
-) {
+    stale_state: Option<RunState>,
+) -> Option<SinkOutputAction> {
+    let stale = stale_state.is_some();
     let sem = semantic(mode.is_dark());
     ui.label(
         egui::RichText::new(&facts.label)
@@ -387,6 +600,8 @@ fn inspector_body(
             .font(ui_font())
             .color(chrome::colour(sem.text.secondary)),
     );
+
+    let sink_action = sink_output.and_then(|summary| sink_output_ui(ui, summary, mode));
 
     field(
         ui,
@@ -464,24 +679,24 @@ fn inspector_body(
     // The data-honesty channel, beside the execution channel above: what the
     // previewed data is worth against the pipeline as it stands, ingested
     // from the contract's recorded state + typed skip reason (see
-    // `run_state_recorded`). Only for produced assets — an external input is
-    // not run. The view is read-only today, so nothing is locally edited and
-    // the recorded verdict is composed against an empty `EditOverlay`; the
-    // editing bridge reports into that overlay when it lands.
+    // `run_state_recorded`) and composed with `EditOverlay` staleness when an
+    // edit since the run has overtaken the recorded verdict. Only for produced
+    // assets — an external input is not run.
     if facts.producing_step.is_some() {
-        run_state_field(
-            ui,
-            mode,
-            run_state_recorded(facts.step_state, facts.skip_reason),
-        );
+        let effective =
+            stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason));
+        run_state_field(ui, mode, effective);
     }
 
-    // Measured values exist only after a real run; the offline manifest carries
-    // lineage only, so say that rather than show blank rows. This is a *field*
-    // that is not yet measured, not a pane with nothing in it — the pane's
-    // empty state is the `Subject`'s, and it says something else entirely.
-    let measured =
-        facts.row_count.is_some() || facts.bytes.is_some() || facts.materialized.is_some();
+    // Measured values exist after a real run (or from read-only DuckDB
+    // DESCRIBE/EXPLAIN for an expanded CTE); an offline manifest with no
+    // database carries lineage alone, so say that rather than show blank rows.
+    let cte_measured = facts.estimated_rows.is_some() || !facts.schema.is_empty();
+    let measured = facts.row_count.is_some()
+        || facts.bytes.is_some()
+        || facts.content_hash.is_some()
+        || facts.materialized.is_some()
+        || cte_measured;
     if measured {
         if let Some(rc) = facts.row_count {
             field(
@@ -492,6 +707,45 @@ fn inspector_body(
                 "Row count measured on the last run.",
                 false,
             );
+        } else if let Some(est) = facts.estimated_rows {
+            field(
+                ui,
+                mode,
+                "Estimated rows",
+                &brightfield_protocol::format_estimated_rows(est),
+                "Estimated row count from EXPLAIN without running this CTE.",
+                false,
+            );
+        }
+        if !facts.schema.is_empty() {
+            let count_label = if facts.schema.len() == 1 {
+                "1 column".to_string()
+            } else {
+                format!("{} columns", facts.schema.len())
+            };
+            field(
+                ui,
+                mode,
+                "Schema",
+                &count_label,
+                "Columns reported by DESCRIBE without running this CTE.",
+                false,
+            );
+            ui.add_space(spacing::SPACE_1);
+            for col in &facts.schema {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(&col.name)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.primary)),
+                    );
+                    ui.label(
+                        egui::RichText::new(&col.data_type)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.muted)),
+                    );
+                });
+            }
         }
         if let Some(b) = facts.bytes {
             field(
@@ -501,6 +755,16 @@ fn inspector_body(
                 &human_bytes(b),
                 "Bytes written on the last run.",
                 false,
+            );
+        }
+        if let Some(hash) = &facts.content_hash {
+            field(
+                ui,
+                mode,
+                CONTENT_HASH_LABEL,
+                hash,
+                "Content hash recorded on the last run.",
+                true,
             );
         }
         if let Some(m) = facts.materialized {
@@ -513,7 +777,7 @@ fn inspector_body(
                 false,
             );
         }
-    } else if facts.kind != AssetKind::Report {
+    } else if facts.kind != AssetKind::Report && sink_output.is_none() {
         ui.add_space(spacing::SPACE_4);
         ui.label(
             egui::RichText::new(
@@ -539,6 +803,7 @@ fn inspector_body(
     }
 
     step_values_ui(ui, step_values, mode);
+    sink_action
 }
 
 /// Render a picked step's facts with clickable `Reads` and `Writes` asset pills.
@@ -547,8 +812,10 @@ fn step_inspector_body(
     ui: &mut egui::Ui,
     facts: &StepFacts,
     step_values: Option<&StepValuesView>,
+    sink_output: Option<&SinkOutputSummary>,
     mode: Mode,
-) -> Option<AssetId> {
+    stale_state: Option<RunState>,
+) -> (Option<AssetId>, Option<SinkOutputAction>) {
     let sem = semantic(mode.is_dark());
     ui.label(
         egui::RichText::new(&facts.step)
@@ -560,6 +827,8 @@ fn step_inspector_body(
             .font(ui_font())
             .color(chrome::colour(sem.text.secondary)),
     );
+
+    let sink_action = sink_output.and_then(|summary| sink_output_ui(ui, summary, mode));
 
     if let Some(reason) = &facts.reason {
         field(
@@ -592,11 +861,9 @@ fn step_inspector_body(
         false,
     );
 
-    run_state_field(
-        ui,
-        mode,
-        run_state_recorded(facts.step_state, facts.skip_reason),
-    );
+    let effective =
+        stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason));
+    run_state_field(ui, mode, effective);
 
     let mut clicked = None;
     if !facts.reads.is_empty() {
@@ -607,7 +874,7 @@ fn step_inspector_body(
     }
 
     step_values_ui(ui, step_values, mode);
-    clicked
+    (clicked, sink_action)
 }
 
 /// Draw a labelled row of clickable asset pills and return the clicked id.
@@ -761,8 +1028,8 @@ mod tests {
     use super::super::tests::EDGAR;
     use super::super::{ProtocolModel, StepValuesView};
     use super::{
-        checks_and_measures_ui, inspector_body, ASKING_STEP_VALUES, CHECKS_LABEL, MEASURES_LABEL,
-        REASON_LABEL,
+        checks_and_measures_ui, inspector_body, ASKING_STEP_VALUES, CHECKS_LABEL,
+        CONTENT_HASH_LABEL, MEASURES_LABEL, REASON_LABEL,
     };
 
     /// The text each shape painted, nested shapes included.
@@ -925,7 +1192,7 @@ mod tests {
                     start.id,
                 );
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    inspector_body(ui, &facts, None, Mode::Light, true, false);
+                    let _ = inspector_body(ui, &facts, None, None, Mode::Light, true, None);
                 });
                 let painted = painted_text(&output.shapes);
                 assert!(
@@ -1000,13 +1267,14 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let pending = ctx.run_ui(egui::RawInput::default(), |ui| {
-            inspector_body(
+            let _ = inspector_body(
                 ui,
                 &facts,
                 Some(&StepValuesView::Pending),
+                None,
                 Mode::Light,
                 true,
-                false,
+                None,
             );
         });
         let pending_texts = painted_text(&pending.shapes);
@@ -1017,13 +1285,14 @@ mod tests {
 
         let sentence = "step 'project' uses unknown operator 'not_an_operator'";
         let failed = ctx.run_ui(egui::RawInput::default(), |ui| {
-            inspector_body(
+            let _ = inspector_body(
                 ui,
                 &facts,
                 Some(&StepValuesView::Failed(sentence.to_string())),
+                None,
                 Mode::Light,
                 true,
-                false,
+                None,
             );
         });
         let failed_texts = painted_text(&failed.shapes);
@@ -1031,5 +1300,167 @@ mod tests {
             failed_texts.iter().any(|t| t == sentence),
             "failed state draws arc's refusal sentence: {failed_texts:?}"
         );
+    }
+
+    /// **An asset whose run recorded a content hash shows it beside its row
+    /// count and size; one whose run recorded none shows no hash row or
+    /// placeholder; before a run the notice names only values then shown.**
+    #[test]
+    fn inspector_body_shows_recorded_content_hash_and_omits_unrecorded() {
+        const HASHED_CONTRACT: &[u8] =
+            include_bytes!("../../../brightfield-protocol/fixtures/hashed_run.contract.json");
+        const EXPECTED_HASH: &str =
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+        let inputs = load_contract_str(HASHED_CONTRACT).expect("hashed contract loads");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        model.expand_all_folds();
+        let ctx = egui::Context::default();
+
+        // 1. Asset with recorded row count, size, and content hash.
+        model.select_id("asset.orders_hashed.orders".to_string());
+        let orders_facts = model.inspector(None);
+        assert_eq!(orders_facts.content_hash.as_deref(), Some(EXPECTED_HASH));
+
+        // Render inside a narrow inspector rail (200 pt) to verify the 64-char
+        // hash wraps cleanly within the available width without overflowing.
+        let rail_width = 200.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(rail_width, 800.0), |ui| {
+                ui.set_max_width(rail_width);
+                let _ = inspector_body(ui, &orders_facts, None, None, Mode::Light, true, None);
+            });
+        });
+        let painted = painted_text(&output.shapes);
+        let pos = |want: &str| {
+            painted
+                .iter()
+                .position(|t| t == want)
+                .unwrap_or_else(|| panic!("expected {want:?} in {painted:?}"))
+        };
+        let rows_at = pos("ROWS");
+        let size_at = pos("SIZE");
+        let hash_at = pos(&CONTENT_HASH_LABEL.to_uppercase());
+        let mat_at = pos("MATERIALIZED");
+        assert!(
+            rows_at < size_at && size_at < hash_at && hash_at < mat_at,
+            "content hash appears beside row count and size: {painted:?}"
+        );
+        assert!(painted.iter().any(|t| t == "120"), "row count: {painted:?}");
+        assert!(painted.iter().any(|t| t == "8.0 KB"), "size: {painted:?}");
+        assert!(
+            painted.iter().any(|t| t == EXPECTED_HASH),
+            "full content hash: {painted:?}"
+        );
+        assert!(
+            !painted.iter().any(|t| t.contains("No measured values yet")),
+            "measured asset must not draw pre-run notice: {painted:?}"
+        );
+        // Check that the painted hash galley wraps inside the narrow rail width.
+        let mut max_hash_width = 0.0_f32;
+        fn walk_hash_width(shape: &egui::Shape, target: &str, max_w: &mut f32) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == target => {
+                    *max_w = max_w.max(text.galley.size().x);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk_hash_width(s, target, max_w);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk_hash_width(&clipped.shape, EXPECTED_HASH, &mut max_hash_width);
+        }
+        assert!(
+            max_hash_width > 0.0 && max_hash_width <= rail_width + 1.0,
+            "content hash galley width {max_hash_width} exceeds narrow rail {rail_width}"
+        );
+
+        // 2. Asset from the same run with no recorded content hash: no heading
+        //    and no placeholder.
+        model.select_id("asset.orders_hashed.order_summary".to_string());
+        let summary_facts = model.inspector(None);
+        assert_eq!(summary_facts.content_hash, None);
+        let summary_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = inspector_body(ui, &summary_facts, None, None, Mode::Light, true, None);
+        });
+        let summary_painted = painted_text(&summary_out.shapes);
+        assert!(
+            summary_painted.iter().any(|t| t == "ROWS") && summary_painted.iter().any(|t| t == "4"),
+            "row count still renders: {summary_painted:?}"
+        );
+        assert!(
+            !summary_painted
+                .iter()
+                .any(|t| t == &CONTENT_HASH_LABEL.to_uppercase()),
+            "unhashed asset must not draw a CONTENT HASH heading: {summary_painted:?}"
+        );
+        for placeholder in ["—", "-", "none", "not measured", "N/A"] {
+            assert!(
+                !summary_painted.iter().any(|t| t == placeholder),
+                "unhashed asset must not draw placeholder {placeholder:?}: {summary_painted:?}"
+            );
+        }
+
+        // 3. Asset whose only recorded measurement is a content hash still
+        //    enters the measured branch instead of showing the pre-run notice.
+        let hash_only = InspectorFacts {
+            present: true,
+            label: "out.parquet".to_string(),
+            address: "file.p.out.parquet".to_string(),
+            kind: AssetKind::Dataset,
+            producing_step: Some("export".to_string()),
+            content_hash: Some(EXPECTED_HASH.to_string()),
+            ..InspectorFacts::empty()
+        };
+        let hash_only_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = inspector_body(ui, &hash_only, None, None, Mode::Light, true, None);
+        });
+        let hash_only_painted = painted_text(&hash_only_out.shapes);
+        assert!(
+            hash_only_painted
+                .iter()
+                .any(|t| t == &CONTENT_HASH_LABEL.to_uppercase())
+                && hash_only_painted.iter().any(|t| t == EXPECTED_HASH),
+            "hash-only asset draws content hash: {hash_only_painted:?}"
+        );
+        assert!(
+            !hash_only_painted
+                .iter()
+                .any(|t| t.contains("No measured values yet")),
+            "hash-only asset must not draw pre-run notice: {hash_only_painted:?}"
+        );
+
+        // 4. Offline asset (no run record): pre-run sentence names only values
+        //    that are shown once recorded (row count, size and content hash).
+        let offline = InspectorFacts {
+            present: true,
+            label: "orders".to_string(),
+            address: "asset.p.orders".to_string(),
+            kind: AssetKind::Table,
+            producing_step: Some("load".to_string()),
+            ..InspectorFacts::empty()
+        };
+        let offline_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = inspector_body(ui, &offline, None, None, Mode::Light, true, None);
+        });
+        let offline_painted = painted_text(&offline_out.shapes);
+        assert!(
+            offline_painted.iter().any(|t| {
+                t == "No measured values yet. This Protocol file shows how steps connect, \
+                      without a run record. Run the Protocol to see row count, size and content \
+                      hash."
+            }),
+            "offline asset draws truthful pre-run notice: {offline_painted:?}"
+        );
+        for heading in ["ROWS", "SIZE", "CONTENT HASH", "MATERIALIZED"] {
+            assert!(
+                !offline_painted.iter().any(|t| t == heading),
+                "offline asset must not draw measured heading {heading:?}: {offline_painted:?}"
+            );
+        }
     }
 }

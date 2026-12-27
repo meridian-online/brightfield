@@ -124,7 +124,7 @@
 use std::fmt;
 
 use arc::spec::{apply_yaml_edits, PathPart, SpecEdit};
-use brightfield_spec::ast::ValueOrParamRef;
+use brightfield_spec::ast::{Interactor, ValueOrParamRef};
 use brightfield_spec::edit::{
     apply_for_fresh_load, colour_legend_item_indices, colour_legends_below, concat_has_title,
     mark_item_index, plan_unnamed_colour_legend_removal, plot_at_path, plot_route,
@@ -492,7 +492,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 {
                     let spelled = one_line("channels", channels)?;
                     let named = set_key(text, item.clone(), "channels", spelled);
-                    in_place.push(named.clone());
+                    in_place.extend(channels_in_place(&item, interactor, channels));
                     rewritten.push(named);
                 }
                 if turned.kind == interactor.kind {
@@ -1301,6 +1301,38 @@ fn flow_scalar(item: &SpecValue) -> Option<String> {
             (!line.contains('\n')).then(|| line.to_string())
         }
         _ => None,
+    }
+}
+
+/// The rewrites that change each of `interactor`'s named channels for the one
+/// at its place in `turned`, inside the quotes and list it is written in.
+fn channels_in_place(
+    item: &[PathPart],
+    interactor: &Interactor,
+    turned: &SpecValue,
+) -> Vec<SpecEdit> {
+    let rewrite = |at: Option<usize>, from: &SpecValue, to: &SpecValue| {
+        let (SpecValue::String(from), SpecValue::String(to)) = (from, to) else {
+            return None;
+        };
+        let mut path = item.to_vec();
+        path.push(PathPart::from("channels"));
+        path.extend(at.map(PathPart::from));
+        (from != to).then(|| SpecEdit::RewriteFragment {
+            path,
+            from: from.clone(),
+            to: to.clone(),
+        })
+    };
+    match (interactor.options.get("channels"), turned) {
+        (Some(ValueOrParamRef::Value(SpecValue::Array(from))), SpecValue::Array(to)) => from
+            .iter()
+            .zip(to)
+            .enumerate()
+            .filter_map(|(at, (from, to))| rewrite(Some(at), from, to))
+            .collect(),
+        (Some(ValueOrParamRef::Value(from)), to) => rewrite(None, from, to).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 
