@@ -1177,7 +1177,7 @@ pub fn opacity_extent(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<(
 }
 
 /// How solid each row of `batch` is drawn by a mark of `channel_map`, 0 to 1:
-/// the factor every renderer multiplies a row's alpha by. A row with no number
+/// the factor a renderer multiplies a row's alpha by. A row with no number
 /// has `None` and is drawn clear. `None` for a mark with no opacity column, or
 /// one that does not read as numbers.
 #[must_use]
@@ -1193,7 +1193,7 @@ pub fn opacity_alphas(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<V
 /// ([`crate::scale::order_categories`]), dates are oldest first, and numbers
 /// are lowest first, each written as a `symbolDomain` entry of that value is
 /// (`4` for a whole number, `4.5` otherwise). `None` when the batch has no
-/// such column or it holds none of these.
+/// such column, or the column is of another kind.
 ///
 /// Only the different values are kept as it reads: a column of text is read
 /// in place, so a name is copied once however many rows hold it.

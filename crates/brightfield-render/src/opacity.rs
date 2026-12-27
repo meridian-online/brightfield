@@ -18,7 +18,8 @@ pub const OPACITY_STEPS: usize = 5;
 /// How an opacity scale runs between its ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpacityForm {
-    /// Straight between the ends: every `opacityScale` but the two below.
+    /// Straight between the ends: an `opacityScale` that is neither of the
+    /// two below.
     #[default]
     Linear,
     /// Along the logarithm (`opacityScale: log`).
