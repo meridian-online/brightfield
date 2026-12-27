@@ -7,6 +7,7 @@ use brightfield_render::channel::parse_font_size_str;
 use brightfield_render::mark::parse_colour_literal;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_spec::layout::collect_input_nodes;
+use brightfield_spec::support::exception_for;
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::{InputKind, ParseWarning};
 use brightfield_sql::ir::ScalarValue;
@@ -423,7 +424,7 @@ fn constant(
         ParseWarning::UnconsumedMarkOption { mark, key } => *mark == ours.kind && key == channel,
         ParseWarning::UnconsumedSort { mark } => *mark == ours.kind && channel == "sort",
         _ => false,
-    });
+    }) || exception_for(channel).is_some();
     // A sort that is read puts the names of a band scale in order, and the
     // order of those names is compared with the scale.
     if channel == "sort" && !ignored {

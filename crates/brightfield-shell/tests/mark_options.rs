@@ -145,34 +145,31 @@ fn sampling_an_opacity_column_is_refused_while_constant_opacity_is_allowed() {
         .map(|i| format!("    - {{ x: {i}, y: {}, w: {} }}\n", i * 2, i * 10))
         .collect();
 
-    let col_spec = dir.join("opacity_column.yaml");
-    std::fs::write(
-        &col_spec,
-        format!(
-            "data:\n  t:\n{rows}\
-             plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    opacity: w\n"
-        ),
-    )
-    .expect("write spec");
-    let err = compose_spec_sampled(col_spec.to_str().unwrap(), Some(rate))
-        .err()
-        .expect("sampling a plot with an opacity column must be refused");
-    assert!(
-        err.contains("refusing to sample") && err.contains("opacity"),
-        "expected opacity sampling refusal, got: {err}"
-    );
-
-    let const_spec = dir.join("opacity_const.yaml");
-    std::fs::write(
-        &const_spec,
-        format!(
-            "data:\n  t:\n{rows}\
-             plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    opacity: 0.5\n"
-        ),
-    )
-    .expect("write spec");
-    compose_spec_sampled(const_spec.to_str().unwrap(), Some(rate))
-        .expect("constant opacity does not depend on the sample and stays allowed");
+    for option in ["opacity", "fillOpacity", "strokeOpacity"] {
+        let compose = |value: &str| {
+            let spec = dir.join(format!("{option}_{value}.yaml"));
+            std::fs::write(
+                &spec,
+                format!(
+                    "data:\n  t:\n{rows}\
+                     plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+                     {option}: {value}\n"
+                ),
+            )
+            .expect("write spec");
+            compose_spec_sampled(spec.to_str().unwrap(), Some(rate))
+        };
+        let err = compose("w")
+            .err()
+            .expect("sampling a plot with an opacity column must be refused");
+        assert!(
+            err.contains("refusing to sample") && err.contains(&format!("Drop {option} from")),
+            "expected the {option} column to be refused, got: {err}"
+        );
+        compose("0.5").unwrap_or_else(|e| {
+            panic!("a constant {option} does not depend on the sample and stays allowed: {e}")
+        });
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

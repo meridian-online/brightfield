@@ -14,7 +14,7 @@
 
 use crate::support::harness::{button, housing, key_down};
 use brightfield_shell::app::CHART;
-use brightfield_shell::capture::{capture_png_prepared, WindowCapture};
+use brightfield_shell::capture::{capture_png_staged, WindowCapture};
 use brightfield_shell::data_grid::DATA;
 use brightfield_shell::design::Mode;
 use brightfield_shell::navigation::AxisLock;
@@ -380,25 +380,10 @@ fn collect_fills(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>
     }
 }
 
-/// `over` laid on `ground`, as the painter composites a premultiplied fill.
-fn composite(over: egui::Color32, ground: egui::Color32) -> [u8; 3] {
-    let keep = 1.0 - f32::from(over.a()) / 255.0;
-    let mix = |o: u8, g: u8| {
-        (f32::from(o) + f32::from(g) * keep)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    [
-        mix(over.r(), ground.r()),
-        mix(over.g(), ground.g()),
-        mix(over.b(), ground.b()),
-    ]
-}
-
-/// **The ground each of the band's cells is painted on** in a live window of
-/// `size`, and the rectangle the shelf band occupies over the hero pane, read
-/// off the shapes a headless frame handed the painter.
-fn cell_grounds(size: (f32, f32)) -> (Vec<[u8; 3]>, egui::Rect) {
+/// **The band ground** in a live window of `size`, and the rectangle the shelf
+/// band occupies over the hero pane, read off the shapes a headless frame
+/// handed the painter.
+fn band_ground_and_rect(size: (f32, f32)) -> ([u8; 3], egui::Rect) {
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
     let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
@@ -420,20 +405,13 @@ fn cell_grounds(size: (f32, f32)) -> (Vec<[u8; 3]>, egui::Rect) {
     let drawn = app.shelf_drawn().expect("the live window draws the band");
     let mut fills = Vec::new();
     shapes.iter().for_each(|s| collect_fills(s, &mut fills));
-    let at = |rect: egui::Rect| {
-        fills
-            .iter()
-            .rev()
-            .find(|(r, _)| *r == rect)
-            .map(|(_, fill)| *fill)
-            .expect("the band painted a fill over that rect")
-    };
-    let ground = at(drawn.rect);
-    let grounds = ShelfChannel::STANDING
+    let ground = fills
         .iter()
-        .map(|c| composite(at(drawn.cells[c.index()]), ground))
-        .collect();
-    (grounds, drawn.rect)
+        .rev()
+        .find(|(r, _)| *r == drawn.rect)
+        .map(|(_, fill)| [fill.r(), fill.g(), fill.b()])
+        .expect("the band painted a fill over its rect");
+    (ground, drawn.rect)
 }
 
 /// How many pixels inside `rect` of `image` are within `slack` of `colour` on
@@ -461,22 +439,19 @@ fn pixels_of_in_rect(
 }
 
 /// A headless render of the dashboard, as `brightfield-shot` makes it,
-/// draws no band: no ground a live window gives the mark, x and y cells appears
-/// inside the shelf-band strip at the top of the map pane. A live band puts
-/// thousands of pixels of each ground in that strip; checking the strip itself
-/// avoids false positives from incidental anti-aliased pixels elsewhere in the
-/// window chrome. The colour cell is left out of the count: its ground is the
-/// warm off-white other surfaces of the window share.
+/// draws no band: `shelf_drawn` stays `None` and the live band's neutral
+/// header ground does not fill the shelf-band strip at the top of the map pane.
 #[test]
 fn a_headless_capture_of_the_dashboard_draws_no_band() {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
     let size = boot.window_size();
-    let (grounds, band_rect) = cell_grounds(size);
+    let (ground, band_rect) = band_ground_and_rect(size);
     let out =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shelf_band_window.capture.png");
-    capture_png_prepared(
+    let mut drew_band = false;
+    capture_png_staged(
         WindowCapture {
             boot,
             layout: default_layout(),
@@ -489,23 +464,21 @@ fn a_headless_capture_of_the_dashboard_draws_no_band() {
         |app| {
             app.open_queue().ask_verb("show-chart");
         },
+        |app| {
+            drew_band = app.shelf_drawn().is_some();
+        },
     )
     .expect("the capture ran");
+    assert!(!drew_band, "the headless capture drew a shelf band");
     let image = image::open(&out)
         .expect("the capture reads back")
         .to_rgba8();
-
-    for channel in [ShelfChannel::Mark, ShelfChannel::X, ShelfChannel::Y] {
-        let ground = grounds[channel.index()];
-        let matched = pixels_of_in_rect(&image, band_rect, ground, 2);
-        assert!(
-            matched < 200,
-            "{} pixels in the shelf-band strip {band_rect:?} are the {} cell's ground {ground:?}: \
-             the capture drew a band",
-            matched,
-            channel.word()
-        );
-    }
+    let matched = pixels_of_in_rect(&image, band_rect, ground, 2);
+    assert!(
+        matched < 200,
+        "{matched} pixels in the shelf-band strip {band_rect:?} are the shelf band's ground {ground:?}: \
+         the capture drew a band"
+    );
 }
 
 /// **The hero's plot as a frame drew it, against the pane's body**: the band

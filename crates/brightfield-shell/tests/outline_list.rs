@@ -53,7 +53,7 @@ use brightfield_workbench::chrome;
 use brightfield_workbench::ItemCtx;
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::{Harness, SnapshotOptions};
-use meridian_design::{spacing, viz};
+use meridian_design::spacing;
 
 /// The Outline rail's default width.
 const WIDTH: f32 = 240.0;
@@ -61,12 +61,6 @@ const WIDTH: f32 = 240.0;
 /// Where the list's top left sits in the test's window, off the origin so no
 /// reading assumes the list starts at zero.
 const ORIGIN: egui::Pos2 = egui::pos2(12.0, 9.0);
-
-/// The slot each channel takes in the design system's categorical order, which
-/// is blue, gold, teal, red, violet, orange, plum, green, counted from zero.
-const TEAL: usize = 2;
-const VIOLET: usize = 4;
-const ORANGE: usize = 5;
 
 // ---------------------------------------------------------------------------
 // The fixture: the table a data file opens as, and the channels the tile takes.
@@ -316,14 +310,6 @@ fn search(list: &mut ColumnList, word: &str) -> Vec<ListReport> {
 
 fn moved(name: &str) -> ListReport {
     ListReport::Moved(name.to_string())
-}
-
-fn categorical(mode: Mode, slot: usize) -> egui::Color32 {
-    chrome::colour(if mode.is_dark() {
-        viz::CATEGORICAL_DARK[slot]
-    } else {
-        viz::CATEGORICAL_LIGHT[slot]
-    })
 }
 
 /// The names of the rows a frame drew, top to bottom.
@@ -1041,13 +1027,15 @@ fn a_key_with_a_modifier_held_is_not_the_lists() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_row_under_the_cursor_carries_a_three_point_bar_in_the_channels_hue() {
+fn the_row_under_the_cursor_carries_a_three_point_bar_in_the_cursor_bar_ink() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode);
-        for (channel, slot, held) in [
-            (ShelfChannel::X, TEAL, "population"),
-            (ShelfChannel::Y, VIOLET, "latitude"),
-            (ShelfChannel::Colour, ORANGE, "median_income"),
+        let cursor_bar_ink =
+            chrome::colour(meridian_design::semantic(mode.is_dark()).rows.cursor_bar);
+        for (channel, held) in [
+            (ShelfChannel::X, "population"),
+            (ShelfChannel::Y, "latitude"),
+            (ShelfChannel::Colour, "median_income"),
         ] {
             let mut list = list(channel);
             let frame = stage.draw(&mut list);
@@ -1068,29 +1056,9 @@ fn the_row_under_the_cursor_carries_a_three_point_bar_in_the_channels_hue() {
                 "{channel:?} {mode:?}"
             );
             assert!(near(bar.left(), row.rect.left()), "{channel:?} {mode:?}");
-            let hue = categorical(mode, slot);
-            // The strip's bar under the open tab is in the channel's hue as
-            // well, and belongs to the strip: it is the one fill in the hue
-            // that is not the row's.
-            let strip_bar = frame
-                .drawn
-                .tabs
-                .as_ref()
-                .and_then(|strip| strip.tabs.iter().find_map(|tab| tab.bar));
-            let painted: Vec<egui::Rect> = fills(&frame)
-                .into_iter()
-                .filter(|(rect, fill)| *fill == hue && Some(*rect) != strip_bar)
-                .map(|(rect, _)| rect)
-                .collect();
-            assert_eq!(
-                painted.len(),
-                1,
-                "{channel:?} {mode:?}: one fill in {hue:?} but the strip's, the bar"
-            );
             assert!(
-                near(painted[0].width(), 3.0) && near(painted[0].left(), row.rect.left()),
-                "{channel:?} {mode:?}: {:?}",
-                painted[0]
+                fills(&frame).contains(&(bar, cursor_bar_ink)),
+                "{channel:?} {mode:?}: cursor bar must paint in rows.cursor_bar ({cursor_bar_ink:?})"
             );
         }
     }

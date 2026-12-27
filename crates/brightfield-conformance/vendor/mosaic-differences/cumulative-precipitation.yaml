@@ -19,11 +19,6 @@
   brightfield: none
   cause: channel-expressions
 - layer: 3
-  at: plot 2, mark 1 (lineY), marker
-  mosaic: circle
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 2, mark 1 (lineY), x
   mosaic: 12 values, 1325376000000 to 1354320000000, sum 16078003200000 (#b8f033bb)
   brightfield: not read

@@ -635,9 +635,10 @@ impl ProtocolModel {
         self.edits.apply(step, recorded)
     }
 
-    /// Whether `step` is a file-writing sink step (a generated `COPY ... TO`
-    /// step, or a SQL step whose model writes a file or whose run contract
-    /// produced a file, directory, or remote output).
+    /// Whether `step` is a file-writing or publishing sink step (a generated
+    /// `COPY ... TO` step, a SQL step whose model writes a file or whose run
+    /// contract produced a file, directory, or remote output, or a publishing
+    /// operator in `crate::preview_writes::is_publisher_op`).
     #[must_use]
     pub fn is_sink_step(&self, step: &str) -> bool {
         if self.generated.as_ref().is_some_and(|g| {
@@ -645,6 +646,12 @@ impl ProtocolModel {
                 .iter()
                 .any(|s| s.name == step && crate::generated::writes_file(s))
         }) {
+            return true;
+        }
+        if matches!(
+            self.step_seam_kind(step),
+            Some(SeamKind::Op { name, .. }) if crate::preview_writes::is_publisher_op(&name)
+        ) {
             return true;
         }
         if !matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })) {
@@ -723,16 +730,45 @@ impl ProtocolModel {
         let run_id = self.run.as_ref().map(|r| r.run_id.clone());
         let dir = protocol_dir.or_else(|| self.protocol_dir());
 
-        // Prefer the run contract's recorded output asset when present.
-        let recorded = self.assets.values().find(|meta| {
-            meta.produced_by.as_deref() == Some(step)
-                && matches!(
-                    meta.contract_kind,
-                    ContractAssetKind::File
-                        | ContractAssetKind::Directory
-                        | ContractAssetKind::Remote
-                )
-        });
+        // Prefer the run contract's recorded output asset when present. For
+        // multi-file publishers such as `parquet_export` (which may emit both
+        // `dest` and a sidecar `.json` `descriptor_out`), prefer the primary
+        // export file over the JSON descriptor rather than whichever asset id
+        // sorts first.
+        let is_parquet_export = matches!(
+            self.step_seam_kind(step),
+            Some(SeamKind::Op { name, .. }) if name == "parquet_export"
+        );
+        let matching_assets: Vec<&brightfield_protocol::contract_graph::AssetMeta> = self
+            .assets
+            .values()
+            .filter(|meta| {
+                meta.produced_by.as_deref() == Some(step)
+                    && matches!(
+                        meta.contract_kind,
+                        ContractAssetKind::File
+                            | ContractAssetKind::Directory
+                            | ContractAssetKind::Remote
+                    )
+            })
+            .collect();
+        let recorded = if is_parquet_export && matching_assets.len() > 1 {
+            let ext_is = |meta: &&brightfield_protocol::contract_graph::AssetMeta,
+                          exts: &[&str]| {
+                meta.path.as_deref().is_some_and(|p| {
+                    let lower = p.to_ascii_lowercase();
+                    exts.iter().any(|ext| lower.ends_with(ext))
+                })
+            };
+            matching_assets
+                .iter()
+                .find(|m| ext_is(m, &[".parquet", ".pq"]))
+                .or_else(|| matching_assets.iter().find(|m| !ext_is(m, &[".json"])))
+                .or_else(|| matching_assets.first())
+                .copied()
+        } else {
+            matching_assets.first().copied()
+        };
         if let Some(meta) = recorded {
             if let Some(dest) = meta.path.as_deref().filter(|p| !p.is_empty()) {
                 if meta.contract_kind == ContractAssetKind::Remote || is_remote_destination(dest) {
@@ -1284,7 +1320,16 @@ impl ProtocolModel {
                 moments: c.moments.clone(),
             })
             .collect();
+        let marks = crate::column_mark::ColumnMarkIndex::from_facts(&self.columns);
         self.open_column_list_with_columns(tile, channel, channels, columns);
+        self.set_column_list_column_marks(marks);
+    }
+
+    /// Hand the open shelf column list the table's [`crate::column_mark::ColumnMarkIndex`].
+    pub fn set_column_list_column_marks(&mut self, marks: crate::column_mark::ColumnMarkIndex) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_column_marks(marks);
+        }
     }
 
     /// As [`Self::open_column_list`], offering an explicit column list (used
@@ -1835,11 +1880,35 @@ impl ProtocolModel {
         self.previous_measures.get(step).copied().flatten()
     }
 
-    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`.
+    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`,
+    /// keeping the Steps sheet's `status` column aligned with the Spine and
+    /// Inspector (`mark_steps_edited_and_open_for_reload_keep_steps_sheet_and_through_arc_edits_in_sync`).
     pub fn mark_steps_edited(&mut self, steps: &[String]) {
         for step in steps {
             self.edits.mark_edited(step.clone(), &self.graph_full);
         }
+        super::run_state::overtake_up_to_date(self.sheet.rows_mut(), &self.edits);
+    }
+
+    /// The adopted run's id, when a run record is loaded on this Protocol.
+    #[must_use]
+    pub fn adopted_run_id(&self) -> Option<&str> {
+        self.run.as_ref().map(|r| r.run_id.as_str())
+    }
+
+    /// Steps currently marked edited in `EditOverlay`.
+    #[must_use]
+    pub fn edited_steps(&self) -> Vec<String> {
+        self.edits.edited_steps().map(str::to_owned).collect()
+    }
+
+    /// Whether `step` has a recorded outcome in the adopted run (succeeded,
+    /// skipped as current, or failed rather than `NeverRun`).
+    #[must_use]
+    pub fn step_in_adopted_run(&self, step: &str) -> bool {
+        self.steps.get(step).is_some_and(|s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind()) != RunState::NeverRun
+        })
     }
 
     /// Labels of assets read and written by `step` on the full graph.
@@ -2260,5 +2329,196 @@ COPY orders TO 'exports/orders.csv' (HEADER);
         assert!(ran
             .sink_output_summary("build_and_export", None, None)
             .is_some());
+    }
+
+    #[test]
+    fn publisher_operators_report_post_run_sink_output_and_fetchers_do_not() {
+        use crate::protocol::SinkOutputTarget;
+
+        let contract_json = r#"{
+  "contract_version": "b5/1",
+  "run": {
+    "run_id": "run-pub-1",
+    "attempt_id": "run-pub-1",
+    "protocol": { "name": "pub_ops" },
+    "started_at": "2026-12-26T00:00:00Z",
+    "finished_at": "2026-12-26T00:00:01Z",
+    "outcome": "success"
+  },
+  "steps": [
+    {
+      "name": "fetch_raw",
+      "kind": "op",
+      "op_ref": { "name": "http_fetch", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "export_stata",
+      "kind": "op",
+      "op_ref": { "name": "stata_write", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "pack_bundle",
+      "kind": "op",
+      "op_ref": { "name": "archive_create", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "publish_sheet",
+      "kind": "op",
+      "op_ref": { "name": "google_sheets_write", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "export_parquet",
+      "kind": "op",
+      "op_ref": { "name": "parquet_export", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    }
+  ],
+  "assets": [
+    {
+      "id": "file:raw/data.csv",
+      "kind": "file",
+      "name": "raw/data.csv",
+      "path": "raw/data.csv",
+      "bytes": 120,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "fetch_raw",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.dta",
+      "kind": "file",
+      "name": "exports/orders.dta",
+      "path": "exports/orders.dta",
+      "bytes": 512,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_stata",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/bundle.zip",
+      "kind": "file",
+      "name": "exports/bundle.zip",
+      "path": "exports/bundle.zip",
+      "bytes": 256,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "pack_bundle",
+      "consumed_by": []
+    },
+    {
+      "id": "remote:https://docs.google.com/spreadsheets/d/abc123/edit#Summary",
+      "kind": "remote",
+      "name": "https://docs.google.com/spreadsheets/d/abc123/edit#Summary",
+      "path": null,
+      "bytes": null,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "publish_sheet",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.json",
+      "kind": "file",
+      "name": "exports/orders.json",
+      "path": "exports/orders.json",
+      "bytes": 64,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_parquet",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.parquet",
+      "kind": "file",
+      "name": "exports/orders.parquet",
+      "path": "exports/orders.parquet",
+      "bytes": 4096,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_parquet",
+      "consumed_by": []
+    }
+  ]
+}"#;
+        let inputs =
+            crate::protocol::load_contract_str(contract_json.as_bytes()).expect("contract loads");
+        let dir = std::path::Path::new("/tmp/pub_ops");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        // Fetch operators are not publishing sinks.
+        assert!(!model.is_sink_step("fetch_raw"));
+        assert_eq!(
+            model.sink_output_summary("fetch_raw", Some(dir), None),
+            None
+        );
+
+        // Publishing operators report their file or remote output summary after Run.
+        assert!(model.is_sink_step("export_stata"));
+        assert_eq!(
+            model
+                .sink_output_summary("export_stata", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/orders.dta".to_string(),
+                full_path: dir.join("exports/orders.dta"),
+                bytes: Some(512),
+            })
+        );
+
+        assert!(model.is_sink_step("pack_bundle"));
+        assert_eq!(
+            model
+                .sink_output_summary("pack_bundle", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/bundle.zip".to_string(),
+                full_path: dir.join("exports/bundle.zip"),
+                bytes: Some(256),
+            })
+        );
+
+        assert!(model.is_sink_step("publish_sheet"));
+        assert_eq!(
+            model
+                .sink_output_summary("publish_sheet", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::Remote {
+                uri: "https://docs.google.com/spreadsheets/d/abc123/edit#Summary".to_string(),
+            })
+        );
+
+        // Multi-output `parquet_export` prefers its primary `.parquet` file
+        // over its `.json` descriptor even though `.json` sorts earlier.
+        assert!(model.is_sink_step("export_parquet"));
+        assert_eq!(
+            model
+                .sink_output_summary("export_parquet", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/orders.parquet".to_string(),
+                full_path: dir.join("exports/orders.parquet"),
+                bytes: Some(4096),
+            })
+        );
+
+        // Preview runs never report post-Run output summaries.
+        let mut preview_inputs =
+            crate::protocol::load_contract_str(contract_json.as_bytes()).expect("contract loads");
+        preview_inputs.run_is_preview = true;
+        let preview = ProtocolModel::new(preview_inputs, Flow::Vertical);
+        assert_eq!(
+            preview.sink_output_summary("export_stata", Some(dir), None),
+            None
+        );
+        assert_eq!(
+            preview.sink_output_summary("publish_sheet", Some(dir), None),
+            None
+        );
     }
 }

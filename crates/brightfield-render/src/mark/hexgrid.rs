@@ -1,14 +1,15 @@
 //! Hexgrid mark renderer (`hexgrid` decorative dataless hex mesh).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath};
+use kurbo::BezPath;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{HexLattice, Scale, ScaleSet};
 
 use super::hexbin::HexbinRenderer;
-use super::{HighlightState, MarkOpacity, MarkRenderer};
+use super::{HighlightState, MarkRenderer};
 
 /// Default `binWidth` (pixels) — matches the hexbin default so a sibling
 /// overlays on-lattice.
@@ -301,11 +302,15 @@ impl MarkRenderer for HexgridRenderer {
         else {
             return;
         };
-        let stroke = kurbo::Stroke::new(HEXGRID_STROKE_WIDTH);
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let colour = opacity.apply_uniform(scales.ink().hexgrid_stroke);
+        let mesh = Self {
+            bin_width: channel_map.style().bin_width.unwrap_or(self.bin_width),
+        };
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(HEXGRID_STROKE_WIDTH));
+        let colour = channel_map
+            .colour_in(Channel::Stroke, scales.ink())
+            .unwrap_or(scales.ink().hexgrid_stroke);
 
-        if let Some(lat) = self.sibling_lattice(x_scale, y_scale, scales.hex_lattice()) {
+        if let Some(lat) = mesh.sibling_lattice(x_scale, y_scale, scales.hex_lattice()) {
             // Sibling hexbin: draw the mesh in DATA units and map through the
             // shared (widened) scales, so it coincides with the hexbin's hexes.
             for (cx, cy) in lat.data_centres() {
@@ -329,7 +334,7 @@ impl MarkRenderer for HexgridRenderer {
                 }
                 if ok {
                     path.close_path();
-                    scene.stroke(&stroke, Affine::IDENTITY, colour, None, &path);
+                    paint.stroke(scene, 0, &path, colour);
                 }
             }
             return;
@@ -342,9 +347,9 @@ impl MarkRenderer for HexgridRenderer {
             return;
         };
         let sqrt3 = 1.732_050_807_568_877_2_f64;
-        let size = self.bin_width / sqrt3;
-        let (dx, dy) = (self.bin_width / 2.0, size); // half-width, half-height
-        for (cx, cy) in Self::lattice_centres(x0, x1, y0, y1, self.bin_width) {
+        let size = mesh.bin_width / sqrt3;
+        let (dx, dy) = (mesh.bin_width / 2.0, size); // half-width, half-height
+        for (cx, cy) in Self::lattice_centres(x0, x1, y0, y1, mesh.bin_width) {
             let verts = HexbinRenderer::hex_vertices(cx, cy, dx, dy);
             let mut path = BezPath::new();
             path.move_to(verts[0]);
@@ -352,7 +357,7 @@ impl MarkRenderer for HexgridRenderer {
                 path.line_to(*v);
             }
             path.close_path();
-            scene.stroke(&stroke, Affine::IDENTITY, colour, None, &path);
+            paint.stroke(scene, 0, &path, colour);
         }
     }
 
