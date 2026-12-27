@@ -99,7 +99,7 @@ impl PageInputsState {
 pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
     let mut state = std::mem::take(&mut doc.page_inputs);
     let mut stale_clears: Vec<InputAction> = Vec::new();
-    let mut slider_updates: Vec<(String, f64, f64, Option<f64>, f64)> = Vec::new();
+    let mut slider_updates: Vec<(String, f64, f64, Option<f64>, f64, bool)> = Vec::new();
     if let Some(live) = doc.live_dashboard() {
         let generation = live.generation();
         let needs_build = !state.built;
@@ -152,6 +152,11 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                 model.sync_from_session(session);
             }
             for model in state.sliders.values_mut() {
+                if !needs_build {
+                    if let Some(shown) = doc.interval_drags.peek(model.key()) {
+                        model.value = shown;
+                    }
+                }
                 let param_source = model
                     .from
                     .as_ref()
@@ -159,14 +164,17 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                 if needs_build
                     || ((model.filter_by.is_some() || param_source) && model.derives_range())
                 {
+                    let value_before = model.value;
                     if let Ok(reconcile) = model.refresh(session) {
                         if !needs_build {
+                            let value_changed = (model.value - value_before).abs() > f64::EPSILON;
                             slider_updates.push((
                                 model.key().to_string(),
                                 model.min,
                                 model.max,
                                 model.step,
                                 model.value,
+                                value_changed,
                             ));
                         }
                         if let Some(action) = reconcile {
@@ -202,8 +210,10 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
         }
     }
     doc.page_inputs = state;
-    for (key, min, max, step, value) in slider_updates {
-        doc.interval_drags.sync_shown(&key, value);
+    for (key, min, max, step, value, value_changed) in slider_updates {
+        if value_changed {
+            doc.interval_drags.sync_shown(&key, value);
+        }
         if let Some(ctrl) = doc.composed.intervals.iter_mut().find(|c| c.key() == key) {
             ctrl.min = min;
             ctrl.max = max;

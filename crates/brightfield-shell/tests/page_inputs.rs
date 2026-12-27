@@ -609,3 +609,107 @@ vconcat:
         "switching Team to Aces must retract stale Player=Rhyne clause"
     );
 }
+
+/// Dragging a `filterBy` data-derived interval slider through `IntervalDrags`
+/// (as the Inspector or Controls rail does) retains the dragged handle value
+/// across subsequent `draw_page_inputs` / `sync_page_inputs` frames, while a
+/// subsequent upstream `filterBy` range shift that invalidates the dragged
+/// value reconciles both `IntervalDrags` and DuckDB.
+#[test]
+fn filter_by_slider_rail_drag_survives_sync_and_reconciles_on_range_shift() {
+    const SPEC: &str = r#"
+params:
+  cat: { select: intersect }
+  q: { select: intersect }
+data:
+  t:
+    - { kind: low, v: 10, y: 1 }
+    - { kind: low, v: 40, y: 2 }
+    - { kind: low, v: 50, y: 3 }
+    - { kind: high, v: 100, y: 4 }
+    - { kind: high, v: 200, y: 5 }
+vconcat:
+  - hconcat:
+      - input: menu
+        as: $cat
+        from: t
+        column: kind
+        value: low
+      - input: slider
+        select: interval
+        as: $q
+        from: t
+        column: v
+        filterBy: $cat
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+    width: 400
+    height: 220
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    let slider_path = "root/vconcat[0]/hconcat[1]";
+    let intervals = app.chart_doc().composed.intervals.clone();
+    assert_eq!(intervals.len(), 1);
+    let ctrl = intervals[0].clone();
+
+    // Drag the slider to 40.0 via the rail's IntervalDrags path.
+    app.chart_doc_mut().note_interval_drag(&ctrl, 40.0);
+    assert_eq!(app.chart_doc_mut().pump_interval_drags(&intervals), 1);
+
+    // Run frames so `draw_page_inputs` -> `sync_page_inputs` observes the new
+    // generation; the rail drag must not snap back to 50.0.
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        app.chart_doc().interval_drags.peek(ctrl.key()),
+        Some(40.0),
+        "rail drag must not snap back after sync_page_inputs"
+    );
+    assert_eq!(
+        app.chart_doc()
+            .page_inputs
+            .sliders
+            .get(slider_path)
+            .unwrap()
+            .value,
+        40.0
+    );
+
+    // Switch the upstream category menu to `high` (range [100, 200]): 40.0 is
+    // now out of range, so sync_page_inputs must reconcile the handle to 200.0
+    // and clear the stale [10, 40] selection clause.
+    let choose_high = app
+        .chart_doc_mut()
+        .page_inputs
+        .menus
+        .get_mut("root/vconcat[0]/hconcat[0]")
+        .unwrap()
+        .choose_value(&SpecValue::String("high".to_string()))
+        .unwrap();
+    assert!(app.chart_doc_mut().apply_input_action(choose_high));
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    assert_eq!(
+        app.chart_doc().interval_drags.peek(ctrl.key()),
+        Some(200.0),
+        "out-of-range shift must reconcile interval_drags to new max"
+    );
+    assert!(
+        app.chart_doc()
+            .live_dashboard()
+            .unwrap()
+            .session()
+            .current_selections()
+            .get("q")
+            .is_none_or(Vec::is_empty),
+        "stale slider selection clause must be retracted when range shifts past it"
+    );
+}

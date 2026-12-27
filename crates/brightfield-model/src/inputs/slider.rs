@@ -201,16 +201,16 @@ impl PageSliderModel {
         }
 
         let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
+        let param_val = match &self.target {
+            Some(InputTarget::Param(name)) => match session.current_params().get(name) {
+                Some(SpecValue::Integer(i)) => Some(*i as f64),
+                Some(SpecValue::Float(f)) if f.is_finite() => Some(*f),
+                _ => None,
+            },
+            _ => None,
+        };
         if !self.seeded {
             self.seeded = true;
-            let param_val = match &self.target {
-                Some(InputTarget::Param(name)) => match session.current_params().get(name) {
-                    Some(SpecValue::Integer(i)) => Some(*i as f64),
-                    Some(SpecValue::Float(f)) if f.is_finite() => Some(*f),
-                    _ => None,
-                },
-                _ => None,
-            };
             let raw = match &self.target {
                 Some(InputTarget::Param(_)) => param_val.or(self.declared_value),
                 _ => self.declared_value.or(param_val),
@@ -221,6 +221,10 @@ impl PageSliderModel {
             });
             self.value = raw.clamp(lo, hi);
             return Ok(None);
+        }
+
+        if let Some(live_param) = param_val {
+            self.value = live_param;
         }
 
         let held_clause = match &self.target {

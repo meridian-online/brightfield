@@ -139,6 +139,13 @@ impl IntervalDrags {
         handle.pending = Some(value);
     }
 
+    /// Current displayed handle value for `key` if a handle already exists,
+    /// without seeding one.
+    #[must_use]
+    pub fn peek(&self, key: &str) -> Option<f64> {
+        self.handles.get(key).map(|h| h.shown)
+    }
+
     /// Reconcile an existing drag handle's displayed value after an external
     /// range refresh (such as an upstream `filterBy` selection shifting a
     /// data-derived slider's `[min, max]`) without queueing a fresh dispatch.
