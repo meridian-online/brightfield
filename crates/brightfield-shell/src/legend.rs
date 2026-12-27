@@ -1259,8 +1259,8 @@ struct BlockLegend<'a> {
     options: &'a LegendOptions,
     /// What the legend's selection holds of its column: the names chosen,
     /// whose rows stay whole while the rest dim, or the range brushed, which
-    /// is drawn on the ramp. `None` for a legend that publishes nothing and
-    /// for one whose selection holds nothing.
+    /// is drawn on the ramp. `None` for a legend with no selection to
+    /// publish to and for one whose selection is empty.
     held: Option<&'a LegendHeld>,
 }
 
@@ -3256,9 +3256,6 @@ mod tests {
         );
     }
 
-    /// Wrapped categorical legend entries advance by their laid-out height so
-    /// multi-line labels never overlap the previous or next entry, and each
-    /// swatch aligns beside its own label's first line.
     /// The rects one drawing of a legend painted, each with its fill, and the
     /// parts it listed.
     type Painted = (Vec<(egui::Rect, egui::Color32)>, Vec<LegendPart>);
@@ -3372,6 +3369,9 @@ mod tests {
         }
     }
 
+    /// Wrapped categorical legend entries advance by their laid-out height so
+    /// multi-line labels never overlap the previous or next entry, and each
+    /// swatch aligns beside its own label's first line.
     #[test]
     fn wrapped_categorical_legend_entries_do_not_overlap() {
         let entries = vec![

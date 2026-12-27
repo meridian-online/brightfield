@@ -2296,8 +2296,8 @@ impl LegendPress {
 
 /// The legend among `doc`'s drawn legends, and the part of it, that a press
 /// at `at` acts on: a row that names a value or a ramp a brush reads, of a
-/// legend that names a selection. `None` over a legend that publishes
-/// nothing, over a stepped legend, over a row that stands for several
+/// legend that names a selection. `None` over a legend that names no
+/// selection, over a stepped legend, over a row that stands for several
 /// categories, and over the room between a legend's rows. The pointer's
 /// cursor and the press read this one answer.
 fn legend_target(doc: &ChartDoc, at: egui::Pos2) -> Option<(&legend::DrawnLegend, LegendTarget)> {
@@ -2849,9 +2849,9 @@ impl Item<ChartDoc> for ChartItem {
             ))
         });
         // A window with no device behind it paints no raster, and no legend
-        // beside one. Its legends are still laid out, into a `Ui` that paints
-        // nothing, so what a pointer does on a legend is the same with a
-        // device and without one.
+        // beside one. Its legends are still laid out, into an invisible `Ui`,
+        // so what a pointer does on a legend is the same with a device and
+        // without one.
         let unseen = (!textured)
             .then(|| ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).invisible()));
         let mut pages: Vec<legend::DrawnLegend> = Vec::new();

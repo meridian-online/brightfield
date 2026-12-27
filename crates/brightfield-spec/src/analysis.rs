@@ -2896,7 +2896,7 @@ fn collect_legends<'a>(component: &'a Component, path: &str, out: &mut Vec<Found
 
 /// The plot a legend reads, with its path, and the column the legend filters
 /// by when that plot draws one on the legend's channel. `own_plot` is the plot
-/// whose list the legend sits in, and `plots` every plot of the file.
+/// whose list the legend sits in, and `plots` the file's plots by name.
 fn legend_plot<'a>(
     plots: &'a [(String, &'a PlotNode)],
     node: &crate::ast::LegendNode,

@@ -41,7 +41,7 @@ impl LegendHeld {
     /// What `clause` holds of `column`, the legend's column as a clause spells
     /// it: the names of a membership test on that column, or the two ends of
     /// a range on it. `None` for a clause on another column or of another
-    /// shape, which says nothing about the legend's rows.
+    /// shape, which is not one a legend's rows can be read from.
     #[must_use]
     pub fn of(column: &str, clause: &SqlPredicate) -> Option<Self> {
         match clause {
@@ -179,9 +179,10 @@ impl LegendAct {
 }
 
 /// What a click on the row labelled `label` publishes. `adding` is whether
-/// Shift or Command was held. See [`brightfield_model::toggle::after_click`]:
-/// a click that leaves nothing chosen clears what stands, and publishes
-/// nothing where nothing stands.
+/// Shift or Command was held. The names left chosen are
+/// [`brightfield_model::toggle::after_click`]'s, and a click that leaves no
+/// name chosen clears the clause that stands
+/// (`a_click_chooses_one_name_shift_adds_and_a_click_on_the_only_one_clears`).
 ///
 /// The name is compared as text. DuckDB reads quoted text as the column's own
 /// type, so a column of numbers is matched by the label its row wears. A name
