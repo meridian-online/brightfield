@@ -54,6 +54,7 @@ pub(crate) fn draw_menu(
                 });
             }
             MenuStyle::Radio if !model.derived && !model.options.is_empty() => {
+                let vis_clip = rect.intersect(clip);
                 ui.vertical(|ui| {
                     if let Some(label) = model.label.as_deref() {
                         ui.label(egui::RichText::new(label).small().color(text_colour));
@@ -64,7 +65,10 @@ pub(crate) fn draw_menu(
                             !model.cleared && model.selected == i,
                             egui::RichText::new(&opt.label).color(text_colour),
                         );
-                        option_rects.push((opt.label.clone(), resp.rect));
+                        let opt_vis = resp.rect.intersect(vis_clip);
+                        if opt_vis.width() > 0.0 && opt_vis.height() > 0.0 {
+                            option_rects.push((opt.label.clone(), opt_vis));
+                        }
                         if resp.clicked() {
                             chosen = Some(i);
                         }

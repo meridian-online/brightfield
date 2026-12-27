@@ -108,6 +108,16 @@ const MAX_SYNC_PASSES: usize = 8;
 /// reconcile conflicting ranges.
 const INPUT_FAULT_TITLE: &str = "Page input could not update";
 
+struct SliderSyncUpdate {
+    key: String,
+    min: f64,
+    max: f64,
+    step: Option<f64>,
+    value: f64,
+    value_changed: bool,
+    seed_settled: bool,
+}
+
 /// Ensure page-input models exist for `doc`'s live spec and are refreshed
 /// against the live session whenever the document loads or selections change.
 pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
@@ -119,7 +129,7 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
     for pass in 0..MAX_SYNC_PASSES {
         let mut state = std::mem::take(&mut doc.page_inputs);
         let mut stale_clears: Vec<InputAction> = Vec::new();
-        let mut slider_updates: Vec<(String, f64, f64, Option<f64>, f64, bool)> = Vec::new();
+        let mut slider_updates: Vec<SliderSyncUpdate> = Vec::new();
         let mut first_error: Option<String> = None;
 
         if let Some(live) = doc.live_dashboard() {
@@ -181,6 +191,7 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                     model.sync_from_session(session);
                 }
                 for model in state.sliders.values_mut() {
+                    let is_pending = doc.interval_drags.is_pending(model.key());
                     if !needs_build {
                         if let Some(shown) = doc.interval_drags.peek(model.key()) {
                             model.value = shown;
@@ -190,24 +201,14 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                         .from
                         .as_ref()
                         .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                    let value_before = model.value;
+                    let mut refreshed = false;
                     if needs_build
                         || ((model.filter_by.is_some() || param_source) && model.derives_range())
                     {
-                        let value_before = model.value;
                         match model.refresh(session) {
                             Ok(reconcile) => {
-                                if !needs_build {
-                                    let value_changed =
-                                        (model.value - value_before).abs() > f64::EPSILON;
-                                    slider_updates.push((
-                                        model.key().to_string(),
-                                        model.min,
-                                        model.max,
-                                        model.step,
-                                        model.value,
-                                        value_changed,
-                                    ));
-                                }
+                                refreshed = true;
                                 if let Some(action) = reconcile {
                                     stale_clears.push(action);
                                 }
@@ -216,6 +217,27 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                                 first_error.get_or_insert(err);
                             }
                         }
+                    }
+                    // On initial build over a restored session already holding
+                    // a clause for this slider, seed `interval_drags` settled so
+                    // `shown()` does not overwrite the restored clause. On later
+                    // generations (without a pending drag), sync against
+                    // `session` so external clears reset the slider handle.
+                    let seed_settled = needs_build && model.has_held_clause(session);
+                    let synced_changed =
+                        !needs_build && !is_pending && model.sync_from_session(session);
+                    let value_changed = synced_changed
+                        || (refreshed && (model.value - value_before).abs() > f64::EPSILON);
+                    if seed_settled || value_changed || (!needs_build && refreshed) {
+                        slider_updates.push(SliderSyncUpdate {
+                            key: model.key().to_string(),
+                            min: model.min,
+                            max: model.max,
+                            step: model.step,
+                            value: model.value,
+                            value_changed,
+                            seed_settled,
+                        });
                     }
                 }
                 for model in state.searches.values_mut() {
@@ -253,22 +275,29 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
             }
         }
         doc.page_inputs = state;
-        for (key, min, max, step, value, value_changed) in slider_updates {
-            if value_changed {
-                doc.interval_drags.sync_shown(&key, value);
+        for update in slider_updates {
+            if update.seed_settled {
+                doc.interval_drags.seed_settled(&update.key, update.value);
+            } else if update.value_changed {
+                doc.interval_drags.sync_shown(&update.key, update.value);
             }
-            if let Some(ctrl) = doc.composed.intervals.iter_mut().find(|c| c.key() == key) {
-                ctrl.min = min;
-                ctrl.max = max;
-                ctrl.step = step;
-                ctrl.value = value;
+            if let Some(ctrl) = doc
+                .composed
+                .intervals
+                .iter_mut()
+                .find(|c| c.key() == update.key)
+            {
+                ctrl.min = update.min;
+                ctrl.max = update.max;
+                ctrl.step = update.step;
+                ctrl.value = update.value;
             }
-        }
-        if let Some(err) = first_error {
-            doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
         }
 
         if stale_clears.is_empty() {
+            if let Some(err) = first_error {
+                doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
+            }
             return;
         }
 
@@ -292,17 +321,19 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                 }
             }
         }
-        if !conflicting_params.is_empty() {
+        let conflict_fault = if conflicting_params.is_empty() {
+            None
+        } else {
             let mut names: Vec<String> = conflicting_params.iter().cloned().collect();
             names.sort();
-            doc.set_interaction_fault(crate::app::ChartFault::new(
+            Some(crate::app::ChartFault::new(
                 INPUT_FAULT_TITLE,
                 format!(
                     "Conflicting slider ranges for parameter(s): {}",
                     names.join(", ")
                 ),
-            ));
-        }
+            ))
+        };
 
         let mut dispatched_any = false;
         let mut cycle_detected = false;
@@ -337,6 +368,13 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
             }
             if doc.apply_input_action(action) {
                 dispatched_any = true;
+            }
+        }
+        if let Some(fault) = conflict_fault {
+            doc.set_interaction_fault(fault);
+        } else if let Some(err) = first_error {
+            if doc.interaction_fault().is_none() {
+                doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
             }
         }
         if cycle_detected || (dispatched_any && pass + 1 == MAX_SYNC_PASSES) {
@@ -508,6 +546,16 @@ pub(crate) fn draw_page_inputs(
                 doc.controls
                     .push(chrome::NamedControl::labelled(hit_rect, label));
             }
+            if let Some(clear_rect) = outcome.clear_rect {
+                let clear_vis = clear_rect.intersect(clip);
+                if clear_vis.width() > 0.0 && clear_vis.height() > 0.0 {
+                    doc.page_inputs
+                        .rects
+                        .push((format!("{key}/clear"), clear_vis));
+                    doc.controls
+                        .push(chrome::NamedControl::labelled(clear_vis, "Clear search"));
+                }
+            }
             if let Some(popup_rect) = outcome.popup_rect {
                 doc.page_inputs
                     .rects
@@ -603,9 +651,9 @@ pub(crate) fn draw_page_inputs(
     doc.page_inputs.dragging = dragging;
 
     // Apply table header sorts and incremental scroll batch loads against the session.
+    let mut table_error: Option<String> = None;
     if !table_sorts.is_empty() || !table_load_more.is_empty() {
         let mut state = std::mem::take(&mut doc.page_inputs);
-        let mut table_error: Option<String> = None;
         if let Some(live) = doc.live_dashboard() {
             let session = live.session();
             for (path, col, reset) in table_sorts {
@@ -637,14 +685,19 @@ pub(crate) fn draw_page_inputs(
             }
         }
         doc.page_inputs = state;
-        if let Some(err) = table_error {
-            doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
-        }
     }
 
     for action in actions {
         if doc.apply_input_action(action) {
             repaint = true;
+        }
+    }
+
+    // Surface table sort/load errors after dispatching concurrent hover clears
+    // so a ClearSelect in the same frame does not wipe the error banner.
+    if let Some(err) = table_error {
+        if doc.interaction_fault().is_none() {
+            doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
         }
     }
 

@@ -127,17 +127,28 @@ vconcat:
         "contains(lower(\"name\"), lower('phelps'))"
     );
 
-    // Clear via the search model -> restores all 3 rows.
-    let model = app
-        .chart_doc_mut()
+    // The `×` clear button is registered in both page_inputs.rects (for
+    // on_chrome hit protection) and named controls, and clicking it restores
+    // all 3 rows.
+    let clear_rect = app
+        .chart_doc()
         .page_inputs
-        .searches
-        .get_mut("root/vconcat[0]")
-        .unwrap();
-    model.note_text(String::new());
-    let clear = model.take_pending_action().expect("clear action");
-    assert!(app.chart_doc_mut().apply_input_action(clear));
-    frame(&mut app, &ctx, Vec::new());
+        .rect_for("root/vconcat[0]/input[search]/clear")
+        .expect("clear button registered in page_inputs.rects");
+    assert!(
+        app.chart_doc()
+            .page_inputs
+            .contains_pointer(clear_rect.center()),
+        "pointer over × clear button is protected by page_inputs.contains_pointer"
+    );
+    assert!(
+        app.chart_doc()
+            .controls
+            .iter()
+            .any(|c| c.name == "Clear search"),
+        "× clear button is exposed as a named control"
+    );
+    click(&mut app, &ctx, clear_rect.center());
     assert_eq!(mark_rows(&mut app, 0), 3, "all rows restored after clear");
 }
 

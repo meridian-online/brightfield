@@ -10,6 +10,8 @@ use crate::design::Mode;
 pub(crate) struct SearchOutcome {
     /// Interactive rect of the text edit control.
     pub rect: egui::Rect,
+    /// Interactive rect of the `×` clear button when visible.
+    pub clear_rect: Option<egui::Rect>,
     /// Screen rect of the open autocomplete popup, if drawn this frame.
     pub popup_rect: Option<egui::Rect>,
     /// Screen rects of rendered autocomplete suggestion items `(label, rect)`.
@@ -29,6 +31,7 @@ pub(crate) fn draw_search(
     let sem = semantic(mode.is_dark());
     let text_colour = chrome::colour(sem.text.primary);
     let mut drawn_rect = rect;
+    let mut clear_rect = None;
     let mut popup_rect = None;
     let mut suggestion_rects = Vec::new();
     let mut changed = false;
@@ -57,7 +60,9 @@ pub(crate) fn draw_search(
                 model.note_text(text);
                 changed = true;
             }
-            let clear_clicked = has_text && ui.small_button("×").clicked();
+            let clear_resp = has_text.then(|| ui.small_button("×"));
+            clear_rect = clear_resp.as_ref().map(|r| r.rect);
+            let clear_clicked = clear_resp.is_some_and(|r| r.clicked());
             if clear_clicked {
                 model.note_text(String::new());
                 changed = true;
@@ -132,6 +137,7 @@ pub(crate) fn draw_search(
 
     SearchOutcome {
         rect: drawn_rect,
+        clear_rect,
         popup_rect,
         suggestion_rects,
         changed,

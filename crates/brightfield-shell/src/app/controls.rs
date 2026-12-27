@@ -166,6 +166,7 @@ impl Item<ChartDoc> for ControlsPane {
         // all.
         // Whether any slider here is under the pointer's drag this frame,
         // which holds the region runs until it lets go.
+        crate::inputs::sync_page_inputs(doc);
         let mut dragging = false;
         let params = doc.composed.params.clone();
         if doc.is_live() && !params.is_empty() {

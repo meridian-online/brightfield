@@ -273,24 +273,6 @@ impl PageSliderModel {
             },
             _ => None,
         };
-        if !self.seeded {
-            self.seeded = true;
-            let raw = match &self.target {
-                Some(InputTarget::Param(_)) => param_val.or(self.declared_value),
-                _ => self.declared_value.or(param_val),
-            }
-            .unwrap_or(match self.mode {
-                SliderSelectMode::Interval => self.max,
-                SliderSelectMode::Param | SliderSelectMode::Point => (self.min + self.max) / 2.0,
-            });
-            self.value = raw.clamp(lo, hi);
-            return Ok(None);
-        }
-
-        if let Some(live_param) = param_val {
-            self.value = live_param;
-        }
-
         let held_clause = match &self.target {
             Some(InputTarget::Selection { name, contributor }) => session
                 .current_selections()
@@ -299,6 +281,23 @@ impl PageSliderModel {
                 .map(|(_, pred)| pred),
             _ => None,
         };
+        if !self.seeded {
+            self.seeded = true;
+            let held_val = held_clause.and_then(slider_value_from_predicate);
+            let raw = held_val
+                .or_else(|| match &self.target {
+                    Some(InputTarget::Param(_)) => param_val.or(self.declared_value),
+                    _ => self.declared_value.or(param_val),
+                })
+                .unwrap_or_else(|| self.resting_default());
+            self.value = raw.clamp(lo, hi);
+            return Ok(None);
+        }
+
+        if let Some(live_param) = param_val {
+            self.value = live_param;
+        }
+
         let out_of_range = self.value < lo || self.value > hi;
         if out_of_range {
             self.value = match self.mode {
@@ -341,6 +340,68 @@ impl PageSliderModel {
         }
 
         Ok(None)
+    }
+
+    /// Resting default value when no selection clause is held (upper bound for
+    /// interval sliders, declared value or midpoint for point/param sliders).
+    #[must_use]
+    pub fn resting_default(&self) -> f64 {
+        let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
+        match self.mode {
+            SliderSelectMode::Interval => self.max.clamp(lo, hi),
+            SliderSelectMode::Param | SliderSelectMode::Point => self
+                .declared_value
+                .unwrap_or((self.min + self.max) / 2.0)
+                .clamp(lo, hi),
+        }
+    }
+
+    /// Whether the live session currently holds a selection clause contributed
+    /// by this slider.
+    #[must_use]
+    pub fn has_held_clause(&self, session: &Session) -> bool {
+        matches!(
+            &self.target,
+            Some(InputTarget::Selection { name, contributor })
+                if session
+                    .current_selections()
+                    .get(name)
+                    .is_some_and(|entries| entries.iter().any(|(c, _)| c == contributor))
+        )
+    }
+
+    /// Re-sync `self.value` against the live session's selection clauses and
+    /// params (recovering a restored session's held bound or resetting to the
+    /// resting default after an external Clear Selection). Returns `true` when
+    /// `self.value` changed.
+    pub fn sync_from_session(&mut self, session: &Session) -> bool {
+        let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
+        let next = match &self.target {
+            Some(InputTarget::Param(name)) => match session.current_params().get(name) {
+                Some(SpecValue::Integer(i)) => Some((*i as f64).clamp(lo, hi)),
+                Some(SpecValue::Float(f)) if f.is_finite() => Some(f.clamp(lo, hi)),
+                _ => None,
+            },
+            Some(InputTarget::Selection { name, contributor }) => {
+                let held = session
+                    .current_selections()
+                    .get(name)
+                    .and_then(|entries| entries.iter().find(|(c, _)| c == contributor))
+                    .and_then(|(_, pred)| slider_value_from_predicate(pred));
+                match held {
+                    Some(v) => Some(v.clamp(lo, hi)),
+                    None => Some(self.resting_default()),
+                }
+            }
+            None => None,
+        };
+        if let Some(target_val) = next {
+            if (target_val - self.value).abs() > f64::EPSILON {
+                self.value = target_val;
+                return true;
+            }
+        }
+        false
     }
 
     /// Display label: explicit `label:`, else parameter/selection name, else
@@ -387,6 +448,20 @@ impl PageSliderModel {
                 })
             }
         }
+    }
+}
+
+fn slider_value_from_predicate(pred: &Predicate) -> Option<f64> {
+    let scalar_f64 = |v: &ScalarValue| match v {
+        ScalarValue::Float(f) if f.is_finite() => Some(*f),
+        ScalarValue::Int(i) => Some(*i as f64),
+        ScalarValue::RawNumber(s) => s.parse::<f64>().ok().filter(|n| n.is_finite()),
+        _ => None,
+    };
+    match pred {
+        Predicate::Interval { hi, .. } => scalar_f64(hi),
+        Predicate::Point { values, .. } => values.first().and_then(scalar_f64),
+        _ => None,
     }
 }
 

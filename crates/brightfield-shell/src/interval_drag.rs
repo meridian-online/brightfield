@@ -146,6 +146,20 @@ impl IntervalDrags {
         self.handles.get(key).map(|h| h.shown)
     }
 
+    /// Seed or update `key`'s handle as already settled at `value` without
+    /// arming a pending dispatch (used when reconstructing a slider from a
+    /// restored session's held clause or resetting after external Clear Selection).
+    pub fn seed_settled(&mut self, key: &str, value: f64) {
+        self.handles.insert(
+            key.to_string(),
+            Handle {
+                shown: value,
+                pending: None,
+                outstanding: false,
+            },
+        );
+    }
+
     /// Reconcile an existing drag handle's displayed value after an external
     /// range refresh (such as an upstream `filterBy` selection shifting a
     /// data-derived slider's `[min, max]`) without queueing a fresh dispatch.

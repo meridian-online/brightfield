@@ -907,3 +907,92 @@ vconcat:
         "table hover must still publish after releasing a page slider"
     );
 }
+
+/// Restoring a parked live session holding a slider selection clause preserves
+/// that clause and handle value instead of overwriting it with the spec default,
+/// and `clear_selection()` resets the slider handle back to its resting bound.
+#[test]
+fn selection_slider_preserves_restored_clause_and_resets_on_clear_selection() {
+    const SPEC: &str = r#"
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 40, y: 2 }
+    - { v: 100, y: 3 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+    width: 360
+    height: 180
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    let intervals = app.chart_doc().composed.intervals.clone();
+    let ctrl = intervals[0].clone();
+    // 46.0 lies on the derived (100 - 10) / 500 = 0.18 step grid (10 + 200 * 0.18).
+    app.chart_doc_mut().note_interval_drag(&ctrl, 46.0);
+    assert_eq!(app.chart_doc_mut().pump_interval_drags(&intervals), 1);
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(mark_rows(&mut app, 0), 2, "narrowed to [10, 46]");
+
+    // Simulate restoring a parked session whose live session already holds the
+    // narrowed slider clause into a fresh document (empty page_inputs & drags).
+    let mut restored_live = LiveDashboard::load_str(SPEC, None).expect("spec loads");
+    let _ = restored_live.present().expect("initial present");
+    let _ = restored_live
+        .apply(brightfield_engine::coordinator::Interaction::Select {
+            name: "q".to_string(),
+            contributor: brightfield_spec::analysis::ComponentPath(ctrl.key().to_string()),
+            predicate: brightfield_sql::ir::Predicate::Interval {
+                column: "\"v\"".to_string(),
+                lo: brightfield_sql::ir::ScalarValue::Float(10.0),
+                hi: brightfield_sql::ir::ScalarValue::Float(46.0),
+                meta: None,
+            },
+        })
+        .expect("seed held slider clause");
+    let restored_composed = restored_live.present().expect("restored present");
+    let mut boot = Boot::charts(restored_composed);
+    boot.live = Some(restored_live);
+    let mut restored_app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx2 = egui::Context::default();
+    frame(&mut restored_app, &ctx2, Vec::new());
+    frame(&mut restored_app, &ctx2, Vec::new());
+    assert_eq!(
+        mark_rows(&mut restored_app, 0),
+        2,
+        "restoring a parked session must preserve the slider's narrowed clause"
+    );
+    assert_eq!(
+        restored_app.chart_doc().interval_drags.peek(ctrl.key()),
+        Some(46.0),
+        "restored slider handle keeps the held bound"
+    );
+
+    // Global Clear Selection retracts the clause and resets the handle to max.
+    restored_app.chart_doc_mut().clear_selection();
+    frame(&mut restored_app, &ctx2, Vec::new());
+    assert_eq!(
+        mark_rows(&mut restored_app, 0),
+        3,
+        "all rows restored after clear"
+    );
+    assert_eq!(
+        restored_app.chart_doc().interval_drags.peek(ctrl.key()),
+        Some(100.0),
+        "slider handle resets to resting upper bound after clear_selection"
+    );
+}

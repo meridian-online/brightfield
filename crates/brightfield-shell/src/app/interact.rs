@@ -499,6 +499,30 @@ impl ChartDoc {
         self.active_selections = grid;
         self.explorer_filter.clear();
         for (name, contributor) in gestures {
+            // Reconcile any retracted selection slider's UI handle back to its
+            // resting default without arming a fresh dispatch.
+            if let Some(model) = self
+                .page_inputs
+                .sliders
+                .values_mut()
+                .find(|m| m.contributor == contributor)
+            {
+                let resting = model.resting_default();
+                model.value = resting;
+                self.interval_drags.seed_settled(model.key(), resting);
+            } else if let Some(ctrl) = self
+                .composed
+                .intervals
+                .iter()
+                .find(|c| c.key() == contributor.0)
+            {
+                let resting = if ctrl.is_point {
+                    (ctrl.min + ctrl.max) / 2.0
+                } else {
+                    ctrl.max
+                };
+                self.interval_drags.seed_settled(ctrl.key(), resting);
+            }
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
     }

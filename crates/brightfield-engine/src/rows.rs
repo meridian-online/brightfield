@@ -1725,56 +1725,29 @@ impl Session {
         Ok(result)
     }
 
-    /// Whether `source` has a stable natural scan order (either a stored DuckDB
-    /// base table, or a view over literal values / plain scans without
-    /// order-unstable operators like `GROUP BY`, `DISTINCT`, `PIVOT`, or
-    /// `JOIN`), so `row_number() OVER ()` preserves natural insertion order
-    /// across `LIMIT`/`OFFSET` batches while aggregate/distinct views fall back
-    /// to `ORDER BY ALL` for a deterministic total order.
+    /// Whether `source` has a stable natural scan order according to DuckDB's
+    /// own bound logical plan (`json_serialize_plan`), so `row_number() OVER ()`
+    /// preserves natural insertion order across `LIMIT`/`OFFSET` batches for
+    /// base tables and plain projection/filter views while views containing
+    /// aggregations, distinct, joins, set operations, or pivots fall back to
+    /// `ORDER BY ALL` (`has_stable_source_order_uses_duckdb_logical_plan`).
     fn has_stable_source_order(&self, source: &TableSource) -> bool {
-        let (schema, table) = match source {
-            TableSource::Plain(name) => (
-                "main".to_string(),
-                self.resolve_source_table(name).to_string(),
-            ),
-            TableSource::Qualified(parts) if parts.len() == 2 => {
-                (parts[0].clone(), parts[1].clone())
-            }
-            TableSource::Qualified(parts) if parts.len() >= 3 => (
-                parts[parts.len() - 2].clone(),
-                parts[parts.len() - 1].clone(),
-            ),
-            _ => return false,
-        };
-        let is_table = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM duckdb_tables() \
-                 WHERE schema_name = ?1 AND table_name = ?2",
-                duckdb::params![&schema, &table],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap_or(false);
-        if is_table {
-            return true;
-        }
-        let view_sql: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT sql FROM duckdb_views() \
-                 WHERE schema_name = ?1 AND view_name = ?2 LIMIT 1",
-                duckdb::params![&schema, &table],
-                |row| row.get(0),
-            )
-            .ok();
-        let Some(sql) = view_sql else {
+        let (src_sql, _) = self.format_table_source(source);
+        let probe = format!("SELECT * FROM {src_sql}");
+        let sql = format!(
+            "SELECT CAST(json_serialize_plan('{}', optimize := false) AS VARCHAR)",
+            probe.replace('\'', "''")
+        );
+        let Ok(json) = self.conn.query_row(&sql, [], |row| row.get::<_, String>(0)) else {
             return false;
         };
-        let lower = sql.to_ascii_lowercase();
-        !(lower.contains("group by")
-            || lower.contains("distinct")
-            || lower.contains("pivot")
-            || lower.contains(" join "))
+        let Ok(tree) = serde_json::from_str::<serde_json::Value>(&json) else {
+            return false;
+        };
+        let Some(plans) = tree.get("plans").and_then(serde_json::Value::as_array) else {
+            return false;
+        };
+        !plans.is_empty() && plans.iter().all(logical_plan_has_stable_order)
     }
 
     /// Query a paged batch of rows and total count for an `input: table` widget,
@@ -1996,6 +1969,37 @@ fn mark_filter_truthiness_sql(
         DataType::Dictionary(_, value_type) => mark_filter_truthiness_sql(expr, value_type),
         _ => format!("({expr}) IS NOT NULL"),
     }
+}
+
+/// Recursively verify every logical operator in a DuckDB `json_serialize_plan`
+/// tree preserves scan order (rejecting aggregations, distinct, joins, set
+/// operations, pivots, and unknown operators).
+fn logical_plan_has_stable_order(node: &serde_json::Value) -> bool {
+    let Some(kind) = node.get("type").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let stable_self = matches!(
+        kind,
+        "LOGICAL_GET"
+            | "LOGICAL_PROJECTION"
+            | "LOGICAL_FILTER"
+            | "LOGICAL_EXPRESSION_GET"
+            | "LOGICAL_CHUNK_GET"
+            | "LOGICAL_COLUMN_DATA_SCAN"
+            | "LOGICAL_DUMMY_SCAN"
+            | "LOGICAL_EMPTY_RESULT"
+            | "LOGICAL_ORDER_BY"
+            | "LOGICAL_LIMIT"
+            | "LOGICAL_TOP_N"
+            | "LOGICAL_CTE_REF"
+            | "LOGICAL_MATERIALIZED_CTE"
+    );
+    if !stable_self {
+        return false;
+    }
+    node.get("children")
+        .and_then(serde_json::Value::as_array)
+        .is_none_or(|children| children.iter().all(logical_plan_has_stable_order))
 }
 
 #[cfg(test)]
@@ -2540,6 +2544,34 @@ vconcat:
             .column_min_max(&src, "n", None, "root/slider")
             .expect("post-invalidation query");
         assert_eq!(after, Some((10.0, 99.0)));
+    }
+
+    #[test]
+    fn has_stable_source_order_uses_duckdb_logical_plan() {
+        let session = distinct_fixture_session();
+        session
+            .conn
+            .execute_batch(
+                "CREATE TABLE base_rows (is_distinct INTEGER, grp VARCHAR); \
+                 INSERT INTO base_rows VALUES (3, 'a'), (1, 'b'), (2, 'a'); \
+                 CREATE VIEW plain_with_distinct_col AS SELECT is_distinct, grp FROM base_rows; \
+                 CREATE VIEW grouped_multiline AS SELECT grp, count(*) AS c FROM base_rows GROUP\nBY grp; \
+                 CREATE VIEW nested_grouped AS SELECT * FROM grouped_multiline;",
+            )
+            .expect("create views");
+        assert!(session.has_stable_source_order(&TableSource::plain("base_rows")));
+        assert!(
+            session.has_stable_source_order(&TableSource::plain("plain_with_distinct_col")),
+            "column name `is_distinct` must not falsely trigger ORDER BY ALL"
+        );
+        assert!(
+            !session.has_stable_source_order(&TableSource::plain("grouped_multiline")),
+            "multiline GROUP BY view must use ORDER BY ALL"
+        );
+        assert!(
+            !session.has_stable_source_order(&TableSource::plain("nested_grouped")),
+            "nested view over grouped view must use ORDER BY ALL"
+        );
     }
 
     #[test]
