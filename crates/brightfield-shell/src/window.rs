@@ -1411,6 +1411,11 @@ impl Drop for MeridianApp {
     /// out a sibling whose field drops later.
     fn drop(&mut self) {
         self.charts.doc.stop_preview_reads();
+        self.charts.doc.stop_regions();
+        if let Some(stash) = &mut self.charts.draft_stash {
+            stash.stop_regions();
+        }
+        self.table_sessions.stop_regions();
         self.charts.column_profiles.stop_all();
         if let Some(typed) = &mut self.typed {
             typed.stop_all();

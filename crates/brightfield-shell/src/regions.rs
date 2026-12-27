@@ -406,16 +406,16 @@ impl RegionJob {
     }
 
     /// [`Self::run`], giving up between steps once `cancelled` is set. The
-    /// reader's interrupt stops a query under way, but one sent before a query
-    /// starts is lost, so the flag is read before each.
+    /// reader's interrupt stops a query under way, and
+    /// [`RegionReader::query_unless`] also checks `cancelled` between
+    /// `prepare` and execution so a run cancelled during `prepare` skips
+    /// execution (`query_while_stops_between_prepare_and_execution` in
+    /// `crates/brightfield-engine/src/rows.rs`).
     fn run_unless(self, cancelled: &AtomicBool) -> Option<PlotRegions> {
-        let stopped = || cancelled.load(Ordering::Relaxed);
+        let stopped = || cancelled.load(Ordering::Acquire);
         let read = |sql: &str| -> Option<Vec<RecordBatch>> {
-            if stopped() {
-                return None;
-            }
-            match self.reader.query(sql) {
-                Ok(batches) => Some(batches),
+            match self.reader.query_unless(sql, cancelled) {
+                Ok(batches) => batches,
                 Err(e) => {
                     if !stopped() {
                         eprintln!("warning: a region query failed: {e}");
@@ -433,6 +433,9 @@ impl RegionJob {
             ));
         };
         let counted = read(&grid_sql)?;
+        if stopped() {
+            return None;
+        }
         if rows_in_grid(&counted, &self.extent) < MIN_REGION_ROWS {
             return Some(PlotRegions::none(
                 self.x,
@@ -444,6 +447,9 @@ impl RegionJob {
         let grid = density_grid(&counted, &self.extent, self.bandwidth_scale);
         let mut regions = find_regions(&grid);
         regions.retain(|r| r.share >= MIN_DRAWN_SHARE);
+        if stopped() {
+            return None;
+        }
         let outlines = regions.iter().map(|r| region_outline(&grid, r)).collect();
         let anchors = regions.iter().map(|r| label_anchor(&grid, r)).collect();
         let names = if regions.is_empty() {
@@ -776,7 +782,7 @@ struct Flight {
 
 impl Flight {
     fn stop(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancelled.store(true, Ordering::Release);
         self.interrupt.interrupt();
     }
 }
@@ -802,19 +808,21 @@ pub struct RegionsWorker {
     runs: Vec<Run>,
 }
 
-/// A run's thread and the interrupt for the query it runs, kept until the
-/// thread ends.
+/// A run's thread, cancellation flag, and the interrupt for the query it runs,
+/// kept until the thread ends.
 struct Run {
     thread: std::thread::JoinHandle<()>,
+    cancelled: Arc<AtomicBool>,
     interrupt: Arc<duckdb::InterruptHandle>,
 }
 
-/// How long dropping the worker waits for its runs to end before it leaves
-/// the rest to finish alone. An interrupted query stops within a step, so a
-/// run still going after this is in a part of DuckDB an interrupt does not
-/// reach; the window it is dropped from (a rebuild, an open, a quit) should
-/// not wait on that.
-const STOP_PATIENCE: Duration = Duration::from_millis(250);
+/// How long dropping the worker waits for its runs to end before leaving the
+/// rest to finish alone. Matches [`crate::data_grid::PREVIEW_WORKERS_AWAITED`]
+/// so a region naming query whose `prepare` (SQL parsing, binding and
+/// join-order optimisation, which DuckDB does not interrupt) runs under heavy
+/// load still finishes and joins before the process can exit
+/// (`dropping_worker_waits_past_quarter_second_and_joins_slow_run`).
+const STOP_PATIENCE: Duration = crate::data_grid::PREVIEW_WORKERS_AWAITED;
 
 /// Wait for `runs` to end, for at most `patience`: each millisecond, take
 /// each run that has `finished` to `reap`, and `interrupt` each one left
@@ -873,10 +881,10 @@ impl RegionsWorker {
         let interrupt = job.reader.interrupt_handle();
         let (send, answer) = channel();
         let (stopped, wake) = (Arc::clone(&cancelled), self.wake.clone());
-        self.runs.retain(|run| !run.thread.is_finished());
+        self.reap_finished();
         let thread = crate::window::spawn_worker("map-regions", move || {
             let answer = job.run_unless(&stopped);
-            if !stopped.load(Ordering::Relaxed) {
+            if !stopped.load(Ordering::Acquire) {
                 let _ = send.send(answer);
                 if let Some(wake) = wake {
                     wake();
@@ -885,6 +893,7 @@ impl RegionsWorker {
         });
         self.runs.push(Run {
             thread,
+            cancelled: Arc::clone(&cancelled),
             interrupt: Arc::clone(&interrupt),
         });
         self.in_flight.insert(
@@ -950,7 +959,21 @@ impl RegionsWorker {
                 landed = true;
             }
         }
+        self.reap_finished();
         landed
+    }
+
+    /// Join any tracked worker thread that has already finished so handles are
+    /// reaped rather than detached.
+    fn reap_finished(&mut self) {
+        let (done, going): (Vec<Run>, Vec<Run>) = self
+            .runs
+            .drain(..)
+            .partition(|run| run.thread.is_finished());
+        self.runs = going;
+        for run in done {
+            let _ = run.thread.join();
+        }
     }
 
     /// The last answer for the plot at `plot_path`, whatever extent the plot is
@@ -1029,19 +1052,24 @@ impl RegionsWorker {
             flight.stop();
             self.asked.remove(&path);
         }
+        for run in &self.runs {
+            run.cancelled.store(true, Ordering::Release);
+            run.interrupt.interrupt();
+        }
     }
 }
 
 impl Drop for RegionsWorker {
-    /// Stop every run and wait for its thread, so no run outlives the worker:
-    /// the usual end, a quit included, is every thread joined.
+    /// Stop active runs and wait for tracked threads up to `STOP_PATIENCE`,
+    /// so runs finish and join before the worker drops
+    /// (`dropping_worker_joins_in_flight_duckdb_region_runs` in
+    /// `tests/regions_overlay.rs`).
     ///
     /// A run still going after `STOP_PATIENCE` is left to finish alone
-    /// rather than block the window. That is safe: it owns its reader and its
-    /// job, its stop flag is set so it gives up at its next step, and the
-    /// answer it would send has no receiver left. The one cost is the one the
-    /// join guards against, a crash if the process exits under it, which
-    /// needs a query no interrupt reaches still running at the exit.
+    /// rather than hang the window forever on an uninterruptible read. That is
+    /// safe while the process stays alive: it owns its reader and its job, its
+    /// stop flag is set so it gives up at its next step, and the answer it
+    /// would send has no receiver left.
     fn drop(&mut self) {
         self.stop_all();
         let left = wind_down(
@@ -1379,6 +1407,38 @@ mod tests {
         assert!(
             left[0].interrupts.get() > 1,
             "it was interrupted on every pass, not once"
+        );
+    }
+
+    #[test]
+    fn dropping_worker_waits_past_quarter_second_and_joins_slow_run() {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+        let interrupt = conn.interrupt_handle();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let run_cancelled = Arc::clone(&cancelled);
+        let run_exited = Arc::clone(&exited);
+        let thread = std::thread::spawn(move || {
+            // Simulate a region naming query whose `prepare` outlasts the old
+            // 250 ms cutoff before noticing cancellation.
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(
+                run_cancelled.load(Ordering::Acquire),
+                "drop set the cancellation flag on the tracked run"
+            );
+            run_exited.store(true, Ordering::Release);
+        });
+        let mut worker = RegionsWorker::default();
+        worker.runs.push(Run {
+            thread,
+            cancelled,
+            interrupt,
+        });
+
+        drop(worker);
+        assert!(
+            exited.load(Ordering::Acquire),
+            "dropping RegionsWorker waited past 250 ms and joined the slow run"
         );
     }
 }
