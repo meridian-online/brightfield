@@ -1971,9 +1971,10 @@ fn mark_filter_truthiness_sql(
     }
 }
 
-/// Recursively verify every logical operator in a DuckDB `json_serialize_plan`
-/// tree preserves scan order (rejecting aggregations, distinct, joins, set
-/// operations, pivots, and unknown operators).
+/// Recursively check whether the logical operators in a DuckDB
+/// `json_serialize_plan` tree preserve scan order (rejecting aggregations,
+/// distinct, joins, set operations, pivots, and unknown operators; verified by
+/// `has_stable_source_order_uses_duckdb_logical_plan`).
 fn logical_plan_has_stable_order(node: &serde_json::Value) -> bool {
     let Some(kind) = node.get("type").and_then(serde_json::Value::as_str) else {
         return false;
