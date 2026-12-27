@@ -231,6 +231,7 @@ pub mod palette_history;
 pub mod panel_tiles;
 pub mod paste_table;
 pub mod pick;
+pub mod pictures;
 pub mod pipeline;
 pub mod preferences;
 pub mod preview_connections;

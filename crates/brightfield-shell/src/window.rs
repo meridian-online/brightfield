@@ -1338,6 +1338,8 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// What the banner about undrawn pictures last said.
+    last_pictures_note: Option<String>,
     /// The `(run_id, files)` the possible-copies warning banner was last raised
     /// for, so in-place reloads over the same run keep a dismissed banner
     /// dismissed while a newer run or newly opened Protocol raises it again.
@@ -2155,6 +2157,7 @@ impl MeridianApp {
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_pictures_note: None,
             last_possible_copies: None,
             toasts: ToastLayer::new(),
             refusal_title: None,

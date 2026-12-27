@@ -259,6 +259,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             data.layout.y_range(),
         );
     }
+    show_the_globe(&mut scales, &[data]);
 
     // Anchor the value axis at zero for marks that need it (e.g. bars), so the
     // baseline lands on the axis rather than extrapolating off the plot. Applied
@@ -305,7 +306,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     }
 
     // A projected plot's graticule, as `draw_multi_mark_scene` draws it.
-    let graticule = crate::mark::PlotGraticule::of(&scales);
+    let graticule = plot_graticule(&scales, &[data]);
 
     // Marks, clipped to the plot area (or the full chart rect for frame-anchored
     // annotations that intentionally offset into the plot's margins).
@@ -315,7 +316,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         plot_area_rect(&data.layout)
     };
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &mark_clip);
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, true)) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
     render_entry(&mut scene, data, &scales);
@@ -341,7 +342,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             );
         }
     }
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
         crate::axis::render_graticule_labels(&mut scene, &data.layout, &meridians, &parallels, ink);
     }
@@ -559,7 +560,7 @@ pub fn complete_ramps(
 
 impl RampExtent {
     /// The ends as three rows of a number column, standing in for one of type
-    /// `kind`.
+    /// `kind`, so two columns of one mark stand side by side.
     ///
     /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
     /// mark still draws a ramp from one. A raster listed before that mark finds
@@ -964,6 +965,19 @@ pub fn resolve_pinned_scales_and_rows_past(
     (scales, rows_past)
 }
 
+/// The field that says what `channel`'s axis is made of: `col`, or for a pixel
+/// grid, whose rows are cells, the axis's end that each of them carries.
+fn axis_field<'a>(
+    schema: &'a arrow::datatypes::Schema,
+    channel: Channel,
+    col: &str,
+) -> Option<&'a arrow::datatypes::Field> {
+    schema
+        .field_with_name(col)
+        .ok()
+        .or_else(|| crate::mark::grid_end_field(schema, channel))
+}
+
 /// When an empty batch (e.g. a raster emptied by explicit `xDomain` /
 /// `yDomain`, or a plot with `Fixed` domains panned past its rows) inferred no
 /// positional scale on a pinned axis, seed the positional scale from the pin so
@@ -999,11 +1013,8 @@ fn seed_written_empty_scales(
                     continue;
                 }
                 let numeric_column = match entry.channel_map.get(channel) {
-                    Some(col) => entry
-                        .batch
-                        .schema()
-                        .field_with_name(col)
-                        .is_ok_and(|f| f.data_type().is_numeric()),
+                    Some(col) => axis_field(&entry.batch.schema(), channel, col)
+                        .is_some_and(|f| f.data_type().is_numeric()),
                     None => entry.channel_map.literal(channel).is_some(),
                 };
                 if !numeric_column {
@@ -1028,7 +1039,7 @@ fn seed_written_empty_scales(
             }
             PinnedDomain::Time(lo, hi) => {
                 let temporal_column = entry.channel_map.get(channel).is_some_and(|col| {
-                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                    axis_field(&entry.batch.schema(), channel, col).is_some_and(|f| {
                         matches!(
                             f.data_type(),
                             arrow::datatypes::DataType::Timestamp(_, _)
@@ -1208,14 +1219,15 @@ pub fn axis_reverse_applies(scales: &ScaleSet) -> bool {
 }
 
 /// Whether a plot's `colorDomain`, `colorRange` and `colorScale: quantize` with
-/// `colorN` set its colour scale: when a dot or a hexbin is among the marks the
-/// plot drew.
+/// `colorN` set its colour scale: when a dot, a hexbin or a specialist mark that
+/// builds its colours by a dot's rule ([`colour_reverse_applies`] lists them) is
+/// among the marks the plot drew.
 ///
-/// A dot and a hexbin build their fill ramps, and the keys set the ends and
-/// the colours of what they built, and cut the ramp into steps. A raster, a
+/// Those marks build their fill ramps, and the keys set the ends and the
+/// colours of what they built, and cut the ramp into steps. A raster, a
 /// heatmap and a cell keep the ramp they draw today under these keys, so a plot
-/// with none of those kinds draws as a file without them. A plot that mixes a
-/// dot or a hexbin with one of those shares one colour scale between them, and
+/// with none of those kinds draws as a file without them. A plot that mixes one
+/// that builds its ramp with one of those shares one colour scale between them, and
 /// their request sets the shared scale, as [`colour_reverse_applies`] says of
 /// `colorReverse`.
 ///
@@ -1230,7 +1242,8 @@ pub fn colour_override_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorDomain` and `colorRange` set its **categorical** colour
-/// scale: when the plot drew a line, an area, a bar, a rectangle, a cell or text.
+/// scale: when the plot drew a line, an area, a bar, a rectangle, a cell, text, a
+/// `denseLine` or a `rasterTile`.
 ///
 /// These marks take their categories from a `stroke` or `fill` column, and an
 /// author who writes the colours (one for the series that matters, grey for the
@@ -1255,12 +1268,15 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::RectX
                 | MarkKind::RectY
                 | MarkKind::Text
+                | MarkKind::DenseLine
+                | MarkKind::RasterTile
         )
     })
 }
 
 /// Whether a plot's `colorReverse` runs its colour the other way: when a dot is
-/// among the marks the plot drew.
+/// among the marks the plot drew, or a specialist mark that builds its colours
+/// by a dot's rule.
 ///
 /// A dot builds its fill ramp and its categories from the scheme the plot names,
 /// and the key reverses what it built. A raster, a heatmap, a cell and a hexbin
@@ -1276,25 +1292,51 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
     marks.iter().any(|kind| {
         matches!(
             kind,
-            MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle
+            MarkKind::Dot
+                | MarkKind::DotX
+                | MarkKind::DotY
+                | MarkKind::Circle
+                | MarkKind::Hexagon
+                | MarkKind::WaffleX
+                | MarkKind::WaffleY
+                | MarkKind::Vector
+                | MarkKind::VectorX
+                | MarkKind::VectorY
+                | MarkKind::Spike
+                | MarkKind::Voronoi
+                | MarkKind::VoronoiMesh
+                | MarkKind::DelaunayMesh
+                | MarkKind::DelaunayLink
+                | MarkKind::Hull
         )
     })
 }
 
 /// Whether a plot's `colorScale: diverging` sets its colour scale: when a dot
-/// is among `marks`, the one family `default_renderers_scaled` hands a
-/// diverging scale to that builds [`Scale::Diverging`]. A choropleth, a hexbin,
-/// a raster, a heatmap and a cell keep their linear ramp under `diverging`.
+/// is among `marks`, or a specialist mark that builds its colours by a dot's
+/// rule ([`colour_reverse_applies`] lists them). A choropleth, a hexbin, a
+/// raster, a heatmap and a cell keep their linear ramp under `diverging`.
+///
+/// A `denseLine` or a `rasterTile` draws the scale too, along its density.
 ///
 /// It is the judge an editor asks before it offers `diverging`, of the marks
 /// whose fill reads data: a dot in a literal ink builds no ramp.
 #[must_use]
 pub fn colour_diverging_applies(marks: &[MarkKind]) -> bool {
-    colour_reverse_applies(marks)
+    colour_reverse_applies(marks) || colours_a_pixel_grid(marks)
+}
+
+/// Whether a mark whose cells are coloured along their density is among `marks`.
+/// Its ramp is made as a dot's is, at the plot's `colorScale`.
+fn colours_a_pixel_grid(marks: &[MarkKind]) -> bool {
+    marks
+        .iter()
+        .any(|kind| matches!(kind, MarkKind::DenseLine | MarkKind::RasterTile))
 }
 
 /// Whether a plot's `colorScale: quantize` (stepped colours) sets its colour
-/// scale: when a dot or a hexbin is among `marks`, the marks whose fill ramp
+/// scale: when a dot, a hexbin or a specialist mark that builds its colours by a
+/// dot's rule is among `marks`, the marks whose fill ramp
 /// `apply_colour_override` cuts into [`Scale::Quantized`] and whose renderers
 /// paint it. A choropleth, a raster, a heatmap and a cell keep their linear
 /// ramp under `quantize`.
@@ -1307,15 +1349,17 @@ pub fn colour_steps_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorScale: log` and `colorScale: quantile` set its colour
-/// scale: when a dot or a choropleth is among `marks`, the two renderers
-/// `default_renderers_scaled` hands the scale to. A hexbin, a raster and a cell
-/// draw their linear ramp under either name.
+/// scale: when a dot, a choropleth or a specialist mark that builds its colours
+/// by a dot's rule is among `marks`. A hexbin, a raster and a cell draw their
+/// linear ramp under either name.
+///
+/// A `denseLine` or a `rasterTile` draws both too, along its density.
 ///
 /// It is the judge an editor asks before it offers the two, of the marks whose
 /// fill reads data: a dot or a country in a literal ink builds no ramp.
 #[must_use]
 pub fn colour_log_quantile_applies(marks: &[MarkKind]) -> bool {
-    colour_reverse_applies(marks) || marks.contains(&MarkKind::Geo)
+    colour_reverse_applies(marks) || marks.contains(&MarkKind::Geo) || colours_a_pixel_grid(marks)
 }
 
 /// Run each colour scale the other way, as the plot's `colorReverse: true`
@@ -1801,6 +1845,8 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         );
     }
 
+    show_the_globe(&mut scales, entries);
+
     // Anchor value axes at zero for any mark that needs it (e.g. bars).
     let mut zero_channels: Vec<Channel> = Vec::new();
     for entry in entries {
@@ -1895,6 +1941,42 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
     }
 
     scales
+}
+
+/// Give a plot that draws its globe (a `sphere` or a `graticule`) the frame the
+/// projection has with no data on it, as Observable Plot gives every projected
+/// plot, so the outline is in view whatever its other layers hold. A projected
+/// plot with neither mark keeps the frame its data fits.
+fn show_the_globe(scales: &mut ScaleSet, entries: &[&ChartData<'_>]) {
+    let projection = entries
+        .iter()
+        .filter(|entry| entry.renderer.globe().is_some())
+        .find_map(|entry| entry.channel_map.projection());
+    if let (Some(projection), Some(entry)) = (projection, entries.first()) {
+        crate::mark::fit_globe(
+            scales,
+            projection,
+            entry.layout.x_range(),
+            entry.layout.y_range(),
+        );
+    }
+}
+
+/// The graticule a projected plot draws and labels by itself, and whether it is
+/// still to be drawn: a `graticule` mark among `entries` draws its own lines, and
+/// takes the labels.
+fn plot_graticule(
+    scales: &ScaleSet,
+    entries: &[&ChartData<'_>],
+) -> Option<(crate::mark::PlotGraticule, bool)> {
+    let graticule = crate::mark::PlotGraticule::of(scales)?;
+    let marked = entries
+        .iter()
+        .any(|entry| entry.renderer.globe() == Some(crate::mark::GlobeMark::Graticule));
+    Some(match scales.projection().filter(|_| marked) {
+        Some(projection) => (graticule.every_ten(projection), false),
+        None => (graticule, true),
+    })
 }
 
 /// Frame-drawing options shared across axis layout, gridlines, and multi-mark
@@ -2108,7 +2190,7 @@ fn draw_multi_mark_scene(
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
     let graticule = (!frame.strip_chrome)
-        .then(|| crate::mark::PlotGraticule::of(scales))
+        .then(|| plot_graticule(scales, entries))
         .flatten();
 
     // Render each mark layer. Ordinary marks (and any graticule) share a plot-
@@ -2132,7 +2214,7 @@ fn draw_multi_mark_scene(
             active_clip = Some(use_chart_clip);
         }
     };
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, true)) = &graticule {
         set_clip(&mut scene, false);
         graticule.stroke(&mut scene, ink.grid);
     }
@@ -2160,7 +2242,7 @@ fn draw_multi_mark_scene(
     if !suppress_frame {
         draw_axes(&mut scene, layout, scales, frame, ink);
     }
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
         crate::axis::render_graticule_labels(&mut scene, layout, &meridians, &parallels, ink);
     }
@@ -4722,6 +4804,52 @@ mod tests {
         }
     }
 
+    /// A vector can put one number column on its fill and another on its stroke.
+    /// Each ramp is put back to its own column's ends, and one that was not
+    /// measured is unknown and leaves the other known.
+    #[test]
+    fn a_mark_with_two_ramps_has_each_put_back() {
+        let numbers = |v: Vec<f64>| std::sync::Arc::new(arrow::array::Float64Array::from(v)) as _;
+        let drawn = RecordBatch::try_from_iter([
+            ("v", numbers(vec![4.0, 5.0])),
+            ("w", numbers(vec![40.0, 50.0])),
+        ])
+        .unwrap();
+        let mut map = ChannelMap::new();
+        map.insert(Channel::Fill, "v".to_string());
+        map.insert(Channel::Stroke, "w".to_string());
+        let registry = crate::mark::default_renderers();
+        let vector =
+            crate::mark::find_renderer(&registry, brightfield_spec::vocab::MarkKind::Vector)
+                .expect("a vector is drawn");
+        assert_eq!(vector.ramp_channels(), [Channel::Fill, Channel::Stroke]);
+        let ends = |min, max| {
+            Some(RampExtent {
+                min,
+                max,
+                least_positive: None,
+            })
+        };
+        let ramps = |fill, stroke| {
+            complete_ramps(
+                &[layer(&drawn, &map, vector, None)],
+                &[vec![(Channel::Fill, fill), (Channel::Stroke, stroke)]],
+            )
+        };
+        let linear = |min, max| Some(RampDomain::Linear { min, max });
+        assert_eq!(
+            ramps(ends(-9.0, 9.0), ends(-90.0, 90.0)),
+            [
+                (Channel::Fill, linear(-9.0, 9.0)),
+                (Channel::Stroke, linear(-90.0, 90.0))
+            ]
+        );
+        assert_eq!(
+            ramps(ends(-9.0, 9.0), None),
+            [(Channel::Fill, linear(-9.0, 9.0)), (Channel::Stroke, None)]
+        );
+    }
+
     /// **The union across a plot's marks is built by the same rule the drawn
     /// domain is built by.** `union_scales` appends each band scale's unseen
     /// categories in mark order; so does the merge, or the containment test
@@ -5391,6 +5519,39 @@ mod tests {
                 .any(|&v| (f32::from_bits(v) - 300.0).abs() < 1e-3),
             "frame-anchored text clip must extend to full chart width 300.0"
         );
+    }
+
+    /// A pixel grid with no cells carries its axis's ends in place of the
+    /// column, and keeps an axis of dates by them.
+    #[test]
+    fn an_empty_pixel_grid_keeps_its_pinned_axis_of_dates() {
+        let seeded = |end: DataType| {
+            let schema = Arc::new(Schema::new(vec![Field::new("__bf_grid_x0", end, true)]));
+            let empty = RecordBatch::new_empty(schema);
+            let mut cm = ChannelMap::new();
+            cm.insert(Channel::X, "day".to_string());
+            let renderer = crate::mark::RasterRenderer::default();
+            let entry = ChartData {
+                batch: &empty,
+                channel_map: &cm,
+                renderer: &renderer,
+                layout: ChartLayout::new(300.0, 200.0),
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            };
+            let pins = PinnedDomains {
+                x: Some(PinnedDomain::Time(0, 86_400_000_000)),
+                x_written: true,
+                ..PinnedDomains::default()
+            };
+            let mut scales = ScaleSet::new();
+            seed_written_empty_scales(&mut scales, &[&entry], &pins);
+            matches!(scales.get(Channel::X), Some(Scale::Time { .. }))
+        };
+        assert!(seeded(DataType::Date32));
+        assert!(!seeded(DataType::Float64), "numbers are no axis of dates");
     }
 
     #[test]

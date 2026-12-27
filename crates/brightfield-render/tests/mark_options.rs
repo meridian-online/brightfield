@@ -10,16 +10,19 @@ use std::sync::Arc;
 use arrow::array::{Float64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use kurbo::{BezPath, PathEl, Shape};
 use vello::Scene;
 
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::mark::{
-    AreaAxis, AreaRenderer, BarAxis, BarRenderer, CellRenderer, DotRenderer, HighlightState,
-    HighlightStyle, LineAxis, LineRenderer, MarkRenderer, RectKind, RectRenderer, RuleAxis,
-    RuleRenderer, TextRenderer,
+    elements, AreaAxis, AreaRenderer, BarAxis, BarRenderer, CellRenderer, DotRenderer,
+    HighlightState, HighlightStyle, LineAxis, LineRenderer, MarkRenderer, RectKind, RectRenderer,
+    RuleAxis, RuleRenderer, TextRenderer,
 };
+use brightfield_render::pick::Outline;
 use brightfield_render::scale::{infer_scales, Scale};
 use brightfield_render::scene::{unrestorable_under_sampling, Unrestorable, UnsampledDomains};
+use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Component, Format};
 
 const X_RANGE: (f64, f64) = (40.0, 440.0);
@@ -871,4 +874,96 @@ fn sqrt_radius_scale_is_refused_under_sampling() {
         unrestorable_under_sampling(&fixed_scales, &UnsampledDomains::default()).is_empty(),
         "a bubble plot with both rDomain and rRange fixed must stay sampleable"
     );
+}
+
+/// The outline of each row `kind` draws, which is what it paints.
+fn shapes(kind: MarkKind, batch: &RecordBatch, cm: &ChannelMap) -> Vec<BezPath> {
+    let scales = infer_scales(batch, cm, X_RANGE, Y_RANGE);
+    elements(kind, batch, cm, &scales)
+        .into_iter()
+        .map(|element| match element.outline {
+            Outline::Filled(path) | Outline::Stroke { path, .. } => path,
+            _ => panic!("{kind} draws paths"),
+        })
+        .collect()
+}
+
+/// A hexagon turned by a column turns row by row, and a row whose column is
+/// empty is not drawn, as Plot leaves one out.
+#[test]
+fn a_hexagon_is_turned_by_a_column_and_by_a_number() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("turn", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![Some(0.0), Some(90.0), None])),
+        ],
+    )
+    .unwrap();
+    let sines = |rotate: &str| -> Vec<f64> {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: hexagon\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+             rotate: {rotate}\n"
+        ));
+        // Its first corner is straight down from its middle until it is turned.
+        shapes(MarkKind::Hexagon, &batch, &cm)
+            .iter()
+            .map(|path| {
+                let middle = path.bounding_box().center();
+                let Some(PathEl::MoveTo(corner)) = path.elements().first() else {
+                    panic!("a hexagon starts at a corner");
+                };
+                let reach = *corner - middle;
+                -reach.x / reach.hypot()
+            })
+            .collect()
+    };
+    let near = |got: Vec<f64>, want: &[f64]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(
+            got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+            "{got:?}"
+        );
+    };
+    near(sines("turn"), &[0.0, 1.0]);
+    near(sines("90")[..1].to_vec(), &[1.0]);
+}
+
+/// `lengthScale: identity` draws a `length` column's numbers as pixels, where
+/// the default scale makes the middle one twelve.
+#[test]
+fn a_vectors_length_is_in_pixels_when_the_plot_says_so() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("len", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![30.0, 30.0, 30.0])),
+        ],
+    )
+    .unwrap();
+    // The path of an unturned vector is as tall as it is long.
+    let tall = |scale: &str| {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: vector\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+             length: len\n{scale}"
+        ));
+        shapes(MarkKind::Vector, &batch, &cm)[0]
+            .bounding_box()
+            .height()
+    };
+    assert!((tall("") - 12.0).abs() < 0.1, "{}", tall(""));
+    let pixels = tall("lengthScale: identity\n");
+    assert!((pixels - 30.0).abs() < 0.1, "{pixels}");
 }

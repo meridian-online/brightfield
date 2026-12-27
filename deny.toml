@@ -108,8 +108,12 @@ ignore = [
   "RUSTSEC-2025-0141",
   "RUSTSEC-2024-0320",
   # rustybuzz 0.20.1 and ttf-parser 0.25.1 — unmaintained-crate NOTICES, not
-  # vulnerabilities: Typst's text shaper and font parser. They read only the
-  # fonts bundled with meridian-design. No safe upgrade exists.
+  # vulnerabilities: the text shaper and font parser of Typst and of resvg. For
+  # Typst they read only the fonts bundled with meridian-design. For resvg,
+  # which brightfield-shell draws an `image` mark's SVG pictures with, they read
+  # the fonts installed on the computer and shape the words a picture holds,
+  # which may be a stranger's; a picture brings no font of its own. No safe
+  # upgrade exists.
   "RUSTSEC-2026-0206",
   "RUSTSEC-2026-0192",
   # zip 6.0.0: four advisories in `ZipArchive::extract` and

@@ -57,6 +57,7 @@ const EXCEPTIONS: &[(&str, ExceptionReason)] = &[
     ("ariaDescription", ExceptionReason::WebPage),
     ("ariaHidden", ExceptionReason::WebPage),
     ("ariaLabel", ExceptionReason::WebPage),
+    ("crossOrigin", ExceptionReason::WebPage),
     ("fontFamily", ExceptionReason::Typeface),
     ("fontVariant", ExceptionReason::Typeface),
     ("href", ExceptionReason::WebPage),
@@ -69,8 +70,8 @@ const EXCEPTIONS: &[(&str, ExceptionReason)] = &[
 ];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's
-/// size, name and margins, its colour scale, its radius ends and its
-/// projection. The axis attributes read are [`READ_AXIS_ATTRIBUTES`].
+/// size, name and margins, its colour scale, its radius ends, its length scale
+/// and its projection. The axis attributes read are [`READ_AXIS_ATTRIBUTES`].
 pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "colorDomain",
     "colorLabel",
@@ -82,6 +83,7 @@ pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "colorScheme",
     "height",
     "inset",
+    "lengthScale",
     "margin",
     "marginBottom",
     "marginLeft",
@@ -142,10 +144,12 @@ pub fn plot_attribute_support(name: &str) -> Support {
 /// `mark`.
 #[must_use]
 pub fn mark_option_support(mark: &str, key: &str) -> Support {
-    if let Some(reason) = exception_for(key) {
-        Support::Exception(reason)
-    } else if mark_option_is_consumed_by(mark, key) {
+    // `imageRendering` is drawn on the marks that are pictures, and left out on
+    // the rest.
+    if mark_option_is_consumed_by(mark, key) {
         Support::Read
+    } else if let Some(reason) = exception_for(key) {
+        Support::Exception(reason)
     } else {
         Support::NotDrawnYet
     }
