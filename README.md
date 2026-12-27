@@ -19,7 +19,7 @@ brew install meridian-online/tap/brightfield
 brightfield path/to/protocol/arcform.yaml
 ```
 
-The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from v0.1.12 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
+The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from v0.1.13 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
 
 ```sh
 # The Protocol's bound report (report.md or manifest report:) as a PDF, with inline values, tables, charts and provenance
