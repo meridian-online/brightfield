@@ -410,7 +410,7 @@ fn a_tile_with_many_notes_caps_them_and_keeps_its_chart_inside() {
         "plot:\n\
          - mark: text\n  data: { from: co2_per_capita_change }\n  \
          x: change_pct\n  y: country\n  text: country\n  \
-         fontFamily: serif\n  fontWeight: bold\n  fontStyle: italic\n  lineWidth: 20\n  \
+         lineHeight: 2\n  fontWeight: bold\n  fontStyle: italic\n  lineWidth: 20\n  \
          fillOpacity: 0.5\n  strokeWidth: 2\n  rotate: 45\n",
     )
     .expect("the panel writes");

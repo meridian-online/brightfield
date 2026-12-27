@@ -961,7 +961,7 @@ fn door_tree_surface(mode: Mode, name: &str) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// The door over the fixed tree with two of its Protocols in Recents, so both halves and their
@@ -1008,7 +1008,7 @@ fn door_tree_with_recents_surface(mode: Mode, name: &str) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 #[test]

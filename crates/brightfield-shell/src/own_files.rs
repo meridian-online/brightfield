@@ -2062,6 +2062,9 @@ fn run_preview_for_open_cancellable(
         // So does one whose file-writing step, database connection or step left
         // to Run cannot be left out of the preview.
         Err(log) if crate::preview_writes::is_not_previewed(&log) => Ok(None),
+        // And one whose nested Protocol arc refused a download part-way through: the steps
+        // before it ran, and the run's record says which step failed and why.
+        Err(log) if log.contains(crate::preview_writes::ARC_REFUSES_A_DOWNLOAD) => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }

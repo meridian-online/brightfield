@@ -37,7 +37,7 @@ use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use egui::epaint::{ClippedShape, Shape};
-use meridian_design::{semantic, viz};
+use meridian_design::semantic;
 
 /// The Outline rail's default width.
 const WIDTH: f32 = 240.0;
@@ -45,14 +45,6 @@ const WIDTH: f32 = 240.0;
 /// Where the list's top left sits in the test's window, off the origin so no
 /// reading assumes the list starts at zero.
 const ORIGIN: egui::Pos2 = egui::pos2(12.0, 9.0);
-
-/// The slot each channel takes in the design system's categorical order, which
-/// is blue, gold, teal, red, violet, orange, plum, green, counted from zero.
-const TEAL: usize = 2;
-const VIOLET: usize = 4;
-/// Colour's slot, read from the design system's order and not from the
-/// function that assigns it: orange.
-const COLOUR_SLOT: usize = 5;
 
 /// What the heading reads over x's list in the tile the fixture names.
 const X_HEADING: &str = "OUTLINE   \u{b7}   x axis of hero";
@@ -300,14 +292,6 @@ fn search(list: &mut ColumnList, word: &str) {
     }
 }
 
-fn categorical(mode: Mode, slot: usize) -> egui::Color32 {
-    chrome::colour(if mode.is_dark() {
-        viz::CATEGORICAL_DARK[slot]
-    } else {
-        viz::CATEGORICAL_LIGHT[slot]
-    })
-}
-
 /// The names of the settings rows a frame drew, top to bottom.
 fn drawn_rows(frame: &Frame) -> Vec<&str> {
     frame.drawn.settings.iter().map(|r| r.name).collect()
@@ -392,7 +376,7 @@ fn tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back() {
 fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_three_tabs() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode);
-        let hue = categorical(mode, TEAL);
+        let tab_bar = chrome::colour(semantic(mode.is_dark()).tabs.active_bar);
 
         // The fixture binds colour without a legend node, so colour's legend
         // reads `none` (set = true), giving a chart-wide set count of 1.
@@ -439,8 +423,8 @@ fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_thre
         assert_eq!(word.tab, ListTab::Settings, "{mode:?}: it is settings");
         let bar = word.bar.expect("filtered on it");
         assert!(
-            fills(&settings).contains(&(bar, hue)),
-            "{mode:?}: the bar is painted in x's hue {hue:?}"
+            fills(&settings).contains(&(bar, tab_bar)),
+            "{mode:?}: the bar is painted in tabs.active_bar {tab_bar:?}"
         );
         assert!(
             bar.left() < word.word.left()
@@ -472,8 +456,8 @@ fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_thre
         assert_eq!(under[0].tab, ListTab::Set, "{mode:?}: it is set");
         let bar = under[0].bar.expect("filtered on it");
         assert!(
-            fills(&set).contains(&(bar, hue)),
-            "{mode:?}: the set tab bar is painted in x's hue {hue:?}"
+            fills(&set).contains(&(bar, tab_bar)),
+            "{mode:?}: the set tab bar is painted in tabs.active_bar {tab_bar:?}"
         );
     }
 }
@@ -606,9 +590,10 @@ fn from_the_x_settings_y_opens_the_y_settings_and_c_opens_the_colour_settings() 
             .iter()
             .find_map(|t| t.bar)
             .expect("an open tab is underlined");
+        let tab_bar = chrome::colour(semantic(mode.is_dark()).tabs.active_bar);
         assert!(
-            fills(&y).contains(&(bar, categorical(mode, VIOLET))),
-            "{mode:?}: the bar is in y's hue"
+            fills(&y).contains(&(bar, tab_bar)),
+            "{mode:?}: the bar is in tabs.active_bar"
         );
 
         let reports = list.feed_events(&typed(egui::Key::C, "c"));
@@ -636,8 +621,8 @@ fn from_the_x_settings_y_opens_the_y_settings_and_c_opens_the_colour_settings() 
             .find_map(|t| t.bar)
             .expect("an open tab is underlined");
         assert!(
-            fills(&colour).contains(&(bar, categorical(mode, COLOUR_SLOT))),
-            "{mode:?}: the bar is in colour's hue"
+            fills(&colour).contains(&(bar, tab_bar)),
+            "{mode:?}: the bar is in tabs.active_bar"
         );
     }
 }
