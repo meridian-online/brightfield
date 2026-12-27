@@ -1492,8 +1492,30 @@ mod tests {
             .expect("checkout housing");
         let probe = Arc::new(());
         let wake_probe = Arc::clone(&probe);
+        // Records whether `snapshot_dir` still existed when the last `wake`
+        // clone was released (after `RegionsWorker::drop` joined every worker
+        // thread and dropped `self.wake`). Removing `self.entries.clear()`
+        // from `TableSessions::drop` deletes `snapshot_dir` first and fails
+        // the assertion below.
+        struct SnapshotOrderGuard {
+            dir: PathBuf,
+            existed_on_worker_drop: Arc<std::sync::atomic::AtomicBool>,
+            _probe: Arc<()>,
+        }
+        impl Drop for SnapshotOrderGuard {
+            fn drop(&mut self) {
+                self.existed_on_worker_drop
+                    .store(self.dir.exists(), Ordering::Release);
+            }
+        }
+        let snapshot_existed_on_worker_drop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard = SnapshotOrderGuard {
+            dir: snapshot_dir.clone(),
+            existed_on_worker_drop: Arc::clone(&snapshot_existed_on_worker_drop),
+            _probe: wake_probe,
+        };
         checked.live.regions_mut().set_wake(move || {
-            let _keep = &wake_probe;
+            let _keep = &guard;
         });
         checked.live.request_regions(&checked.composed.plots);
         assert!(
@@ -1528,6 +1550,10 @@ mod tests {
             Arc::strong_count(&probe),
             1,
             "parked region worker thread exited and was joined on TableSessions drop"
+        );
+        assert!(
+            snapshot_existed_on_worker_drop.load(Ordering::Acquire),
+            "parked region worker was joined and dropped before temp snapshot directory was deleted"
         );
         assert!(
             !snapshot_dir.exists(),
