@@ -4793,9 +4793,15 @@ impl MeridianApp {
     /// [`crate::typed_sql::OperatorStep`]. Returns `true` when kept; otherwise
     /// leaves the form open with the first refusal on the status band.
     pub fn keep_operator_draft(&mut self, ctx: &egui::Context) -> bool {
-        let Some(making) = self.charts.doc.making_operator().cloned() else {
+        // A key is handled before the form is drawn, and the form is not drawn
+        // while its rail is closed, so what the slot's check reads on disk is
+        // asked again here
+        // (`a_script_changed_since_the_form_was_drawn_is_not_kept`).
+        let Some(making) = self.charts.doc.making_operator_mut() else {
             return false;
         };
+        making.revalidate_if_slot_check_moved();
+        let making = making.clone();
         if making.mode != crate::operator_form::OperatorFormMode::Create {
             return false;
         }
@@ -5028,9 +5034,13 @@ impl MeridianApp {
     /// form is open); otherwise leaves the form open with the first fault or
     /// arc's refusal on the status band.
     pub fn save_operator_edit(&mut self, ctx: &egui::Context) -> bool {
-        let Some(making) = self.charts.doc.making_operator().cloned() else {
+        // As in `keep_operator_draft`: the slot's check is asked again as the
+        // files stand now.
+        let Some(making) = self.charts.doc.making_operator_mut() else {
             return true;
         };
+        making.revalidate_if_slot_check_moved();
+        let making = making.clone();
         if making.mode != crate::operator_form::OperatorFormMode::Edit {
             return true;
         }

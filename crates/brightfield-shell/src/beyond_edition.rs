@@ -360,7 +360,16 @@ struct Walk {
     /// What was found in each Protocol the walk has finished, by its resolved folder, so one
     /// that many steps run is read once: the Protocol's name and the step in it.
     finished: HashMap<PathBuf, Option<(String, BeyondEdition)>>,
+    /// Whether a step under the Protocol being read was not followed, for the depth or for a
+    /// cycle. What is found then holds for this way in and not for a shallower one.
+    skipped: bool,
+    /// How many Protocols the walk has read.
+    read: usize,
 }
+
+/// How many Protocols a walk reads before it keeps an answer of nothing found whatever was
+/// skipped under it, so Protocols that run each other in a ring are not read without end.
+const MAX_READ: usize = 2048;
 
 impl Walk {
     /// A walk that begins in the Protocol in `dir`.
@@ -463,6 +472,7 @@ fn child_beyond(
     };
     let walk = walk?;
     if walk.depth >= MAX_CHILD_DEPTH {
+        walk.skipped = true;
         return None;
     }
     let unread = || Some(Reason::UnreadProtocol(local.to_string()));
@@ -483,6 +493,7 @@ fn child_beyond(
         Err(_) => return unread(),
     };
     if walk.active.contains(&child_dir) {
+        walk.skipped = true;
         return None;
     }
     let known = walk.finished.get(&child_dir).cloned();
@@ -497,13 +508,24 @@ fn child_beyond(
         };
         walk.active.push(child_dir.clone());
         walk.depth += 1;
+        walk.read += 1;
+        let skipped_before = std::mem::replace(&mut walk.skipped, false);
         let found = every_step_beyond_within(&child_dir, &manifest, edition, walk)
             .into_iter()
             .find(|inner| !inner.wants_newer())
             .map(|inner| (manifest.name.clone(), inner));
         walk.depth -= 1;
         walk.active.pop();
-        walk.finished.insert(child_dir, found.clone());
+        // Nothing found under a step that was not followed is nothing found from here: a
+        // shallower way in, or one outside the cycle, follows that step and may find a step
+        // the edition cannot run, so the folder is read again then
+        // (`a_protocol_first_met_at_the_depth_limit_is_read_again_from_nearer`,
+        // `a_protocol_first_met_inside_a_cycle_is_read_again_from_outside_it`).
+        let skipped_under = walk.skipped;
+        walk.skipped = skipped_before || skipped_under;
+        if found.is_some() || !skipped_under || walk.read > MAX_READ {
+            walk.finished.insert(child_dir, found.clone());
+        }
         found
     };
     found.map(|(child, inner)| Reason::ChildStep {
@@ -1689,6 +1711,91 @@ mod tests {
         // One deeper is a run arc refuses, and the walk does not read it.
         let (_held, top) = chain(MAX_CHILD_DEPTH + 1);
         assert_eq!(found_in(&top, Edition::Managed), None);
+    }
+
+    /// The steps `edition` cannot run in the Protocol in `dir`, by name.
+    fn steps_beyond(dir: &Path, edition: Edition) -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+            .expect("the Protocol's file");
+        let manifest = Manifest::from_yaml_str(&text).expect("the Protocol's file parses");
+        every_step_beyond(dir, &manifest, edition)
+            .into_iter()
+            .map(|found| found.step)
+            .collect()
+    }
+
+    /// A Protocol file named `name` whose steps each run another Protocol: a step's name and
+    /// the reference it runs.
+    fn running_each(name: &str, steps: &[(&str, &str)]) -> String {
+        let mut text = format!("name: {name}\nengine: duckdb\nsteps:\n");
+        for (step, reference) in steps {
+            text.push_str(&format!(
+                "  - name: {step}\n    op: run_protocol@1\n    with:\n      \
+                 protocol: {reference}\n"
+            ));
+        }
+        text
+    }
+
+    #[test]
+    fn a_protocol_first_met_at_the_depth_limit_is_read_again_from_nearer() {
+        // `p0` runs `p1` and so on down to `x`, which is met as deep as arc runs a Protocol,
+        // so the Protocol `x` runs is not read from there. `p0` also runs `x` itself, and
+        // from there the command in the Protocol `x` runs is in reach.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        protocol_in(
+            tmp.path(),
+            "p0",
+            &running_each("p0", &[("deep", "../p1"), ("near", "../x")]),
+        );
+        for n in 1..MAX_CHILD_DEPTH {
+            let next = if n + 1 == MAX_CHILD_DEPTH {
+                "../x".to_string()
+            } else {
+                format!("../p{}", n + 1)
+            };
+            protocol_in(
+                tmp.path(),
+                &format!("p{n}"),
+                &running(&format!("p{n}"), "next", &next),
+            );
+        }
+        protocol_in(tmp.path(), "x", &running("x", "run_rules", "../rules"));
+        protocol_in(tmp.path(), "rules", A_COMMAND);
+        let top = tmp.path().join("p0");
+        assert_eq!(steps_beyond(&top, Edition::Managed), vec!["near"]);
+        assert_eq!(
+            found_in(&top, Edition::Managed).map(|found| found.reason),
+            Some(child_step(
+                "x",
+                "run_rules",
+                child_step("shared_rules", "clean", Reason::CommandStep("uv".into()))
+            ))
+        );
+        assert_eq!(found_in(&top, Edition::Full), None);
+    }
+
+    #[test]
+    fn a_protocol_first_met_inside_a_cycle_is_read_again_from_outside_it() {
+        // `top` runs `y`, which runs `x` and then a command. `x` runs `y` back, which is a
+        // cycle while `y` is being read, so nothing is found in `x` from there. `top` also
+        // runs `x` itself, and from there `y` and its command are in reach.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let top = protocol_in(
+            tmp.path(),
+            "top",
+            &running_each("top", &[("run_y", "../y"), ("run_x", "../x")]),
+        );
+        protocol_in(
+            tmp.path(),
+            "y",
+            &format!(
+                "{}  - name: clean\n    command: uv run clean.py\n",
+                running("y", "run_x", "../x")
+            ),
+        );
+        protocol_in(tmp.path(), "x", &running("x", "run_y", "../y"));
+        assert_eq!(steps_beyond(&top, Edition::Managed), vec!["run_y", "run_x"]);
     }
 
     #[test]

@@ -564,6 +564,49 @@ fn an_r_script_step_is_found_filled_kept_saved_and_run() {
     });
 }
 
+/// Keep is asked with no frame drawn since the script changed on disk, as a key pressed while
+/// the form's rail is closed is. The slot's check is asked again first, so the draft is refused
+/// with the stale digest's fault and the digest is left for the analyst to take.
+#[test]
+fn a_script_changed_since_the_form_was_drawn_is_not_kept() {
+    let (_held, root) = isolate("changed_before_keep");
+    let proto = root.join("proto");
+    let script = "scripts/clean.py";
+    let before = "print('clean')\n";
+    protocol_with(&proto, "changed_before_keep", &[(script, before)]);
+    let stale = format!("{script} has changed since this digest was taken");
+
+    let mut win = Window::empty(&root.join("history"));
+    win.open_protocol(&proto);
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.start_operator("op-uv", &ctx),
+        "the form starts on a trusted Protocol: {:?}",
+        win.app.operation_said()
+    );
+    win.wait_for_operator_form();
+    win.set("reads", serde_json::json!(["input.csv"]));
+    win.set("produces", serde_json::json!([PRODUCED]));
+    win.settle();
+    assert!(win.can_keep(), "{:?}", win.first_fault());
+
+    // The script is edited outside the window, and no frame is drawn before Keep.
+    write(&proto, script, "print('clean, and then more')\n");
+    assert!(win.can_keep(), "the form has not looked again yet");
+    assert!(
+        !win.app.keep_operator_draft(&ctx),
+        "a stale digest is not kept"
+    );
+    assert!(win.app.making_operator().is_some(), "the form stays open");
+    assert!(win.app.chart_doc().typed_steps().is_empty());
+    assert_eq!(win.faults_under("sha256"), vec![stale]);
+    assert_eq!(
+        win.with_text("sha256"),
+        Some(sha256_of(before)),
+        "the digest is not changed on its own"
+    );
+}
+
 /// A kept script step, not yet saved, holds an operator and no SQL. Opened from its row it is
 /// given no SQL buffer, SQL typed for it lands nowhere, and Save writes the operator step.
 #[test]

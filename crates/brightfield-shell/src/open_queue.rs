@@ -240,8 +240,10 @@ fn protocols_it_reaches(dir: &Path, grants: &crate::grants::Grants) -> Vec<PathB
     reached
 }
 
-/// The folder of each Protocol a step of the Protocol in `dir` runs by a path that starts `./`
-/// or `../`, as its file writes the step, read without arc's validation of the file. Nothing for
+/// The folder of each Protocol a step or a hook of the Protocol in `dir` runs by a path that
+/// starts `./` or `../`, as its file writes it, read without arc's validation of the file. The
+/// hooks are read because the edition's check reads them too
+/// (`a_protocol_a_hook_runs_is_asked_for_too`). Nothing for
 /// a file that does not read or parse: the open says what is wrong with it. The Protocols those
 /// Protocols run in turn are followed by [`protocols_it_reaches`].
 fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
@@ -251,11 +253,17 @@ fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
     let Ok(raw) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
         return Vec::new();
     };
-    let Some(steps) = raw.get("steps").and_then(serde_yaml::Value::as_sequence) else {
-        return Vec::new();
-    };
+    let steps = raw
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+        .into_iter()
+        .flatten();
+    // A hook is one step, written as a mapping under its name.
+    let hooks = ["on_init", "on_success", "on_failure", "on_exit"]
+        .into_iter()
+        .filter_map(|hook| raw.get("hooks").and_then(|hooks| hooks.get(hook)));
     let mut folders: Vec<PathBuf> = Vec::new();
-    for step in steps {
+    for step in steps.chain(hooks) {
         let runs_a_protocol = step
             .get("op")
             .and_then(serde_yaml::Value::as_str)

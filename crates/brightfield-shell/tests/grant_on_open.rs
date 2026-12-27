@@ -398,6 +398,37 @@ fn a_protocol_run_through_another_asks_for_its_folder_too() {
     );
 }
 
+/// A hook is a step too: a Protocol whose `on_success` hook runs `../shared`, and which has no
+/// `steps:` of its own, is asked for `shared` as one whose step runs it is.
+#[test]
+fn a_protocol_a_hook_runs_is_asked_for_too() {
+    let root = folder("hook-runs-another");
+    let dir = root.join("protocol");
+    let shared = root.join("shared");
+    protocol_in(&dir, None);
+    protocol_in(&shared, None);
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: first\nengine: duckdb\nhooks:\n  on_success:\n    name: run_shared\n    \
+         op: run_protocol@1\n    with:\n      protocol: ../shared\n",
+    )
+    .expect("its manifest");
+
+    let store = Grants::in_memory();
+    store.grant(&dir).expect("the Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![shared.clone()])),
+    );
+    store
+        .grant(&shared)
+        .expect("the folder the hook runs is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        OpenOutcome::Opened
+    );
+}
+
 #[test]
 fn a_source_whose_folder_is_gone_is_reported_missing_not_asked_for() {
     let root = folder("gone-source");

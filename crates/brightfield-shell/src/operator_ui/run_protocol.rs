@@ -613,9 +613,12 @@ fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
             })
         };
         if let Some(sentence) = sentence {
+            // Named as the Protocol declares it, which is the row it is drawn
+            // under, whatever spelling the step holds it by
+            // (`an_outputs_fault_is_named_as_its_row_is`).
             faults.push(RowFault {
                 key: "outputs",
-                name: name.clone(),
+                name: declared.clone(),
                 sentence,
             });
         }
@@ -1422,6 +1425,34 @@ steps:
     /// Protocol, as the folder around a Protocol's is where the Mac App Store
     /// edition was let into the Protocol's folder alone.
     #[cfg(unix)]
+    /// The form draws a fault under the row whose name it carries, and a
+    /// declared output's row is named as the Protocol declares it.
+    #[test]
+    fn an_outputs_fault_is_named_as_its_row_is() {
+        let tmp = folder();
+        let dir = parent_and_child(tmp.path());
+        let child = read_child(&dir, "../child").expect("the child reads");
+        // The child declares `build/parts/`, and arc reads each of these as it.
+        for spelling in ["build/parts", "./build/parts", "build//parts/"] {
+            let mut draft = filled(&dir);
+            draft.with.remove("outputs");
+            set_entry(&mut draft, "outputs", spelling, "out/parts");
+            let faults: Vec<RowFault> = row_faults(&draft, &child)
+                .into_iter()
+                .filter(|fault| fault.key == "outputs")
+                .collect();
+            assert_eq!(faults.len(), 1, "{spelling}: {faults:?}");
+            assert_eq!(faults[0].name, "build/parts/", "{spelling}");
+            let drawn_under: Vec<String> = rows(&draft, &child, "outputs")
+                .into_iter()
+                .filter(|row| row.name == faults[0].name)
+                .map(|row| row.name)
+                .collect();
+            assert_eq!(drawn_under, vec!["build/parts/"], "{spelling}");
+            assert!(!check(&draft, Some(&dir)).is_empty(), "{spelling}");
+        }
+    }
+
     #[test]
     fn a_folder_that_cannot_be_read_is_not_said_to_hold_no_protocol() {
         use std::os::unix::fs::PermissionsExt;
