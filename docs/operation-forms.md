@@ -202,6 +202,7 @@ Each of these is reversible, and each is the owner's to overturn. When the forms
 - The Google Sheets form asks for no credential. A sheet shared by link needs none, and a sheet that is not takes its credential from a secret on the step, set after Save as any step's is; the form's last note says so.
 - `tests/operation_read_google_sheet.rs` does not run its step, since a run reads `docs.google.com`. It keeps and saves the step, reads it back from the manifest, reopens the Protocol and holds the grid to the Run sentence. Every other form's test runs its step and reads the table from the Protocol's database.
 - The fixtures the reader tests read (`crates/brightfield-shell/tests/data/readers/`) are copies of arc's own reader fixtures, byte for byte, and the `README.md` beside them says where each came from and under which licence.
+
 **Publish SQL export forms (`write-xlsx`, `write-xml`, `write-html-table`, `write-feed`, `write-map`):**
 
 - All five sit under `Stage::Publish`, start from `Start::DestinationModal`, keep on Enter, preview without creating files or folders, support in-place **Edit step**, and surface post-Run output summaries (**Reveal in Finder** or **Copy URI**) in the Inspector.
