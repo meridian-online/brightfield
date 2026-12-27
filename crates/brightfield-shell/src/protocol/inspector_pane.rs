@@ -690,10 +690,7 @@ fn inspector_body(
 
     // Measured values exist after a real run (or from read-only DuckDB
     // DESCRIBE/EXPLAIN for an expanded CTE); an offline manifest with no
-    // database carries lineage only, so say that rather than show blank rows.
-    // This is a *field* that is not yet measured, not a pane with nothing in
-    // it — the pane's empty state is the `Subject`'s, and it says something
-    // else entirely.
+    // database carries lineage alone, so say that rather than show blank rows.
     let cte_measured = facts.estimated_rows.is_some() || !facts.schema.is_empty();
     let measured = facts.row_count.is_some()
         || facts.bytes.is_some()
