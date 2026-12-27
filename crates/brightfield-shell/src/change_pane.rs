@@ -109,6 +109,7 @@ pub struct ChangeDrawn {
 struct ReadFrom {
     spec: Spec,
     part: Part,
+    lead: Option<AxisPart>,
     /// The layer of the chart the shelf is on, which the outcomes change.
     layer: usize,
 }
@@ -195,7 +196,6 @@ impl ChangePane {
         self.asking = None;
         self.take_focus |= take_focus;
         self.in_view = true;
-        self.read_from = None;
     }
 
     /// The part the section is on.
@@ -259,9 +259,18 @@ impl ChangePane {
     /// section is on.
     #[must_use]
     pub fn reads(&self, spec: &Spec, layer: usize) -> bool {
+        self.reads_the_part()
+            && self
+                .read_from
+                .as_ref()
+                .is_some_and(|r| r.layer == layer && r.spec == *spec)
+    }
+
+    /// Whether the list is of the part the section is on.
+    fn reads_the_part(&self) -> bool {
         self.read_from
             .as_ref()
-            .is_some_and(|r| r.part == self.part && r.layer == layer && r.spec == *spec)
+            .is_some_and(|r| r.part == self.part && r.lead == self.lead)
     }
 
     /// Give the section the keys, on the part and the search it is on.
@@ -334,6 +343,7 @@ impl ChangePane {
         self.read_from = Some(ReadFrom {
             spec,
             part: self.part,
+            lead: self.lead,
             layer,
         });
         self.listed = listed;
@@ -365,6 +375,14 @@ impl ChangePane {
         self.asking = None;
         self.cursor = None;
         self.take_focus = true;
+    }
+
+    /// Close the field a value was typed in, if one is open, as [`Self::kept`]
+    /// does.
+    pub fn close_field(&mut self) {
+        if self.asking.is_some() {
+            self.kept();
+        }
     }
 
     /// Whether the section has the keyboard: its search box or its field.
@@ -472,6 +490,8 @@ impl ChangePane {
                 refused: None,
             });
             self.take_focus = true;
+            // Its row may be scrolled away, and the field is drawn in it.
+            self.bring_cursor = true;
         } else {
             self.asked.push(Asked::Keep(id.to_string()));
         }
@@ -663,6 +683,7 @@ impl ChangePane {
         }
         let mut wanted = Vec::new();
         let mut pointed = None;
+        let bringing = self.bring_cursor;
         egui::ScrollArea::vertical()
             .id_salt(("change-section", self.part, self.query.is_empty()))
             .max_height(left)
@@ -684,7 +705,11 @@ impl ChangePane {
                 }
             });
         self.wanted = wanted;
-        self.bring_cursor = false;
+        // A field opened by a click in this frame is brought into view and
+        // given the keys in the next. One a frame has tried to bring is left to
+        // the list's own scrolling, which asks for its frames.
+        let opened = self.bring_cursor && !bringing;
+        self.bring_cursor = opened;
         // The pointer takes the cursor when it moves, and not when the list
         // scrolls under it for the arrows.
         let at = ui.ctx().pointer_hover_pos();
@@ -706,8 +731,8 @@ impl ChangePane {
         // The window acts on what was asked for, reads the outcomes and starts
         // the pictures ahead of this in a frame, so each waits for the next.
         if !self.asked.is_empty()
-            || self.take_focus
-            || self.read_from.is_none()
+            || (self.take_focus && (self.asking.is_none() || opened))
+            || !self.reads_the_part()
             || !self.unpictured().is_empty()
         {
             ui.ctx().request_repaint();

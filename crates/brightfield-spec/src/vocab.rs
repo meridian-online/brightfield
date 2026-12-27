@@ -377,6 +377,15 @@ vocab_enum! {
 }
 
 impl InteractorKind {
+    /// Whether this kind moves the axes themselves: a pan, or a pan and zoom.
+    #[must_use]
+    pub const fn pans(self) -> bool {
+        matches!(
+            self,
+            Self::Pan | Self::PanX | Self::PanY | Self::PanZoom | Self::PanZoomX | Self::PanZoomY
+        )
+    }
+
     /// The kind that does on y what this one does on x, or on x what it does
     /// on y, and `None` for a kind that belongs to neither axis alone.
     #[must_use]

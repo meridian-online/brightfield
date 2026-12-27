@@ -965,7 +965,7 @@ pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) ->
 /// where `plotDefaults:` holds the key, a null written on the plot. A default has
 /// no line of the plot's own to take out, and the null, which draws as no key,
 /// stands over it.
-fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
+pub(crate) fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
     if spec.plot_defaults.0.contains_key(key) {
         ChartEdit::SetPlotAttribute {
             plot: plot.clone(),
@@ -981,7 +981,7 @@ fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
 }
 
 /// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
-fn names_key(plot: &PlotNode, key: &str) -> bool {
+pub(crate) fn names_key(plot: &PlotNode, key: &str) -> bool {
     plot.attributes
         .get(key)
         .is_some_and(|value| *value != SpecValue::Null)

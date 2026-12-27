@@ -136,7 +136,12 @@ fn each_outcome_holds(marks: &str) {
         );
         let after = chart.spec();
         assert_ne!(after, before, "{id} changes the chart");
-        let blank = |spec: &Spec| brightfield_spec::parse::serialise_spec(spec).expect("it writes");
+        // As values, since a key written over a shared default may stand on
+        // another line of the file.
+        let blank = |spec: &Spec| {
+            let text = brightfield_spec::parse::serialise_spec(spec).expect("it writes");
+            serde_yaml::from_str::<serde_yaml::Value>(&text).expect("yaml")
+        };
         assert_eq!(
             blank(&pictured),
             blank(&after),
@@ -246,6 +251,50 @@ fn each_outcome_of_diverging_dots_holds() {
     let ids = Chart::open(DIVERGING).ids();
     let schemes: Vec<&String> = ids.iter().filter(|id| id.starts_with("scheme-")).collect();
     assert_eq!(schemes, ["scheme-rdbu"]);
+}
+
+/// What a chart takes from the file's `plotDefaults:` has no line of its own to
+/// take out, and each outcome is written and opened again all the same.
+#[test]
+fn each_outcome_of_bars_with_shared_settings_holds() {
+    let shared = format!("{BARS}plotDefaults:\n  yTickFormat: \".1f\"\n  title: Shared\n");
+    each_outcome_holds(&shared);
+    let mut chart = Chart::open(&shared);
+    chart.keep(&chart.named("title-none"));
+    let ids = chart.ids();
+    assert!(
+        !ids.contains(&"title-none".to_string()),
+        "it is off: {ids:?}"
+    );
+}
+
+/// An axis on a log scale takes no end at zero or below it.
+#[test]
+fn a_log_axis_refuses_an_end_at_zero() {
+    let chart = Chart::open(&format!("{DOTS}xScale: log\n"));
+    let answer = |id: &str, text: &str| {
+        let outcome = chart.named(id);
+        chart.with_facts(|facts| outcome.answered(facts, text))
+    };
+    let refused = answer("x-ends", "0 to 100").expect_err("a log axis has no zero");
+    assert!(refused.contains("log scale"), "{refused}");
+    assert!(answer("x-ends", "1 to 100").is_ok());
+    assert!(answer("y-ends", "0 to 100").is_ok(), "y is linear");
+}
+
+/// A target line stands on an axis that runs over numbers: not on a map, nor on
+/// a band whose names are numbers.
+#[test]
+fn a_target_line_needs_an_axis_that_runs_over_numbers() {
+    let offers = |marks: &str, id: &str| Chart::open(marks).ids().contains(&id.to_string());
+    let map = format!("{DOTS}projectionType: equirectangular\n");
+    assert!(!offers(&map, "x-target") && !offers(&map, "y-target"));
+    let banded =
+        "  - mark: barY\n    data: { from: sales }\n    x: quantity\n    y: { avg: price }\n";
+    assert!(!offers(banded, "x-target"));
+    assert!(offers(banded, "y-target"));
+    assert!(offers(DOTS, "x-target") && offers(DOTS, "y-target"));
+    assert!(offers(HISTOGRAM, "y-target"));
 }
 
 /// Bars turned on their side keep their order, their figures and each axis's

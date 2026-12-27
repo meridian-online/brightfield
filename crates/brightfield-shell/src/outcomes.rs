@@ -200,7 +200,15 @@ impl Outcome {
                 value: SpecValue::String(needed_words(text)?),
             }])),
             Typed::AxisEnds(channel) => {
-                Ok(row(channel, RANGE_ROW, SettingValue::Ends(ends_of(text)?)))
+                let ends = ends_of(text)?;
+                let log = facts
+                    .row(channel, RANGE_ROW)
+                    .and_then(|r| r.range.as_ref())
+                    .is_some_and(|range| range.log);
+                if log && brightfield_render::scale::log_ends_refused(ends.lo) {
+                    return Err(crate::shelf::log_refusal(ends.lo));
+                }
+                Ok(row(channel, RANGE_ROW, SettingValue::Ends(ends)))
             }
             Typed::Target(channel) => {
                 let at = number_of(text)?;
@@ -601,10 +609,7 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             value: value.clone(),
         });
         if !plot.attributes.contains_key(&other) {
-            edits.push(ChartEdit::RemovePlotAttribute {
-                plot: facts.path.clone(),
-                key: key.clone(),
-            });
+            edits.push(shelf_edit::unset_key(facts.spec, facts.path, key));
         }
     }
     if plot
@@ -960,8 +965,13 @@ fn grid(facts: &Facts<'_>, channel: ShelfChannel, out: &mut Vec<Outcome>) {
     ));
 }
 
+/// A line at a number, on an axis that runs over numbers: a map's place has no
+/// axis to stand it on, and a band of whole numbers has names and not a run.
 fn target(facts: &Facts<'_>, channel: ShelfChannel, out: &mut Vec<Outcome>) {
-    if !facts.measures(channel) || facts.target_line(channel, 0.0).is_none() {
+    if !facts.measures(channel)
+        || facts.row(channel, RANGE_ROW).is_none()
+        || facts.target_line(channel, 0.0).is_none()
+    {
         return;
     }
     let a = axis_id(channel);
@@ -1046,7 +1056,8 @@ fn title(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let Some(plot) = facts.plot() else {
         return;
     };
-    let titled = plot.attributes.contains_key("title");
+    let titled = shelf_edit::names_key(plot, "title")
+        && plot.attributes.get("title") != Some(&SpecValue::String(String::new()));
     out.push(Outcome::asks(
         "title",
         if titled {
@@ -1063,10 +1074,7 @@ fn title(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             "title-none",
             "Take the title off",
             "remove hide heading",
-            Change::Edits(vec![ChartEdit::RemovePlotAttribute {
-                plot: facts.path.clone(),
-                key: "title".to_string(),
-            }]),
+            Change::Edits(vec![shelf_edit::unset_key(facts.spec, facts.path, "title")]),
         ));
     }
 }

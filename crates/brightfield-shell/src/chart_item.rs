@@ -903,13 +903,17 @@ impl ChartItem {
         } else if down {
             if let Some(mut pan) = self.pan.filter(|p| p.primary) {
                 if let Some(p) = pan_pointer {
+                    // A press that may yet be a click on the marks holds the
+                    // pan until the hand has moved past one.
+                    let may_click = matches!(self.part_press, Some(PartPress::Body(_)));
                     let past_slop = pan.moved
-                        || self.drag.is_none()
+                        || (self.drag.is_none() && !may_click)
                         || (p.x - pan.start.x).abs() > 3.0
                         || (p.y - pan.start.y).abs() > 3.0;
                     let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
                     if past_slop && (dx.abs() > f64::EPSILON || dy.abs() > f64::EPSILON) {
                         self.drag = None;
+                        self.part_press = None;
                         let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
                             let lock = handle.declared_pan_lock()?;
                             let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)

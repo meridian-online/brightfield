@@ -640,42 +640,211 @@ fn woken(win: &Window) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     woken
 }
 
-/// With no further event, a section that has just been scrolled or searched
-/// asks for the frames that picture its rows, and then for no more.
+/// Draw frames as a window with no input does, only while one is asked for.
+fn rest(win: &mut Window, woken: &std::sync::atomic::AtomicBool) {
+    let began = std::time::Instant::now();
+    while woken.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        win.run(vec![Vec::new()]);
+        assert!(began.elapsed().as_secs() < 30, "the window never rests");
+    }
+}
+
+/// Rest until every outcome in view that can have a picture has one.
+fn rest_until_pictured(win: &mut Window, woken: &std::sync::atomic::AtomicBool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        // The worker asks for a frame as each picture lands.
+        rest(win, woken);
+        let change = win.app.change_section().expect("open");
+        let pictured = change
+            .drawn()
+            .rows
+            .iter()
+            .filter(|(id, _, _)| change.outcome(id).is_some_and(|o| o.change().is_some()))
+            .all(|(id, _, _)| change.picture_of(id).is_some());
+        if pictured && change.unpictured().is_empty() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "rows left unpictured");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Rest the pointer on the section's list, where [`scroll_the_list`] turns the
+/// wheel. Moving it takes the cursor, and scrolling under it does not.
+fn point_at_the_list(win: &mut Window) {
+    let over = win.app.change_section().unwrap().drawn().rows[0].2.center();
+    point(win, over);
+}
+
+/// Turn the wheel under the pointer by `down` points.
+fn scroll_the_list(win: &mut Window, down: f32) {
+    win.run(vec![vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -down),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }]]);
+}
+
+/// With no further event, a section that has just been opened, scrolled or
+/// searched asks for the frames that picture its rows, and then for no more.
 #[test]
 fn an_idle_window_pictures_the_rows_and_comes_to_rest() {
     let mut win = weather_bars("changerest");
     win.press("shift-e");
     let woken = woken(&win);
-    // Draw frames as a window with no input does, only while one is asked for.
-    let rest = |win: &mut Window| {
-        let began = std::time::Instant::now();
-        while woken.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            win.run(vec![Vec::new()]);
-            assert!(began.elapsed().as_secs() < 30, "the window never rests");
-        }
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let pictured = |win: &Window| {
-        let change = win.app.change_section().expect("open");
-        change.unpictured().is_empty()
-            && change
-                .drawn()
-                .rows
-                .iter()
-                .filter(|(id, _, _)| change.outcome(id).is_some_and(|o| o.change().is_some()))
-                .all(|(id, _, _)| change.picture_of(id).is_some())
-    };
-    // The worker asks for a frame as each picture lands.
-    let wait = |win: &mut Window| loop {
-        rest(win);
-        if pictured(win) {
+    rest_until_pictured(&mut win, &woken);
+    let first = win.app.change_section().unwrap().drawn().rows[0].0.clone();
+    point_at_the_list(&mut win);
+    scroll_the_list(&mut win, 300.0);
+    rest_until_pictured(&mut win, &woken);
+    let now = win.app.change_section().unwrap().drawn().rows[0].0.clone();
+    assert_ne!(now, first, "the list scrolled");
+    win.run(vec![vec![egui::Event::Text("grid".to_string())]]);
+    rest_until_pictured(&mut win, &woken);
+}
+
+/// Turning to another part of the same chart and back keeps the pictures made.
+#[test]
+fn another_part_and_back_keeps_the_pictures() {
+    let mut win = weather_bars("changeback");
+    win.press("shift-e");
+    let woken = woken(&win);
+    rest_until_pictured(&mut win, &woken);
+    let made = win.app.change_section().unwrap().pictures_ready();
+    assert!(made > 0);
+    win.key(egui::Key::Tab);
+    win.run(vec![Vec::new()]);
+    assert_eq!(part(&win), Some(Part::X));
+    assert!(win.app.change_section().unwrap().pictures_ready() >= made);
+}
+
+/// Enter on a row that has been scrolled away brings it back with its field,
+/// and the window comes to rest.
+#[test]
+fn a_field_opened_on_a_row_scrolled_away_is_brought_into_view() {
+    let mut win = weather_bars("changeaway");
+    win.press("shift-e");
+    // The list for y is long enough to scroll its title away.
+    win.key(egui::Key::Tab);
+    win.key(egui::Key::Tab);
+    win.settle();
+    assert_eq!(part(&win), Some(Part::Y));
+    point_at_the_list(&mut win);
+    let mut turns = 0;
+    while win.app.change_section().unwrap().cursor() != Some("y-title") {
+        win.key(egui::Key::ArrowDown);
+        win.settle();
+        turns += 1;
+        assert!(turns < 60, "no title to reword on y");
+    }
+    let woken = woken(&win);
+    for down in [2000.0, -4000.0] {
+        scroll_the_list(&mut win, down);
+        rest_until_pictured(&mut win, &woken);
+        let change = win.app.change_section().unwrap();
+        let away = change.drawn().rows.iter().all(|(id, _, _)| id != "y-title");
+        if away && change.cursor() == Some("y-title") {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "rows left unpictured");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let change = win.app.change_section().unwrap();
+    assert_eq!(change.cursor(), Some("y-title"));
+    assert!(change.drawn().rows.iter().all(|(id, _, _)| id != "y-title"));
+    win.run(vec![vec![crate::support::scenes::press(egui::Key::Enter)]]);
+    rest_until_pictured(&mut win, &woken);
+    let change = win.app.change_section().unwrap();
+    assert!(change.drawn().field.is_some(), "the field is in view");
+    let field = brightfield_shell::change_pane::field_id();
+    assert!(win.ctx.memory(|m| m.has_focus(field)));
+}
+
+/// Enter on what the chart already says closes the field, and keeps nothing.
+#[test]
+fn a_value_the_chart_already_has_closes_its_field() {
+    let mut win = weather_bars("changesame");
+    for _ in 0..2 {
+        search(&mut win, "heading name");
+        win.press("enter");
+        assert!(win.app.change_section().unwrap().drawn().field.is_some());
+        win.type_text("Wind");
+        win.press("enter");
+        win.settle();
+        assert!(win.app.change_section().unwrap().drawn().field.is_none());
+        win.press("escape");
+    }
+    win.press("u");
+    assert!(hero(&win).title_box.is_none(), "one title was kept");
+}
+
+/// On a chart that pans under a plain drag, a press that hardly moves is a click
+/// and leaves the frame alone, one that travels pans and opens nothing, and one
+/// that starts on the title does neither.
+#[test]
+fn a_press_on_a_chart_that_pans_is_a_click_or_a_pan() {
+    let mut win = weather_bars("changepan");
+    save_and_reopen(&mut win);
+    let model = win.app.protocol_model();
+    let charts = model.source().unwrap().dir.join("charts");
+    let file = std::fs::read_dir(&charts)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|f| f.extension().is_some_and(|e| e == "yaml"))
+        .expect("the chart's file");
+    let chart = std::fs::read_to_string(&file).unwrap();
+    let mut chart: serde_yaml::Value = serde_yaml::from_str(&chart).unwrap();
+    chart["title"] = "Wind".into();
+    let items = chart["plot"].as_sequence_mut().unwrap();
+    items.retain(|item| item.get("select").is_none());
+    items.push(serde_yaml::from_str("{ select: panZoomY }").unwrap());
+    std::fs::write(&file, serde_yaml::to_string(&chart).unwrap()).unwrap();
+    let folder = charts.parent().unwrap().to_path_buf();
+    win.open_path(&folder);
+    win.settle();
+    win.expand_spine();
+    let name = file.file_stem().unwrap().to_string_lossy().to_string();
+    let rows = win.app.spine_rows();
+    let at_row = rows.iter().find(|r| r.label == name).unwrap().rect.center();
+    win.click(at_row);
+    win.settle();
+    assert!(!hero(&win).pan_zoom.is_empty(), "{}", win.said());
+
+    let ends = |win: &Window| {
+        let y = hero(win)
+            .scales
+            .get(brightfield_render::channel::Channel::Y);
+        let y = y.expect("y is drawn");
+        (y.domain_min(), y.domain_max())
     };
-    wait(&mut win);
-    win.run(vec![vec![egui::Event::Text("grid".to_string())]]);
-    wait(&mut win);
+    let sweep = |win: &mut Window, from: egui::Pos2, by: f32| {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let to = from + egui::vec2(0.0, by);
+        win.run(vec![vec![egui::Event::PointerMoved(from)]]);
+        win.run(vec![vec![button(from, true)]]);
+        win.run(vec![vec![egui::Event::PointerMoved(to)]]);
+        win.run(vec![vec![button(to, false)]]);
+        win.settle();
+    };
+    let was = ends(&win);
+    let title = hero(&win).title_box.expect("a title").center();
+    let title = at(&win, title.x, title.y);
+    sweep(&mut win, title, 40.0);
+    assert_eq!((ends(&win), part(&win)), (was, None), "from the title");
+
+    let bar = on_a_bar(&win);
+    sweep(&mut win, bar, -40.0);
+    assert_ne!(ends(&win), was, "a drag pans");
+    assert_eq!(part(&win), None, "and opens nothing");
+
+    let was = ends(&win);
+    let bar = on_a_bar(&win);
+    sweep(&mut win, bar, -2.0);
+    assert_eq!(ends(&win), was, "a click with a tremble pans nothing");
+    assert_eq!(part(&win), Some(Part::Marks));
 }

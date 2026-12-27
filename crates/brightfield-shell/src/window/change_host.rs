@@ -323,6 +323,7 @@ impl MeridianApp {
             .as_ref()
             .and_then(|c| c.outcome(id))
             .map_or_else(|| id.to_string(), |o| o.label.clone());
+        let fault = self.charts.doc.chart_fault();
         if self
             .charts
             .doc
@@ -332,6 +333,20 @@ impl MeridianApp {
                 change.kept();
             }
             self.rebind_shelf();
+            return;
+        }
+        // Nothing was kept: the chart refused it, or it is what the chart holds
+        // already, which closes the field as keeping it would.
+        let refused = self
+            .charts
+            .doc
+            .chart_fault()
+            .filter(|f| Some(f) != fault.as_ref());
+        if let Some(change) = self.charts.change.as_mut() {
+            match refused {
+                Some(why) => change.refuse(why.detail),
+                None => change.close_field(),
+            }
         }
     }
 }

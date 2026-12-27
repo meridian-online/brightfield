@@ -319,9 +319,14 @@ pub struct Interactor {
 }
 
 impl Interactor {
+    /// The options a pan or zoom holds for each axis, x's first.
+    pub const AXIS_OPTIONS: [(&'static str, &'static str); 2] = [("x", "y"), ("xfield", "yfield")];
+
     /// This interactor as it reads a plot whose x and y have changed places:
     /// its kind on the other axis, and each `x` or `y` it names under
-    /// `channels:` the other. `None` where neither has an axis to change.
+    /// `channels:` the other. A pan or zoom's own `x:`, `y:`, `xfield:` and
+    /// `yfield:` change places too, so it moves the selection it moved. `None`
+    /// where nothing changes.
     #[must_use]
     pub fn turned(&self) -> Option<Self> {
         let mut turned = self.clone();
@@ -344,6 +349,16 @@ impl Interactor {
             }
             Some(ValueOrParamRef::Value(name)) => turn(name),
             _ => {}
+        }
+        if self.kind.pans() {
+            for (x, y) in Self::AXIS_OPTIONS {
+                let (on_x, on_y) = (
+                    turned.options.shift_remove(x),
+                    turned.options.shift_remove(y),
+                );
+                turned.options.extend(on_x.map(|v| (y.to_string(), v)));
+                turned.options.extend(on_y.map(|v| (x.to_string(), v)));
+            }
         }
         (turned != *self).then_some(turned)
     }

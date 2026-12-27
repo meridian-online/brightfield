@@ -89,7 +89,8 @@
 //! - A [`ChartEdit::TurnSelections`], the edit that goes with bars turned on
 //!   their side. The `select:` value of each interactor that reads one axis is
 //!   rewritten in place, as a retyped mark's is, and so are the channels one
-//!   names under `channels:`
+//!   names under `channels:` and the options a pan or zoom holds for each axis
+//!   (`turning_a_pan_takes_its_axes_options_with_it`)
 //!   (`turning_the_selections_rewrites_each_one_in_place`).
 //!
 //! Add mark is refused by kind until it has a writer of its own.
@@ -495,6 +496,9 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                     in_place.extend(channels_in_place(&item, interactor, channels));
                     rewritten.push(named);
                 }
+                let axes = turned_axis_options(text, &item, interactor);
+                in_place.extend(axes.iter().cloned());
+                rewritten.extend(axes);
                 if turned.kind == interactor.kind {
                     continue;
                 }
@@ -1302,6 +1306,44 @@ fn flow_scalar(item: &SpecValue) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The edits that give a pan or zoom's options on each axis to the other: the
+/// key renamed where it holds one of a pair, and the two values changed over
+/// where it holds both, so a comment beside either stays.
+fn turned_axis_options(text: &str, item: &[PathPart], interactor: &Interactor) -> Vec<SpecEdit> {
+    if !interactor.kind.pans() {
+        return Vec::new();
+    }
+    let route = item.to_vec();
+    let held = |key: &str| {
+        current_value(text, &route, key).map(|value| match value {
+            // A param is written bare, as `$range`.
+            serde_yaml::Value::String(s) if s.starts_with('$') => s,
+            serde_yaml::Value::String(s) => serde_json::Value::String(s).to_string(),
+            other => serde_yaml::to_string(&other)
+                .unwrap_or_default()
+                .trim_end()
+                .to_string(),
+        })
+    };
+    let rename = |from: &str, to: &str| SpecEdit::RewriteFragment {
+        path: route.clone(),
+        from: format!("{from}:"),
+        to: format!("{to}:"),
+    };
+    Interactor::AXIS_OPTIONS
+        .iter()
+        .flat_map(|(x, y)| match (held(x), held(y)) {
+            (Some(on_x), Some(on_y)) => vec![
+                set_key(text, route.clone(), x, on_y),
+                set_key(text, route.clone(), y, on_x),
+            ],
+            (Some(_), None) => vec![rename(x, y)],
+            (None, Some(_)) => vec![rename(y, x)],
+            (None, None) => Vec::new(),
+        })
+        .collect()
 }
 
 /// The rewrites that change each of `interactor`'s named channels for the one

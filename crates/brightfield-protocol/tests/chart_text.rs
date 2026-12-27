@@ -129,6 +129,39 @@ width: 300
     assert_eq!(write_all(&turned, &[turn]), text);
 }
 
+/// A pan or zoom's selections and fields go with the axes, whether it is written
+/// in braces or a line for each key, and turning again gives the text back.
+#[test]
+fn turning_a_pan_takes_its_axes_options_with_it() {
+    let turn = ChartEdit::TurnSelections {
+        plot: ComponentPath("root".to_string()),
+    };
+    for (from, to) in [
+        (
+            "  - { select: panZoomY, y: $ys, yfield: b }",
+            "  - { select: panZoomX, x: $ys, xfield: b }",
+        ),
+        (
+            "  - select: panY\n    y: $ys # the shared range",
+            "  - select: panX\n    x: $ys # the shared range",
+        ),
+        (
+            "  - { select: panZoom, x: $xs, y: $ys }",
+            "  - { select: panZoom, x: $ys, y: $xs }",
+        ),
+    ] {
+        let chart = |pan: &str| {
+            format!(
+                "data:\n  t: SELECT 1 AS a, 2 AS b\nplot:\n  - mark: barY\n    \
+                 data: {{ from: t }}\n    x: a\n    y: b\n{pan}\nwidth: 300\n"
+            )
+        };
+        let turned = write_all(&chart(from), std::slice::from_ref(&turn));
+        assert_eq!(turned, chart(to));
+        assert_eq!(write_all(&turned, std::slice::from_ref(&turn)), chart(from));
+    }
+}
+
 /// `text` with each of `edits` written into the text the one before it left,
 /// the way Save places the edits since the last Save.
 fn write_all(text: &str, edits: &[ChartEdit]) -> String {
