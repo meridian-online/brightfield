@@ -745,7 +745,13 @@ impl Session {
     /// about and is the one that can say so.
     pub fn execute_uncached(&mut self, sql: &str) -> Result<Vec<RecordBatch>, duckdb::Error> {
         self.sql_cache.duckdb_execute_count += 1;
-        self.query_arrow_raw(sql)
+        if sql_is_read_query(sql) {
+            self.query_arrow_raw(sql)
+        } else {
+            self.record_scan(sql);
+            let mut stmt = self.conn.prepare(sql)?;
+            Ok(stmt.query_arrow(duckdb::params![])?.collect())
+        }
     }
 
     /// A cancellation handle for whatever query this session's connection is
@@ -983,9 +989,7 @@ impl Session {
     /// bypassing the caches so mark execution counts stay as they were.
     fn query_arrow_raw(&self, sql: &str) -> Result<Vec<RecordBatch>, duckdb::Error> {
         self.record_scan(sql);
-        let mut stmt = self.conn.prepare(sql)?;
-        let arrow = stmt.query_arrow(duckdb::params![])?;
-        Ok(arrow.collect())
+        query_arrow_batches(&self.conn, sql).map(|(_, batches)| batches)
     }
 
     /// Charge `sql` to the open tally, explaining it first, and do nothing at
@@ -1152,10 +1156,239 @@ fn collect_marks_with_path(
     }
 }
 
+/// Run a read-only SQL query and collect its Arrow schema and record batches
+/// inside a transaction the caller already opened, leaving that transaction
+/// open for the caller to commit or roll back
+/// (`query_arrow_batches_in_tx_reads_geometry_and_leaves_caller_tx_open`).
+///
+/// DuckDB's Arrow schema export for extension types carrying CRS metadata
+/// (such as `GEOMETRY` read from GeoParquet) requires an active transaction;
+/// callers on an autocommit connection should use [`query_arrow_batches`]
+/// instead.
+///
+/// # Errors
+///
+/// Returns any DuckDB error raised while preparing or executing `sql`.
+pub fn query_arrow_batches_in_tx(
+    conn: &Connection,
+    sql: &str,
+) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
+    let mut stmt = conn.prepare(sql)?;
+    let arrow = stmt.query_arrow(duckdb::params![])?;
+    let schema = arrow.get_schema();
+    let batches: Vec<RecordBatch> = arrow.collect();
+    Ok((schema, batches))
+}
+
+/// Run a read-only SQL query on an autocommit connection and collect its Arrow
+/// schema and record batches.
+///
+/// DuckDB's Arrow schema export for extension types carrying CRS metadata
+/// (such as `GEOMETRY` read from GeoParquet) queries the connection's active
+/// transaction after `duckdb_execute_prepared` has already finished. On an
+/// autocommit connection that implicit transaction has already closed, so
+/// `stmt.query_arrow` fails with `TransactionContext::ActiveTransaction called
+/// without active transaction`. Opening an explicit transaction keeps the
+/// transaction open across schema export and chunk collection, and rolls it
+/// back via RAII on return or unwind
+/// (`geometry_column_reads_through_session_window_and_region_reader`).
+/// Callers that already hold an open transaction must call
+/// [`query_arrow_batches_in_tx`] instead, because DuckDB rejects nested
+/// transactions.
+///
+/// # Errors
+///
+/// Returns any DuckDB error raised while starting the transaction, preparing,
+/// or executing `sql`.
+pub fn query_arrow_batches(
+    conn: &Connection,
+    sql: &str,
+) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
+    with_read_transaction(conn, || query_arrow_batches_in_tx(conn, sql))
+}
+
+/// Run a read-only SQL query on an autocommit connection and return its Arrow
+/// schema without collecting data chunks, under the same read-transaction
+/// guard as [`query_arrow_batches`].
+///
+/// # Errors
+///
+/// Returns any DuckDB error raised while starting the transaction, preparing,
+/// or executing `sql`.
+pub fn query_arrow_schema(
+    conn: &Connection,
+    sql: &str,
+) -> Result<duckdb::arrow::datatypes::SchemaRef, duckdb::Error> {
+    with_read_transaction(conn, || {
+        let mut stmt = conn.prepare(sql)?;
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        Ok(arrow.get_schema())
+    })
+}
+
+/// Whether `sql` is a read-only query statement whose Arrow execution can
+/// safely run inside a rolled-back read transaction (so `GEOMETRY` CRS exports
+/// succeed) without rolling back DDL or session `SET` statements passed to
+/// [`Session::execute_uncached`] (`execute_uncached_persists_ddl_and_reads_geometry`).
+fn sql_is_read_query(sql: &str) -> bool {
+    let mut tokens = sql_ast::lex_sql(sql).into_iter().filter(|t| {
+        !matches!(
+            t.kind,
+            sql_ast::SqlTokenKind::LineComment | sql_ast::SqlTokenKind::BlockComment
+        )
+    });
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let first_text = &sql[first.span];
+    if first.kind == sql_ast::SqlTokenKind::Punct && first_text == "(" {
+        return true;
+    }
+    if !matches!(
+        first.kind,
+        sql_ast::SqlTokenKind::Keyword | sql_ast::SqlTokenKind::Identifier
+    ) {
+        return false;
+    }
+    if first_text.eq_ignore_ascii_case("WITH") {
+        let mut depth: usize = 0;
+        for tok in tokens {
+            let text = &sql[tok.span];
+            match tok.kind {
+                sql_ast::SqlTokenKind::Punct if text == "(" => depth += 1,
+                sql_ast::SqlTokenKind::Punct if text == ")" => depth = depth.saturating_sub(1),
+                sql_ast::SqlTokenKind::Keyword | sql_ast::SqlTokenKind::Identifier
+                    if depth == 0
+                        && (text.eq_ignore_ascii_case("INSERT")
+                            || text.eq_ignore_ascii_case("UPDATE")
+                            || text.eq_ignore_ascii_case("DELETE")
+                            || text.eq_ignore_ascii_case("MERGE")) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        return true;
+    }
+    [
+        "SELECT",
+        "FROM",
+        "VALUES",
+        "TABLE",
+        "PIVOT",
+        "UNPIVOT",
+        "DESCRIBE",
+        "SHOW",
+        "SUMMARIZE",
+    ]
+    .iter()
+    .any(|kw| first_text.eq_ignore_ascii_case(kw))
+}
+
+pub(crate) fn with_read_transaction<T>(
+    conn: &Connection,
+    f: impl FnOnce() -> Result<T, duckdb::Error>,
+) -> Result<T, duckdb::Error> {
+    struct RollbackOnDrop<'a>(&'a Connection);
+    impl Drop for RollbackOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.execute_batch("ROLLBACK;");
+        }
+    }
+
+    conn.execute_batch("BEGIN TRANSACTION;")?;
+    let _tx = RollbackOnDrop(conn);
+    f()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn query_arrow_batches_in_tx_reads_geometry_and_leaves_caller_tx_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("INSTALL spatial; LOAD spatial;")
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (id INTEGER, label VARCHAR); INSERT INTO items VALUES (1, 'keep');",
+        )
+        .unwrap();
+
+        conn.execute_batch("BEGIN TRANSACTION;").unwrap();
+        conn.execute_batch("INSERT INTO items VALUES (2, 'rollback_me');")
+            .unwrap();
+        let (schema, batches) = query_arrow_batches_in_tx(
+            &conn,
+            "SELECT id, label, ST_Point(151.2093, -33.8688) AS geom FROM items ORDER BY id",
+        )
+        .expect("query_arrow_batches_in_tx succeeds inside an open transaction");
+        assert_eq!(schema.fields().len(), 3);
+        let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(total_rows, 2);
+
+        // Caller's transaction must still be open so ROLLBACK reverts the INSERT.
+        conn.execute_batch("ROLLBACK;").unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1);
+    }
+
+    #[test]
+    fn execute_uncached_persists_ddl_and_reads_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let pq = dir.path().join("geo.parquet");
+        {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("INSTALL spatial; LOAD spatial;")
+                .unwrap();
+            conn.execute_batch(&format!(
+                "COPY (SELECT 'Harbour' AS name, ST_Point(151.2093, -33.8688) AS geom) \
+                 TO '{}' (FORMAT parquet)",
+                pq.display()
+            ))
+            .unwrap();
+        }
+        let yaml = format!(
+            "data:\n  opened:\n    file: {}\nplot:\n  - mark: barX\n    data: {{ from: opened }}\n",
+            pq.file_name().unwrap().to_string_lossy()
+        );
+        let (spec, analysis) = parse_and_analyse(&yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, Some(dir.path()))
+            .expect("session loads GEOMETRY parquet")
+            .session;
+
+        // DDL through execute_uncached must persist (not roll back).
+        session
+            .execute_uncached("CREATE TABLE copied_geo AS SELECT * FROM opened")
+            .expect("CREATE TABLE through execute_uncached succeeds");
+        session
+            .execute_uncached("CREATE OR REPLACE VIEW opened_v AS SELECT * FROM copied_geo")
+            .expect("CREATE OR REPLACE VIEW through execute_uncached succeeds");
+
+        // Reading GEOMETRY back through execute_uncached still runs inside
+        // the read-transaction guard.
+        let batches = session
+            .execute_uncached("SELECT * FROM opened_v")
+            .expect("SELECT GEOMETRY through execute_uncached succeeds");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].num_columns(), 2);
+        assert_eq!(batches[0].num_rows(), 1);
+
+        assert!(sql_is_read_query("SELECT * FROM opened"));
+        assert!(sql_is_read_query(
+            "-- lead comment\nWITH c AS (SELECT 1) SELECT * FROM c"
+        ));
+        assert!(!sql_is_read_query("CREATE TABLE t AS SELECT 1"));
+        assert!(!sql_is_read_query("SET memory_limit = '512MiB'"));
+        assert!(!sql_is_read_query(
+            "WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c"
+        ));
+    }
 
     use brightfield_spec::analysis::analyse_spec;
     use brightfield_spec::{parse_spec, Format};

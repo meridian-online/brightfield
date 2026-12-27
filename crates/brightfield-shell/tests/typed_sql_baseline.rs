@@ -153,10 +153,9 @@ fn capture(mode: Mode, name: &str, keep: bool) -> (image::RgbaImage, Seen) {
 
 /// The statement form, guarded before its snapshot: under
 /// `UPDATE_SNAPSHOTS=1` a snapshot writes whatever it is handed, so a guard
-/// behind it would author a golden of the wrong window. `hosted_pixels` is
-/// the failed-pixel count a hosted run measured for this surface, allowed on
-/// the hosted runner alone (see `support/gpu_jitter.rs`).
-fn palette_surface(mode: Mode, name: &str, hosted_pixels: usize) {
+/// behind it would author a golden of the wrong window. Pixel comparison is
+/// skipped on the hosted runner's paravirtual GPU (see `support/gpu_jitter.rs`).
+fn palette_surface(mode: Mode, name: &str) {
     let (image, seen) = capture(mode, name, false);
     assert_eq!(
         seen.statement.as_deref(),
@@ -168,8 +167,7 @@ fn palette_surface(mode: Mode, name: &str, hosted_pixels: usize) {
         (card.center().x - WINDOW.0 / 2.0).abs() <= 1.0,
         "{name}: the card {card:?} is not centred across the window, where the palette opened"
     );
-    let options = gpu_jitter::options(egui_kittest::SnapshotOptions::default(), hosted_pixels);
-    egui_kittest::image_snapshot_options(&image, name, &options);
+    gpu_jitter::image_snapshot(&image, name);
 }
 
 /// The kept statement, guarded before its snapshot as [`palette_surface`] is.
@@ -180,19 +178,17 @@ fn spine_surface(mode: Mode, name: &str) {
         seen.unrecorded,
         "{name}: no spine row says it is not recorded"
     );
-    egui_kittest::image_snapshot(&image, name);
+    gpu_jitter::image_snapshot(&image, name);
 }
 
 #[test]
 fn typed_sql_palette_light_surface() {
-    palette_surface(Mode::Light, "typed_sql_palette_light", 0);
+    palette_surface(Mode::Light, "typed_sql_palette_light");
 }
 
 #[test]
 fn typed_sql_palette_dark_surface() {
-    // The hosted macOS runner's paravirtual GPU rounds 2 pixels of this
-    // surface differently from the reference Mac (hosted run 43995385670).
-    palette_surface(Mode::Dark, "typed_sql_palette_dark", 2);
+    palette_surface(Mode::Dark, "typed_sql_palette_dark");
 }
 
 #[test]

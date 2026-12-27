@@ -1,9 +1,4 @@
 - layer: 3
-  at: plot 1, mark 1 (density), fillOpacity
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 1 (density), x cells
   mosaic: 1.375 wide
   brightfield: 0.275 wide
