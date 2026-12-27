@@ -397,8 +397,8 @@ fn not_skipped(finished: &Finished) -> Option<BTreeSet<String>> {
     )
 }
 
-/// A preview not run because it could write a file, reach a database or run a step only Run
-/// runs, which `said` says ([`said`]); `why` goes to the console.
+/// A preview not run because it could write a file, reach a database or run a step left to
+/// Run, which `said` says ([`said`]); `why` goes to the console.
 fn held(dir: &Path, why: &str, said: &str) -> Finished {
     eprintln!("no preview of {}: {why}", dir.display());
     Finished {
@@ -949,8 +949,7 @@ impl Without {
 
     /// [`Without::of`], also without the steps left to Run: those that send rows to a
     /// service ([`sends_rows`]) and those named in `packless`, which read a pack this machine
-    /// lacks. A manifest with such a step is never `None`. `only_run` is set when a step or
-    /// hook is left to Run, whatever the outcome.
+    /// lacks. `only_run` is set when a step or hook is left to Run, whatever the outcome.
     fn reading(
         dir: &Path,
         a_copy: bool,
