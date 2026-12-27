@@ -990,6 +990,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "bun",
             "uvr",
             "run_protocol",
+            "statsforecast",
+            "surprise",
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_some());
@@ -1039,6 +1041,23 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     ] {
         prod.update_query(query);
         assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{query}");
+    }
+    // The forecast and recommend operators sit under Model, and each is the first row for a
+    // word of arc's that no other command holds.
+    prod.update_query("");
+    let model_rows = rows_under_heading(&prod, "Model");
+    for verb in ["op-statsforecast", "op-surprise"] {
+        assert!(
+            model_rows.contains(&verb),
+            "{verb} should sit under Model: {model_rows:?}"
+        );
+    }
+    for (words, verb) in [
+        ("ARIMA", "op-statsforecast"),
+        ("Collaborative filtering", "op-surprise"),
+    ] {
+        prod.update_query(words);
+        assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
     }
 
     // The web, API, reader, and archive steps sit under Connect, and each is

@@ -1794,6 +1794,27 @@ fn plan_bring_in_edits(
     Ok(edits)
 }
 
+/// Whether the operator `op_base` takes a table of the Protocol under `input:`, and not a file.
+///
+/// arc holds each of these to a table's name, bare or with its schema (`silver.orders`), which
+/// would otherwise read as a file with an extension and be looked for in the folder.
+fn input_names_a_table(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "parquet_export"
+            | "describe_write"
+            | "analyse_text"
+            | "image_embed"
+            | "standardise_contact"
+            | "parse_international_address"
+            | "reconcile"
+            | "convert_charset"
+            | "encrypt_column"
+            | "stata_write"
+            | "google_sheets_write"
+    )
+}
+
 /// Rewrite operator step input paths in `arcform.yaml` when any match `replacements` or name an
 /// inside source by an absolute or escaping path. Returns `None` when no operator input changes.
 fn plan_manifest_operator_edit(
@@ -1871,7 +1892,7 @@ fn plan_manifest_operator_edit(
             }
         }
 
-        if !matches!(op_base, "parquet_export" | "describe_write") {
+        if !input_names_a_table(op_base) {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
                     matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
@@ -2174,7 +2195,7 @@ fn collect_operator_step(
     // `input:` names a Parquet file for operators such as `umap_project`, while
     // `parquet_export` and `describe_write` take a SQL table or view name
     // (including schema-qualified `silver.orders`).
-    if !matches!(op_base, "parquet_export" | "describe_write") {
+    if !input_names_a_table(op_base) {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
             if matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
                 || looks_like_operator_file(canonical_dir, input)
@@ -5264,6 +5285,129 @@ mod tests {
     }
 
     #[test]
+    fn a_recommend_steps_ratings_and_pairs_travel_and_its_predictions_do_not() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("recommend_proto");
+        write_file(&dir.join("data/ratings.parquet"), b"ratings");
+        write_file(&dir.join("data/pairs.parquet"), b"pairs");
+        write_file(&dir.join("build/predictions.parquet"), b"made by the step");
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: recommend_proto\nengine: duckdb\nsteps:\n  - name: recommend_items\n    op: surprise@1\n    with:\n      ratings: data/ratings.parquet\n      user: viewer\n      item: film\n      rating: stars\n      out: build/recommendations.parquet\n      pairs: data/pairs.parquet\n      predictions: build/predictions.parquet\n  - name: read_back\n    sql: models/read_back.sql\n",
+        );
+        write_file(
+            &dir.join("models/read_back.sql"),
+            b"CREATE OR REPLACE TABLE predicted AS FROM read_parquet('build/predictions.parquet');",
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        let mut travelling: Vec<&str> = result
+            .sources
+            .iter()
+            .filter(|entry| entry.fate == Fate::Travels)
+            .map(|entry| entry.label.as_str())
+            .collect();
+        travelling.sort_unstable();
+        assert_eq!(travelling, ["data/pairs.parquet", "data/ratings.parquet"]);
+        assert_eq!(result.sources.len(), 2, "sources: {:?}", result.sources);
+    }
+
+    #[test]
+    fn a_forecast_steps_method_is_not_read_as_a_file_and_its_input_travels() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let forecasting = |name: &str, input: &str| {
+            format!(
+                "name: {name}\nengine: duckdb\nsteps:\n  - name: forecast\n    op: \
+                 statsforecast@1\n    with:\n      input: {input}\n      series: store\n      \
+                 time: week\n      value: sales\n      horizon: 4\n      model: \
+                 seasonal_naive\n      out: build/forecast.parquet\n"
+            )
+        };
+
+        // The method's name is no file, so it neither blocks sharing nor travels. A file in
+        // the folder with the method's name is left alone too.
+        let dir = root.join("forecast_proto");
+        write_file(&dir.join("sales"), b"past values");
+        write_file(&dir.join("seasonal_naive"), b"not a source");
+        write_file(
+            &dir.join("arcform.yaml"),
+            forecasting("forecast_proto", "sales").as_bytes(),
+        );
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert_eq!(result.sources.len(), 1, "sources: {:?}", result.sources);
+        assert_eq!(result.sources[0].label, "sales");
+        assert_eq!(result.sources[0].fate, Fate::Travels);
+
+        // An input outside the folder is brought in, and the step then names the copy and
+        // keeps its method.
+        let outside = root.join("shared/sales.parquet");
+        write_file(&outside, b"past values");
+        let outside_dir = root.join("outside_forecast_proto");
+        write_file(
+            &outside_dir.join("arcform.yaml"),
+            forecasting("outside_forecast_proto", "../shared/sales.parquet").as_bytes(),
+        );
+        let before = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        assert_eq!(to_bring, vec![outside]);
+        bring_in(&outside_dir, &to_bring).expect("the file is brought in");
+        assert!(outside_dir.join("data/sales.parquet").is_file());
+        let rewritten =
+            std::fs::read_to_string(outside_dir.join("arcform.yaml")).expect("the manifest");
+        assert!(
+            rewritten.contains("input: data/sales.parquet"),
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("model: seasonal_naive"), "{rewritten}");
+    }
+
+    #[test]
+    fn a_recommend_steps_outside_ratings_and_pairs_are_brought_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let ratings = root.join("shared/ratings.parquet");
+        let pairs = root.join("shared/pairs.parquet");
+        write_file(&ratings, b"ratings");
+        write_file(&pairs, b"pairs");
+        let dir = root.join("recommend_proto");
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: recommend_proto\nengine: duckdb\nsteps:\n  - name: recommend_items\n    op: surprise@1\n    with:\n      ratings: ../shared/ratings.parquet\n      user: viewer\n      item: film\n      rating: stars\n      out: build/recommendations.parquet\n      pairs: ../shared/pairs.parquet\n      predictions: build/predictions.parquet\n",
+        );
+        let before = plan(&dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let mut to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        to_bring.sort();
+        assert_eq!(to_bring, vec![pairs, ratings]);
+        bring_in(&dir, &to_bring).expect("the files are brought in");
+        let rewritten = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest");
+        assert!(
+            rewritten.contains("ratings: data/ratings.parquet"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("pairs: data/pairs.parquet"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("predictions: build/predictions.parquet"),
+            "{rewritten}"
+        );
+    }
+
+    #[test]
     fn a_file_reader_steps_path_is_classified_archived_and_brought_in() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().canonicalize().expect("canonical tempdir");
@@ -5356,6 +5500,35 @@ mod tests {
         let export_plan = plan(&export_dir).expect("plan succeeds");
         assert_eq!(export_plan.blocker(), None);
         assert!(export_plan.sources.is_empty());
+
+        // So does another operator whose `input:` is a table, even beside a file of that name:
+        // the table is not a source.
+        for (op, rest) in [
+            ("analyse_text", "output: gold.reviews\n      column: body\n"),
+            ("stata_write", "dest: build/reviews.dta\n"),
+            (
+                "google_sheets_write",
+                "spreadsheet: book\n      sheet: reviews\n      credentials_env: SHEETS_KEY\n",
+            ),
+        ] {
+            let dir = temp.path().join(format!("{op}_proto"));
+            write_file(&dir.join("silver.reviews"), b"a file of the table's name");
+            write_file(
+                &dir.join("arcform.yaml"),
+                format!(
+                    "name: {op}_proto\nengine: duckdb\nsteps:\n  - name: step\n    op: \
+                     {op}@1\n    with:\n      input: silver.reviews\n      {rest}"
+                )
+                .as_bytes(),
+            );
+            let table_plan = plan(&dir).expect("plan succeeds");
+            assert_eq!(table_plan.blocker(), None, "{op}");
+            assert!(
+                table_plan.sources.is_empty(),
+                "{op}: {:?}",
+                table_plan.sources
+            );
+        }
 
         // `ATTACH '' AS pg (TYPE postgres)` uses environment variables and gets a readable label.
         let pg_dir = temp.path().join("pg_env_proto");

@@ -1366,8 +1366,8 @@ const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
 const OP_YDF_BUILT: bool = false;
-const OP_STATSFORECAST_BUILT: bool = false;
-const OP_SURPRISE_BUILT: bool = false;
+const OP_STATSFORECAST_BUILT: bool = true;
+const OP_SURPRISE_BUILT: bool = true;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_IMAGE_EMBED_BUILT: bool = false;
 const OP_ANALYSE_TEXT_BUILT: bool = false;
@@ -1514,7 +1514,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_STATSFORECAST_BUILT,
             Stage::Model,
-            protocol_operator(
+            script_operator(
                 "op-statsforecast",
                 "Forecast a time series with statsforecast",
                 "Forecast the next periods of each time series in a Parquet file with ARIMA, ETS, Theta or a baseline, with prediction intervals",
@@ -1523,7 +1523,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_SURPRISE_BUILT,
             Stage::Model,
-            protocol_operator(
+            script_operator(
                 "op-surprise",
                 "Recommend items to users with Surprise",
                 "Recommend the top items for each user from a Parquet file of their ratings, and write predicted ratings when asked",

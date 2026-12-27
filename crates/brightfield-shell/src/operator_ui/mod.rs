@@ -27,6 +27,8 @@ pub mod script;
 pub mod secret_env;
 pub mod stata_write;
 pub mod statistics_read;
+pub mod statsforecast;
+pub mod surprise;
 pub mod web_creds;
 
 use std::cell::RefCell;
@@ -295,6 +297,8 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("bun", script::bun_slot),
     ("uvr", script::uvr_slot),
     ("run_protocol", run_protocol::slot),
+    ("statsforecast", statsforecast::slot),
+    ("surprise", surprise::slot),
 ];
 
 thread_local! {
@@ -577,6 +581,8 @@ mod tests {
                 "bun",
                 "uvr",
                 "run_protocol",
+                "statsforecast",
+                "surprise",
             ]
         );
         for (name, _) in OPERATORS {

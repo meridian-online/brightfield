@@ -273,6 +273,7 @@ mod operation_write_xlsx;
 mod operation_write_xml;
 mod operator_archive_create;
 mod operator_column_forms;
+mod operator_forecast_recommend_forms;
 mod operator_form_flow;
 mod operator_google_sheets_write;
 mod operator_parquet_export;

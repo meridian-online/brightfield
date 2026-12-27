@@ -2603,6 +2603,20 @@ steps:
                 },
             ),
             (
+                "s_forecast",
+                SeamKind::Op {
+                    name: "statsforecast".into(),
+                    version: "1".into(),
+                },
+            ),
+            (
+                "s_recommend",
+                SeamKind::Op {
+                    name: "surprise".into(),
+                    version: "1".into(),
+                },
+            ),
+            (
                 "s_ft",
                 SeamKind::Op {
                     name: "finetype_validate".into(),
@@ -2687,6 +2701,8 @@ steps:
         assert!(class.step_kinds["s_zip"].contains(&KindBadge::Zip));
         assert!(class.step_kinds["s_splink"].contains(&KindBadge::Splink));
         assert!(class.step_kinds["s_ml"].contains(&KindBadge::Ml));
+        assert!(class.step_kinds["s_forecast"].contains(&KindBadge::Ml));
+        assert!(class.step_kinds["s_recommend"].contains(&KindBadge::Ml));
         assert!(class.step_kinds["s_ft"].contains(&KindBadge::FineType));
         assert!(class.step_kinds["s_py"].contains(&KindBadge::Python));
         assert!(class.step_kinds["s_export"].contains(&KindBadge::Parquet));
