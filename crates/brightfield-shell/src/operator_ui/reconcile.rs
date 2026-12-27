@@ -7,7 +7,14 @@
 
 use std::collections::BTreeMap;
 
-use super::{slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage};
+use super::{
+    output_beside_input, slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi,
+    Stage,
+};
+
+fn follow(draft: &OperatorDraft) -> Option<(&'static str, String)> {
+    output_beside_input(draft, "_matched")
+}
 
 fn defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
     let mut with = BTreeMap::new();
@@ -89,7 +96,7 @@ pub static UI: OperatorUi = OperatorUi {
     field_widget: None,
     name_rule: step_name,
     notes: Some(notes),
-    follow: None,
+    follow: Some(follow),
 };
 
 /// Slot reader registered in [`super::OPERATORS`].

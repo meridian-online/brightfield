@@ -4,7 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use super::{slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage};
+use super::{
+    output_beside_input, slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi,
+    Stage,
+};
+
+fn follow(draft: &OperatorDraft) -> Option<(&'static str, String)> {
+    output_beside_input(draft, "_addressed")
+}
 
 /// What the form says about the model the step reads. The pack's size is said where arc's
 /// catalogue is read: by the band over the canvas once the step is saved, and by the sheet
@@ -72,7 +79,7 @@ pub static UI: OperatorUi = OperatorUi {
     field_widget: None,
     name_rule: step_name,
     notes: Some(notes),
-    follow: None,
+    follow: Some(follow),
 };
 
 /// Slot reader registered in [`super::OPERATORS`].

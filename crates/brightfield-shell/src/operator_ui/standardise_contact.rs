@@ -4,7 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use super::{slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage};
+use super::{
+    output_beside_input, slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi,
+    Stage,
+};
+
+fn follow(draft: &OperatorDraft) -> Option<(&'static str, String)> {
+    output_beside_input(draft, "_contacts")
+}
 
 /// The words that make a column's name read as phone numbers.
 const PHONE_WORDS: [&str; 5] = ["phone", "mobile", "tel", "telephone", "fax"];
@@ -134,7 +141,7 @@ pub static UI: OperatorUi = OperatorUi {
     field_widget: None,
     name_rule: step_name,
     notes: None,
-    follow: None,
+    follow: Some(follow),
 };
 
 /// Slot reader registered in [`super::OPERATORS`].

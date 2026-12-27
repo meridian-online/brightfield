@@ -106,8 +106,9 @@ fn said(writes_a_file: bool, only_run: bool) -> &'static str {
 ///
 /// # Errors
 ///
-/// What the preflight said, when it could not be read. The preview is then held, since a
-/// run with a pack missing would be refused whole.
+/// What the preflight said, in arc's words less the `error:` the job takes off its first
+/// line, when it could not be read. The preview is then held, since a run with a pack
+/// missing would be refused whole.
 fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<String>, String> {
     let names_an_operator = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
         .ok()
@@ -124,9 +125,7 @@ fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<Stri
     if !names_an_operator || arc::spec::Manifest::load(dir).is_err() {
         return Ok(BTreeSet::new());
     }
-    let report = crate::assets::PreflightJob::begin(runner, dir, || {})
-        .wait()
-        .map_err(|why| format!("arc could not say which packs its steps lack: {why}"))?;
+    let report = crate::assets::PreflightJob::begin(runner, dir, || {}).wait()?;
     let lacking = report
         .auto_download
         .iter()
@@ -138,10 +137,19 @@ fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<Stri
         .collect())
 }
 
+/// What the pack check said (`why`), as arc printed it, when it names a file the system
+/// refused: the job takes `error:` off the first line, and the window reads a refused file
+/// from under that word (`refusal::refusal_in_engine_text`).
+fn names_a_refused_file(why: &str) -> Option<String> {
+    let said = format!("error: {why}");
+    crate::refusal::refusal_in_engine_text(&said).map(|_| said)
+}
+
 /// What arc says of a run it refuses because a step's pack is not installed and the run may
 /// not download it (`LocalAssetDownloadRefused` in arc's `error.rs`, at the revision
-/// `Cargo.toml` pins).
-const ARC_REFUSES_A_DOWNLOAD: &str = "this run may not download packs";
+/// `Cargo.toml` pins), which `a_run_arc_refuses_for_a_missing_pack_says_so_in_these_words`
+/// holds to what the pinned arc prints.
+pub const ARC_REFUSES_A_DOWNLOAD: &str = "this run may not download packs";
 
 /// The preview `finished` as the window is told of it: one arc refused for a pack that is
 /// not installed is a preview that was not run ([`NOT_PREVIEWED_ONLY_RUN`]), so an open
@@ -285,15 +293,19 @@ fn run_in(
     }
     let packless = match steps_without_their_pack(dir, runner) {
         Ok(packless) => packless,
-        // A file the system refuses is the window's to name, as it is when the run meets it.
-        Err(why) if crate::refusal::refusal_in_engine_text(&why).is_some() => {
-            return Some(Finished {
-                record: None,
-                log: why,
-                succeeded: false,
-            });
+        Err(why) => {
+            // A file the system refuses is the window's to name, as it is when the run
+            // meets it.
+            if let Some(log) = names_a_refused_file(&why) {
+                return Some(Finished {
+                    record: None,
+                    log,
+                    succeeded: false,
+                });
+            }
+            let why = format!("arc could not say which packs its steps lack: {why}");
+            return Some(held(dir, &why, NOT_PREVIEWED_ONLY_RUN));
         }
-        Err(why) => return Some(held(dir, &why, NOT_PREVIEWED_ONLY_RUN)),
     };
     if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
         return None;
@@ -2278,6 +2290,18 @@ mod tests {
         let mut ran = finished(false, refused);
         ran.record = Some(dir.path().join("run.json"));
         assert_eq!(past_a_missing_pack(dir.path(), ran).log, refused);
+    }
+
+    #[test]
+    fn a_refused_file_the_pack_check_met_is_named_to_the_window() {
+        let why =
+            "failed to read /Users/a/p/models/a.sql\n  cause: Permission denied (os error 13)";
+        let log = names_a_refused_file(why).expect("a refused file");
+        assert_eq!(
+            crate::refusal::refusal_in_engine_text(&log),
+            Some(PathBuf::from("/Users/a/p/models/a.sql"))
+        );
+        assert_eq!(names_a_refused_file("database is locked"), None);
     }
 
     #[test]

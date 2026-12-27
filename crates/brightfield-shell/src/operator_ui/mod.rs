@@ -242,6 +242,21 @@ pub struct OperatorUi {
     pub follow: Option<Follow>,
 }
 
+/// What a [`OperatorUi::follow`] hook gives for a slot that writes a table beside the one
+/// it reads: `output` is the `input` table's name with `suffix`. With it a second step over
+/// one table takes a free name and does not replace the first one's table
+/// (`a_second_step_over_one_table_writes_a_table_of_its_own`).
+pub(crate) fn output_beside_input(
+    draft: &OperatorDraft,
+    suffix: &str,
+) -> Option<(&'static str, String)> {
+    let input = draft
+        .with
+        .get("input")
+        .and_then(serde_json::Value::as_str)?;
+    Some(("output", slug_step_name(&format!("{input}{suffix}"))))
+}
+
 /// An [`OperatorUi::follow`] hook: the `with:` key that follows the rest of the
 /// draft and the value it should hold now, or `None` when no key follows.
 pub type Follow = fn(&OperatorDraft) -> Option<(&'static str, String)>;

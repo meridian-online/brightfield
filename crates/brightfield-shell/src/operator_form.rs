@@ -3633,6 +3633,44 @@ mod tests {
     }
 
     #[test]
+    fn a_second_step_over_one_table_writes_a_table_of_its_own() {
+        // The description is another operator's: a table's name is chosen without it.
+        let making = |tables: &[&str]| {
+            let mut draft = OperatorDraft::empty("reconcile", "reconcile@1");
+            draft.step_name = "banks_matched_city".to_string();
+            for (key, value) in [("input", "banks"), ("output", "banks_matched")] {
+                draft.with.insert(key.to_string(), value.into());
+            }
+            MakingOperator::new(OperatorFormInit {
+                mode: OperatorFormMode::Create,
+                slot: Some(&operator_ui::reconcile::UI),
+                description: pdf_read_description(),
+                draft,
+                corrects: None,
+                original_description: None,
+                protocol_dir: None,
+                tables: tables.iter().map(|table| (*table).to_string()).collect(),
+                columns: Vec::new(),
+                assets: Vec::new(),
+                existing_step_names: Vec::new(),
+            })
+        };
+        assert_eq!(
+            with_str(&making(&["banks"]), "output"),
+            Some("banks_matched")
+        );
+        let second = making(&["banks", "banks_matched"]);
+        assert_eq!(with_str(&second, "output"), Some("banks_matched_2"));
+        for (slot, suffix) in [
+            (&operator_ui::standardise_contact::UI, "_contacts"),
+            (&operator_ui::parse_international_address::UI, "_addressed"),
+        ] {
+            let derived = slot.follow.and_then(|hook| hook(&second.draft));
+            assert_eq!(derived, Some(("output", format!("banks{suffix}"))));
+        }
+    }
+
+    #[test]
     fn a_followed_output_steps_past_a_table_the_protocol_has() {
         let mut making = making_pdf_read_beside(OperatorFormMode::Create, "pdf_pages", &["survey"]);
         assert_eq!(making.followed.as_deref(), Some("pdf_pages"));
