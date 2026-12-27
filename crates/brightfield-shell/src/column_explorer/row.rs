@@ -354,7 +354,12 @@ pub(super) fn draw_list(
         let column = &input.columns[i];
         let open = state.open.contains(column.name());
         let card_h = if open {
-            card::height(column, width, &input.filter)
+            card::height(
+                column,
+                width,
+                &input.filter,
+                input.reference_joins_for(column.name()),
+            )
         } else {
             0.0
         };

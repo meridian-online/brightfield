@@ -587,15 +587,15 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 3
 
-## DEV-0022 — nearest interactors — when a hovered row is published
+## DEV-0022 — nearest interactors and table inputs — when a hovered row is published
 
-**Mosaic behaviour.** Mosaic publishes the row nearest the pointer on each pointer move that changes it, so a sweep across a plot updates every linked view at every row it passes.
-
-
-**Brightfield behaviour.** `nearest`, `nearestX` and `nearestY` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot and the value a plain param is set to are Mosaic's.
+**Mosaic behaviour.** Mosaic publishes the row nearest the pointer (or the hovered table row) on each pointer move that changes it, so a sweep across a plot or table updates every linked view at every row it passes.
 
 
-**Rationale.** A pointer on its way across a chart is not a request to query every linked view. It is the rule the hover readout already keeps.
+**Brightfield behaviour.** `nearest`, `nearestX`, `nearestY` and `input: table` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot or table and the value a plain param is set to are Mosaic's.
+
+
+**Rationale.** A pointer on its way across a chart or table is not a request to query every linked view. It is the rule the hover readout already keeps.
 
 
 **Conformance layers suppressed:** 4

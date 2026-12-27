@@ -224,6 +224,7 @@ fn same_column_draws_same_kind_colour_and_glyph_in_all_five_places() {
                     rebin_of: &no_rebins,
                     filter: ExplorerFilter::default(),
                     takes_keys: false,
+                    reference_joins: None,
                 };
                 closed_explorer = Some(draw_column_explorer(ui, area, &input, &mut explorer_state));
             },
@@ -247,6 +248,7 @@ fn same_column_draws_same_kind_colour_and_glyph_in_all_five_places() {
                     rebin_of: &no_rebins,
                     filter: ExplorerFilter::default(),
                     takes_keys: false,
+                    reference_joins: None,
                 };
                 open_explorer = Some(draw_column_explorer(ui, area, &input, &mut explorer_state));
             },
@@ -450,6 +452,7 @@ fn same_column_draws_same_kind_colour_and_glyph_in_all_five_places() {
                             ..ExplorerFilter::default()
                         },
                         takes_keys: false,
+                        reference_joins: None,
                     };
                     ef_drawn = Some(draw_column_explorer(ui, area, &input, &mut ef_state));
                 },

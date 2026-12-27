@@ -113,6 +113,18 @@ impl MeridianApp {
                 }
                 ctx.request_repaint();
             }
+            crate::preferences::PreferencesAction::SetAmbientField(enabled) => {
+                self.set_ambient_field(enabled);
+                if self.persist_appearance {
+                    if let Err(why) = crate::preferences::save_ambient_field(enabled) {
+                        self.toasts.push(Toast::new(
+                            Severity::Warning,
+                            format!("Could not save ambient background setting: {why}"),
+                        ));
+                    }
+                }
+                ctx.request_repaint();
+            }
             crate::preferences::PreferencesAction::Choose => {
                 self.preferences_pick_requested = true;
             }
@@ -162,6 +174,13 @@ impl MeridianApp {
             }
             crate::preferences::PreferencesAction::OpenCredentials => {
                 self.open_credentials(ctx);
+            }
+            crate::preferences::PreferencesAction::SetReferenceIndexOnline(online) => {
+                self.set_reference_index_online(ctx, online);
+            }
+            crate::preferences::PreferencesAction::RefreshReferenceIndex => {
+                self.start_reference_index_refresh(ctx);
+                ctx.request_repaint();
             }
         }
     }

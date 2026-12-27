@@ -164,6 +164,51 @@ pub fn representation_of(
     number_representation(column, display, record, cast)
 }
 
+/// Smallest magnitude whose exponent reaches fixed-point precision in d3-format's
+/// default `f` (`1e-6`); smaller magnitudes round to `"0"` under `decade_format`
+/// on a log axis (`sub_micro_decimal_number_keeps_distinct_log_decades`).
+const SUB_MICRO_FLOOR: f64 = 1e-6;
+
+/// Smallest magnitude at which `to_precision` switches to positive-exponent
+/// scientific notation (`1e+1`) under precision 1.
+const POSITIVE_EXPONENT_FLOOR: f64 = 10.0;
+
+/// A d3-format specifier safe for a linear axis's ticks.
+///
+/// With no type letter and no precision (such as `,`, which FineType assigns to
+/// `decimal_number`), d3-scale's `tickFormat` infers significant digits via
+/// `precisionRound` and formats as `g`, which prints ordinary tick values like
+/// `-10` and `10` over `[-12, 14]` in scientific notation (`-1e+1` and `1e+1`).
+/// Appending `~f` keeps the same grouping and flags while stepping by fixed
+/// decimals in both Brightfield and Mosaic
+/// (`decimal_number_axis_ticks_never_print_scientific_notation`).
+///
+/// When a column has non-zero values below `1e-6` and either never reaches `10`
+/// or opens on a log axis, keeping the untyped specifier avoids rounding
+/// sub-micro log decades (`1e-9`, `1e-8`, `1e-7`) to `"0"` under `f`'s default
+/// six decimal places (`sub_micro_decimal_number_keeps_distinct_log_decades`).
+fn axis_tick_specifier(spec: &str, column: &ColumnProfile, range: Option<(f64, f64)>) -> String {
+    match NumberFormat::parse(spec) {
+        Some(parsed) if !parsed.has_type() && !parsed.has_precision() => {
+            let keep_general = range.is_some_and(|(lo, hi)| {
+                let has_sub_micro = (lo != 0.0 && lo.abs() < SUB_MICRO_FLOOR)
+                    || (hi != 0.0 && hi.abs() < SUB_MICRO_FLOOR);
+                has_sub_micro
+                    && (lo.abs().max(hi.abs()) < POSITIVE_EXPONENT_FLOOR
+                        || crate::dashboard::opens_on_log(column))
+            });
+            if keep_general {
+                spec.to_owned()
+            } else if spec.ends_with('~') {
+                format!("{spec}f")
+            } else {
+                format!("{spec}~f")
+            }
+        }
+        _ => spec.to_owned(),
+    }
+}
+
 /// The representation of a column stored as a number.
 fn number_representation(
     column: &ColumnProfile,
@@ -196,7 +241,12 @@ fn number_representation(
         } else {
             (preferred.to_owned(), preferred.to_owned())
         };
-        (tick, cell.clone(), cell, None)
+        (
+            axis_tick_specifier(&tick, column, range),
+            cell.clone(),
+            cell,
+            None,
+        )
     } else if let Some(labelled) = labelled {
         if fraction {
             let decimals = spread_decimals(range, if cast { 100.0 } else { 1.0 });
@@ -249,7 +299,7 @@ fn number_representation(
             (tick, cell, compact, scale)
         } else {
             (
-                labelled.to_owned(),
+                axis_tick_specifier(labelled, column, range),
                 labelled.to_owned(),
                 labelled.to_owned(),
                 None,
@@ -548,7 +598,10 @@ pub fn format_bin_range(
                     .with_dollar(false);
                     return finish(rep, Some(&spec), edge * 100.0);
                 }
-                if rule_spec.ends_with('f') || rule_spec.ends_with('d') {
+                if rule_spec.ends_with('f')
+                    || rule_spec.ends_with('d')
+                    || rule_format.is_some_and(|f| !f.has_type() && !f.has_precision())
+                {
                     let parts = Parts::of(rule_spec);
                     let comma = if parts.rest.contains(',') { "," } else { "" };
                     let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
@@ -1812,5 +1865,184 @@ mod tests {
         assert_eq!(format_count(Some(&pct_fmt), 13), "13");
         let usd_fmt = NumberFormat::parse("$,.2f").unwrap();
         assert_eq!(format_count(Some(&usd_fmt), 13), "13");
+    }
+
+    #[test]
+    fn decimal_number_axis_ticks_never_print_scientific_notation() {
+        // `representation.numeric.decimal_number` carries `,` in FineType's
+        // displays. Passing `,` straight to `tick_format` over [-12, 14] by 5
+        // would infer precision 1 in `g` notation and print `-1e+1` and `1e+1`.
+        for label in [
+            "representation.numeric.decimal_number",
+            "representation.numeric.decimal_number_comma",
+        ] {
+            let rep = representation_of(
+                &column("DOUBLE", -12.0, 14.0),
+                Some(&display(label)),
+                None,
+                false,
+            );
+            assert_eq!(rep.tick_format.as_deref(), Some(",~f"), "{label}");
+            assert_eq!(rep.cell_format.as_deref(), Some(","), "{label}");
+            assert_eq!(tick(&rep, -12.0, 14.0, 5.0, -10.0), "\u{2212}10");
+            assert_eq!(tick(&rep, -12.0, 14.0, 5.0, 10.0), "10");
+            assert_eq!(tick(&rep, 0.0, 100.0, 20.0, 100.0), "100");
+            assert_eq!(tick(&rep, 0.0, 1000.0, 200.0, 1000.0), "1,000");
+
+            // Bin hover edges follow the same fixed-point rule rather than
+            // printing `-1e+1` or `1e+1`.
+            let axis = NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap();
+            assert_eq!(
+                format_bin_range(Some(&rep), Some(&axis), false, false, -10.0, -5.0, 5.0),
+                "\u{2212}10\u{2013}\u{2212}5"
+            );
+            assert_eq!(
+                format_bin_range(Some(&rep), Some(&axis), false, false, 5.0, 10.0, 5.0),
+                "5\u{2013}10"
+            );
+        }
+
+        // A recorded preference of `,` (the inspector's "grouped" choice) gets
+        // `,~f` on linear axes while keeping `,` (.12~g) in cells and tooltips
+        // so sub-micro values and >6 decimal places are not truncated.
+        let legacy = FieldRecord {
+            prefer: Prefer {
+                number_format: Some(",".to_string()),
+                date_format: None,
+            },
+            ..FieldRecord::default()
+        };
+        let rep = representation_of(&column("DOUBLE", -12.0, 14.0), None, Some(&legacy), false);
+        assert_eq!(rep.tick_format.as_deref(), Some(",~f"));
+        assert_eq!(rep.cell_format.as_deref(), Some(","));
+        assert_eq!(rep.compact_format.as_deref(), Some(","));
+        assert_eq!(tick(&rep, -12.0, 14.0, 5.0, -10.0), "\u{2212}10");
+        assert_eq!(tick(&rep, -12.0, 14.0, 5.0, 10.0), "10");
+        assert_eq!(format_cell(&rep, 1e-7), "1e-7");
+        assert_eq!(format_cell(&rep, 0.12345678), "0.12345678");
+        assert_eq!(format_compact(&rep, 1e-7), "1e-7");
+        assert_eq!(format_compact(&rep, 0.12345678), "0.12345678");
+    }
+
+    #[test]
+    fn sub_micro_decimal_number_keeps_distinct_log_decades() {
+        let dec = display("representation.numeric.decimal_number");
+        let small = representation_of(&column("DOUBLE", 1e-9, 1e-4), Some(&dec), None, false);
+        assert_eq!(small.tick_format.as_deref(), Some(","));
+        let log_small = brightfield_render::scale::Scale::Log {
+            domain_min: 1e-9,
+            domain_max: 1e-4,
+            range_start: 0.0,
+            range_end: 400.0,
+        };
+        let fmt = brightfield_spec::layout::AxisFormat::Number(
+            NumberFormat::parse(small.tick_format.as_deref().unwrap()).unwrap(),
+        );
+        let labels: Vec<String> =
+            brightfield_render::axis::compute_ticks_formatted(&log_small, 5, Some(&fmt))
+                .into_iter()
+                .map(|t| t.label)
+                .collect();
+        assert_eq!(
+            labels,
+            ["1e-9", "1e-8", "1e-7", "0.000001", "0.00001", "0.0001"]
+        );
+
+        // A skewed positive column that opens on a log axis also keeps `,`
+        // even when its upper end reaches past 10.
+        let mut skewed = column("DOUBLE", 1e-9, 100.0);
+        skewed.moments = Some(brightfield_engine::ColumnMoments {
+            mean: 1.0,
+            median: 1e-6,
+            upper_quartile: Some(1e-3),
+            p5: Some(1e-9),
+            lower_quartile: Some(1e-8),
+            p95: Some(10.0),
+            skew: Some(8.0),
+            sd: Some(5.0),
+            distinct: 100,
+            min: 1e-9,
+            max: 100.0,
+            distribution: brightfield_engine::Distribution::Values(vec![(1e-9, 1)]),
+        });
+        assert!(crate::dashboard::opens_on_log(&skewed));
+        let rep = representation_of(&skewed, Some(&dec), None, false);
+        assert_eq!(rep.tick_format.as_deref(), Some(","));
+        let log_wide = brightfield_render::scale::Scale::Log {
+            domain_min: 1e-9,
+            domain_max: 100.0,
+            range_start: 0.0,
+            range_end: 400.0,
+        };
+        let fmt = brightfield_spec::layout::AxisFormat::Number(
+            NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap(),
+        );
+        let labels: Vec<String> =
+            brightfield_render::axis::compute_ticks_formatted(&log_wide, 5, Some(&fmt))
+                .into_iter()
+                .map(|t| t.label)
+                .collect();
+        assert!(
+            labels.iter().all(|l| l != "0"),
+            "sub-micro log decades must not collapse to 0: {labels:?}"
+        );
+        assert_eq!(labels.first().map(String::as_str), Some("1e-9"));
+        assert_eq!(labels.last().map(String::as_str), Some("100"));
+
+        // Bin hover tooltips on that log column keep scientific notation for
+        // sub-micro bins and grouped fixed-point for upper bins (not `6e+1–1e+2`).
+        let axis = NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap();
+        let log_hi = 10f64.powf(0.1);
+        assert_eq!(
+            format_bin_range(
+                Some(&rep),
+                Some(&axis),
+                false,
+                true,
+                1e-9,
+                1e-9 * log_hi,
+                1e-9 * (log_hi - 1.0),
+            ),
+            "1.0e-9\u{2013}1.3e-9"
+        );
+        assert_eq!(
+            format_bin_range(Some(&rep), Some(&axis), false, true, 63.1, 100.0, 36.9),
+            "63\u{2013}100"
+        );
+    }
+
+    #[test]
+    fn every_non_scientific_finetype_display_prints_plain_ten_over_utc_offset_range() {
+        let displays = FinetypeDisplays::vendored();
+        let col = column("DOUBLE", -12.0, 14.0);
+        for (label, block) in displays.iter() {
+            if block.number_format.is_none()
+                || label == "representation.numeric.scientific_notation"
+            {
+                continue;
+            }
+            for cast in [false, true] {
+                let rep = representation_of(&col, Some(block), None, cast);
+                let Some(spec) = rep.tick_format.as_deref() else {
+                    continue;
+                };
+                let nf = NumberFormat::parse(spec)
+                    .unwrap_or_else(|| panic!("{label}: `{spec}` must parse"));
+                let linear = nf.tick_format(-12.0, 14.0, 5.0);
+                let decade = nf.decade_format();
+                for value in [-10.0, 10.0] {
+                    let lin_text = linear.format(value);
+                    let dec_text = decade.format(value);
+                    assert!(
+                        !lin_text.contains('e') && !lin_text.contains('E'),
+                        "{label} (cast={cast}, spec={spec:?}) linear tick for {value} printed {lin_text:?}"
+                    );
+                    assert!(
+                        !dec_text.contains('e') && !dec_text.contains('E'),
+                        "{label} (cast={cast}, spec={spec:?}) decade tick for {value} printed {dec_text:?}"
+                    );
+                }
+            }
+        }
     }
 }

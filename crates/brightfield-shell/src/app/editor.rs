@@ -1142,6 +1142,8 @@ impl ChartDoc {
     pub fn begin_controls_frame(&mut self) {
         self.controls.clear();
         self.column_bar = None;
+        self.input_dragging = false;
+        self.page_inputs.dragging = false;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {

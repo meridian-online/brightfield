@@ -44,7 +44,8 @@ pub(super) const NO_PROTOCOL_TO_SAVE_INTO: &str =
 
 /// Said over a Protocol whose folder or file is read-only: by the greyed Save,
 /// and by the close question's Save.
-const FOLDER_NOT_WRITABLE: &str = "Brightfield cannot save changes to this Protocol's folder.";
+pub(super) const FOLDER_NOT_WRITABLE: &str =
+    "Brightfield cannot save changes to this Protocol's folder.";
 
 /// Whether `dir` is an existing writable Protocol folder on disk: verifies
 /// `dir` is a directory whose permissions are not read-only (since arc writes
@@ -52,7 +53,7 @@ const FOLDER_NOT_WRITABLE: &str = "Brightfield cannot save changes to this Proto
 /// when `arcform.yaml` exists, verifies OS write access by opening it with
 /// `.write(true)` without creating or truncating (leaving bytes and `mtime`
 /// untouched and avoiding directory-`mtime` churn from probe files).
-fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
+pub(super) fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
     if dir.as_os_str().is_empty() || !dir.is_dir() {
         return false;
     }
@@ -485,11 +486,10 @@ impl MeridianApp {
             ));
         }
 
-        // The model pane's run hands `arc` no secret, so with one missing Run
-        // greys wherever it is offered, saying where to run the Protocol.
-        let secrets_supplied =
-            self.missing_secrets_shown().is_none() || !self.runs_through_model_pane();
-        if secrets_supplied {
+        // The model pane's run hands `arc` no secret, so whenever a step that
+        // would run reads a secret (supplied or not), Run greys wherever it is
+        // offered, saying where to run the Protocol.
+        if !self.model_run_needs_secrets() {
             conditions.push(Condition::SecretsSupplied);
         } else {
             instead.push((
@@ -962,6 +962,18 @@ impl MeridianApp {
             let (dataset, field) = (dataset.clone(), field.clone());
             if self.refuse_if_the_folder_is_gone(ctx) {
                 return;
+            }
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
+                self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
             let Some(model) = self.model.as_mut() else {
                 return;

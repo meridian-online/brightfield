@@ -203,6 +203,9 @@ pub struct InspectorPane {
     /// The format drop-down the Column section draws for the selected column, while the window offers
     /// one. See [`crate::column_format`].
     format: crate::column_format::FormatHandle,
+    /// Suggested reference-dataset joins for the selected column, written by
+    /// the window each frame before the dock draws.
+    reference_joins: ReferenceSuggestionsHandle,
     /// The rows the chart's presenting mark draws, with the session and the
     /// generation they were counted at, so the Reads section counts once per
     /// change rather than once per frame.
@@ -356,6 +359,7 @@ impl InspectorPane {
             sections: SectionHandle::default(),
             retype: RetypeHandle::default(),
             format: crate::column_format::FormatHandle::default(),
+            reference_joins: ReferenceSuggestionsHandle::default(),
             rows_drawn: None,
         }
     }
@@ -387,6 +391,14 @@ impl InspectorPane {
     #[must_use]
     pub fn with_format(mut self, format: crate::column_format::FormatHandle) -> Self {
         self.format = format;
+        self
+    }
+
+    /// This inspector, drawing suggested reference-dataset joins through
+    /// `reference_joins` in the Column section.
+    #[must_use]
+    pub fn with_reference_joins(mut self, reference_joins: ReferenceSuggestionsHandle) -> Self {
+        self.reference_joins = reference_joins;
         self
     }
 
@@ -901,6 +913,49 @@ fn column_body(
     drawn
 }
 
+/// Shared handle feeding suggested reference-dataset joins into the Column
+/// section of [`InspectorPane`] and returning any clicked action to the window.
+#[derive(Clone, Default)]
+pub struct ReferenceSuggestionsHandle(Rc<RefCell<ReferenceSuggestionsState>>);
+
+#[derive(Default)]
+struct ReferenceSuggestionsState {
+    items: Vec<crate::reference_joins::ReferenceSuggestionItem>,
+    undo_label: Option<String>,
+    chosen: Option<crate::reference_joins::ReferenceJoinAction>,
+    drawn_lines: Vec<String>,
+}
+
+impl ReferenceSuggestionsHandle {
+    /// Update this frame's suggestions for the selected column.
+    pub fn set(
+        &self,
+        items: Vec<crate::reference_joins::ReferenceSuggestionItem>,
+        undo_label: Option<String>,
+    ) {
+        let mut state = self.0.borrow_mut();
+        state.items = items;
+        state.undo_label = undo_label;
+        state.drawn_lines.clear();
+    }
+
+    /// Record a click on a Join or Undo button during this frame.
+    pub fn choose(&self, action: crate::reference_joins::ReferenceJoinAction) {
+        self.0.borrow_mut().chosen = Some(action);
+    }
+
+    /// Consume the action clicked in the Column section this frame, if any.
+    pub fn take_chosen(&self) -> Option<crate::reference_joins::ReferenceJoinAction> {
+        self.0.borrow_mut().chosen.take()
+    }
+
+    /// Snapshot of the reference-join lines drawn on the last frame (for tests).
+    #[must_use]
+    pub fn drawn_lines(&self) -> Vec<String> {
+        self.0.borrow().drawn_lines.clone()
+    }
+}
+
 /// The caption the Column section's format drop-down is drawn beside.
 pub const FORMAT_CAPTION: &str = "format";
 
@@ -1130,6 +1185,7 @@ impl InspectorPane {
             );
             doc.column_bar = drawn.bar;
             self.retype.ui(ui);
+            self.draw_reference_joins(ui, cx.mode);
             if let Some(choice) = &drawn.format {
                 self.format.choose(&column.column, choice);
             }
@@ -1146,6 +1202,146 @@ impl InspectorPane {
             // the table is what there is to describe.
             self.inspected.ask();
             table_body(ui, &inspected, cx.mode);
+        }
+    }
+
+    /// Draw the bounded Reference joins section under the selected column when
+    /// hosted/bundled reference suggestions or an active Undo exist.
+    fn draw_reference_joins(&self, ui: &mut egui::Ui, mode: Mode) {
+        let (items, undo_label) = {
+            let state = self.reference_joins.0.borrow();
+            (state.items.clone(), state.undo_label.clone())
+        };
+        if items.is_empty() && undo_label.is_none() {
+            return;
+        }
+        let sem = semantic(mode.is_dark());
+        let primary = chrome::colour(sem.text.primary);
+        let secondary = chrome::colour(sem.text.secondary);
+        let muted = chrome::colour(sem.text.muted);
+        let mut drawn_lines = Vec::new();
+        let mut chosen = None;
+
+        ui.add_space(spacing::SPACE_4);
+        subheading(ui, "Reference joins", mode);
+        drawn_lines.push("Reference joins".to_string());
+
+        if let Some(label) = &undo_label {
+            let btn_text = format!("Undo {label}");
+            if ui.button(&btn_text).clicked() {
+                chosen = Some(crate::reference_joins::ReferenceJoinAction::Undo);
+            }
+            drawn_lines.push(btn_text);
+            ui.add_space(spacing::SPACE_1);
+        }
+
+        egui::ScrollArea::vertical()
+            .id_salt("column-inspector-reference-joins")
+            .max_height(180.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(spacing::SPACE_2);
+                        ui.separator();
+                        ui.add_space(spacing::SPACE_1);
+                    }
+                    let s = &item.suggestion;
+                    let title_line = format!(
+                        "{} ({}) \u{b7} {}",
+                        s.dataset_title,
+                        s.dataset_id,
+                        s.grade.label()
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&title_line)
+                                .font(ui_font())
+                                .strong()
+                                .color(primary),
+                        )
+                        .wrap(),
+                    );
+                    drawn_lines.push(title_line);
+
+                    let matched = item.matched_column_line();
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&matched)
+                                .font(crate::protocol::mono_font())
+                                .color(primary),
+                        )
+                        .wrap(),
+                    );
+                    drawn_lines.push(matched);
+
+                    let share = s.match_share_line();
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&share).font(ui_font()).color(secondary),
+                        )
+                        .wrap(),
+                    )
+                    .on_hover_text(s.verification.tooltip());
+                    drawn_lines.push(share);
+
+                    let gained = s.columns_gained_line(4);
+                    let full_cols = s.enrichment_columns.join(", ");
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&gained)
+                                .font(ui_font())
+                                .color(secondary),
+                        )
+                        .wrap(),
+                    )
+                    .on_hover_text(full_cols);
+                    drawn_lines.push(gained);
+
+                    let lic_size = item.licence_and_size_line();
+                    let lic_resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&lic_size).font(ui_font()).color(muted),
+                        )
+                        .wrap(),
+                    );
+                    if !s.attribution.is_empty() {
+                        lic_resp.on_hover_text(&s.attribution);
+                    }
+                    drawn_lines.push(lic_size);
+
+                    if item.already_joined {
+                        ui.label(
+                            egui::RichText::new("Already joined")
+                                .font(ui_font())
+                                .color(muted),
+                        );
+                        drawn_lines.push("Already joined".to_string());
+                    } else {
+                        let btn_label = if crate::reference_joins::needs_download_confirmation(s) {
+                            "Download & join"
+                        } else {
+                            "Join"
+                        };
+                        let enabled = item.unavailable.is_none();
+                        let btn = ui.add_enabled(enabled, egui::Button::new(btn_label));
+                        let btn = if let Some(why) = &item.unavailable {
+                            btn.on_disabled_hover_text(why.as_str())
+                        } else {
+                            btn
+                        };
+                        if btn.clicked() {
+                            chosen = Some(crate::reference_joins::ReferenceJoinAction::Accept(
+                                Box::new(item.into_request()),
+                            ));
+                        }
+                    }
+                }
+            });
+
+        self.reference_joins.0.borrow_mut().drawn_lines = drawn_lines;
+        if let Some(action) = chosen {
+            self.reference_joins.choose(action);
         }
     }
 
@@ -1264,6 +1460,7 @@ impl InspectorPane {
         // slider.
         // Whether any slider here is under the pointer's drag this frame,
         // which holds the region runs until it lets go.
+        crate::inputs::sync_page_inputs(doc);
         let mut dragging = false;
         let params = doc.composed.params.clone();
         if doc.is_live() && !params.is_empty() {
@@ -1318,7 +1515,7 @@ impl InspectorPane {
                 ui.ctx().request_repaint();
             }
         }
-        doc.set_input_dragging(dragging);
+        doc.set_input_dragging(dragging || doc.page_inputs.dragging);
         if crate::devtools::enabled() {
             ui.add_space(spacing::CONTROL_GAP);
             let sem = semantic(cx.mode.is_dark());

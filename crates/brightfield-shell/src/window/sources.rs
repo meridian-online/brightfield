@@ -133,7 +133,7 @@ fn add_and_open(
     } else {
         crate::data_file::open_one_table_in_mode(&protocol, job.mode)
             .and_then(|opened| Boot::of_one_source(opened, protocol.clone(), None, job.mode))
-            .map(|read| AddedCanvas::OneTable(Box::new(read)))
+            .map(AddedCanvas::OneTable)
     };
     Ok(AddedProtocol {
         protocol,
@@ -338,7 +338,7 @@ impl MeridianApp {
         use brightfield_keys::{Condition, DispatchContext, Need};
         if self.front_door_is_live()
             || self.protocol_taking_sources().is_none()
-            || self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            || self.model.as_deref().is_some_and(super::ModelDoc::shown)
         {
             return false;
         }
@@ -685,7 +685,9 @@ impl MeridianApp {
         }
         // A preview of a step no run has reached runs it in the folder, over the database the add
         // runs the Protocol in.
-        if self.node_preview.runs_in(&protocol.dir) {
+        if self.node_preview.runs_in(&protocol.dir)
+            || self.reference_joins.preview_runs_in(&protocol.dir)
+        {
             self.say_open_failed(
                 ctx,
                 &chosen,

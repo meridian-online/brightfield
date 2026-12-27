@@ -53,6 +53,25 @@ pub(super) enum AfterOpen {
 /// opened.
 const OPEN_PROTOCOL_BANNER: &str = "open-protocol";
 
+/// Stack size for worker threads that open or preview Protocols, reload panels, parse SQL,
+/// execute DuckDB queries, compose dashboards, check secrets, or render reports (8 MiB, matching
+/// the macOS main thread's default instead of Rust's 2 MiB worker default).
+pub(crate) use brightfield_engine::WORKER_STACK_BYTES;
+
+/// Spawn a named background worker with [`WORKER_STACK_BYTES`] (8 MiB), matching
+/// `std::thread::spawn`'s contract for callers that do not fall back to the UI thread.
+pub(crate) fn spawn_worker<F, T>(name: &str, f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(f)
+        .expect("failed to spawn worker thread")
+}
+
 /// A saved Protocol's open under way on a worker: reading its data file, typing its columns and
 /// running its chart's marks, or running a Protocol of the analyst's own files through arc, none
 /// of which the window waits for.
@@ -126,10 +145,10 @@ pub(super) enum MadeRead {
 /// that needs no window, done before the window takes it.
 pub(super) enum OpenRead {
     /// A saved Protocol read back as its document ([`Boot::open`]).
-    Saved(Result<Boot, String>),
+    Saved(Result<Box<Boot>, String>),
     /// A Protocol of the analyst's own files of one source in the folder named, run through arc, its table's grid
     /// copy opened and its saved chart drawn over it.
-    OneSource(PathBuf, Result<OneSourceRead, String>),
+    OneSource(PathBuf, Result<Box<OneSourceRead>, String>),
     /// A Protocol of the analyst's own files of several tables in the folder named, run through arc for the model its
     /// folder holds, and the runner it ran with, which the model pane keeps.
     Model(
@@ -386,7 +405,7 @@ impl MeridianApp {
         let dir = protocol.dir.to_string_lossy().into_owned();
         match Boot::of_one_source(opened, protocol, None, self.mode) {
             Ok(read) => {
-                self.adopt_one_source_boot_inner(ctx, read, OneSourceOpenKind::Reload, true);
+                self.adopt_one_source_boot_inner(ctx, *read, OneSourceOpenKind::Reload, true);
             }
             Err(e) => self.say_protocol_open_failed(ctx, &dir, e),
         }
@@ -490,7 +509,7 @@ impl MeridianApp {
                     crate::data_file::open_one_table_in_mode(&protocol, self.mode)?
                 };
                 let read = Boot::of_one_source(opened, protocol, None, self.mode)?;
-                self.adopt_one_source_boot(ctx, read, OneSourceOpenKind::New);
+                self.adopt_one_source_boot(ctx, *read, OneSourceOpenKind::New);
                 Ok(())
             }
             _ => {
@@ -575,7 +594,7 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         dir: &std::path::Path,
-        read: Result<OneSourceRead, String>,
+        read: Result<Box<OneSourceRead>, String>,
         telemetry: ProtocolOpenTelemetry,
     ) {
         match read {
@@ -587,7 +606,7 @@ impl MeridianApp {
                     }
                     ProtocolOpenTelemetry::Internal => OneSourceOpenKind::Reload,
                 };
-                self.adopt_one_source_boot(ctx, read, kind);
+                self.adopt_one_source_boot(ctx, *read, kind);
             }
             Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }
@@ -867,13 +886,19 @@ impl MeridianApp {
             // What opens, named as the route found it: a file inside a Protocol is that
             // Protocol's, not a Protocol itself.
             let (dir, what) = match &route {
-                Route::Existing(dir) if dir == handed => (
-                    dir,
-                    format!(
-                        "{} is a Protocol, so it opened on its own",
-                        display_name(dir)
-                    ),
-                ),
+                Route::Existing(dir)
+                    if dir == handed
+                        || (handed.is_dir()
+                            && handed.join(arc::spec::MANIFEST_FILENAME).is_file()) =>
+                {
+                    (
+                        dir,
+                        format!(
+                            "{} is a Protocol, so it opened on its own",
+                            display_name(dir)
+                        ),
+                    )
+                }
                 Route::Existing(dir) => (
                     dir,
                     format!(
@@ -1442,8 +1467,8 @@ impl MeridianApp {
     /// onto `queue`, behind anything waiting there.
     #[must_use]
     pub fn opening_from(mut self, queue: crate::open_queue::OpenQueue) -> Self {
-        for request in self.open_queue.drain() {
-            queue.push(request);
+        while let Some((request, how)) = self.open_queue.pop_with_how() {
+            queue.push_with_how(request, how);
         }
         self.open_queue = queue;
         self
@@ -1589,6 +1614,7 @@ impl MeridianApp {
     ) -> Result<(), String> {
         self.drop_opening();
         self.join_workbench.worker.drain_dir(dir);
+        self.reference_joins.drain_dir(dir);
         if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
             self.try_open_restricted(ctx, dir, Some(beyond))?;
             self.join_workbench.invalidate_dir(dir);
@@ -1613,7 +1639,7 @@ impl MeridianApp {
                 .or_else(crate::run::Runner::this_binary)
                 .ok_or_else(|| "Brightfield cannot run Protocols in this window.".to_string())?;
             let read = Boot::reopen_one_source(dir, &runner, self.mode)?;
-            self.adopt_one_source_boot(ctx, read, OneSourceOpenKind::Reload);
+            self.adopt_one_source_boot(ctx, *read, OneSourceOpenKind::Reload);
             self.join_workbench.invalidate_dir(dir);
             return Ok(());
         }
@@ -1835,9 +1861,9 @@ impl MeridianApp {
         if let Some(then) = then {
             let asked = path.to_string();
             let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
-                OpenRead::Saved(Boot::open_in_mode_cancellable(
-                    &asked, flow, None, mode, cancel,
-                ))
+                OpenRead::Saved(
+                    Boot::open_in_mode_cancellable(&asked, flow, None, mode, cancel).map(Box::new),
+                )
             });
             return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
@@ -1876,6 +1902,7 @@ impl MeridianApp {
         let on_the_worker = std::sync::Arc::clone(&read);
         let spawned = std::thread::Builder::new()
             .name("open-protocol".to_string())
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 // The window is woken however the open ends, so a panic in it is reported on
                 // the next frame and does not leave the banner standing over a held queue.
@@ -2250,7 +2277,9 @@ impl MeridianApp {
         let report_only = self.grant_report_only;
         self.grant_report_only = report_only || then == AfterOpen::Launch;
         match opened {
-            OpenRead::Saved(opened) => self.land_protocol_open(ctx, path, telemetry, opened),
+            OpenRead::Saved(opened) => {
+                self.land_protocol_open(ctx, path, telemetry, opened.map(|b| *b));
+            }
             // These say a failure under a banner of their own, so the one saying the Protocol is
             // opening goes first.
             OpenRead::OneSource(dir, read) => {
@@ -2555,5 +2584,62 @@ impl MeridianApp {
     #[must_use]
     pub fn open_writing(&self) -> bool {
         self.adding_sources() || self.open_writers.iter().any(|w| !w.handle.is_finished())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `open-protocol` worker thread carries an 8 MiB stack (matching macOS's
+    /// main thread rather than Rust's 2 MiB worker default) so parsing a Protocol
+    /// step with CTEs and deeply nested subqueries succeeds off the UI thread.
+    #[test]
+    fn open_protocol_worker_parses_deeply_nested_cte_sql_without_stack_overflow() {
+        let mut app = MeridianApp::headless(Boot::empty(), crate::design::Mode::Light);
+        let ctx = egui::Context::default();
+        // Build a CREATE TABLE ... AS WITH ... statement with nested subqueries
+        // that uses deep sqlparser frames without hitting sqlparser's recursion limit.
+        let mut inner = "SELECT id, value FROM raw_orders".to_string();
+        for _ in 0..8 {
+            inner = format!("SELECT * FROM ({inner})");
+        }
+        let sql = format!(
+            "CREATE OR REPLACE TABLE orders AS WITH host AS ({inner}) SELECT host.* FROM host"
+        );
+        let parsed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let parsed_worker = std::sync::Arc::clone(&parsed);
+        let started = app.begin_opening(
+            &ctx,
+            "nested-sql-probe",
+            Box::new(move |_cancel: &crate::own_files::OpenCancel| {
+                let assets = brightfield_protocol::sql_assets::extract_statement_assets(&sql);
+                let ok = assets.iter().any(|stmt| {
+                    matches!(
+                        stmt,
+                        brightfield_protocol::sql_assets::StatementAssets::Parsed {
+                            produced: Some(rel),
+                            ..
+                        } if rel == "orders"
+                    )
+                });
+                parsed_worker.store(ok, std::sync::atomic::Ordering::Release);
+                OpenRead::Saved(Err("probe done".to_string()))
+            }),
+            false,
+            ProtocolOpenTelemetry::Internal,
+            AfterOpen::Nothing,
+        );
+        assert!(started, "open-protocol worker thread must spawn");
+        for worker in app.open_readers.drain(..) {
+            worker
+                .handle
+                .join()
+                .expect("open-protocol worker must complete without overflowing its stack");
+        }
+        assert!(
+            parsed.load(std::sync::atomic::Ordering::Acquire),
+            "extract_statement_assets must parse the nested CTE statement on the worker"
+        );
     }
 }

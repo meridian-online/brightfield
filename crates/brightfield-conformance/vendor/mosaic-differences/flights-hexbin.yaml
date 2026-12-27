@@ -68,8 +68,3 @@
   mosaic: 1189 values, 1 to 851, sum 106989
   brightfield: 1008 values, 1 to 1188, sum 106989 (#9ed2f0ca)
   cause: hexagons
-- layer: 4
-  at: input 1 (menu), choose
-  mosaic: $scale is linear
-  brightfield: no control drawn
-  cause: inputs
