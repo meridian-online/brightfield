@@ -114,7 +114,7 @@ fn folders_holding_a_protocol(
 /// The folders in the Protocol's folder `dir`, and beside it, that hold a
 /// Protocol file. `build/` and `db/` in `dir`, folders whose names start with
 /// a dot, and `dir` itself are left out. Each of the two folders is read up to
-/// [`MAX_ENTRIES`] entries, and the list stops at [`MAX_FOLDERS`].
+/// `MAX_ENTRIES` entries, and the list stops at `MAX_FOLDERS`.
 #[must_use]
 pub fn protocol_folders(dir: &Path) -> ProtocolFolders {
     protocol_folders_within(dir, MAX_ENTRIES)
@@ -258,7 +258,7 @@ pub struct Child {
     /// Each path it hands back, as its file writes it.
     pub outputs: Vec<String>,
     /// Whether it lists a file of settings that arc reads in the run it starts
-    /// for a step ([`read_in_the_run`]). A parameter may take its value from
+    /// for a step (`read_in_the_run`). A parameter may take its value from
     /// such a file.
     pub reads_settings_file: bool,
     /// The folder its file was read from.
@@ -626,7 +626,7 @@ fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
     faults
 }
 
-/// The faults of [`row_faults`], each under `inputs`, `params` or `outputs`,
+/// The faults of `row_faults`, each under `inputs`, `params` or `outputs`,
 /// which arc reports when the run starts and not when the step is recorded. A
 /// reference the form cannot read (a registry one, or a folder with no Protocol
 /// file that parses) raises no fault here, and the draft is not checked while

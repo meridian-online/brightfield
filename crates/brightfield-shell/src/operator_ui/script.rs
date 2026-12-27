@@ -103,9 +103,9 @@ fn skips_folder(name: &str, path: &Path, depth: usize) -> bool {
 /// the walk may read, so a folder with a great many files does not keep the
 /// walk from the folders beside it. `build/` and `db/` at the top, folders
 /// whose names start with a dot, and the folders packages are installed into
-/// ([`DEPENDENCY_FOLDERS`], and a folder holding `pyvenv.cfg`) are left out.
-/// The walk stops at [`MAX_FILES`] files, [`MAX_ENTRIES`] entries or
-/// [`MAX_DEPTH`] folders down.
+/// (`DEPENDENCY_FOLDERS`, and a folder holding `pyvenv.cfg`) are left out.
+/// The walk stops at `MAX_FILES` files, `MAX_ENTRIES` entries or
+/// `MAX_DEPTH` folders down.
 #[must_use]
 pub fn script_files(dir: &Path, endings: &[&str]) -> ScriptFiles {
     script_files_within(dir, endings, MAX_ENTRIES)
