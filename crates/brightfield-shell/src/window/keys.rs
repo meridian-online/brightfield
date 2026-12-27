@@ -5,11 +5,9 @@
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_workbench::{arrangement, PaneKey};
-use meridian_egui::Picker;
 
 use crate::data_grid::DATA;
 use crate::editor::EDITOR;
-use crate::overlays::HelpSheet;
 use crate::protocol::OUTLINE;
 
 use super::{
@@ -207,6 +205,42 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 && !i.modifiers.alt
                 && !i.modifiers.mac_cmd
                 && i.consume_key(Modifiers::CTRL, Key::L)
+        }),
+        "ctrl-y" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::Y)
+        }),
+        "ctrl-e" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::E)
+        }),
+        "ctrl-u" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::U)
+        }),
+        "ctrl-h" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::H)
+        }),
+        "ctrl-i" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::I)
+        }),
+        "ctrl-f" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::F)
         }),
         // The console's tabs.
         "cmd-shift-l" => {
@@ -586,12 +620,12 @@ impl MeridianApp {
             .quick_open
             .is_some_and(|t| (!typing || t.starts_with("cmd-")) && consume_token(ctx, t));
         if palette {
-            self.open_palette_for_canvas(graph_on_canvas);
+            self.open_palette_for_canvas(ctx, graph_on_canvas);
             self.answered("open-palette");
         } else if quick_open {
             if !self.refuse_key(ctx, QUICK_OPEN) {
                 self.answered(QUICK_OPEN);
-                self.open_quick_open();
+                self.open_quick_open(ctx);
             }
         } else if self.graph_filter_header_visible() && pressed(self.overlay_keys.jump) {
             ctx.input_mut(|i| {
@@ -603,7 +637,7 @@ impl MeridianApp {
             self.answered("focus-jump");
             ctx.request_repaint();
         } else if pressed(self.overlay_keys.help) {
-            self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+            self.open_help(ctx);
             self.answered("open-help");
         }
     }
@@ -783,7 +817,7 @@ impl MeridianApp {
         }
     }
 
-    /// Open the console, or put it away to its one line, if the registry's
+    /// Open the console, or put it away, if the registry's
     /// `toggle-console` keystroke is down this frame, and open it on a tab if
     /// that tab's keystroke is. Gated exactly as [`Self::home_key`] is.
     pub(super) fn console_key(&mut self, ctx: &egui::Context) {
@@ -852,9 +886,9 @@ impl MeridianApp {
             DispatchContext::ShelfFocused
         } else if focus == Some(PaneKey::new(EDITOR)) {
             DispatchContext::EditorFocused
-        } else if self.grid_has_focus() {
+        } else if self.grid_has_keys() {
             DispatchContext::GridFocused
-        } else if self.versions_hold {
+        } else if self.versions_hold && self.versions_are_shown() {
             DispatchContext::VersionsFocused
         } else if self.graph_on_canvas() || focus == Some(PaneKey::new(OUTLINE)) {
             DispatchContext::ProtocolFocused
@@ -866,11 +900,33 @@ impl MeridianApp {
     /// The key that performs `longname` where the keys are now, as its keycap
     /// reads.
     pub(super) fn keycap_of(&self, longname: &str) -> Option<String> {
-        crate::ribbon::keycap_of(
-            longname,
-            self.dispatch_context(),
-            brightfield_keys::KeyPlatform::host(),
-        )
+        self.keycap_of_in(longname, self.dispatch_context())
+    }
+
+    /// The key that performs `longname` in `dispatch`, as its keycap reads,
+    /// honouring [`Self::add_sources_takes_the_key_in`] so the ribbon, its
+    /// refusal popovers and the status band's key reminder agree on `A`.
+    pub(super) fn keycap_of_in(
+        &self,
+        longname: &str,
+        dispatch: brightfield_keys::DispatchContext,
+    ) -> Option<String> {
+        let platform = brightfield_keys::KeyPlatform::host();
+        let keycap = crate::ribbon::keycap_of(longname, dispatch, platform);
+        let Some(token) = self.browser_binding else {
+            return keycap;
+        };
+        let browser_keycap = brightfield_keys::keys_label(token, platform);
+        let affected = longname == crate::protocol::OPEN_SOURCES_BROWSER
+            || keycap.as_ref() == Some(&browser_keycap);
+        if !affected || !self.add_sources_takes_the_key_in(dispatch) {
+            return keycap;
+        }
+        if longname == crate::protocol::OPEN_SOURCES_BROWSER {
+            Some(browser_keycap)
+        } else {
+            None
+        }
     }
 
     /// Split the canvas, or close the pane without focus, if the registry's
@@ -974,6 +1030,12 @@ impl MeridianApp {
         self.ws().focus() == Some(PaneKey::new(DATA))
     }
 
+    /// Whether the grid's keys are read: it has the focus, and the Versions panel, which a
+    /// command or a press gives the keys without moving that focus, does not hold them.
+    fn grid_has_keys(&self) -> bool {
+        self.grid_has_focus() && !(self.versions_hold && self.versions_are_shown())
+    }
+
     /// Move the grid's cursor for whichever of the grid's keys is down this
     /// frame.
     ///
@@ -992,7 +1054,7 @@ impl MeridianApp {
         if graph_on_canvas
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
-            || !self.grid_has_focus()
+            || !self.grid_has_keys()
         {
             return;
         }
@@ -1142,6 +1204,19 @@ impl MeridianApp {
         if !self.versions_hold {
             return false;
         }
+        self.versions_are_shown()
+    }
+
+    /// Whether the console is open on the Versions panel and actually drawn on
+    /// the current surface (the front door, Model view, and empty Protocols
+    /// draw no console rail).
+    pub(super) fn versions_are_shown(&self) -> bool {
+        if self.front_door_is_live()
+            || self.model.as_deref().is_some_and(super::ModelDoc::shown)
+            || self.empty_protocol.is_some()
+        {
+            return false;
+        }
         let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
         let panes = region_panes(ledger);
         !self.collapsed.contains(&ledger.id)
@@ -1176,11 +1251,51 @@ impl MeridianApp {
     /// not write.
     pub(super) fn versions_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let clicked = self.charts.doc.versions_mut().take_step_back_click();
-        if graph_on_canvas || !self.versions_has_focus() {
+        // Drain `take_press()` before inspecting `graph_on_canvas` so a click
+        // inside the panel over the Graph does not leave `pressed_in` pending
+        // to steal focus after switching to Grid
+        // (`graph_versions_p_toggles_symmetrically_and_click_does_not_steal_grid_focus`).
+        let focused = self.versions_has_focus();
+        // The Protocol's versions need no chart on the canvas, so the keys act
+        // over the graph too.
+        let of_protocol = self.charts.doc.versions().lists_protocol();
+        if graph_on_canvas && !of_protocol {
+            if self.charts.doc.return_to_now() {
+                self.rebind_shelf();
+                ctx.request_repaint();
+            }
+            if !focused {
+                self.versions_hold = false;
+                return;
+            }
+            // Chart version cursor previews do not act over the Graph, but `p`
+            // still switches back to the Protocol's versions while the panel
+            // holds focus.
+            if self.overlay.is_none() && !ctx.egui_wants_keyboard_input() {
+                for (token, longname) in versions_bindings() {
+                    if longname == crate::versions::OPEN_PROTOCOL_VERSIONS
+                        && self.took(ctx, token, longname)
+                    {
+                        self.open_protocol_versions(ctx);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if !focused {
             self.versions_hold = false;
             if self.charts.doc.return_to_now() {
                 self.rebind_shelf();
                 ctx.request_repaint();
+            }
+            return;
+        }
+        if of_protocol {
+            if clicked {
+                self.step_protocol_back(ctx);
+            } else if self.overlay.is_none() && !ctx.egui_wants_keyboard_input() {
+                self.protocol_versions_keys(ctx);
             }
             return;
         }
@@ -1193,6 +1308,13 @@ impl MeridianApp {
         }
         for (token, longname) in versions_bindings() {
             let on_row = self.charts.doc.versions().cursor().is_some();
+            if longname == crate::versions::OPEN_PROTOCOL_VERSIONS {
+                if self.took(ctx, token, longname) {
+                    self.open_protocol_versions(ctx);
+                    return;
+                }
+                continue;
+            }
             let acted = match longname {
                 "move-version-cursor-down" | "move-version-cursor-up" => {
                     self.took(ctx, token, longname)
@@ -1219,6 +1341,37 @@ impl MeridianApp {
                 self.rebind_shelf();
                 ctx.request_repaint();
             }
+        }
+    }
+
+    /// [`Self::versions_keys`] over the Protocol's versions: the cursor leaves
+    /// the canvas as it is, and Enter steps the Protocol back
+    /// ([`Self::step_protocol_back`]).
+    fn protocol_versions_keys(&mut self, ctx: &egui::Context) {
+        for (token, longname) in versions_bindings() {
+            let on_row = self.charts.doc.versions().cursor().is_some();
+            let taken = match longname {
+                "step-back-to-version" | "return-to-now" => {
+                    on_row && consume_versions_token(ctx, token) && self.note(longname)
+                }
+                _ => self.took(ctx, token, longname),
+            };
+            if !taken {
+                continue;
+            }
+            match longname {
+                "step-back-to-version" => return self.step_protocol_back(ctx),
+                "return-to-now" => self.charts.doc.versions_mut().clear_cursor(),
+                crate::versions::OPEN_PROTOCOL_VERSIONS => {
+                    self.open_protocol_versions(ctx);
+                    return;
+                }
+                _ => {
+                    let down = longname == "move-version-cursor-down";
+                    self.charts.doc.versions_mut().move_cursor(down);
+                }
+            }
+            ctx.request_repaint();
         }
     }
 }

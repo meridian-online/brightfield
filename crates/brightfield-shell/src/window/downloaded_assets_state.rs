@@ -519,6 +519,7 @@ impl MeridianApp {
             match answer {
                 Ok(_stdout) => {
                     self.invalidate_open_asset_check();
+                    self.bump_reference_cache_generation();
                     let inspected = match &self.overlay {
                         Some(Overlay::DownloadedAssets(sheet)) => sheet.inspected_pack.clone(),
                         _ => None,

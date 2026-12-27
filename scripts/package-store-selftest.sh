@@ -29,11 +29,11 @@
 #     (coordinates, country names, mixed numeric/sentinel values) through the
 #     own-files Protocol path, and surfaces the failed-cast rows in
 #     airports__failed;
-#   - Resources/licenses carries the third-party notices: GEOS's LGPL-2.1
-#     text, and a SOURCE.txt that names each GEOS library in Frameworks and
-#     the commit its source is at; the C libraries' licences; and the Rust
-#     crates compiled into Brightfield, into the library with FineType and
-#     into FineType's command line;
+#   - Resources/licenses carries the third-party notices: GEOS's and
+#     libmariadb's LGPL-2.1 texts, and SOURCE.txt files naming each library in
+#     Frameworks and the commit its source is at; the C libraries' licences
+#     (including libpq); and the Rust crates compiled into Brightfield, into
+#     the library with FineType and into FineType's command line;
 #   - Info.plist names the Store edition's identifier,
 #     online.meridian.brightfield, not the full edition's;
 #   - Info.plist answers App Store Connect's encryption question, declares
@@ -192,6 +192,23 @@ check() {
      && grep -q 'OFFER OF THE SOURCE' "$notices/GEOS/SOURCE.txt"; then
     ok "Resources/licenses/GEOS/SOURCE.txt names each GEOS library, its source's commit, and the offer of it"
   else bad "Resources/licenses/GEOS/SOURCE.txt does not name each GEOS library in Frameworks, its source's commit and the offer"; fi
+  if grep -q 'GNU LESSER GENERAL PUBLIC LICENSE' "$notices/libmariadb/COPYING" 2>/dev/null \
+     && grep -q 'Version 2.1' "$notices/libmariadb/COPYING"; then ok "Resources/licenses/libmariadb/COPYING is the LGPL version 2.1"
+  else bad "Resources/licenses/libmariadb/COPYING is missing or is not the LGPL version 2.1"; fi
+  local mariadb_named=1 mariadb_libs=0
+  for lib in "$app"/Contents/Frameworks/libmariadb*.dylib; do
+    [ -f "$lib" ] || continue
+    mariadb_libs=$((mariadb_libs + 1))
+    grep -qF "Contents/Frameworks/$(basename "$lib")" "$notices/libmariadb/SOURCE.txt" 2>/dev/null || mariadb_named=0
+  done
+  if [ "$mariadb_libs" -gt 0 ] && [ "$mariadb_named" = 1 ] \
+     && grep -Eq 'mariadb-corporation/mariadb-connector-c/tree/[0-9a-f]{40}' "$notices/libmariadb/SOURCE.txt" \
+     && grep -q 'OFFER OF THE SOURCE' "$notices/libmariadb/SOURCE.txt"; then
+    ok "Resources/licenses/libmariadb/SOURCE.txt names each libmariadb library, its source's commit, and the offer of it"
+  else bad "Resources/licenses/libmariadb/SOURCE.txt does not name each libmariadb library in Frameworks, its source's commit and the offer"; fi
+  if [ -s "$notices/c-libraries/libpq.txt" ]; then
+    ok "Resources/licenses/c-libraries/libpq.txt holds libpq's licence"
+  else bad "no Resources/licenses/c-libraries/libpq.txt"; fi
   if [ -n "$(find "$notices/c-libraries" -name '*.txt' 2>/dev/null)" ]; then
     ok "Resources/licenses/c-libraries holds $(find "$notices/c-libraries" -name '*.txt' | wc -l | tr -d ' ') C libraries' licences"
   else bad "no C library licences in Resources/licenses/c-libraries"; fi
@@ -326,6 +343,14 @@ refused="$(check "$SCRATCH/no-source.app")"
 if grep -q '^FAIL Resources/licenses/GEOS/SOURCE.txt' <<<"$refused"; then
   echo "ok   refused"
 else echo "FAIL a bundle without GEOS's source notice passed"; status=1; fi
+
+echo "== the checks refuse a bundle without libmariadb's source notice"
+cp -R "$APP" "$SCRATCH/no-mariadb-source.app"
+rm "$SCRATCH/no-mariadb-source.app/Contents/Resources/licenses/libmariadb/SOURCE.txt"
+refused="$(check "$SCRATCH/no-mariadb-source.app")"
+if grep -q '^FAIL Resources/licenses/libmariadb/SOURCE.txt' <<<"$refused"; then
+  echo "ok   refused"
+else echo "FAIL a bundle without libmariadb's source notice passed"; status=1; fi
 
 echo "== the checks refuse a bundle declaring macOS 11.0"
 cp -R "$APP" "$SCRATCH/old-floor.app"

@@ -31,7 +31,8 @@
 #   Contents/Helpers/finetype           FineType's command line, which arc's
 #                                       FineType operators run
 #   Contents/Frameworks/                libduckdb.dylib, with the extensions
-#                                       compiled in, and GEOS beside it
+#                                       compiled in, and GEOS and libmariadb
+#                                       beside it
 #   Contents/Resources/finetype/        FineType's model and taxonomy catalogue,
 #                                       with bundle-manifest.sha256 over them.
 #                                       No extension file: FineType is compiled
@@ -40,10 +41,11 @@
 #                                       the full edition's bundle carries them
 #   Contents/Resources/licenses/        the licence notices of the third-party
 #                                       code the bundle carries: what the managed
-#                                       DuckDB build wrote, GEOS's licence and the
-#                                       offer of its source among them, and the
-#                                       Rust crates compiled into Brightfield.
-#                                       README.txt there says what is where
+#                                       DuckDB build wrote, GEOS's and
+#                                       libmariadb's licences and source offers
+#                                       among them, and the Rust crates compiled
+#                                       into Brightfield. README.txt there says
+#                                       what is where
 #
 # No .duckdb_extension file is in the bundle, because codesign cannot sign one
 # (docs/app-sandbox.md), and every piece of code in a Store bundle is signed.
@@ -118,8 +120,8 @@ MANAGED="${BRIGHTFIELD_DUCKDB_MANAGED_DIR:-target/duckdb-managed}"
 case "$MANAGED" in /*) ;; *) MANAGED="${ROOT}/${MANAGED}" ;; esac
 [ -f "$MANAGED/lib/libduckdb.dylib" ] && [ -x "$MANAGED/bin/duckdb" ] \
   || fail "no managed DuckDB build in ${MANAGED}: run cargo xtask ci --step duckdb-managed"
-[ -f "$MANAGED/licenses/GEOS/SOURCE.txt" ] \
-  || fail "the managed DuckDB build in ${MANAGED} wrote no licence notices: build it again with cargo xtask ci --step duckdb-managed"
+[ -f "$MANAGED/licenses/GEOS/SOURCE.txt" ] && [ -f "$MANAGED/licenses/libmariadb/SOURCE.txt" ] \
+  || fail "the managed DuckDB build in ${MANAGED} wrote no licence notices for GEOS and libmariadb: build it again with cargo xtask ci --step duckdb-managed"
 
 # Refuse a stale managed DuckDB build whose compiled-in FineType disagrees with
 # packaging/finetype-pin.env: the engine queries finetype_version() and

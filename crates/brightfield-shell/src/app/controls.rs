@@ -166,6 +166,7 @@ impl Item<ChartDoc> for ControlsPane {
         // all.
         // Whether any slider here is under the pointer's drag this frame,
         // which holds the region runs until it lets go.
+        crate::inputs::sync_page_inputs(doc);
         let mut dragging = false;
         let params = doc.composed.params.clone();
         if doc.is_live() && !params.is_empty() {
@@ -220,7 +221,7 @@ impl Item<ChartDoc> for ControlsPane {
                 ui.ctx().request_repaint();
             }
         }
-        doc.set_input_dragging(dragging);
+        doc.set_input_dragging(dragging || doc.page_inputs.dragging);
         if crate::devtools::enabled() {
             ui.add_space(spacing::CONTROL_GAP);
             let sem = semantic(cx.mode.is_dark());

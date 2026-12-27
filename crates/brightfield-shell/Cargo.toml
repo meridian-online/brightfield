@@ -1,6 +1,6 @@
 [package]
 name = "brightfield-shell"
-version = "0.1.11"
+version = "0.1.12"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -186,6 +186,15 @@ uuid = { version = "1", features = ["serde", "v4", "v7"] }
 # Wipes resolved secret buffers on drop in `crate::secrets` and `crate::run` (`--secrets-stdin`).
 # Apache-2.0 OR MIT, and already in Cargo.lock on the 1.x line.
 zeroize = "1"
+# Reads the gzip-compressed reference-dataset discovery index (`crate::reference_joins::index`).
+# Already in the workspace and Cargo.lock on the 1.x line; MIT OR Apache-2.0.
+flate2 = { workspace = true }
+# Decodes base64-encoded Bloom filters inside the reference-dataset discovery index
+# (`crate::reference_joins::index`). Already in Cargo.lock on the 0.22 line; MIT OR Apache-2.0.
+base64 = "0.22"
+# Matches reference-dataset key constraints patterns locally (`crate::reference_joins::match_engine`).
+# Already in Cargo.lock on the 1.x line; MIT OR Apache-2.0.
+regex = "1"
 
 # Lets a discovery child send itself SIGKILL from safe code (`crate::discovery`). Not a new crate in
 # the graph: tempfile and arc's tar already resolve the same 1.x line. 1.1.6 is the first release past

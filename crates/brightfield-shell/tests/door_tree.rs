@@ -469,6 +469,10 @@ fn a_failed_run_in_the_model_pane_says_so_in_a_toast() {
     let shop = shop_folder(&root, "shop_broken");
     win.app.open_queue().push(OpenRequest::Path(shop.clone()));
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+        win.settle();
+    }
     win.app
         .model_pane_mut()
         .expect("the folder opens into the model pane")
@@ -496,6 +500,10 @@ fn run_in_the_model_pane_is_the_protocols_run_and_a_reopen_keeps_it_fresh() {
         .open_queue()
         .push(OpenRequest::Path(shop_folder(&root, "shop")));
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+        win.settle();
+    }
     win.app
         .model_pane_mut()
         .expect("the folder opens into the model pane")

@@ -224,8 +224,8 @@ pub(super) fn frame(scales: &ScaleSet) -> Option<Rect> {
             .map(|s| (s.range_start(), s.range_end()))
             .or(own)
     };
-    let (x0, x1) = run(Channel::X, plot.map(|(x, _)| x))?;
-    let (y0, y1) = run(Channel::Y, plot.map(|(_, y)| y))?;
+    let (x0, x1) = run(Channel::X, plot.map(|(left, right, _, _)| (left, right)))?;
+    let (y0, y1) = run(Channel::Y, plot.map(|(_, _, top, bottom)| (bottom, top)))?;
     Some(Rect::from_points((x0, y0), (x1, y1)))
 }
 

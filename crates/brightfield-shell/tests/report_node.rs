@@ -407,3 +407,163 @@ steps:
         "inspector surfaces parse error issue on degraded Report: {texts:?}"
     );
 }
+
+#[test]
+fn report_needs_run_panel_stays_quiet_when_screen_has_filled_save_or_run() {
+    use brightfield_shell::window::Filled;
+
+    let (_held, root) = isolate("report-filled-rule");
+    let dir = &root.join("proto");
+    std::fs::create_dir_all(dir).expect("proto dir");
+    write(
+        dir,
+        "arcform.yaml",
+        "\
+name: report_filled_proto
+engine: duckdb
+steps:
+  - name: build_orders
+    sql: models/orders.sql
+",
+    );
+    write(
+        dir,
+        "models/orders.sql",
+        "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n",
+    );
+    write(
+        dir,
+        "report.md",
+        "---\ntitle: Orders Brief\n---\n\nOrder count: {{ tables.orders.id }}.\n",
+    );
+
+    let manifest = dir.join("arcform.yaml");
+    let boot = Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("{} failed to open: {e}", dir.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light)
+        .running_with(Some(crate::support::harness::runner()));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    let draw_once = |app: &mut MeridianApp| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        )
+    };
+    for _ in 0..3 {
+        let _ = draw_once(&mut app);
+    }
+
+    // Select the Report row in the spine so the needs-run status panel opens.
+    let center = app
+        .spine_rows()
+        .iter()
+        .find(|r| r.label == "Orders Brief")
+        .expect("Report row rendered")
+        .rect
+        .center();
+    let _ = click_and_settle(&mut app, &ctx, center);
+    for _ in 0..100 {
+        let out = draw_once(&mut app);
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        if texts.iter().any(|t| t == "Run Protocol") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let key = brightfield_keys::keys_label("cmd-enter", brightfield_keys::KeyPlatform::host());
+    let solid = [false, true].map(|dark| {
+        brightfield_workbench::chrome::colour(
+            meridian_design::semantic::semantic(dark)
+                .role(meridian_design::Role::Accent)
+                .background
+                .base,
+        )
+    });
+    let inspect_report_run = |out: &egui::FullOutput, app: &MeridianApp| {
+        let run_rect = app
+            .named_controls()
+            .iter()
+            .find(|c| c.name == "Run Protocol")
+            .expect("Run Protocol control drawn")
+            .rect;
+        let mut in_btn = Vec::new();
+        let mut is_solid = false;
+        fn walk(
+            shape: &egui::Shape,
+            run_rect: egui::Rect,
+            solid: &[egui::Color32; 2],
+            in_btn: &mut Vec<String>,
+            is_solid: &mut bool,
+        ) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                    if run_rect.expand(1.0).contains_rect(bounds) {
+                        in_btn.push(text.galley.text().to_owned());
+                    }
+                }
+                egui::Shape::Rect(rect)
+                    if solid.contains(&rect.fill) && rect.rect.contains(run_rect.center()) =>
+                {
+                    *is_solid = true;
+                }
+                egui::Shape::Vec(shapes) => {
+                    for child in shapes {
+                        walk(child, run_rect, solid, in_btn, is_solid);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            walk(&clipped.shape, run_rect, &solid, &mut in_btn, &mut is_solid);
+        }
+        (is_solid, in_btn)
+    };
+
+    // 1. Unrun saved Protocol: the title band fills Run, so the report panel's Run Protocol
+    //    must be quiet (not solid) and draw no resting keycap.
+    assert_eq!(app.filled_button(), Filled::Run);
+    let out = draw_once(&mut app);
+    let (is_solid, in_btn) = inspect_report_run(&out, &app);
+    assert!(
+        !is_solid,
+        "Run Protocol must not draw solid while the title band fills Run"
+    );
+    assert!(
+        !in_btn.contains(&key),
+        "Run Protocol must not draw key {key:?} at rest while the title band fills Run: {in_btn:?}"
+    );
+
+    // 2. With unsaved work (Filled::Save), the filled-button rule keeps Run quiet, so the report
+    //    panel's Run Protocol must also stay quiet and without a resting keycap.
+    app.chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("1 = 1".to_string()),
+            order: None,
+        });
+    let out = draw_once(&mut app);
+    assert_eq!(
+        app.filled_button(),
+        Filled::Save,
+        "unsaved work must take precedence over Run: {:?}",
+        app.filled_screen()
+    );
+    let (is_solid, in_btn) = inspect_report_run(&out, &app);
+    assert!(
+        !is_solid,
+        "Run Protocol must not draw solid while unsaved work keeps Run quiet (Filled::Save)"
+    );
+    assert!(
+        !in_btn.contains(&key),
+        "Run Protocol must not draw key {key:?} at rest while Filled::Save applies: {in_btn:?}"
+    );
+}

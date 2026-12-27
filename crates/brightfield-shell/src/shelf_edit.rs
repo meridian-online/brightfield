@@ -65,7 +65,7 @@ use brightfield_engine::ColumnProfile;
 use brightfield_render::scale::SequentialScheme;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{
-    Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
+    declared_table, Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
@@ -655,7 +655,6 @@ pub fn range_key(axis: PlotAxis) -> &'static str {
 /// A number as the file spells it: a whole number as an integer, so `0` is not
 /// written `0.0`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn number_value(n: f64) -> SpecValue {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         SpecValue::Integer(n as i64)
@@ -975,16 +974,17 @@ fn names_key(plot: &PlotNode, key: &str) -> bool {
 /// its colour held, as `column` takes its place.
 ///
 /// A domain and a pivot belong to the column they were set against: a new column
-/// takes a set domain out and a diverging scale's pivot is read afresh.
+/// takes a set domain out and a diverging scale's pivot is read afresh when the
+/// chart's data-coloured marks actually draw diverging (`diverging`).
 fn scale_leaves_column(
     spec: &Spec,
     plot: &ComponentPath,
     target: &PlotNode,
     column: &str,
     table: &[ColumnProfile],
+    diverging: bool,
 ) -> Vec<ChartEdit> {
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
     let unset = |key: &str| unset_key(spec, plot, key);
     let mut edits = Vec::new();
     // A domain the domain row writes goes, `Fixed` or two ends, as
@@ -1078,10 +1078,18 @@ fn paint_marks(
         .collect();
 
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let coloured_marks: Vec<MarkKind> = marks
+        .iter()
+        .enumerate()
+        .filter(|&(i, mark)| painted.contains(&i) || crate::shelf::mark_reads_colour_data(mark))
+        .map(|(_, mark)| mark.kind)
+        .collect();
+    let diverging = resolve_colour_scale_diverging(target, &spec.params)
+        && brightfield_render::scene::colour_diverging_applies(&coloured_marks);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
-    // and a written range are drawn without a scheme, so neither is given one.
+    // drawn by these marks and a written range are drawn without a scheme, so
+    // neither is given one.
     let names_scheme = !edits.is_empty()
         && ramp
         && !diverging
@@ -1096,7 +1104,9 @@ fn paint_marks(
     }
 
     if !edits.is_empty() {
-        edits.extend(scale_leaves_column(spec, plot, target, column, table));
+        edits.extend(scale_leaves_column(
+            spec, plot, target, column, table, diverging,
+        ));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
@@ -1364,7 +1374,6 @@ fn own_pair_value() -> SpecValue {
 }
 
 /// `#rrggbb` for a colour, alpha dropped.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn hex(c: [f32; 4]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))
@@ -1847,8 +1856,11 @@ pub fn add_layer(
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
     let mark_ordinal = marks_of(target).len();
+    let resolved = declared_table(table_name, &spec.params);
     let beside = marks_of(target).into_iter().rev().find(|m| {
-        !is_backdrop(m) && mark_source_table(m).is_some_and(|t| t.eq_ignore_ascii_case(table_name))
+        !is_backdrop(m)
+            && mark_source_table(m)
+                .is_some_and(|t| declared_table(t, &spec.params).eq_ignore_ascii_case(resolved))
     });
     let (filter_by, filter) = match beside.and_then(|m| m.data.as_ref()) {
         Some(MarkData::From {
@@ -2798,8 +2810,10 @@ mod layer_tests {
     }
 
     /// A `filter:` is part of which rows a mark draws, so a layer over the same
-    /// table takes it, with its param, and Save writes it. A table new to the
-    /// plot has other columns, and starts unfiltered.
+    /// table takes it, with its param, and Save writes it. That holds when the
+    /// existing mark reads the table through a parameter (`from: $data`) as
+    /// well as by name, keeping `filterBy:`, `fx` and `fy` alongside `filter:`.
+    /// A table new to the plot has other columns, and starts unfiltered.
     #[test]
     fn a_layer_over_a_filtered_table_keeps_the_filter_and_another_table_does_not() {
         let data_of = |spec: &Spec, at: usize| {
@@ -2808,7 +2822,12 @@ mod layer_tests {
                 .clone()
         };
         let plot = ComponentPath("root".to_string());
-        let columns = [col("weather", "VARCHAR"), col("wind", "DOUBLE")];
+        let columns = [
+            col("weather", "VARCHAR"),
+            col("month", "VARCHAR"),
+            col("season", "VARCHAR"),
+            col("wind", "DOUBLE"),
+        ];
         for filter in ["wind > $threshold", "wind > 3"] {
             let text = format!(
                 "params:\n  threshold: 3\nplot:\n  - mark: barY\n    data: {{ from: days, filter: \"{filter}\" }}\n    x: weather\n    y: {{ avg: wind }}\n"
@@ -2830,6 +2849,64 @@ mod layer_tests {
                 panic!("the layer reads a table");
             };
             assert!(extras.is_empty(), "{extras:?}");
+        }
+
+        // A mark whose `from:` names a parameter (`from: $data` with `$data: days`)
+        // still matches `days`, keeping `filter`, `filterBy`, `fx` and `fy`.
+        for filter in ["wind > $threshold", "wind > 3"] {
+            let param_text = format!(
+                "params:\n  data: days\n  threshold: 3\n  brush: {{ select: crossfilter }}\nplot:\n  - mark: barY\n    data: {{ from: $data, filter: \"{filter}\", filterBy: $brush }}\n    x: weather\n    y: {{ avg: wind }}\n    fx: month\n    fy: season\n"
+            );
+            let first = parse_spec(&param_text, Format::Yaml).expect("parses").spec;
+            let Some(MarkData::From {
+                filter_by: expected_filter_by,
+                extras: expected_extras,
+                ..
+            }) = data_of(&first, 0)
+            else {
+                panic!("first mark reads a table");
+            };
+            assert!(expected_filter_by.is_some());
+            assert!(expected_extras.contains_key("filter"));
+
+            let mut same = first.clone();
+            let (edits, _) = add_layer(&mut same, &plot, "days", &columns).expect("add");
+            let same_mark = marks_of(plot_at_path(&same, "root").expect("plot"))[1].clone();
+            let Some(MarkData::From {
+                source,
+                filter_by,
+                extras,
+            }) = same_mark.data.clone()
+            else {
+                panic!("the layer reads a table");
+            };
+            assert_eq!(source, "days", "{filter}");
+            assert_eq!(filter_by, expected_filter_by, "{filter}");
+            assert_eq!(extras, expected_extras, "{filter}");
+            assert_eq!(column_of(&same_mark, "fx"), Some("month"), "{filter}");
+            assert_eq!(column_of(&same_mark, "fy"), Some("season"), "{filter}");
+
+            let saved = brightfield_protocol::chart_text::write_chart_edit(&param_text, &edits[0])
+                .expect("save");
+            let reopened = parse_spec(&saved, Format::Yaml).expect("reads back").spec;
+            let reopened_mark = marks_of(plot_at_path(&reopened, "root").expect("plot"))[1];
+            assert_eq!(reopened_mark.data, same_mark.data, "{saved}");
+            assert_eq!(column_of(reopened_mark, "fx"), Some("month"));
+            assert_eq!(column_of(reopened_mark, "fy"), Some("season"));
+
+            let mut other = first.clone();
+            add_layer(&mut other, &plot, "targets", &columns).expect("add");
+            let other_mark = marks_of(plot_at_path(&other, "root").expect("plot"))[1];
+            let Some(MarkData::From {
+                filter_by, extras, ..
+            }) = &other_mark.data
+            else {
+                panic!("the layer reads a table");
+            };
+            assert!(filter_by.is_none(), "{filter_by:?}");
+            assert!(extras.is_empty(), "{extras:?}");
+            assert_eq!(column_of(other_mark, "fx"), None);
+            assert_eq!(column_of(other_mark, "fy"), None);
         }
     }
 

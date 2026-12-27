@@ -178,6 +178,18 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         QueryPlan::Singleton { columns } => {
             format!("SELECT {}", columns.join(", "))
         }
+        QueryPlan::InlineRows { columns, rows } => {
+            let quoted_cols: Vec<String> = columns.iter().map(|c| quoted_name(c)).collect();
+            let value_rows: Vec<String> = rows
+                .iter()
+                .map(|vals| format!("({})", vals.join(", ")))
+                .collect();
+            format!(
+                "SELECT * FROM (VALUES {}) AS _i({})",
+                value_rows.join(", "),
+                quoted_cols.join(", ")
+            )
+        }
         QueryPlan::Filter { input, predicate } => {
             let inner = render_query(input, bindings);
             let pred_sql = render_predicate(predicate, bindings);

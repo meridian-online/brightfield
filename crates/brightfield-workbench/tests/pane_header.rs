@@ -88,6 +88,56 @@ fn the_header_draws_the_crumbs_in_place_of_the_title_then_the_switcher_then_the_
     );
 }
 
+/// Each run of text under `shape`.
+fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_text(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The switcher draws its options' names and no key: an option that can be chosen names its
+/// key on hover, and a greyed one says why there instead.
+#[test]
+fn the_switcher_draws_no_key_at_rest_and_says_which_options_name_one_on_hover() {
+    let subject = node_subject(None);
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(screen(600.0)),
+        ..Default::default()
+    };
+    let mut header = HeaderDrawn::default();
+    let out = ctx.run_ui(input, |ui| {
+        header = chrome::pane_frame_drawn(ui, &subject, true, Mode::Light).1;
+    });
+    let mut text = Vec::new();
+    for clipped in &out.shapes {
+        collect_text(&clipped.shape, &mut text);
+    }
+    assert!(
+        text.iter().any(|t| t == "Grid") && text.iter().any(|t| t == "Chart"),
+        "the switcher drew no option names: {text:?}"
+    );
+    assert!(
+        !text.iter().any(|t| t == "G" || t == "C"),
+        "the switcher drew a key at rest: {text:?}"
+    );
+    assert_eq!(header.option_tips, ["Grid", "Chart"]);
+
+    let greyed = node_subject(Some("There is no chart to show for this node yet."));
+    let header = &frames(600.0, &greyed, vec![vec![]])[0];
+    assert_eq!(
+        header.option_tips,
+        ["Grid"],
+        "a greyed option offers its key as if it could be chosen"
+    );
+}
+
 #[test]
 fn a_header_with_no_crumbs_draws_its_title_and_no_switcher() {
     let subject = Subject::new("Rows", Icon("list"), BindingContext::Workspace);

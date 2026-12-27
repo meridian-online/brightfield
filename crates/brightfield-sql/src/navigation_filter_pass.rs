@@ -116,6 +116,9 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         QueryPlan::AttachShapes { .. } => Pushdown::Decline,
         // A cell is a whole number, not a value of the column.
         QueryPlan::PixelGrid { .. } => Pushdown::Decline,
+        // Inline rows carried on a mark (e.g. frame-anchored annotation labels)
+        // are literal mark data, never filtered by a plot navigation viewport.
+        QueryPlan::InlineRows { .. } | QueryPlan::Singleton { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
     }
 }

@@ -587,15 +587,15 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 3
 
-## DEV-0022 — nearest interactors — when a hovered row is published
+## DEV-0022 — nearest interactors and table inputs — when a hovered row is published
 
-**Mosaic behaviour.** Mosaic publishes the row nearest the pointer on each pointer move that changes it, so a sweep across a plot updates every linked view at every row it passes.
-
-
-**Brightfield behaviour.** `nearest`, `nearestX` and `nearestY` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot and the value a plain param is set to are Mosaic's.
+**Mosaic behaviour.** Mosaic publishes the row nearest the pointer (or the hovered table row) on each pointer move that changes it, so a sweep across a plot or table updates every linked view at every row it passes.
 
 
-**Rationale.** A pointer on its way across a chart is not a request to query every linked view. It is the rule the hover readout already keeps.
+**Brightfield behaviour.** `nearest`, `nearestX`, `nearestY` and `input: table` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot or table and the value a plain param is set to are Mosaic's.
+
+
+**Rationale.** A pointer on its way across a chart or table is not a request to query every linked view. It is the rule the hover readout already keeps.
 
 
 **Conformance layers suppressed:** 4
@@ -613,7 +613,33 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 4
 
-## DEV-0024 — specialist marks — `image`, `vector`, `denseLine`, `sphere` and `graticule`
+## DEV-0024 — pan and zoom interactors — when linked plots follow a gesture
+
+**Mosaic behaviour.** Mosaic updates the bound axis selections on every pointer-move and wheel step, so linked plots move frame by frame alongside the plot under the pointer.
+
+
+**Brightfield behaviour.** The plot under the pointer moves with every drag or wheel step, and linked plots follow once the gesture settles (button release or the end of a wheel turn). The published interval clauses and resulting linked extents are Mosaic's.
+
+
+**Rationale.** Brightfield's navigation rule issues one query per settled gesture rather than putting DuckDB round trips inside the pointer loop. Moving the plot under the pointer immediately keeps direct manipulation responsive while settling linked plots once.
+
+
+**Conformance layers suppressed:** 4
+
+## DEV-0025 — pan and zoom — plots that declare no pan or zoom interactor
+
+**Mosaic behaviour.** A plot in Mosaic can be panned or zoomed only when its spec declares one of the pan or panZoom interactors.
+
+
+**Brightfield behaviour.** A plot that declares no pan or zoom interactor can still be panned with secondary drag and zoomed with the wheel (or from the keyboard), scoped to that plot alone, without publishing to any selection. A plot that does declare one takes exactly the axes and gestures its file names.
+
+
+**Rationale.** Brightfield offers view navigation on every continuous chart by default so explorers can inspect dense plots without editing the file first. Declaring a pan or zoom interactor opts into Mosaic's exact axis and gesture rules.
+
+
+**Conformance layers suppressed:** 4
+
+## DEV-0026 — specialist marks — `image`, `vector`, `denseLine`, `sphere` and `graticule`
 
 **Mosaic behaviour.** `image` hands each address to the browser, which reads any site and any size, and `crossOrigin` says how it asks another site. `vector` takes a `shape` that is a word (`arrow`, `spike`) or an object with a drawing function of its own. `denseLine` leaves the order of two points of one line in one column of cells to the database. A plot that holds `graticule` draws those lines and labels none of them.
 

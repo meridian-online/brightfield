@@ -18,7 +18,10 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{compose_spec, spec_data_files};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::watch::{WatchRole, WATCH_POLL};
-use brightfield_shell::window::{Boot, MeridianApp, STATUS_LEAD_ID};
+use brightfield_shell::window::{
+    Boot, MeridianApp, COUNT_STATUS_ID, KEYS_HINT, KEYS_HINT_STATUS_ID, NOT_RUN_YET, RUN_STATUS_ID,
+    STATUS_LEAD_ID,
+};
 use brightfield_spec::{parse_spec, Format};
 use brightfield_workbench::{Activity, ActivityIndicator, HONESTY_LINE_MS};
 
@@ -110,12 +113,20 @@ impl Window {
     }
 }
 
-/// The idle rail entry's id — `window::IDLE_STATUS_ID`, not exported, so this
-/// is the same literal-id convention `"watch-spec"` already uses below.
-const IDLE_STATUS_ID: &str = "chart-idle";
+/// What the status band drew at its left on the last frame, in order: every
+/// entry but the right end's two, the run status and the keys hint.
+fn leading(w: &Window) -> Vec<&'static str> {
+    w.app
+        .rail()
+        .drawn
+        .iter()
+        .copied()
+        .filter(|id| ![RUN_STATUS_ID, KEYS_HINT_STATUS_ID].contains(id))
+        .collect()
+}
 
 /// A booted window over the dashboard spec at `path`, chart pane focused,
-/// rail settled to the idle line and nothing louder.
+/// rail settled to the count and where the window is, and nothing louder.
 fn dashboard_window(path: &std::path::Path) -> Window {
     let composed = compose_spec(path.to_str().expect("utf-8 temp path")).expect("compose");
     let mut boot = Boot::charts(composed);
@@ -124,9 +135,9 @@ fn dashboard_window(path: &std::path::Path) -> Window {
     w.settle();
     w.focus_chart_pane();
     assert_eq!(
-        w.app.rail().drawn,
-        vec![STATUS_LEAD_ID, IDLE_STATUS_ID],
-        "at rest the status band says where the window is and the idle count — \
+        leading(&w),
+        vec![COUNT_STATUS_ID, STATUS_LEAD_ID],
+        "at rest the status band leads with the count, then says where the window is: \
          quiet of everything louder is still the default"
     );
     w
@@ -216,10 +227,14 @@ fn activity_reaches_the_rail_as_the_one_indicator() {
          drawn beside it"
     );
     assert!(
-        !drawn.contains(&IDLE_STATUS_ID),
-        "live activity takes precedence over the idle line — the two \
-         must never draw for the same subject at once; the rail drew \
-         {drawn:?}"
+        !drawn.contains(&COUNT_STATUS_ID),
+        "while the engine works the indicator carries the count, and the count's own \
+         entry is not drawn beside it; the rail drew {drawn:?}"
+    );
+    assert_eq!(
+        drawn.first(),
+        Some(&ActivityIndicator::ID),
+        "the indicator leads the band, where the count does at rest; the rail drew {drawn:?}"
     );
 
     // A second kind joins the same entry rather than adding one.
@@ -235,39 +250,34 @@ fn activity_reaches_the_rail_as_the_one_indicator() {
         "two kinds of work, one indicator; the rail drew {drawn:?}"
     );
 
-    // Work resolves, the rail falls back to the idle line — quiet of
-    // activity, never quiet outright. That precedence is now
-    // proved in both directions in this one test: live activity excludes
-    // the idle line (asserted above), and resolved activity restores it
-    // (asserted below).
+    // Work resolves, and the band leads with the count alone again. The two
+    // never draw at once: live activity replaces the count's entry (asserted
+    // above), and resolved activity restores it (asserted below).
     w.app.chart_doc_mut().activity.end(Activity::EngineQuery);
     w.app.chart_doc_mut().activity.end(Activity::FileWatch);
     w.settle();
     assert_eq!(
-        w.app.rail().drawn,
-        vec![STATUS_LEAD_ID, IDLE_STATUS_ID],
-        "resolved work leaves only the lead and idle lines on the status band"
+        leading(&w),
+        vec![COUNT_STATUS_ID, STATUS_LEAD_ID],
+        "resolved work leaves only the count and the lead at the status band's left"
     );
 }
 
 // ---------------------------------------------------------------------------
-// The idle line
+// The count
 // ---------------------------------------------------------------------------
 
-/// An idle window with a chart open still has a rail to read. No
-/// activity, no watcher notice, no navigation refusal — the only thing
-/// standing between "nothing running" and an empty rail is the idle line.
-///
-/// That line is the `IDLE_STATUS_ID` entry the window pushes when it composes
-/// the rail with no activity running.
+/// A window at rest with a chart open still has a band to read. With no
+/// activity, no watcher notice and no navigation refusal, the band leads with
+/// the count of what the chart loaded.
 #[test]
-fn an_idle_chart_window_names_what_it_loaded() {
+fn a_chart_window_at_rest_leads_with_what_it_loaded() {
     let path = temp_dashboard("idle-load");
     let w = dashboard_window(&path);
-    assert!(
-        w.app.rail().drawn.contains(&IDLE_STATUS_ID),
-        "an idle window with a chart open should say what it loaded; it drew \
-         {:?}",
+    assert_eq!(
+        w.app.rail().drawn.first(),
+        Some(&COUNT_STATUS_ID),
+        "a window at rest with a chart open should lead with what it loaded; it drew {:?}",
         w.app.rail().drawn
     );
 }
@@ -526,8 +536,21 @@ fn the_status_band_always_names_the_node_the_activity_and_the_selection() {
     );
 }
 
+/// The texts the status band drew left of its middle on the next frame.
+fn left_texts(w: &mut Window) -> Vec<String> {
+    let (band, galleys) = status_band_galleys(w);
+    galleys
+        .into_iter()
+        .filter(|(rect, _)| rect.center().x < band.center().x)
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// **The band leads with the count, and says the engine is working only
+/// while it is.** At rest the count stands alone: an engine at rest is not a
+/// thing to be told.
 #[test]
-fn the_status_bands_right_end_says_the_count_and_whether_the_engine_is_idle() {
+fn the_status_band_leads_with_the_count_and_says_working_only_while_the_engine_works() {
     let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/california_housing_sample.csv");
     let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
@@ -535,47 +558,95 @@ fn the_status_bands_right_end_says_the_count_and_whether_the_engine_is_idle() {
     w.settle();
 
     let (band, galleys) = status_band_galleys(&mut w);
-    let right_texts: Vec<&str> = galleys
+    let first = galleys
         .iter()
-        .filter(|(rect, _)| rect.center().x > band.center().x)
-        .map(|(_, t)| t.as_str())
-        .collect();
-    assert!(
-        right_texts.iter().any(|t| t.contains("240 rows · idle")),
-        "at rest the status band's right end says '240 rows · idle'; right={right_texts:?}, all={galleys:?}, band={band:?}, drawn={:?}",
+        .min_by(|a, b| a.0.left().total_cmp(&b.0.left()))
+        .map(|(_, t)| t.as_str());
+    assert_eq!(
+        first,
+        Some("240 rows"),
+        "at rest the status band leads with '240 rows' and no more; all={galleys:?}, \
+         band={band:?}, drawn={:?}",
         w.app.rail().drawn
+    );
+    assert!(
+        !galleys.iter().any(|(_, t)| t.contains("idle")),
+        "the band says nothing of an engine at rest; drew {galleys:?}"
     );
 
     w.app.chart_doc_mut().activity.begin(Activity::EngineQuery);
     std::thread::sleep(Duration::from_millis(
         u64::try_from(HONESTY_LINE_MS).expect("small") + 20,
     ));
-    let (band, galleys) = status_band_galleys(&mut w);
-    let right_texts: Vec<&str> = galleys
+    let (_, galleys) = status_band_galleys(&mut w);
+    let first = galleys
         .iter()
-        .filter(|(rect, _)| rect.center().x > band.center().x)
-        .map(|(_, t)| t.as_str())
-        .collect();
-    assert!(
-        right_texts.iter().any(|t| t.contains("working")),
-        "while a query runs the status band's right end says 'working'; drew {right_texts:?}"
-    );
-    assert!(
-        !right_texts.iter().any(|t| t.contains("idle")),
-        "while working, the status band does not also say 'idle'; drew {right_texts:?}"
+        .min_by(|a, b| a.0.left().total_cmp(&b.0.left()))
+        .map(|(_, t)| t.as_str());
+    assert_eq!(
+        first,
+        Some("240 rows \u{b7} working"),
+        "while a query runs the band leads with the count and 'working'; drew {galleys:?}"
     );
 
     w.app.chart_doc_mut().activity.end(Activity::EngineQuery);
     w.settle();
-    let (band, galleys) = status_band_galleys(&mut w);
-    let right_texts: Vec<&str> = galleys
-        .iter()
-        .filter(|(rect, _)| rect.center().x > band.center().x)
-        .map(|(_, t)| t.as_str())
-        .collect();
+    let left = left_texts(&mut w);
     assert!(
-        right_texts.iter().any(|t| t.contains("240 rows · idle")),
-        "once the query ends the right end returns to '240 rows · idle'; drew {right_texts:?}"
+        left.iter().any(|t| t == "240 rows"),
+        "once the query ends the band leads with '240 rows' again; drew {left:?}"
+    );
+    assert!(
+        !left.iter().any(|t| t.contains("working")),
+        "once the query ends the band no longer says 'working'; drew {left:?}"
+    );
+}
+
+/// **The band's right end is the run's status, then where the keys are
+/// listed, against the window's edge.**
+#[test]
+fn the_status_bands_right_end_is_the_run_status_then_the_keys_hint() {
+    let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut w = Window::open(boot);
+    w.settle();
+
+    let (band, galleys) = status_band_galleys(&mut w);
+    let rail = w.app.rail();
+    let rect_of = |id: &str| {
+        rail.rects
+            .iter()
+            .find(|(drawn, _)| *drawn == id)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("the band drew no {id}: {:?}", rail.drawn))
+    };
+    let (run, hint) = (rect_of(RUN_STATUS_ID), rect_of(KEYS_HINT_STATUS_ID));
+    assert!(
+        run.right() <= hint.left(),
+        "the run status {run:?} is not left of the keys hint {hint:?}"
+    );
+    assert!(
+        band.right() - hint.right() < 24.0,
+        "the keys hint {hint:?} is not against the band's right edge {band:?}"
+    );
+    let text_in = |rect: egui::Rect| {
+        galleys
+            .iter()
+            .filter(|(r, _)| rect.expand(1.0).contains_rect(*r))
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(text_in(hint), [KEYS_HINT], "the keys hint's words");
+    assert_eq!(
+        text_in(run),
+        [NOT_RUN_YET],
+        "a file just opened has not run, and the run status says so"
+    );
+    assert_eq!(
+        rail.drawn[rail.drawn.len() - 2..],
+        [RUN_STATUS_ID, KEYS_HINT_STATUS_ID],
+        "the band records its right end in the order it reads"
     );
 }
 
@@ -639,15 +710,10 @@ fn a_grid_view_reports_the_grids_rows_not_a_stale_chart_selection_count() {
         Vec::new(),
     ]);
 
-    let (band, galleys) = status_band_galleys(&mut w);
-    let right_texts: Vec<&str> = galleys
-        .iter()
-        .filter(|(rect, _)| rect.center().x > band.center().x)
-        .map(|(_, t)| t.as_str())
-        .collect();
+    let left = left_texts(&mut w);
     assert!(
-        right_texts.iter().any(|t| t == &"240 rows · idle"),
-        "Grid view must show the grid's 240 rows rather than the chart's stale 17 of 999; drew {right_texts:?}"
+        left.iter().any(|t| t == "240 rows"),
+        "Grid view must show the grid's 240 rows rather than the chart's stale 17 of 999; drew {left:?}"
     );
 }
 
@@ -658,16 +724,11 @@ fn a_grid_view_reports_the_grids_rows_not_a_stale_chart_selection_count() {
 /// in the composition with their marks.
 #[test]
 fn the_mark_count_leaves_out_the_tiles_drawn_nowhere() {
-    fn right_end(w: &mut Window) -> Vec<String> {
+    fn count_end(w: &mut Window) -> Vec<String> {
         // The row count is taken away on each frame read, so the band has
         // only the marks to count.
         w.app.chart_doc_mut().composed.rows = None;
-        let (band, galleys) = status_band_galleys(w);
-        galleys
-            .into_iter()
-            .filter(|(rect, _)| rect.center().x > band.center().x)
-            .map(|(_, t)| t)
-            .collect()
+        left_texts(w)
     }
 
     let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -675,15 +736,15 @@ fn the_mark_count_leaves_out_the_tiles_drawn_nowhere() {
     let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
     let mut w = Window::open(boot);
     w.settle();
-    let drew = right_end(&mut w);
+    let drew = count_end(&mut w);
     assert!(
-        drew.iter().any(|t| t == "240 rows · idle"),
+        drew.iter().any(|t| t == "240 rows"),
         "over the grid the band counts the grid's rows; drew {drew:?}"
     );
 
     w.app.open_queue().ask_verb("show-chart");
     w.settle();
-    let drew = right_end(&mut w);
+    let drew = count_end(&mut w);
     let doc = w.app.chart_doc();
     assert!(
         doc.composed.rows.is_none(),
@@ -701,7 +762,7 @@ fn the_mark_count_leaves_out_the_tiles_drawn_nowhere() {
     let marks: usize = drawn.iter().map(|plot| plot.marks.len()).sum();
     assert!(marks > 1, "fixture check: the hero drew its marks");
     assert!(
-        drew.contains(&format!("{marks} marks · idle")),
+        drew.contains(&format!("{marks} marks")),
         "over the dashboard the band counts the {marks} marks drawn; drew {drew:?}"
     );
 }

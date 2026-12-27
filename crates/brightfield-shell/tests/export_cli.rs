@@ -830,6 +830,55 @@ fn data_of_a_panel_with_an_unsupported_mark_still_refuses_missing_table_or_colum
     assert!(stdout(&unreadable).is_empty());
 }
 
+/// **`export-data` refuses a missing column on a `$param`-backed panel, chart,
+/// and dashboard naming that chart**, writing nothing.
+#[test]
+fn export_data_refuses_missing_column_on_param_table_panel_chart_and_dashboard() {
+    let ran = ran_fixture("co2-per-capita");
+    let bad_spec = "\
+params:
+  data: co2_per_capita_change
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_percent
+    y: country
+";
+    std::fs::write(ran.dir.join("panels/param_bad_panel.yaml"), bad_spec).expect("panel");
+    std::fs::create_dir_all(ran.dir.join("charts")).expect("charts");
+    std::fs::write(ran.dir.join("charts/param_bad_chart.yaml"), bad_spec).expect("chart");
+    std::fs::create_dir_all(ran.dir.join("dashboards")).expect("dashboards");
+    std::fs::write(
+        ran.dir.join("dashboards/param_bad_dash.yaml"),
+        "hconcat:\n  - chart: param_bad_chart\n",
+    )
+    .expect("dashboard");
+
+    for (name, expected_file) in [
+        ("param_bad_panel", "panels/param_bad_panel.yaml"),
+        ("param_bad_chart", "charts/param_bad_chart.yaml"),
+        ("param_bad_dash", "charts/param_bad_chart.yaml"),
+    ] {
+        let out_dir = tempfile::tempdir().expect("out dir");
+        let out_arg = out_dir.path().to_string_lossy().into_owned();
+        let out = export(&["export-data", path_arg(&ran.dir), name, "--out", &out_arg]);
+        assert_eq!(code(&out), 1, "{name}: stderr={}", stderr(&out));
+        assert!(
+            stderr(&out).contains(expected_file) && stderr(&out).contains("change_percent"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(stdout(&out).is_empty(), "{name}: {}", stdout(&out));
+        assert!(
+            std::fs::read_dir(out_dir.path())
+                .expect("read out dir")
+                .next()
+                .is_none(),
+            "{name}: export-data must write nothing on refusal"
+        );
+    }
+}
+
 #[test]
 fn broken_panel_fails() {
     let ran = ran_fixture("co2-per-capita");

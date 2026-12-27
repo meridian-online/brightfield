@@ -24,7 +24,12 @@
   brightfield: no count to compare
   cause: cell-size
 - layer: 4
-  at: input 2 (menu), choose
-  mosaic: $pixelSize is 0.5
-  brightfield: no control drawn
-  cause: inputs
+  at: input 2 (menu), choose, plot 1 mark 1 (denseLine), total
+  mosaic: '2755410'
+  brightfield: no count to compare
+  cause: cell-size
+- layer: 4
+  at: input 2 (menu), choose, plot 2 mark 1 (denseLine), total
+  mosaic: '3089090'
+  brightfield: no count to compare
+  cause: cell-size

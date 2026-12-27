@@ -11,7 +11,7 @@ The reference is Observable Plot 0.6.17, the version Mosaic's lock file names, f
 - **Geometry.** `crates/brightfield-render/tests/specialist_marks.rs` compares what each mark draws with `tests/data/plot_reference_specialist/reference.json`, which `capture.mjs` beside it writes by running Plot.
 - **Cells.** `crates/brightfield-engine/tests/pixel_grid.rs` compares the cells of `denseLine` and `rasterTile` with those Mosaic's SQL makes over the same rows, in `tests/data/mosaic_pixel_grid/`.
 
-What differs on purpose is DEV-0024 in `DEVIATIONS.md`.
+What differs on purpose is DEV-0026 in `DEVIATIONS.md`.
 
 ## Where each is drawn
 

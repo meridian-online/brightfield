@@ -74,13 +74,26 @@ fn unprinted(cell: &CellText) -> bool {
     cell.ink == CellInk::Muted && cell.text == "?"
 }
 
-/// The columns of `rows` that hold a value the grid cannot print.
-fn unprinted_columns<'a>(columns: &'a [GridColumn], rows: &[Vec<CellText>]) -> Vec<&'a str> {
+/// Whether `column` holds binary bytes. Arrow's text cast turns non-UTF-8
+/// bytes into `NULL` rather than failing, so the grid's page cannot tell them
+/// from a missing value without asking DuckDB for its text.
+fn is_blob(column: &GridColumn) -> bool {
+    column.storage.as_deref() == Some("BLOB")
+}
+
+/// The columns of `rows` whose values the grid cannot print directly: any
+/// column showing `?`, or any `BLOB` column when `rows` is not empty.
+fn unprinted_columns<'a>(columns: &'a [GridColumn], rows: &[Vec<CellText>]) -> Vec<&'a GridColumn> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
     columns
         .iter()
         .enumerate()
-        .filter(|(at, _)| rows.iter().any(|row| row.get(*at).is_some_and(unprinted)))
-        .map(|(_, column)| column.name.as_str())
+        .filter(|(at, column)| {
+            is_blob(column) || rows.iter().any(|row| row.get(*at).is_some_and(unprinted))
+        })
+        .map(|(_, column)| column)
         .collect()
 }
 
@@ -90,8 +103,8 @@ fn line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// Refuse a copy of `rows`, or of their column `only`, that would hold the
-/// grid's placeholder in place of a value. A preview's page has no other text
-/// for one.
+/// grid's placeholder or dropped binary bytes in place of a value. A preview's
+/// page has no other text for one.
 fn all_printed(
     columns: &[GridColumn],
     rows: &[Vec<CellText>],
@@ -100,10 +113,15 @@ fn all_printed(
     let only = only.and_then(|col| columns.get(col)).map(|c| &c.name);
     match unprinted_columns(columns, rows)
         .into_iter()
-        .find(|name| only.is_none_or(|only| only == name))
+        .find(|column| only.is_none_or(|only| only == &column.name))
     {
-        Some(name) => Err(format!(
-            "The column {name} holds lists or objects, which cannot be copied from a preview."
+        Some(column) if is_blob(column) => Err(format!(
+            "The column {} holds binary values, which cannot be copied from a preview.",
+            column.name
+        )),
+        Some(column) => Err(format!(
+            "The column {} holds lists or objects, which cannot be copied from a preview.",
+            column.name
         )),
         None => Ok(()),
     }
@@ -152,7 +170,7 @@ impl ChartDoc {
         // Read again with those columns as the text DuckDB writes them in.
         let as_text: Vec<String> = nested
             .into_iter()
-            .map(crate::flat_cast::sql_ident)
+            .map(|column| crate::flat_cast::sql_ident(&column.name))
             .map(|name| format!("{name}::VARCHAR AS {name}"))
             .collect();
         let sql = session
@@ -275,5 +293,50 @@ mod tests {
         assert_eq!(most_rows(1), MOST_ROWS);
         assert_eq!(most_rows(100), 10_000);
         assert_eq!(most_rows(0), MOST_ROWS);
+    }
+
+    #[test]
+    fn unprinted_columns_picks_blob_columns_and_all_printed_names_binary_values() {
+        let columns = vec![
+            GridColumn {
+                name: "id".to_owned(),
+                numeric: true,
+                unit: None,
+                storage: Some("INTEGER".to_owned()),
+            },
+            GridColumn {
+                name: "raw".to_owned(),
+                numeric: false,
+                unit: None,
+                storage: Some("BLOB".to_owned()),
+            },
+            GridColumn {
+                name: "meta".to_owned(),
+                numeric: false,
+                unit: None,
+                storage: Some("STRUCT".to_owned()),
+            },
+        ];
+        assert!(unprinted_columns(&columns, &[]).is_empty());
+
+        let rows = vec![vec![
+            CellText::numeric("1"),
+            CellText::muted("NULL"),
+            CellText::muted("?"),
+        ]];
+        let picked: Vec<&str> = unprinted_columns(&columns, &rows)
+            .into_iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(picked, vec!["raw", "meta"]);
+        assert!(all_printed(&columns, &rows, Some(0)).is_ok());
+        assert_eq!(
+            all_printed(&columns, &rows, Some(1)).unwrap_err(),
+            "The column raw holds binary values, which cannot be copied from a preview."
+        );
+        assert_eq!(
+            all_printed(&columns, &rows, Some(2)).unwrap_err(),
+            "The column meta holds lists or objects, which cannot be copied from a preview."
+        );
     }
 }

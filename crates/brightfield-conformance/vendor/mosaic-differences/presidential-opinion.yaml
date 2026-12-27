@@ -19,7 +19,7 @@
   brightfield: none
   cause: channel-expressions
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $sign is -1
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 2 (image)
+  mosaic: changed
+  brightfield: as it opened
+  cause: channel-expressions

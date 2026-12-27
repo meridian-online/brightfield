@@ -896,3 +896,53 @@ fn a_count_typed_under_a_param_scale_keeps_the_param() {
         assert_eq!(plot.attributes.get("colorN"), Some(&SpecValue::Integer(4)));
     }
 }
+
+/// **Binding or changing a numeric colour column on a non-dot chart with an
+/// ignored `colorScale: diverging` still writes `colorScheme: viridis` when
+/// unnamed and leaves `colorPivot` untouched.**
+#[test]
+fn put_colour_on_non_dot_with_ignored_diverging_writes_viridis_and_keeps_pivot() {
+    let opened = open("non_dot_ignored_diverging");
+    let root = ComponentPath("root".to_string());
+    for mark in ["cell", "geo"] {
+        // Without colorPivot or colorScheme: writes colorScheme: viridis and does not add colorPivot.
+        let source = format!(
+            "data:\n  t:\n    - {{ x: a, y: b, median_income: 3, population: 100 }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: x\n    y: y\ncolorScale: diverging\n"
+        );
+        let mut spec = parse_spec(&source, Format::Yaml).unwrap().spec;
+        put_colour(&mut spec, &root, "median_income", &opened.table)
+            .expect("colour binds on non-dot");
+        let plot = plot_at_path(&spec, "root").expect("the root is its plot");
+        assert_eq!(
+            plot.attributes.get("colorScheme"),
+            Some(&SpecValue::String("viridis".to_string())),
+            "{mark}: sequential scheme is written"
+        );
+        assert!(
+            !plot.attributes.contains_key("colorPivot"),
+            "{mark}: ignored diverging adds no colorPivot"
+        );
+
+        // With an existing colorPivot and a column without moments: leaves colorPivot untouched.
+        let with_pivot = format!(
+            "data:\n  t:\n    - {{ x: a, y: b, median_income: 3, population: 100 }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: median_income\ncolorScale: diverging\ncolorPivot: 7\n"
+        );
+        let mut spec = parse_spec(&with_pivot, Format::Yaml).unwrap().spec;
+        let mut no_moments = opened.table.clone();
+        for col in &mut no_moments {
+            col.moments = None;
+        }
+        put_colour(&mut spec, &root, "population", &no_moments).expect("colour rebinds on non-dot");
+        let plot = plot_at_path(&spec, "root").expect("the root is its plot");
+        assert_eq!(
+            plot.attributes.get("colorPivot"),
+            Some(&SpecValue::Integer(7)),
+            "{mark}: existing colorPivot is left untouched"
+        );
+        assert_eq!(
+            plot.attributes.get("colorScheme"),
+            Some(&SpecValue::String("viridis".to_string())),
+            "{mark}: sequential scheme is written when absent"
+        );
+    }
+}

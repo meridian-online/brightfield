@@ -208,6 +208,7 @@ impl ShelfWorker {
         let (next, busy, begun) = (self.next.clone(), self.busy.clone(), self.begun.clone());
         let spawned = std::thread::Builder::new()
             .name("shelf-page".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || Self::serve(&next, &busy, &begun));
         match spawned {
             Ok(worker) => {
@@ -305,7 +306,9 @@ pub(super) struct ShelfPreview {
     /// writes.
     edits: Vec<ChartEdit>,
     /// The page of the kept spec: its live session and its composition.
-    kept: (LiveDashboard, Composed),
+    pub(super) kept: (LiveDashboard, Composed),
+    /// Slider drag handles belonging to `kept`, restored on `drop_shelf_preview`.
+    kept_drags: crate::interval_drag::IntervalDrags,
 }
 
 /// One column kept from the shelf's list, or one step back to a saved version,
@@ -404,6 +407,40 @@ pub(super) struct PlotEditSnapshot {
     pub(super) pending_len_before: usize,
     pub(super) sealed_undo: ShelfUndo,
     pub(super) summary: String,
+}
+
+/// The single plain column binned by `channel` across `layer`'s marks on `plot`
+/// (`{ bin: col }`), or `None` when no mark in `layer` bins a plain column on `channel`, or when
+/// a mark binds a SQL expression or a different column.
+fn plain_bin_column<'a>(
+    plot: &'a brightfield_spec::ast::PlotNode,
+    layer: usize,
+    channel: &str,
+) -> Option<&'a str> {
+    use brightfield_spec::ast::{BinOperand, SpecValue, ValueOrParamRef};
+    let (_, ordinals) = crate::shelf_edit::mark_cell_marks(plot, layer)?;
+    let marks = crate::shelf_edit::marks_of(plot);
+    let mut found: Option<&'a str> = None;
+    for &i in &ordinals {
+        let Some(mark) = marks.get(i) else {
+            continue;
+        };
+        let Some(val) = mark.options.get(channel) else {
+            continue;
+        };
+        match val {
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column(col),
+                ..
+            }) => match found {
+                None => found = Some(col.as_str()),
+                Some(prev) if prev == col => {}
+                Some(_) => return None,
+            },
+            _ => return None,
+        }
+    }
+    found
 }
 
 /// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
@@ -754,9 +791,7 @@ impl ChartDoc {
         let changed = spec != clean_before;
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 if changed {
                     let pending_len_before = self.pending_edits.len();
@@ -1165,14 +1200,14 @@ impl ChartDoc {
     ) -> bool {
         match page {
             Ok((live, composed)) => {
-                let shown_live = self.live.replace(live);
+                let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page before this one is the kept page when no preview
                 // was up, and the previous preview's — dropped — when one was.
-                let kept = match self.shelf_preview.take() {
-                    Some(previous) => previous.kept,
+                let (kept, kept_drags) = match self.shelf_preview.take() {
+                    Some(previous) => (previous.kept, previous.kept_drags),
                     None => match shown_live {
-                        Some(live) => (live, shown_composed),
+                        Some(live) => ((live, shown_composed), shown_drags),
                         None => return false,
                     },
                 };
@@ -1183,6 +1218,7 @@ impl ChartDoc {
                     row,
                     edits,
                     kept,
+                    kept_drags,
                 });
                 self.publish_grid_condition();
                 self.canvas.invalidate();
@@ -1562,9 +1598,7 @@ impl ChartDoc {
         let added = edits.len();
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 if let Some(data_path) = data_path {
                     self.hold_layer_table(table_name, data_path, table_profiles);
@@ -1653,9 +1687,7 @@ impl ChartDoc {
         let added = edits.len();
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 let words = format!("remove layer: {label}");
                 self.shelf_undo.push(
@@ -1742,6 +1774,7 @@ impl ChartDoc {
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
+        self.register_seeded_selections();
         true
     }
 
@@ -2120,10 +2153,8 @@ impl ChartDoc {
     fn apply_axis_row_page(&mut self, page: LoadedPage, keep: AxisRowKeep) -> bool {
         match page {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
+                self.install_rebuilt_live(live, composed);
                 self.interaction_fault = None;
-                self.forget_gestures();
                 self.publish_grid_condition();
                 for step in keep.steps {
                     let words = format!(
@@ -2330,18 +2361,22 @@ impl ChartDoc {
             };
             let diverging = edit::plot_at_path(before, &path.0).is_some_and(|plot| {
                 brightfield_spec::layout::resolve_colour_scale_diverging(plot, &before.params)
+                    && brightfield_render::scene::colour_diverging_applies(
+                        &crate::shelf::coloured_marks_of(plot, None),
+                    )
             });
             if let (true, Some(rdbu)) = (diverging, rdbu) {
                 let mut spec = before.clone();
                 let edits = crate::shelf_edit::put_diverging_scheme(&mut spec, path, rdbu)?;
                 return Ok((!edits.is_empty()).then_some((spec, edits)));
             }
-            // On any other scale over colours of the analyst's own, a
+            // On any non-diverging scale over a rendered `colorRange` (including
+            // a leftover diverging pair on a mark that ignores diverging), a
             // scheme chosen, or `⌫`, takes the colours out: they are drawn in
             // place of any scheme.
-            let own_colours = edit::plot_at_path(before, &path.0)
-                .is_some_and(|plot| crate::shelf::own_colour_range(before, plot).is_some());
-            if !diverging && own_colours {
+            let custom_range = edit::plot_at_path(before, &path.0)
+                .is_some_and(|plot| crate::shelf::drawn_colour_range(before, plot).is_some());
+            if !diverging && custom_range {
                 let scheme = match &edit.value {
                     SettingValue::Word(word) => {
                         match brightfield_render::scale::SequentialScheme::from_wire(word) {
@@ -2586,11 +2621,18 @@ impl ChartDoc {
         edit::plot_at_path(spec, &path.0)
             .and_then(|node| {
                 let channels = ShelfChannels::of_plot(node)?;
-                let (x, y) = self.rule_formats(plot, node, &channels);
-                let settings =
-                    crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
-                        .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
-                        .with_rule_formats(x.as_deref(), y.as_deref());
+                let (x, y) = self.rule_formats(plot, layer, node, &channels);
+                let marks = crate::shelf::coloured_marks_of(node, None);
+                let settings = crate::shelf::ChannelSettings::of_plot_marked(
+                    spec,
+                    node,
+                    &path.0,
+                    &channels,
+                    &brightfield_render::scale::ScaleSet::new(),
+                    &marks,
+                )
+                .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
+                .with_rule_formats(x.as_deref(), y.as_deref());
                 settings
                     .rows(channel)
                     .iter()
@@ -2600,17 +2642,35 @@ impl ChartDoc {
             .unwrap_or_else(|| crate::shelf::AUTO.to_string())
     }
 
-    /// The format the rule gives each of `node`'s axes from its column's type, for the
-    /// page's plot number `plot`: the held column's own, or, on an axis drawn from an
-    /// expression, the tile column's when the expression names that column and no other.
+    /// The column each of `node`'s axes draws for on `layer`, for the page's plot number `plot`:
+    /// the held column, a plain binned column (`{ bin: col }`), or, on an axis drawn from a SQL
+    /// expression, the tile column when the expression names that column and no other.
+    pub(crate) fn rule_columns(
+        &self,
+        plot: usize,
+        layer: usize,
+        node: &brightfield_spec::ast::PlotNode,
+        channels: &ShelfChannels,
+    ) -> (Option<String>, Option<String>) {
+        (
+            self.rule_column(plot, layer, node, &channels.x, "x")
+                .map(str::to_owned),
+            self.rule_column(plot, layer, node, &channels.y, "y")
+                .map(str::to_owned),
+        )
+    }
+
+    /// The format the rule gives each of `node`'s axes on `layer` from its column's type, for the
+    /// page's plot number `plot`.
     pub(crate) fn rule_formats(
         &self,
         plot: usize,
+        layer: usize,
         node: &brightfield_spec::ast::PlotNode,
         channels: &ShelfChannels,
     ) -> (Option<String>, Option<String>) {
         let rule = |axis: &Binding, key: &str| {
-            let column = self.rule_column(plot, node, axis, key)?;
+            let column = self.rule_column(plot, layer, node, axis, key)?;
             self.column_facts
                 .get(column)?
                 .representation
@@ -2620,13 +2680,15 @@ impl ChartDoc {
         (rule(&channels.x, "x"), rule(&channels.y, "y"))
     }
 
-    /// The column the rule reads for an axis of `node`, the page's plot number `plot`, that
-    /// holds `binding` under the channel `key`: the held column, or, for an expression, the
-    /// tile column when the expression names that column and no other.
+    /// The column the rule reads for an axis of `node` on `layer`, the page's plot number `plot`,
+    /// that holds `binding` under the channel `key`: the held column, a plain binned column
+    /// (`{ bin: col }`, even on draft or saved charts with no `tile_columns`), or, for a SQL
+    /// expression, the tile column when the expression names that column and no other.
     fn rule_column<'a>(
         &'a self,
         plot: usize,
-        node: &brightfield_spec::ast::PlotNode,
+        layer: usize,
+        node: &'a brightfield_spec::ast::PlotNode,
         binding: &'a Binding,
         key: &str,
     ) -> Option<&'a str> {
@@ -2638,18 +2700,20 @@ impl ChartDoc {
                 ..
             } => None,
             Binding::Summary { column, .. } => column.as_deref(),
-            Binding::Expression => self
-                .tile_columns()
-                .get(plot)
-                .map(|c| c.column.as_str())
-                .filter(|t| expression_names_only(node, key, t)),
+            Binding::Expression => plain_bin_column(node, layer, key).or_else(|| {
+                self.tile_columns()
+                    .get(plot)
+                    .map(|c| c.column.as_str())
+                    .filter(|t| expression_names_only(node, key, t))
+            }),
             Binding::Unset => None,
         }
     }
 
     /// What a generated tile writes on `axis` of the plot at `path` in `spec`, the page's plot
     /// number `plot`, for the column the axis holds: the rule's tick format for it, its name
-    /// with and without the rule's unit. Empty where the axis holds no column the rule reads.
+    /// with and without the rule's unit (including any original generated unit from before an
+    /// in-place preference update). Empty where the axis holds no column the rule reads.
     /// The log x axis is read apart from those ([`opened_on_log`]), off the profiles in
     /// `table`, so a page with no tile columns finds it too.
     fn rule_written(
@@ -2671,7 +2735,7 @@ impl ChartDoc {
             PlotAxis::X => (&channels.x, "x"),
             PlotAxis::Y => (&channels.y, "y"),
         };
-        let Some(column) = self.rule_column(plot, node, binding, key) else {
+        let Some(column) = self.rule_column(plot, 0, node, binding, key) else {
             return crate::shelf_edit::RuleWritten {
                 log_x,
                 ..Default::default()
@@ -2681,6 +2745,12 @@ impl ChartDoc {
         let mut titles = vec![column.to_string()];
         if let Some(unit) = shown.and_then(|r| r.title_unit.as_ref()) {
             titles.push(format!("{column} ({unit})"));
+        }
+        if let Some(unit) = self.generated_title_unit(column) {
+            let generated = format!("{column} ({unit})");
+            if !titles.contains(&generated) {
+                titles.push(generated);
+            }
         }
         crate::shelf_edit::RuleWritten {
             tick_format: shown.and_then(|r| r.tick_format.clone()),
@@ -2803,9 +2873,7 @@ impl ChartDoc {
         let named_chart_paths = edit.before_named_chart_paths.clone();
         match self.rebuild_with_named_charts(restored, named_chart_paths) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 let KeptShelfEdit {
                     words,
@@ -2854,9 +2922,7 @@ impl ChartDoc {
         self.preserve_stack_offsets(&mut restored);
         match self.rebuild(restored) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 self.pending_edits.truncate(snapshot.pending_len_before);
                 self.shelf_undo.restore_sealed(snapshot.sealed_undo);
@@ -2910,14 +2976,18 @@ impl ChartDoc {
         let Some(preview) = self.shelf_preview.take() else {
             return false;
         };
-        self.put_back(preview.kept);
+        self.put_back(preview.kept, preview.kept_drags);
         true
     }
 
     /// Put `kept` back as the page drawn, the viewport and ink mode the window
     /// has now carried onto it: what backing out of a preview does, the
     /// shelf's column or the Versions panel's version.
-    pub(super) fn put_back(&mut self, kept: (LiveDashboard, Composed)) {
+    pub(super) fn put_back(
+        &mut self,
+        kept: (LiveDashboard, Composed),
+        kept_drags: crate::interval_drag::IntervalDrags,
+    ) {
         let (mut live, mut composed) = kept;
         if let Some(shown) = self.live.as_ref() {
             let moved = live.set_viewport(shown.viewport());
@@ -2930,7 +3000,8 @@ impl ChartDoc {
                 self.activity.end(Activity::EngineQuery);
             }
         }
-        self.live = Some(live);
+        let _ = self.replace_live(live);
+        self.interval_drags = kept_drags;
         self.composed = composed;
         self.publish_grid_condition();
         self.canvas.invalidate();

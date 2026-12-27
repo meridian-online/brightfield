@@ -337,7 +337,7 @@ impl FilterProfiles {
         let file_limit = key.file_limit;
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("filter-profiles", move || {
             let warm = WarmAsk {
                 hooks: &hooks,
                 slot: &slot,

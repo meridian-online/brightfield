@@ -18,18 +18,3 @@
   mosaic: linear 0 to 4512
   brightfield: none
   cause: channel-expressions
-- layer: 4
-  at: input 1 (menu), choose
-  mosaic: $unit is 1
-  brightfield: no control drawn
-  cause: inputs
-- layer: 4
-  at: input 2 (menu), choose
-  mosaic: $round is true
-  brightfield: no control drawn
-  cause: inputs
-- layer: 4
-  at: input 3 (menu), choose
-  mosaic: $gap is 0
-  brightfield: no control drawn
-  cause: inputs

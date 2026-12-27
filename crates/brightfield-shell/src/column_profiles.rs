@@ -121,9 +121,9 @@ pub(crate) fn op_file_stamp(
         PreviewOp::ReadFile { path, .. } | PreviewOp::ReadDelimited { path, .. } => {
             Some(stamp_of(path))
         }
-        PreviewOp::ListFiles { path, .. } | PreviewOp::ReadColumnar { path, .. } => {
-            Some(list_files_stamp(path))
-        }
+        PreviewOp::ListFiles { path, .. }
+        | PreviewOp::ReadColumnar { path, .. }
+        | PreviewOp::ReadLocal { path, .. } => Some(list_files_stamp(path)),
         _ => None,
     }
 }
@@ -647,7 +647,7 @@ impl ColumnProfiles {
         let stopped = stop.clone();
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("column-profiles", move || {
             let ctx = crate::extensions_ensure::EnsureContext {
                 runner: runner.as_ref(),
                 protocol_dir: protocol_dir.as_deref(),
@@ -947,6 +947,22 @@ mod tests {
             c1, c2,
             "adding a file matched by a ReadColumnar glob invalidates stamp"
         );
+
+        // `ReadLocal` over a local file invalidates when the file is rewritten.
+        let log_stub = dir.join("access.log");
+        std::fs::write(&log_stub, "v1").expect("write log stub");
+        let local = PreviewOp::ReadLocal {
+            reader: brightfield_engine::LocalReader::Log,
+            path: log_stub.clone(),
+            model: String::new(),
+        };
+        clear_list_files_stamp_cache();
+        let l1 = op_file_stamp(&local);
+        std::fs::write(&log_stub, "v2-longer").expect("rewrite log stub");
+        clear_list_files_stamp_cache();
+        let l2 = op_file_stamp(&local);
+        assert!(l1.is_some_and(|stamp| stamp.is_some()));
+        assert_ne!(l1, l2, "rewriting a ReadLocal file invalidates stamp");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1270,7 +1286,7 @@ mod tests {
 
         // First visit: fails and records as passing (not permanently kept).
         let wait_failed = |profiles: &mut ColumnProfiles| -> String {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
             loop {
                 match profiles.read(key.clone(), &source, &hooks, true) {
                     ProfileRead::Failed(sentence) => return sentence,

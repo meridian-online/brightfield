@@ -1342,10 +1342,12 @@ pub struct ScaleSet {
     projection: Option<crate::mark::Projection>,
     geo_extent: Option<crate::mark::GeoExtent>,
     shape_frame: Option<(f64, f64, f64, f64)>,
+    plot_frame: Option<(f64, f64, f64, f64)>,
     navigated: bool,
+    navigated_axes: (bool, bool),
+    view_extent_axes: (bool, bool),
     split: bool,
     hex_lattice: Option<HexLattice>,
-    plot_frame: Option<((f64, f64), (f64, f64))>,
 }
 
 /// The hexagon lattice a hexbin layer binned its rows on, in DATA units: the
@@ -1396,9 +1398,35 @@ impl ScaleSet {
     }
 
     /// Record that a pan or zoom installed the positional domains
-    /// ([`Self::navigated`]).
+    /// ([`Self::navigated`]) on both positional axes.
     pub fn set_navigated(&mut self) {
         self.navigated = true;
+        self.navigated_axes = (true, true);
+    }
+
+    /// Record which positional axes `(x, y)` carry an installed pan/zoom extent.
+    pub fn set_navigated_axes(&mut self, x: bool, y: bool) {
+        self.navigated = true;
+        self.navigated_axes = (x, y);
+    }
+
+    /// Record which positional axes `(x, y)` carry a pending [`ViewExtent`]
+    /// before pass 1 of `augment_scales`, so grid marks do not apply
+    /// un-navigated declared bin pitches to a navigated axis while leaving an
+    /// un-navigated sibling axis on its declared pitch
+    /// (`navigated_written_domain_heatmap_keeps_bounded_grid_and_accurate_ramp`).
+    pub fn set_view_extent_axes(&mut self, x: bool, y: bool) {
+        self.view_extent_axes = (x, y);
+    }
+
+    /// Whether `channel` (`X` or `Y`) is navigated or has a pending [`ViewExtent`].
+    #[must_use]
+    pub fn axis_navigated(&self, channel: Channel) -> bool {
+        match channel {
+            Channel::X => self.navigated_axes.0 || self.view_extent_axes.0,
+            Channel::Y => self.navigated_axes.1 || self.view_extent_axes.1,
+            _ => false,
+        }
     }
 
     /// The lattice a hexbin layer on this plot binned on, when it recorded one
@@ -1411,19 +1439,6 @@ impl ScaleSet {
     /// Record the lattice a hexbin layer binned on ([`Self::hex_lattice`]).
     pub fn set_hex_lattice(&mut self, lattice: HexLattice) {
         self.hex_lattice = Some(lattice);
-    }
-
-    /// The pixels the plot's x and y axes run over, `(x, y)`, whether or not a
-    /// layer names a column on them. A mark with one axis is placed on the other
-    /// by its frame.
-    #[must_use]
-    pub fn plot_frame(&self) -> Option<((f64, f64), (f64, f64))> {
-        self.plot_frame
-    }
-
-    /// Record the pixels the plot's axes run over ([`Self::plot_frame`]).
-    pub fn set_plot_frame(&mut self, x_range: (f64, f64), y_range: (f64, f64)) {
-        self.plot_frame = Some((x_range, y_range));
     }
 
     /// Create an empty scale set on the light canvas.
@@ -1440,10 +1455,12 @@ impl ScaleSet {
             projection: None,
             geo_extent: None,
             shape_frame: None,
+            plot_frame: None,
             navigated: false,
+            navigated_axes: (false, false),
+            view_extent_axes: (false, false),
             split: false,
             hex_lattice: None,
-            plot_frame: None,
         }
     }
 
@@ -1495,6 +1512,21 @@ impl ScaleSet {
             None => (u0, u1, v0, v1),
             Some((a0, a1, b0, b1)) => (a0.min(u0), a1.max(u1), b0.min(v0), b1.max(v1)),
         });
+    }
+
+    /// The plot's inner frame `(left, right, top, bottom)` in plot-local logical
+    /// pixels, set when scales are inferred from a layout. Used by marks anchored
+    /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale,
+    /// and by a mark with one axis to place itself on the other.
+    #[must_use]
+    pub fn plot_frame(&self) -> Option<(f64, f64, f64, f64)> {
+        self.plot_frame
+    }
+
+    /// Record the plot's inner frame `(left, right, top, bottom)` in plot-local
+    /// logical pixels ([`Self::plot_frame`]).
+    pub fn set_plot_frame(&mut self, frame: (f64, f64, f64, f64)) {
+        self.plot_frame = Some(frame);
     }
 
     /// Record the plot's projection and the geographic extent its projected

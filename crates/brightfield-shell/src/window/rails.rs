@@ -94,6 +94,28 @@ pub(super) fn console_tab_of(verb: &str) -> Option<ItemId> {
 /// Build the left `Panel` for the navigator rail at `width`, with a distinct
 /// panel id per width so `List` and `Graph` each keep their dragged extent.
 pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    navigator_panel_sized(navigator, width).show_separator_line(false)
+}
+
+/// The navigator rail's panel on the front door. At list width it has an id
+/// and a default of its own ([`super::front_door::DOOR_NAVIGATOR_WIDTH`]): the
+/// door's rail gives width to the door's row of cards, and a width dragged
+/// over a document is not narrowed by a visit to the door.
+pub(super) fn door_navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    match width {
+        crate::spine::SpineWidth::List => Panel::left(panel_id(navigator, "door"))
+            .default_size(super::front_door::DOOR_NAVIGATOR_WIDTH.max(rail_min(navigator)))
+            .min_size(rail_min(navigator))
+            .resizable(true)
+            .show_separator_line(false),
+        crate::spine::SpineWidth::Thin | crate::spine::SpineWidth::Graph => {
+            navigator_panel(navigator, width)
+        }
+    }
+}
+
+/// [`navigator_panel`]'s panel, by its id and size alone.
+fn navigator_panel_sized(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
     match width {
         crate::spine::SpineWidth::Thin => Panel::left(panel_id(navigator, width.panel_state()))
             .resizable(false)
@@ -106,6 +128,26 @@ pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidt
             .default_size(arrangement::NAVIGATOR_GRAPH_WIDTH)
             .min_size(rail_min(navigator))
             .resizable(true),
+    }
+}
+
+/// The frame a rail's panel is drawn in.
+///
+/// Open, it is the region's declared frame with the margin its sheet leaves:
+/// half the gap towards a neighbour, and the whole gap on a side `at` names as
+/// the window's own edge. Collapsed, a side rail is its stub or its thin
+/// column of step marks, drawn straight on the window's frame, so it takes the
+/// frame tone with no margin.
+pub(super) fn rail_frame_at(
+    region: &Region,
+    collapsed: bool,
+    at: chrome::WindowSides,
+    mode: crate::design::Mode,
+) -> egui::Frame {
+    if collapsed {
+        chrome::ground_frame(mode)
+    } else {
+        chrome::region_frame(region.frame, mode).inner_margin(chrome::sheet_margin(at))
     }
 }
 
@@ -156,10 +198,10 @@ pub(super) fn rail_collapse(
     region: &arrangement::Region,
     collapsed: bool,
 ) -> chrome::Collapse<'static> {
-    chrome::Collapse {
-        caret: collapse_caret(region.edge, collapsed),
-        hint: collapse_hint(region.id, collapsed),
-    }
+    chrome::Collapse::caret(
+        collapse_caret(region.edge, collapsed),
+        collapse_hint(region.id, collapsed),
+    )
 }
 
 /// What hovering each collapsible rail's caret says, open and collapsed — the
@@ -181,8 +223,8 @@ const COLLAPSE_HINTS: [(arrangement::RegionId, &str, &str); 3] = [
     ),
     (
         arrangement::LEDGER_RAIL,
-        "Hide the ledger",
-        "Show the ledger",
+        super::status::CLOSE_CONSOLE_CONTROL_NAME,
+        super::status::OPEN_CONSOLE_CONTROL_NAME,
     ),
 ];
 
@@ -407,13 +449,13 @@ pub(super) fn pane_labels(labels: &[String]) -> Vec<&str> {
 }
 
 impl MeridianApp {
-    /// Whether this window's ledger rail **opens closed to its strip**.
+    /// Whether this window's ledger rail **opens put away**.
     ///
     /// A Protocol of one step, which is what a data file opens as: the rail's
     /// declared 180 points would hold a list of one row, so the rail reads as
-    /// ceremony under the data rather than as the spine. Collapsed, it is its
-    /// strip — the step named at that strip's trailing end by
-    /// [`Self::latest_log_entry`], and the way back in one click.
+    /// ceremony under the data rather than as the spine. Put away, it draws
+    /// nothing, and the status band's run status is the way back in one
+    /// click.
     ///
     /// A property of the document, so it is re-derived when a document is
     /// adopted rather than decided once at construction: opening a Protocol of
@@ -702,8 +744,9 @@ impl MeridianApp {
     }
 
     /// Where the keycap of rail `id`'s strip drew in the last frame this
-    /// window drew, or `None` on a frame that strip was given no keycap: the
-    /// console's key, drawn where its command is available.
+    /// window drew, or `None` on a frame that strip was given no keycap. No
+    /// rail's strip is given one: the console's key is named on the hover of
+    /// the control that closes it.
     #[must_use]
     pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
         self.strips
@@ -1083,8 +1126,8 @@ impl MeridianApp {
         self.protocol.doc.step_values = Some(view);
     }
 
-    /// Open the console, or collapse it to its one line, where its verb is
-    /// available, over an open Protocol. Answers whether the console moved.
+    /// Open the console, or put it away, where its verb is available, over an
+    /// open Protocol. Answers whether the console moved.
     pub(super) fn toggle_console(&mut self, ctx: &egui::Context) -> bool {
         if !matches!(
             self.availability_of(TOGGLE_CONSOLE),
