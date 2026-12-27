@@ -71,7 +71,7 @@ Entries for the next release are files in [`changelog.d/`](changelog.d/README.md
 - A text mark can print an average, total, smallest, largest or count for each group, such as `text: { avg: wind }`.
 - The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
 - Setting a chart axis's format on the chart shelf now offers to keep that format as the column's preference, so the grid, tooltip, Columns tab and generated tiles follow it without discarding unsaved chart edits.
-- Colour's scale on the chart shelf offers `quantile` and `log` beside linear, diverging and steps on dot charts and choropleths. Quantile cuts the rows into nine colours of about equal count, or as many as you type.
+- Colour's scale on the chart shelf offers `quantile` and `log` on dot charts (beside `linear`, `diverging` and `steps`) and on choropleths (beside `linear`). Quantile cuts the rows into nine colours of about equal count, or as many as you type.
 - Add layer on the chart shelf offers the chart's own table, so a line can go over bars of the same data. It opens with `a` from the shelf as well as by a click, and the new layer starts on the first one's x and y. If the chart filters the table's rows, the new layer draws the same filtered rows.
 - Marks now support Mosaic's `filter:` option as a column name or `{ sql: ... }` expression, drawing only rows where the filter holds while keeping scales across every row.
 - Marks can now carry inline row arrays directly under their own `data:` key, and `text` marks support `frameAnchor` to position labels against the plot frame when `x` or `y` is absent.
@@ -137,10 +137,9 @@ Entries for the next release are files in [`changelog.d/`](changelog.d/README.md
 - The step pane's live preview now uses the run parameters typed in the Inspector's Run parameters section and refreshes automatically when a parameter changes.
 - Step previews now read table names with accented or other non-ASCII letters whole instead of splitting them when checking in-place mutations and prefix tables.
 - Step settings no longer rewrites an untouched block-scalar `command: |` precondition or blocks saving and running a step with a multi-line command precondition when only other settings change.
-- A SQL step that only inserts rows into a table now shows on the Protocol canvas wherever Brightfield reads the step's SQL itself, with what it reads wired into the table it fills.
+- A SQL step that only inserts rows into a table now shows on the Protocol canvas, with what it reads wired into the table it fills.
 - Clicking a step in the navigator rail of a Protocol with a Model now opens that step's pane, with `Model` one click away in the breadcrumb.
-- When a Protocol opened on the Model view is missing secrets, every Run button, shortcut and menu item is greyed with the same reason.
-- Run in the model window now greys with its reason whenever a step that would run reads a secret, even when every secret is already supplied, and stays available when an unsupplied secret's step is fresh and will be skipped.
+- In the model window, every Run button, shortcut and menu item now greys with the same reason whenever a step that would run reads a secret (even when every secret is already supplied), and stays available when an unsupplied secret's step is fresh and will be skipped.
 - A step you have kept and not saved says `not recorded` on its row in the spine again, in place of its row count.
 - The Inspector's **DATA** run-state field now reflects local edits (`stale`) after editing a saved step in place, instead of continuing to show `fresh` from the prior run.
 - The Protocol inspector now displays an asset's content hash beside its row count and size when the run recorded one, and omits the row when none was recorded.
