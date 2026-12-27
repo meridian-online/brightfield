@@ -138,11 +138,6 @@
   mosaic: linear 5 to 29
   brightfield: none
   cause: channel-expressions
-- layer: 3
-  at: input 5 (table)
-  mosaic: drawn
-  brightfield: not drawn
-  cause: inputs
 - layer: 4
   at: plot 2, interactor 1, brush, plot 1 mark 1 (rectY), x1
   mosaic: 76 values, 73.5 to 87.5, sum 6168.5
@@ -249,27 +244,202 @@
   brightfield: '19200 values, 1 different: v1 x19200 (#26746039)'
   cause: channel-expressions
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $query is 10
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (rectY), x1
+  mosaic: 158 values, 67.5 to 94, sum 12783
+  brightfield: not read
+  cause: channel-expressions
 - layer: 4
-  at: input 2 (menu), choose
-  mosaic: $query is 0
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (rectY), x2
+  mosaic: 158 values, 68 to 94.5, sum 12862
+  brightfield: not read
+  cause: channel-expressions
 - layer: 4
-  at: input 3 (menu), choose
-  mosaic: $query is gdcubic
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (rectY), y
+  mosaic: 158 values, 1 to 642, sum 24000
+  brightfield: not read
+  cause: channel-expressions
 - layer: 4
-  at: input 4 (menu), choose
-  mosaic: $query is 0.01
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (rectY), z
+  mosaic: '158 values, 3 different: v2 x54, v1 x52, v3 x52'
+  brightfield: not read
+  cause: channel-expressions
 - layer: 4
-  at: input 5 (table), point at
-  mosaic: $point is [[v2, 27.342, 91.988, 0.1, gdcubic, 4, og]]
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (rectY), fill
+  mosaic: '158 values, 3 different: v2 x54, v1 x52, v3 x52'
+  brightfield: '24000 values, 3 different: v1 x9600, v3 x9600, v2 x4800 (#15a700e9)'
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose, plot 3 mark 1 (rectX), x
+  mosaic: 136 values, 1 to 2790, sum 24000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose, plot 3 mark 1 (rectX), y1
+  mosaic: 136 values, 6 to 28.5, sum 2346
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose, plot 3 mark 1 (rectX), y2
+  mosaic: 136 values, 6.5 to 29, sum 2414
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose, plot 3 mark 1 (rectX), z
+  mosaic: '136 values, 3 different: v2 x46, v1 x45, v3 x45'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose, plot 3 mark 1 (rectX), fill
+  mosaic: '136 values, 3 different: v2 x46, v1 x45, v3 x45'
+  brightfield: '24000 values, 3 different: v1 x9600, v3 x9600, v2 x4800 (#15a700e9)'
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (rectY), x1
+  mosaic: 152 values, 67.5 to 94, sum 12368
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (rectY), x2
+  mosaic: 152 values, 68 to 94.5, sum 12444
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (rectY), y
+  mosaic: 152 values, 1 to 365, sum 12000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (rectY), z
+  mosaic: '152 values, 3 different: v2 x54, v1 x49, v3 x49'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (rectY), fill
+  mosaic: '152 values, 3 different: v2 x54, v1 x49, v3 x49'
+  brightfield: '12000 values, 3 different: v1 x4800, v3 x4800, v2 x2400 (#05b5cd29)'
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 3 mark 1 (rectX), x
+  mosaic: 132 values, 1 to 1336, sum 12000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 3 mark 1 (rectX), y1
+  mosaic: 132 values, 5.5 to 28.5, sum 2252
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 3 mark 1 (rectX), y2
+  mosaic: 132 values, 6 to 29, sum 2318
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 3 mark 1 (rectX), z
+  mosaic: '132 values, 3 different: v3 x46, v1 x45, v2 x41'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 3 mark 1 (rectX), fill
+  mosaic: '132 values, 3 different: v3 x46, v1 x45, v2 x41'
+  brightfield: '12000 values, 3 different: v1 x4800, v3 x4800, v2 x2400 (#05b5cd29)'
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 1 mark 1 (rectY), x1
+  mosaic: 155 values, 67.5 to 94, sum 12603
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 1 mark 1 (rectY), x2
+  mosaic: 155 values, 68 to 94.5, sum 12680.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 1 mark 1 (rectY), y
+  mosaic: 155 values, 1 to 703, sum 24000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 1 mark 1 (rectY), z
+  mosaic: '155 values, 3 different: v2 x53, v1 x51, v3 x51'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 1 mark 1 (rectY), fill
+  mosaic: '155 values, 3 different: v2 x53, v1 x51, v3 x51'
+  brightfield: '24000 values, 3 different: v1 x9600, v3 x9600, v2 x4800 (#15a700e9)'
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 3 mark 1 (rectX), x
+  mosaic: 135 values, 1 to 2680, sum 24000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 3 mark 1 (rectX), y1
+  mosaic: 135 values, 6 to 28.5, sum 2317.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 3 mark 1 (rectX), y2
+  mosaic: 135 values, 6.5 to 29, sum 2385
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 3 mark 1 (rectX), z
+  mosaic: '135 values, 3 different: v1 x45, v2 x45, v3 x45'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 3 (menu), choose, plot 3 mark 1 (rectX), fill
+  mosaic: '135 values, 3 different: v1 x45, v2 x45, v3 x45'
+  brightfield: '24000 values, 3 different: v1 x9600, v3 x9600, v2 x4800 (#15a700e9)'
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 1 mark 1 (rectY), x1
+  mosaic: 154 values, 68 to 94, sum 12509
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 1 mark 1 (rectY), x2
+  mosaic: 154 values, 68.5 to 94.5, sum 12586
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 1 mark 1 (rectY), y
+  mosaic: 154 values, 1 to 486, sum 16000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 1 mark 1 (rectY), z
+  mosaic: '154 values, 3 different: v2 x53, v3 x51, v1 x50'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 1 mark 1 (rectY), fill
+  mosaic: '154 values, 3 different: v2 x53, v3 x51, v1 x50'
+  brightfield: '16000 values, 3 different: v1 x6400, v3 x6400, v2 x3200 (#c16fec22)'
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 3 mark 1 (rectX), x
+  mosaic: 133 values, 1 to 1786, sum 16000
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 3 mark 1 (rectX), y1
+  mosaic: 133 values, 6 to 28.5, sum 2300.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 3 mark 1 (rectX), y2
+  mosaic: 133 values, 6.5 to 29, sum 2367
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 3 mark 1 (rectX), z
+  mosaic: '133 values, 3 different: v3 x45, v1 x44, v2 x44'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 4 (menu), choose, plot 3 mark 1 (rectX), fill
+  mosaic: '133 values, 3 different: v3 x45, v1 x44, v2 x44'
+  brightfield: '16000 values, 3 different: v1 x6400, v3 x6400, v2 x3200 (#c16fec22)'
+  cause: channel-expressions

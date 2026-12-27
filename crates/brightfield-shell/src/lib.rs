@@ -180,6 +180,7 @@ pub mod grid_foot;
 pub mod grid_scale;
 pub mod grid_shading;
 pub mod housing;
+pub mod inputs;
 pub mod inspector;
 pub mod interval_drag;
 pub mod join_profile_ui;

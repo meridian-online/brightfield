@@ -187,6 +187,22 @@ pub fn placed_inputs(spec: &Spec, viewport: Rect) -> Vec<PlacedInput> {
     out
 }
 
+/// [`placed_inputs`] using a custom `title_height` measurer (matching
+/// [`placed_plots_with`] and [`placed_concat_titles_with`] when concat headings
+/// wrap across lines).
+#[must_use]
+pub fn placed_inputs_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> Vec<PlacedInput> {
+    let mut out = Vec::new();
+    if let Some(tree) = compute_layout_with(spec, viewport, title_height) {
+        collect_placed_inputs(&tree, "root", &mut out);
+    }
+    out
+}
+
 fn collect_placed_inputs(node: &LayoutNode, path: &str, out: &mut Vec<PlacedInput>) {
     match node {
         LayoutNode::Input { rect } => out.push(PlacedInput {

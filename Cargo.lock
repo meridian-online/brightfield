@@ -1255,7 +1255,9 @@ dependencies = [
  "brightfield-engine",
  "brightfield-keys",
  "brightfield-spec",
+ "brightfield-sql",
  "indexmap",
+ "regex",
  "serde_json",
 ]
 
@@ -1391,6 +1393,7 @@ dependencies = [
  "arrow",
  "brightfield-conformance",
  "brightfield-engine",
+ "brightfield-model",
  "brightfield-render",
  "brightfield-shell",
  "brightfield-spec",

@@ -477,7 +477,9 @@ impl Walker {
         };
 
         // Discriminator precedence per Mosaic: plot | vconcat | hconcat |
-        // hspace | vspace | legend | mark | select (interactor) | input.
+        // hspace | vspace | legend | mark | input | select (interactor).
+        // `input` precedes `select` so a slider carrying `select: interval`
+        // or `select: point` parses as an input widget with a page placement.
         let has = |k: &str| -> Option<&serde_yaml::Value> {
             map.get(serde_yaml::Value::String(k.into()))
         };
@@ -507,13 +509,13 @@ impl Walker {
         if let Some(mark_name) = has("mark") {
             return Ok(Component::Mark(self.walk_mark(mark_name, map)?));
         }
+        if let Some(input_name) = has("input") {
+            return Ok(Component::Input(self.walk_input(input_name, map)?));
+        }
         if let Some(select_name) = has("select") {
             return Ok(Component::Interactor(
                 self.walk_interactor(select_name, map)?,
             ));
-        }
-        if let Some(input_name) = has("input") {
-            return Ok(Component::Input(self.walk_input(input_name, map)?));
         }
 
         Err(ParseError::SchemaViolation {

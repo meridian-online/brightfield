@@ -59,6 +59,7 @@ pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
+pub use brightfield_spec::ast::TableSource;
 pub use column_sources::ColumnSources;
 pub use extensions::Extensions;
 pub use join_profile::{
@@ -87,7 +88,10 @@ pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
     ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
 };
-pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
+pub use rows::{
+    CellLiteral, DistinctValues, RegionReader, RowsView, TableInputColumn, TableInputPage,
+    TableInputQuery, TableInputRow, Unmatched, UNMATCHED_BLANK,
+};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
 pub use sql_ast::{
     analyse_cursor, complete_sql, complete_sql_for_cursor, complete_sql_in_context, lex_sql,
@@ -256,6 +260,9 @@ fn escape_ident(name: &str) -> String {
 /// they are the same thing.
 pub type DispatchResult = (usize, Result<Vec<RecordBatch>, EngineError>);
 
+/// Cache key for [`Session::column_min_max`]: `(sql_source, column, compiled_filter)`.
+type ColumnMinMaxKey = (String, String, Option<String>);
+
 /// An active execution session. Owns a DuckDB connection, the loaded spec,
 /// analysis, and prepared statement cache.
 ///
@@ -317,6 +324,11 @@ pub struct Session {
     /// what it counted, `None` where DuckDB refused it. See
     /// `Session::bar_sum_marks`.
     bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
+    /// Cached `(min, max)` bounds for data-derived input sliders, keyed by
+    /// `(sql_source, column, compiled_filter_sql)` so repeated compositions and
+    /// slider drags do not re-scan the base table when source and filter are
+    /// unchanged (`column_min_max_cache_skips_repeat_scans_during_slider_drag`).
+    column_min_max_cache: std::cell::RefCell<HashMap<ColumnMinMaxKey, Option<(f64, f64)>>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -621,6 +633,7 @@ impl Session {
         self.sql_cache.invalidate();
         self.facts_cache.clear();
         self.bar_sums.borrow_mut().clear();
+        self.column_min_max_cache.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
     }

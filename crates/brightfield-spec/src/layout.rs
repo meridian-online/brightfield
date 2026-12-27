@@ -64,8 +64,9 @@ pub use frame::{
 pub use placed::{
     below_legends, below_legends_with, collect_input_nodes, collect_legend_nodes,
     collect_plot_nodes, placed_concat_titles, placed_concat_titles_with, placed_input_nodes,
-    placed_inputs, placed_legend_nodes, placed_legends, placed_legends_with, placed_plots,
-    placed_plots_with, BelowLegend, PlacedConcatTitle, PlacedInput, PlacedLegend, PlacedPlot,
+    placed_inputs, placed_inputs_with, placed_legend_nodes, placed_legends, placed_legends_with,
+    placed_plots, placed_plots_with, BelowLegend, PlacedConcatTitle, PlacedInput, PlacedLegend,
+    PlacedPlot,
 };
 pub use projection::{
     resolve_geometry_column, resolve_projection, ResolvedProjection, DEFAULT_GEOMETRY_COLUMN,
@@ -125,6 +126,12 @@ pub const DEFAULT_PLOT_HEIGHT: f64 = 400.0;
 pub const DEFAULT_INPUT_WIDTH: f64 = 200.0;
 /// Default input widget height (pixels).
 pub const DEFAULT_INPUT_HEIGHT: f64 = 32.0;
+/// Default width per unstated table column when `width:` is a partial map (pixels).
+pub const DEFAULT_TABLE_COLUMN_WIDTH: f64 = 100.0;
+/// Default table input width when neither `width` nor `maxWidth` is declared (pixels).
+pub const DEFAULT_TABLE_WIDTH: f64 = 560.0;
+/// Default table input height when `height` is not declared (pixels).
+pub const DEFAULT_TABLE_HEIGHT: f64 = 240.0;
 /// Row height for a `style: radio` input's option rows (the
 /// Meridian density row ladder). Shared with the vello resting twin
 /// (`brightfield-render` `render_radio`), the SLIDER_* sync convention.
@@ -323,7 +330,7 @@ fn layout_component(
             rect: Rect::new(x, y, DEFAULT_LEGEND_WIDTH, DEFAULT_LEGEND_HEIGHT),
         },
         Component::Input(input) => LayoutNode::Input {
-            rect: Rect::new(x, y, DEFAULT_INPUT_WIDTH, input_widget_height(input)),
+            rect: Rect::new(x, y, input_widget_width(input), input_widget_height(input)),
         },
         Component::Mark(_) => LayoutNode::Mark {
             rect: Rect::new(
@@ -392,7 +399,7 @@ fn intrinsic_size(component: &Component, title_height: &dyn Fn(&str, f64) -> f64
             resolve_space_value(&space.value, DEFAULT_BASE_FONT_SIZE),
         ),
         Component::Legend(_) => (DEFAULT_LEGEND_WIDTH, DEFAULT_LEGEND_HEIGHT),
-        Component::Input(input) => (DEFAULT_INPUT_WIDTH, input_widget_height(input)),
+        Component::Input(input) => (input_widget_width(input), input_widget_height(input)),
         Component::Mark(_) => (DEFAULT_PLOT_WIDTH, DEFAULT_PLOT_HEIGHT),
         Component::Interactor(_) => (0.0, 0.0),
     }
@@ -460,15 +467,88 @@ fn distribute(offer: Option<f64>, items: &[(f64, bool)]) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// Per-style input widget height. Menu and checkbox
-/// presentations keep the fixed `DEFAULT_INPUT_WIDTH × DEFAULT_INPUT_HEIGHT`
-/// box; `style: radio` with a LITERAL N-option list reserves one
-/// [`RADIO_ROW_HEIGHT`] row per option plus [`RADIO_CHROME_PAD`]. A radio
-/// with DERIVED options (from/column — unknown N at layout time; this is a
-/// pure spec fn with no engine in reach) is layout-sized as a menu, and app
-/// assembly degrades its presentation to menu with a runtime Log Warning so
-/// the widget never overflows the rect it was given.
+/// Numeric option value from an input's options bag, when positive and finite.
+fn input_positive_number(input: &Input, key: &str) -> Option<f64> {
+    match input.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::Integer(n))) if *n > 0 => Some(*n as f64),
+        Some(ValueOrParamRef::Value(SpecValue::Float(f))) if f.is_finite() && *f > 0.0 => Some(*f),
+        _ => None,
+    }
+}
+
+/// Per-kind input widget width. Sliders honour an explicit numeric `width:`;
+/// tables honour `width:` (number or sum of per-column widths) and `maxWidth:`;
+/// menus and searches keep [`DEFAULT_INPUT_WIDTH`].
+fn input_widget_width(input: &Input) -> f64 {
+    match input.kind {
+        InputKind::Slider => input_positive_number(input, "width").unwrap_or(DEFAULT_INPUT_WIDTH),
+        InputKind::Table => {
+            let max_w = input_positive_number(input, "maxWidth");
+            let base = if let Some(w) = input_positive_number(input, "width") {
+                w
+            } else if let Some(ValueOrParamRef::Value(SpecValue::Object(cols))) =
+                input.options.get("width")
+            {
+                let width_for = |name: &str| match cols.get(name) {
+                    Some(SpecValue::Integer(n)) if *n > 0 => Some(*n as f64),
+                    Some(SpecValue::Float(f)) if f.is_finite() && *f > 0.0 => Some(*f),
+                    _ => None,
+                };
+                if let Some(ValueOrParamRef::Value(SpecValue::Array(declared_cols))) =
+                    input.options.get("columns")
+                {
+                    let names: Vec<&str> = declared_cols
+                        .iter()
+                        .filter_map(|v| match v {
+                            SpecValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if !names.is_empty() {
+                        let sum: f64 = names
+                            .iter()
+                            .map(|name| width_for(name).unwrap_or(DEFAULT_TABLE_COLUMN_WIDTH))
+                            .sum();
+                        sum.max(DEFAULT_INPUT_WIDTH)
+                    } else {
+                        DEFAULT_TABLE_WIDTH
+                    }
+                } else {
+                    let sum: f64 = cols
+                        .values()
+                        .filter_map(|v| match v {
+                            SpecValue::Integer(n) if *n > 0 => Some(*n as f64),
+                            SpecValue::Float(f) if f.is_finite() && *f > 0.0 => Some(*f),
+                            _ => None,
+                        })
+                        .sum();
+                    sum.max(DEFAULT_TABLE_WIDTH)
+                }
+            } else {
+                max_w.unwrap_or(DEFAULT_TABLE_WIDTH)
+            };
+            match max_w {
+                Some(cap) => base.min(cap),
+                None => base,
+            }
+        }
+        InputKind::Menu | InputKind::Search => DEFAULT_INPUT_WIDTH,
+    }
+}
+
+/// Per-style input widget height. Tables honour `height:` (defaulting to
+/// [`DEFAULT_TABLE_HEIGHT`]). Menu and checkbox presentations keep the fixed
+/// `DEFAULT_INPUT_WIDTH × DEFAULT_INPUT_HEIGHT` box; `style: radio` with a
+/// LITERAL N-option list reserves one [`RADIO_ROW_HEIGHT`] row per option plus
+/// [`RADIO_CHROME_PAD`]. A radio with DERIVED options (from/column — unknown N
+/// at layout time; this is a pure spec fn with no engine in reach) is
+/// layout-sized as a menu, and app assembly degrades its presentation to menu
+/// with a runtime Log Warning so the widget never overflows the rect it was
+/// given.
 fn input_widget_height(input: &Input) -> f64 {
+    if input.kind == InputKind::Table {
+        return input_positive_number(input, "height").unwrap_or(DEFAULT_TABLE_HEIGHT);
+    }
     // Per-style sizing is a menu-family (`input: menu`) concern only: on any
     // other kind a stray `style: radio` + literal `options:` (inert keys for
     // that kind — e.g. a slider) must not earn a radio-tall rect.

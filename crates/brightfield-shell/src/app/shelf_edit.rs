@@ -304,6 +304,8 @@ pub(super) struct ShelfPreview {
     edits: Vec<ChartEdit>,
     /// The page of the kept spec: its live session and its composition.
     pub(super) kept: (LiveDashboard, Composed),
+    /// Slider drag handles belonging to `kept`, restored on `drop_shelf_preview`.
+    kept_drags: crate::interval_drag::IntervalDrags,
 }
 
 /// One column kept from the shelf's list, or one step back to a saved version,
@@ -786,9 +788,7 @@ impl ChartDoc {
         let changed = spec != clean_before;
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 if changed {
                     let pending_len_before = self.pending_edits.len();
@@ -1195,14 +1195,14 @@ impl ChartDoc {
     ) -> bool {
         match page {
             Ok((live, composed)) => {
-                let shown_live = self.live.replace(live);
+                let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page before this one is the kept page when no preview
                 // was up, and the previous preview's — dropped — when one was.
-                let kept = match self.shelf_preview.take() {
-                    Some(previous) => previous.kept,
+                let (kept, kept_drags) = match self.shelf_preview.take() {
+                    Some(previous) => (previous.kept, previous.kept_drags),
                     None => match shown_live {
-                        Some(live) => (live, shown_composed),
+                        Some(live) => ((live, shown_composed), shown_drags),
                         None => return false,
                     },
                 };
@@ -1213,6 +1213,7 @@ impl ChartDoc {
                     row,
                     edits,
                     kept,
+                    kept_drags,
                 });
                 self.publish_grid_condition();
                 self.canvas.invalidate();
@@ -1590,9 +1591,7 @@ impl ChartDoc {
         let added = edits.len();
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 if let Some(data_path) = data_path {
                     self.hold_layer_table(table_name, data_path, table_profiles);
@@ -1681,9 +1680,7 @@ impl ChartDoc {
         let added = edits.len();
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 let words = format!("remove layer: {label}");
                 self.shelf_undo.push(
@@ -1770,6 +1767,7 @@ impl ChartDoc {
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
+        self.register_seeded_selections();
         true
     }
 
@@ -2146,10 +2144,8 @@ impl ChartDoc {
     fn apply_axis_row_page(&mut self, page: LoadedPage, keep: AxisRowKeep) -> bool {
         match page {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
+                self.install_rebuilt_live(live, composed);
                 self.interaction_fault = None;
-                self.forget_gestures();
                 self.publish_grid_condition();
                 for step in keep.steps {
                     let words = format!(
@@ -2868,9 +2864,7 @@ impl ChartDoc {
         let named_chart_paths = edit.before_named_chart_paths.clone();
         match self.rebuild_with_named_charts(restored, named_chart_paths) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 let KeptShelfEdit {
                     words,
@@ -2919,9 +2913,7 @@ impl ChartDoc {
         self.preserve_stack_offsets(&mut restored);
         match self.rebuild(restored) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 self.pending_edits.truncate(snapshot.pending_len_before);
                 self.shelf_undo.restore_sealed(snapshot.sealed_undo);
@@ -2975,14 +2967,18 @@ impl ChartDoc {
         let Some(preview) = self.shelf_preview.take() else {
             return false;
         };
-        self.put_back(preview.kept);
+        self.put_back(preview.kept, preview.kept_drags);
         true
     }
 
     /// Put `kept` back as the page drawn, the viewport and ink mode the window
     /// has now carried onto it: what backing out of a preview does, the
     /// shelf's column or the Versions panel's version.
-    pub(super) fn put_back(&mut self, kept: (LiveDashboard, Composed)) {
+    pub(super) fn put_back(
+        &mut self,
+        kept: (LiveDashboard, Composed),
+        kept_drags: crate::interval_drag::IntervalDrags,
+    ) {
         let (mut live, mut composed) = kept;
         if let Some(shown) = self.live.as_ref() {
             let moved = live.set_viewport(shown.viewport());
@@ -2995,7 +2991,8 @@ impl ChartDoc {
                 self.activity.end(Activity::EngineQuery);
             }
         }
-        self.live = Some(live);
+        let _ = self.replace_live(live);
+        self.interval_drags = kept_drags;
         self.composed = composed;
         self.publish_grid_condition();
         self.canvas.invalidate();

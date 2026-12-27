@@ -64,12 +64,42 @@
   brightfield: none
   cause: scale-types
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $filter is Atlanta Dream
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 3 (hexbin), r
+  mosaic: 392 values, 1 to 156, sum 2747
+  brightfield: not read
+  cause: channel-expressions
 - layer: 4
-  at: input 2 (menu), choose
-  mosaic: $filter is A'ja Wilson
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 3 (hexbin), x
+  mosaic: 392 values, 0.45 to 50.85, sum 9849.6
+  brightfield: 159 values, 1.11111 to 50, sum 3971.11 (#bbc2a9b7)
+  cause: hexagons
+- layer: 4
+  at: input 1 (menu), choose, plot 1 mark 3 (hexbin), y
+  mosaic: 392 values, 1.52886 to 76.3535, sum 6666.34
+  brightfield: 159 values, 0 to 75.7154, sum 3045.44 (#a99fd98a)
+  cause: hexagons
+- layer: 4
+  at: input 1 (menu), choose, plot 1 mark 3 (hexbin), fill
+  mosaic: 392 values, 0 to 3, sum 312.71
+  brightfield: 159 values, 0 to 3, sum 122.759 (#99d3f290)
+  cause: hexagons
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 3 (hexbin), r
+  mosaic: 172 values, 1 to 35, sum 612
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 3 (hexbin), x
+  mosaic: 172 values, 1.35 to 49.05, sum 4338
+  brightfield: 94 values, 2.22222 to 48.8889, sum 2393.33 (#af35f2a8)
+  cause: hexagons
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 3 (hexbin), y
+  mosaic: 172 values, 1.52886 to 34.2646, sum 2445.35
+  brightfield: 94 values, 0 to 33.6513, sum 1388.12 (#07ee1725)
+  cause: hexagons
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 3 (hexbin), fill
+  mosaic: 172 values, 0 to 3, sum 178.137
+  brightfield: 94 values, 0 to 3, sum 101.008 (#f1490b35)
+  cause: hexagons

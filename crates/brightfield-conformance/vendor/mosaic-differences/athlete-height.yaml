@@ -28,8 +28,3 @@
   mosaic: ordinal female to male
   brightfield: none
   cause: common-marks
-- layer: 4
-  at: input 1 (slider), move to
-  mosaic: $query is [10, 1110]
-  brightfield: no control drawn
-  cause: inputs
