@@ -2356,15 +2356,18 @@ fn list_rows_value(
         .into_iter()
         .map(|item| {
             let trimmed = item.trim();
+            // A row is redrawn from the number it was saved as, so one written another way
+            // ("-0", "05", "0.", "1.50") would change under the cursor: it stays text until
+            // it is not. "-0" is on the way to "-0.5", and saved as 0 it would lose its sign.
             if let Ok(n) = trimmed.parse::<i64>() {
-                return serde_json::json!(n);
+                if n.to_string() == trimmed {
+                    return serde_json::json!(n);
+                }
             }
             if integer {
                 fault.get_or_insert(ROW_NOT_WHOLE);
                 return serde_json::Value::String(item);
             }
-            // A row is redrawn from the number it was saved as, so one written another way
-            // ("0.", "1.50") would change under the cursor: it stays text until it is not.
             match trimmed
                 .parse::<f64>()
                 .ok()
@@ -3435,6 +3438,23 @@ mod tests {
         assert_eq!(
             list_rows_value(rows(&["0."]), Some("number")),
             (serde_json::json!(["0."]), Some(ROW_NOT_SHORTEST))
+        );
+        // "-0" is on the way to "-0.5": written as 0 it would lose its sign under the cursor.
+        assert_eq!(
+            list_rows_value(rows(&["-0"]), Some("number")),
+            (serde_json::json!(["-0"]), Some(ROW_NOT_SHORTEST))
+        );
+        assert_eq!(
+            list_rows_value(rows(&["-0.5", "-3"]), Some("number")),
+            (serde_json::json!([-0.5, -3]), None)
+        );
+        assert_eq!(
+            list_rows_value(rows(&["05"]), Some("number")),
+            (serde_json::json!(["05"]), Some(ROW_NOT_SHORTEST))
+        );
+        assert_eq!(
+            list_rows_value(rows(&["-0", "+1"]), Some("integer")),
+            (serde_json::json!(["-0", "+1"]), Some(ROW_NOT_WHOLE))
         );
         assert_eq!(
             list_rows_value(rows(&["x"]), Some("number")),
