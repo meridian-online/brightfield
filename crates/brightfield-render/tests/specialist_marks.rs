@@ -249,6 +249,9 @@ fn no_length_passes_sixty_pixels() {
     // Mostly zeros: there is no middle length to scale by.
     let unit = length_unit(&[Some(0.0), Some(0.0), Some(4.0)]).expect("a scale");
     assert!((unit * 4.0 - 60.0).abs() < 1e-9);
+    // An infinite length scales nothing.
+    let unit = length_unit(&[Some(2.0), Some(f64::INFINITY)]).expect("a scale");
+    assert!((unit * 2.0 - 12.0).abs() < 1e-9);
     assert_eq!(length_unit(&[None, Some(f64::NAN)]), None);
     assert_eq!(length_unit(&[Some(0.0)]), None);
 }

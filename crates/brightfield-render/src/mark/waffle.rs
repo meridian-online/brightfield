@@ -346,7 +346,8 @@ struct Waffle {
 }
 
 impl Waffle {
-    /// The place of `(across, along)`, counted in cells.
+    /// The place of `(across, along)`, counted in cells. A waffle grows up or to
+    /// the right whichever way its axis runs, as Plot's does.
     fn at(&self, (across, along): (f64, f64)) -> (f64, f64) {
         let (across, along) = (across * self.grid.across, along * self.grid.along);
         match self.axis {

@@ -878,6 +878,8 @@ pub(super) fn compose_from_results(
                                     | MarkKind::Raster
                                     | MarkKind::Heatmap
                                     | MarkKind::Contour
+                                    | MarkKind::DenseLine
+                                    | MarkKind::RasterTile
                             )
                         })
                 });

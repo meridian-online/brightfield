@@ -66,6 +66,7 @@ pub use hexbin::HexbinRenderer;
 pub use hexgrid::HexgridRenderer;
 pub use image::{is_picture_address, picture_sources, Fit, ImageRenderer, Picture, Pictures};
 pub use line::{LineAxis, LineRenderer};
+pub(crate) use pixel_grid::grid_end_field;
 pub use pixel_grid::{density_grids, DensityGrid, PixelGridRenderer};
 pub use projection::{Projection, MERCATOR_CLIP_LAT};
 pub use raster::RasterRenderer;

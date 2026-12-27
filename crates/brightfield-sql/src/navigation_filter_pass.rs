@@ -123,6 +123,27 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
     }
 }
 
+/// Whether `plan` is a pixel grid already cut to the range `filter` names. Where
+/// the plot writes an axis's ends the grid is lowered over the navigated range
+/// in their place, so it holds no rows from outside the view although the pass
+/// adds nothing to it.
+fn grid_spans(plan: &QueryPlan, filter: &AxisFilter) -> bool {
+    match plan {
+        QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::Projection { input, .. }
+        | QueryPlan::Filter { input, .. } => grid_spans(input, filter),
+        QueryPlan::PixelGrid { grid, .. } => {
+            let ends = Some((filter.min.to_string(), filter.max.to_string()));
+            let column = quoted_name(&filter.column);
+            [&grid.x, &grid.y].into_iter().any(|axis| {
+                (axis.column == column || axis.column == filter.column) && axis.ends == ends
+            })
+        }
+        _ => false,
+    }
+}
+
 /// Whether a `GROUP BY` expression makes `column` available as a grouping key.
 ///
 /// Two shapes reach here, and both are produced by the lowerers rather than
@@ -246,6 +267,7 @@ impl NavigationFilterPass {
         self.filters
             .iter()
             .filter(|f| axis_pushdown(plan, &f.column) == Pushdown::Decline)
+            .filter(|f| !grid_spans(plan, f))
             .map(|f| f.column.clone())
             .collect()
     }

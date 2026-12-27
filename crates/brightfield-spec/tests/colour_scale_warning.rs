@@ -127,6 +127,36 @@ fn the_parser_no_longer_warns_for_log_or_quantile() {
     );
 }
 
+/// The marks that take a dot's colours draw `log` and `quantile`, so neither is
+/// named for them. A cell keeps its linear ramp, and is still told so.
+#[test]
+fn log_and_quantile_are_named_only_for_a_mark_that_does_not_draw_them() {
+    for (mark, named) in [
+        ("waffleY", false),
+        ("vector", false),
+        ("spike", false),
+        ("hexagon", false),
+        ("voronoi", false),
+        ("hull", false),
+        ("denseLine", false),
+        ("rasterTile", false),
+        ("cell", true),
+    ] {
+        for scale in ["log", "quantile"] {
+            let source = format!(
+                "data:\n  t:\n    - {{ x: 1, y: 2 }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: x\n    y: y\ncolorScale: {scale}\n"
+            );
+            let found = warned(
+                &parse_spec(&source, Format::Yaml)
+                    .expect("the spec parses")
+                    .warnings,
+                &KEYS,
+            );
+            assert_eq!(!found.is_empty(), named, "{mark} under {scale}: {found:?}");
+        }
+    }
+}
+
 /// A pivot is a number: an integer or a float raises nothing; a word and a list
 /// are named; `null` and a `$param` are deferrals.
 #[test]

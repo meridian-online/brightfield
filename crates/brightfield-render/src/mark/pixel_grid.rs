@@ -28,6 +28,16 @@ const Y_ENDS: [&str; 2] = ["__bf_grid_y0", "__bf_grid_y1"];
 const SIZE: [&str; 2] = ["__bf_grid_nx", "__bf_grid_ny"];
 const CELL: [&str; 2] = ["__bf_grid_i", "__bf_grid_j"];
 
+/// The field that holds an end of `channel`'s axis, where `schema` is a grid's.
+pub(crate) fn grid_end_field(schema: &Schema, channel: Channel) -> Option<&Field> {
+    let name = match channel {
+        Channel::X => X_ENDS[0],
+        Channel::Y => Y_ENDS[0],
+        _ => return None,
+    };
+    schema.field_with_name(name).ok()
+}
+
 /// The word that asks for a cell's density where a column's name would go.
 const DENSITY: &str = "density";
 

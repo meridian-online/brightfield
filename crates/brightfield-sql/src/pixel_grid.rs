@@ -195,7 +195,9 @@ impl PixelGrid {
         let cells = match &self.cells {
             // Mosaic makes every step of a line and then drops those outside the
             // grid. The steps here are the ones inside, so a brush over a small
-            // part of a steep line costs no more than the grid is high.
+            // part of a steep line costs no more than the grid is high. A step
+            // that starts and ends in the first column or row is left out, by
+            // the strict `> 0`, because Mosaic leaves it out.
             GridCells::Lines { series, normalize } => {
                 let all = format!("{groups}{}", keys("z", series.len()));
                 let own = all.trim_end_matches(", ");

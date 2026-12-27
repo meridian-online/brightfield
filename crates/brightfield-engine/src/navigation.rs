@@ -554,4 +554,42 @@ yDomain: [0, 100]
             "stale index 0 entry must be dropped after reload"
         );
     }
+
+    /// A pixel grid whose plot writes its ends is asked for again over the view,
+    /// so nothing says it still covers rows outside. Without written ends it
+    /// does cover them, and is named.
+    #[test]
+    fn a_pixel_grid_over_written_ends_follows_the_view() {
+        use super::{AxisExtent, NavigationExtent};
+
+        for mark in ["rasterTile", "denseLine"] {
+            for (ends, declined) in [
+                ("xDomain: [0, 100]\nyDomain: [0, 100]\n", vec![]),
+                ("xDomain: [0, 100]\n", vec!["py"]),
+                ("", vec!["px", "py"]),
+            ] {
+                let (spec, analysis) = parse_and_analyse(&format!(
+                    "data:\n  pts:\n    - {{ px: 20.0, py: 20.0 }}\n    - {{ px: 90.0, py: 50.0 }}\n\
+                     plot:\n  - mark: {mark}\n    data: {{ from: pts }}\n    x: px\n    y: py\n{ends}"
+                ));
+                let mut session = Engine::new()
+                    .load_spec(spec, analysis, None)
+                    .unwrap()
+                    .session;
+                session.set_navigation_extent(
+                    "root",
+                    NavigationExtent {
+                        x: Some(AxisExtent::new("px", 10.5, 60.0)),
+                        y: Some(AxisExtent::new("py", 5.0, 40.0)),
+                    },
+                );
+                let axes: Vec<String> = session
+                    .declined_navigation("root")
+                    .into_iter()
+                    .flat_map(|mark| mark.axes)
+                    .collect();
+                assert_eq!(axes, declined, "{mark} with {ends:?}");
+            }
+        }
+    }
 }

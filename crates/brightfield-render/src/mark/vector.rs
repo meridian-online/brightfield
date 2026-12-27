@@ -75,7 +75,14 @@ pub fn length_unit(values: &[Option<f64>]) -> Option<f64> {
         n if n % 2 == 1 => sizes[n / 2],
         n => (sizes[n / 2 - 1] + sizes[n / 2]) / 2.0,
     };
-    let greatest = values.iter().flatten().copied().fold(0.0, f64::max);
+    // The greatest by sign and not by size, as Plot takes it: a length below
+    // zero may be drawn past the longest.
+    let greatest = values
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0, f64::max);
     // A column that is mostly zeros has no middle to measure by, so its
     // greatest value takes the longest length.
     let mut unit = if middle > 0.0 {

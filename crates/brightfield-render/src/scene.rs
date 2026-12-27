@@ -1000,11 +1000,16 @@ fn seed_written_empty_scales(
                     continue;
                 }
                 let numeric_column = match entry.channel_map.get(channel) {
-                    Some(col) => entry
-                        .batch
-                        .schema()
-                        .field_with_name(col)
-                        .is_ok_and(|f| f.data_type().is_numeric()),
+                    // A pixel grid's rows are cells, which carry the axis's two
+                    // ends in place of the column.
+                    Some(col) => {
+                        let schema = entry.batch.schema();
+                        schema
+                            .field_with_name(col)
+                            .ok()
+                            .or_else(|| crate::mark::grid_end_field(&schema, channel))
+                            .is_some_and(|f| f.data_type().is_numeric())
+                    }
                     None => entry.channel_map.literal(channel).is_some(),
                 };
                 if !numeric_column {
@@ -1209,14 +1214,15 @@ pub fn axis_reverse_applies(scales: &ScaleSet) -> bool {
 }
 
 /// Whether a plot's `colorDomain`, `colorRange` and `colorScale: quantize` with
-/// `colorN` set its colour scale: when a dot or a hexbin is among the marks the
-/// plot drew.
+/// `colorN` set its colour scale: when a dot, a hexbin or a specialist mark that
+/// builds its colours by a dot's rule ([`colour_reverse_applies`] lists them) is
+/// among the marks the plot drew.
 ///
-/// A dot and a hexbin build their fill ramps, and the keys set the ends and
-/// the colours of what they built, and cut the ramp into steps. A raster, a
+/// Those marks build their fill ramps, and the keys set the ends and the
+/// colours of what they built, and cut the ramp into steps. A raster, a
 /// heatmap and a cell keep the ramp they draw today under these keys, so a plot
-/// with none of those kinds draws as a file without them. A plot that mixes a
-/// dot or a hexbin with one of those shares one colour scale between them, and
+/// with none of those kinds draws as a file without them. A plot that mixes one
+/// that builds its ramp with one of those shares one colour scale between them, and
 /// their request sets the shared scale, as [`colour_reverse_applies`] says of
 /// `colorReverse`.
 ///
@@ -1302,9 +1308,12 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorScale: diverging` sets its colour scale: when a dot
-/// is among `marks`, the one family `default_renderers_scaled` hands a
-/// diverging scale to that builds [`Scale::Diverging`]. A choropleth, a hexbin,
-/// a raster, a heatmap and a cell keep their linear ramp under `diverging`.
+/// is among `marks`, or a specialist mark that builds its colours by a dot's
+/// rule ([`colour_reverse_applies`] lists them). A choropleth, a hexbin, a
+/// raster, a heatmap and a cell keep their linear ramp under `diverging`.
+///
+/// A `denseLine` or a `rasterTile` coloured by its density draws the scale too.
+/// It is not counted here, since that colour reads no column of the data.
 ///
 /// It is the judge an editor asks before it offers `diverging`, of the marks
 /// whose fill reads data: a dot in a literal ink builds no ramp.
@@ -1314,7 +1323,8 @@ pub fn colour_diverging_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorScale: quantize` (stepped colours) sets its colour
-/// scale: when a dot or a hexbin is among `marks`, the marks whose fill ramp
+/// scale: when a dot, a hexbin or a specialist mark that builds its colours by a
+/// dot's rule is among `marks`, the marks whose fill ramp
 /// `apply_colour_override` cuts into [`Scale::Quantized`] and whose renderers
 /// paint it. A choropleth, a raster, a heatmap and a cell keep their linear
 /// ramp under `quantize`.
@@ -1327,9 +1337,12 @@ pub fn colour_steps_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorScale: log` and `colorScale: quantile` set its colour
-/// scale: when a dot or a choropleth is among `marks`, the two renderers
-/// `default_renderers_scaled` hands the scale to. A hexbin, a raster and a cell
-/// draw their linear ramp under either name.
+/// scale: when a dot, a choropleth or a specialist mark that builds its colours
+/// by a dot's rule is among `marks`. A hexbin, a raster and a cell draw their
+/// linear ramp under either name.
+///
+/// A `denseLine` or a `rasterTile` coloured by its density draws both too. It is
+/// not counted here, since that colour reads no column of the data.
 ///
 /// It is the judge an editor asks before it offers the two, of the marks whose
 /// fill reads data: a dot or a country in a literal ink builds no ramp.
