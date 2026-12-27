@@ -278,6 +278,19 @@ impl IntervalControl {
         &self.contributor.0
     }
 
+    /// Resting handle value when no selection clause is held: the upper bound
+    /// for interval sliders (all rows admitted), or the declared/default value
+    /// for `select: point` sliders.
+    #[must_use]
+    pub fn resting_default(&self) -> f64 {
+        let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
+        if self.is_point {
+            self.value.clamp(lo, hi)
+        } else {
+            self.max.clamp(lo, hi)
+        }
+    }
+
     /// The clause this slider means at `value` — `[min, value]` for an interval
     /// slider, or `column = value` for a `select: point` slider.
     #[must_use]

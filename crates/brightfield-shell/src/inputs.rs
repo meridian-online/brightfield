@@ -273,7 +273,7 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                             });
                         }
                     } else if !doc.interval_drags.is_pending(ctrl.key()) {
-                        let target = held.unwrap_or_else(|| ctrl.value.clamp(lo, hi));
+                        let target = held.unwrap_or_else(|| ctrl.resting_default());
                         let changed = doc
                             .interval_drags
                             .peek(ctrl.key())
@@ -522,7 +522,7 @@ pub(crate) fn draw_page_inputs(
         if let Some(model) = doc.page_inputs.menus.get_mut(&item.path) {
             let key = model.contributor.0.clone();
             let outcome = menu::draw_menu(ui, screen_rect, clip, model, mode);
-            let hit_rect = outcome.rect.intersect(clip);
+            let hit_rect = outcome.rect.intersect(visible);
             if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
                 doc.page_inputs.rects.push((key.clone(), hit_rect));
                 doc.page_inputs.rects.push((item.path.clone(), hit_rect));
@@ -569,7 +569,7 @@ pub(crate) fn draw_page_inputs(
 
             let outcome = slider::draw_slider(ui, screen_rect, clip, model, current, mode);
             dragging |= outcome.dragging;
-            let hit_rect = outcome.rect.intersect(clip);
+            let hit_rect = outcome.rect.intersect(visible);
             if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
                 doc.page_inputs.rects.push((key.clone(), hit_rect));
                 doc.page_inputs.rects.push((item.path.clone(), hit_rect));

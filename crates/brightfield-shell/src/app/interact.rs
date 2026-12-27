@@ -384,9 +384,8 @@ impl ChartDoc {
             .iter()
             .find(|c| &c.contributor == contributor)
         {
-            let (lo, hi) = (ctrl.min.min(ctrl.max), ctrl.min.max(ctrl.max));
-            let resting = ctrl.value.clamp(lo, hi);
-            self.interval_drags.seed_settled(ctrl.key(), resting);
+            self.interval_drags
+                .seed_settled(ctrl.key(), ctrl.resting_default());
         }
     }
 

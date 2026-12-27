@@ -1022,6 +1022,7 @@ plot:
     min: 10
     max: 100
     step: 1
+    value: 60
 width: 360
 height: 180
 "#;
