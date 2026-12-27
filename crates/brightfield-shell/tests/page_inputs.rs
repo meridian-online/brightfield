@@ -780,3 +780,130 @@ vconcat:
         "disjoint sliders on the same param must surface a diagnostic rather than looping"
     );
 }
+
+/// A data-derived scalar-parameter slider whose source is empty or missing
+/// must be omitted from `Composed::params` rather than pushing placeholder
+/// `[0, 1]` bounds into the controls rail.
+#[test]
+fn param_slider_with_unavailable_data_range_is_omitted_from_composed_params() {
+    const SPEC: &str = r#"
+params:
+  cutoff: 5
+data:
+  t:
+    - { v: null, y: 1 }
+vconcat:
+  - input: slider
+    as: $cutoff
+    from: t
+    column: v
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: y
+        y: y
+    width: 300
+    height: 180
+"#;
+    let mut live = LiveDashboard::load_str(SPEC, None).expect("spec loads");
+    let composed = live.present().expect("presents");
+    assert!(
+        composed.params.is_empty(),
+        "unavailable data-derived param slider must not publish placeholder [0, 1] control: {:?}",
+        composed.params
+    );
+}
+
+/// Releasing a dragged page slider clears `is_input_dragging()` on the next
+/// frame even when the right inspector rail is not showing Parameters, so a
+/// subsequent `input: table` row hover still publishes its selection clause.
+#[test]
+fn releasing_page_slider_without_inspector_rail_allows_table_hover() {
+    const SPEC: &str = r#"
+params:
+  q: { select: intersect }
+  hover: { select: intersect }
+data:
+  t:
+    - { name: Alice, v: 10, y: 1 }
+    - { name: Bob, v: 50, y: 2 }
+    - { name: Charlie, v: 100, y: 3 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+  - input: table
+    from: t
+    as: $hover
+    columns: [name, v]
+    width: 360
+    height: 120
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $hover }
+        x: v
+        y: y
+    width: 360
+    height: 160
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    let slider_rect = app
+        .chart_doc()
+        .page_inputs
+        .rect_for("root/vconcat[0]/input[slider]")
+        .expect("page slider drew");
+    let y = slider_rect.center().y;
+    let start = egui::pos2(slider_rect.left() + slider_rect.width() * 0.6, y);
+    let end = egui::pos2(slider_rect.left() + slider_rect.width() * 0.3, y);
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(start)]);
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    frame(&mut app, &ctx, Vec::new());
+    assert!(
+        !app.chart_doc().is_input_dragging(),
+        "releasing a page slider must clear is_input_dragging() on the next frame"
+    );
+
+    // Hover row 0 of the table across two stationary frames -> publishes $hover.
+    let row0 = app
+        .chart_doc()
+        .page_inputs
+        .table_rects
+        .get("root/vconcat[1]")
+        .and_then(|d| d.rows.first().map(|(_, r)| *r))
+        .expect("table row 0 rect");
+    let pos = row0.center();
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        mark_rows(&mut app, 0),
+        1,
+        "table hover must still publish after releasing a page slider"
+    );
+}

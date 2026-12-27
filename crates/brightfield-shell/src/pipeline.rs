@@ -1157,6 +1157,9 @@ fn param_controls(spec: &Spec, session: Option<&Session>) -> Vec<ParamControl> {
         if let Some(session) = session {
             let _ = model.refresh(session);
         }
+        if !model.range_ready {
+            continue;
+        }
         out.push(ParamControl {
             name,
             value: model.value,

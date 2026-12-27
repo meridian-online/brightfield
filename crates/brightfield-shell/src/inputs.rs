@@ -601,9 +601,6 @@ pub(crate) fn draw_page_inputs(
     clear_unseen_table_hovers(doc, &drawn_tables, &mut actions);
 
     doc.page_inputs.dragging = dragging;
-    if dragging {
-        doc.set_input_dragging(true);
-    }
 
     // Apply table header sorts and incremental scroll batch loads against the session.
     if !table_sorts.is_empty() || !table_load_more.is_empty() {

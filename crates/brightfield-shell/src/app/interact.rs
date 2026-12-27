@@ -522,10 +522,11 @@ impl ChartDoc {
         self.input_dragging = dragging;
     }
 
-    /// Whether an input widget is currently being dragged.
+    /// Whether an input widget (controls rail or on-page slider) is currently
+    /// being dragged.
     #[must_use]
     pub fn is_input_dragging(&self) -> bool {
-        self.input_dragging
+        self.input_dragging || self.page_inputs.dragging
     }
 
     /// Surface a chart-level interaction diagnostic banner.

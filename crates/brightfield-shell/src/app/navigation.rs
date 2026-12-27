@@ -238,7 +238,7 @@ impl ChartDoc {
     /// away. The first frame after the gesture ends asks once, for where it
     /// left the plot.
     fn request_regions(&mut self) {
-        if self.nav.is_moving() || self.input_dragging {
+        if self.nav.is_moving() || self.is_input_dragging() {
             return;
         }
         if let Some(live) = self.live.as_mut() {
@@ -262,6 +262,7 @@ impl ChartDoc {
         // whose slider it was is still drawn to say so.
         if wake.is_some_and(|ctx| !ctx.input(|i| i.pointer.any_down())) {
             self.input_dragging = false;
+            self.page_inputs.dragging = false;
         }
         self.request_regions();
         let Some(live) = self.live.as_mut() else {
