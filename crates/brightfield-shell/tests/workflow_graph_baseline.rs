@@ -360,7 +360,7 @@ fn workflow_graph_capture(mode: Mode, name: &str) {
          opening view rather than the graph and would pass forever"
     );
 
-    egui_kittest::image_snapshot(&clicked, name);
+    crate::support::gpu_jitter::image_snapshot(&clicked, name);
 }
 
 /// The graph reached through the spine head's chip, committed in

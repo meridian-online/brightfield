@@ -149,7 +149,7 @@ fn shell_capture(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) -> image
 
 /// The same, diffed against the committed baseline.
 fn shell_surface(mode: Mode, name: &str) {
-    egui_kittest::image_snapshot(&shell_capture(mode, name, Vec::new()), name);
+    crate::support::gpu_jitter::image_snapshot(&shell_capture(mode, name, Vec::new()), name);
 }
 
 /// One frame that moves the pointer to a logical position.
@@ -370,7 +370,7 @@ fn capture_boot(
 /// was handed before any guard has run.
 fn protocol_surface(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) {
     let img = protocol_capture(mode, name, script);
-    egui_kittest::image_snapshot(&img, name);
+    crate::support::gpu_jitter::image_snapshot(&img, name);
 }
 
 /// One frame of a keypress, the same event pair `capture::parse_script`
@@ -486,7 +486,7 @@ fn shell_palette_open_surface(mode: Mode, name: &str, baseline: &str) {
          palette, so this baseline photographs the closed shell and would pass \
          forever"
     );
-    egui_kittest::image_snapshot(&opened, name);
+    crate::support::gpu_jitter::image_snapshot(&opened, name);
 }
 
 #[test]
@@ -547,7 +547,7 @@ fn protocol_steps_light_surface() {
         "the canvas body in protocol_steps_light is pixel-identical to protocol_light — \
          shift-S did not draw the steps sheet on the canvas"
     );
-    egui_kittest::image_snapshot(&steps, "protocol_steps_light");
+    crate::support::gpu_jitter::image_snapshot(&steps, "protocol_steps_light");
 }
 
 /// Pins the protocol panel in dark mode, chrome **and** DAG raster.
@@ -639,7 +639,7 @@ fn cte_surface(mode: Mode, name: &str) {
          the fold chord did not dispatch, so this baseline photographs the \
          folded canvas and would pass forever"
     );
-    egui_kittest::image_snapshot(&opened, name);
+    crate::support::gpu_jitter::image_snapshot(&opened, name);
 }
 
 #[test]

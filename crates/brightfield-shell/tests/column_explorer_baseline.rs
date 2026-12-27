@@ -262,25 +262,25 @@ fn capture(open: Open, mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn the_closed_list_light_baseline() {
     let image = capture(Open::Closed, Mode::Light, "column_explorer_closed_light");
-    egui_kittest::image_snapshot(&image, "column_explorer_closed_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_closed_light");
 }
 
 #[test]
 fn the_closed_list_dark_baseline() {
     let image = capture(Open::Closed, Mode::Dark, "column_explorer_closed_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_closed_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_closed_dark");
 }
 
 #[test]
 fn a_numeric_card_light_baseline() {
     let image = capture(Open::Numeric, Mode::Light, "column_explorer_numeric_light");
-    egui_kittest::image_snapshot(&image, "column_explorer_numeric_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_numeric_light");
 }
 
 #[test]
 fn a_numeric_card_dark_baseline() {
     let image = capture(Open::Numeric, Mode::Dark, "column_explorer_numeric_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_numeric_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_numeric_dark");
 }
 
 #[test]
@@ -290,13 +290,13 @@ fn a_temporal_card_light_baseline() {
         Mode::Light,
         "column_explorer_temporal_light",
     );
-    egui_kittest::image_snapshot(&image, "column_explorer_temporal_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_temporal_light");
 }
 
 #[test]
 fn a_temporal_card_dark_baseline() {
     let image = capture(Open::Temporal, Mode::Dark, "column_explorer_temporal_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_temporal_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_temporal_dark");
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn a_categorical_card_light_baseline() {
         Mode::Light,
         "column_explorer_categorical_light",
     );
-    egui_kittest::image_snapshot(&image, "column_explorer_categorical_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_categorical_light");
 }
 
 #[test]
@@ -316,19 +316,19 @@ fn a_categorical_card_dark_baseline() {
         Mode::Dark,
         "column_explorer_categorical_dark",
     );
-    egui_kittest::image_snapshot(&image, "column_explorer_categorical_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_categorical_dark");
 }
 
 #[test]
 fn a_card_in_words_light_baseline() {
     let image = capture(Open::Words, Mode::Light, "column_explorer_words_light");
-    egui_kittest::image_snapshot(&image, "column_explorer_words_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_words_light");
 }
 
 #[test]
 fn a_card_in_words_dark_baseline() {
     let image = capture(Open::Words, Mode::Dark, "column_explorer_words_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_words_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_words_dark");
 }
 
 /// Write a mixed-type airports-style CSV for real-pixel capture verification:

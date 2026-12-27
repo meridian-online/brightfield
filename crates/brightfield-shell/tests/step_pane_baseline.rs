@@ -614,17 +614,17 @@ fn capture_graph_picked_step(mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn step_pane_sql_split_light_and_dark_baselines() {
     let light = capture_step_pane_split(Mode::Light, "step_pane_sql_split_light");
-    egui_kittest::image_snapshot(&light, "step_pane_sql_split_light");
+    crate::support::gpu_jitter::image_snapshot(&light, "step_pane_sql_split_light");
 
     let dark = capture_step_pane_split(Mode::Dark, "step_pane_sql_split_dark");
-    egui_kittest::image_snapshot(&dark, "step_pane_sql_split_dark");
+    crate::support::gpu_jitter::image_snapshot(&dark, "step_pane_sql_split_dark");
 }
 
 #[test]
 fn graph_picked_step_light_and_dark_baselines() {
     let light = capture_graph_picked_step(Mode::Light, "graph_picked_step_light");
-    egui_kittest::image_snapshot(&light, "graph_picked_step_light");
+    crate::support::gpu_jitter::image_snapshot(&light, "graph_picked_step_light");
 
     let dark = capture_graph_picked_step(Mode::Dark, "graph_picked_step_dark");
-    egui_kittest::image_snapshot(&dark, "graph_picked_step_dark");
+    crate::support::gpu_jitter::image_snapshot(&dark, "graph_picked_step_dark");
 }

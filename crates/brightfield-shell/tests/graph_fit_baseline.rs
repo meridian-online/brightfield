@@ -65,7 +65,7 @@ fn fitted(flow: Flow, mode: Mode, size: (f32, f32), detail: GraphDetail, name: &
     )
     .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     let drawn = image::open(&out).expect("read the capture").to_rgba8();
-    egui_kittest::image_snapshot(&drawn, name);
+    crate::support::gpu_jitter::image_snapshot(&drawn, name);
 }
 
 #[test]
