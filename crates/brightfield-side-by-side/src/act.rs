@@ -555,13 +555,15 @@ fn legend(action: &Action, dash: &LiveDashboard, plot: Option<&str>) -> Doing {
     if action.action != "click" {
         return Doing::Unable(format!("a legend takes no {}", action.action));
     }
-    let field = ChannelField::Column(binding.colour_column.clone());
+    let field = ChannelField::Column(binding.column.clone());
     match action
         .selections
         .first()
         .and_then(|s| point(Some(&field), &s.value))
     {
-        Some(p) => select(&binding.selection, &binding.plot_path, p),
+        // Under the legend's own name, which spares nothing: its plot is
+        // filtered with the rest.
+        Some(p) => select(&binding.selection, &binding.contributor, p),
         None => Doing::Unable("nothing selected".to_string()),
     }
 }
