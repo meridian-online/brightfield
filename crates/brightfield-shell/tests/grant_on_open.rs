@@ -313,6 +313,122 @@ fn a_file_inside_a_protocol_says_why_once_its_grant_lets_it_open() {
     }
 }
 
+/// A step that runs the Protocol in a folder beside this one's: the open reads that Protocol's
+/// steps, so its folder is asked for with the Protocol's own. A folder inside the Protocol's is
+/// covered by the Protocol's grant, and one that is not there is not asked for.
+#[test]
+fn a_protocol_whose_step_runs_one_in_an_ungranted_folder_asks_for_it() {
+    let root = folder("runs-a-protocol");
+    let shared = root.join("shared");
+    protocol_in(&shared, None);
+    let dir = root.join("protocol");
+    protocol_in(&dir, None);
+    protocol_in(&dir.join("inside"), None);
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: granted\nengine: duckdb\nsteps:\n  - name: run_shared\n    \
+         op: run_protocol@1\n    with:\n      protocol: ../shared\n  - name: run_inside\n    \
+         op: run_protocol@1\n    with:\n      protocol: ./inside\n  - name: run_gone\n    \
+         op: run_protocol@1\n    with:\n      protocol: ../not-there\n",
+    )
+    .expect("its manifest");
+
+    let store = Grants::in_memory();
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![dir.clone()])),
+        "its own folder first, since nothing in it is read before that"
+    );
+    store.grant(&dir).expect("the Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![shared.clone()])),
+    );
+    store
+        .grant(&shared)
+        .expect("the other Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        OpenOutcome::Opened
+    );
+}
+
+/// A Protocol reached through another: this one runs `../shared`, which runs `../other`. The
+/// open reads each one's steps, so once `shared` is granted `other` is asked for, which is what
+/// the banner over a refused folder tells the analyst to expect on opening the Protocol again.
+/// `other` runs this Protocol back, and the walk ends there.
+#[test]
+fn a_protocol_run_through_another_asks_for_its_folder_too() {
+    let root = folder("runs-through-another");
+    let running = |name: &str, reference: &str| {
+        format!(
+            "name: {name}\nengine: duckdb\nsteps:\n  - name: run_next\n    \
+             op: run_protocol@1\n    with:\n      protocol: {reference}\n"
+        )
+    };
+    let dir = root.join("protocol");
+    let shared = root.join("shared");
+    let other = root.join("other");
+    for (at, name, reference) in [
+        (&dir, "first", "../shared"),
+        (&shared, "shared", "../other"),
+        (&other, "other", "../protocol"),
+    ] {
+        protocol_in(at, None);
+        std::fs::write(at.join("arcform.yaml"), running(name, reference)).expect("its manifest");
+    }
+
+    let store = Grants::in_memory();
+    store.grant(&dir).expect("the Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![shared.clone()])),
+        "the folder between is asked for first, since what it runs is not read before that"
+    );
+    store.grant(&shared).expect("the folder between is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![other.clone()])),
+        "the folder reached through it is asked for on the next open"
+    );
+    store.grant(&other).expect("the last folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        OpenOutcome::Opened
+    );
+}
+
+/// A hook is a step too: a Protocol whose `on_success` hook runs `../shared`, and which has no
+/// `steps:` of its own, is asked for `shared` as one whose step runs it is.
+#[test]
+fn a_protocol_a_hook_runs_is_asked_for_too() {
+    let root = folder("hook-runs-another");
+    let dir = root.join("protocol");
+    let shared = root.join("shared");
+    protocol_in(&dir, None);
+    protocol_in(&shared, None);
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: first\nengine: duckdb\nhooks:\n  on_success:\n    name: run_shared\n    \
+         op: run_protocol@1\n    with:\n      protocol: ../shared\n",
+    )
+    .expect("its manifest");
+
+    let store = Grants::in_memory();
+    store.grant(&dir).expect("the Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![shared.clone()])),
+    );
+    store
+        .grant(&shared)
+        .expect("the folder the hook runs is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        OpenOutcome::Opened
+    );
+}
+
 #[test]
 fn a_source_whose_folder_is_gone_is_reported_missing_not_asked_for() {
     let root = folder("gone-source");

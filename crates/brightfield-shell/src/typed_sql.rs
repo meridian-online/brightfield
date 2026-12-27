@@ -318,6 +318,11 @@ pub struct TypedStep {
     /// its pre-join clean step(s) and join step via
     /// [`crate::join_sync::record_grid_join_with_cleaning`].
     pub join_config: Option<KeptJoinStep>,
+    /// Present for a kept `command:` step: the draft the command form made,
+    /// which says what the step reads and produces. Save appends it to the
+    /// Protocol file through [`crate::manifest_edit::write`]. A command is not
+    /// run for a preview: the Protocol's run makes what it produces.
+    pub command: Option<crate::command_form::CommandDraft>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
@@ -330,12 +335,22 @@ pub struct TypedStep {
 }
 
 impl TypedStep {
+    /// Whether the step holds no SQL of its own: it runs an operator or a
+    /// command, and its `statement` is empty.
+    #[must_use]
+    pub fn holds_no_sql(&self) -> bool {
+        self.operator.is_some() || self.command.is_some()
+    }
+
     /// The step as one of the steps after the load, on the first table it
     /// reads: a SQL step with the statement as its argument, a check step, an
-    /// operator step, or, for a step an operation made, that operation's
-    /// generated step with arc's model as its argument.
+    /// operator step, a command step, or, for a step an operation made, that
+    /// operation's generated step with arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
+        if let Some(command) = &self.command {
+            return crate::generated::command_step(&self.name, command.command.trim());
+        }
         let effect = if let Some(check) = &self.check {
             StepEffect::Check {
                 risk: check.risk.clone(),

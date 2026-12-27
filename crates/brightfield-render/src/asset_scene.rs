@@ -4010,6 +4010,7 @@ steps:
                 group: None,
                 tags: Vec::new(),
                 gate_target: None,
+                command: None,
             },
         );
         seams.insert(
@@ -4028,6 +4029,7 @@ steps:
                 group: None,
                 tags: Vec::new(),
                 gate_target: None,
+                command: None,
             },
         );
         let graph = AssetGraph {

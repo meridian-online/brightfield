@@ -2468,6 +2468,7 @@ steps:
             group: None,
             tags: Vec::new(),
             gate_target: None,
+            command: None,
         };
 
         let mut nodes = BTreeMap::new();
