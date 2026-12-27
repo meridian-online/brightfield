@@ -21,7 +21,7 @@
 //! runner) has an adapter, and an env-var opt-out would render "no GPU here"
 //! as a passing test. On the hosted macOS runner's paravirtual GPU (`Apple
 //! Paravirtual device`), `gpu_jitter` still runs the real wgpu render pass and
-//! structural assertions, skipping only the pixel diff against the reference
+//! structural assertions, skipping the pixel diff against the reference
 //! Mac's committed PNGs. If a GPU-less runner is ever added, mark these
 //! `#[ignore]` and opt in explicitly on the runners that can render, so a skip
 //! reads as a skip.
@@ -83,7 +83,7 @@ fn chrome_sheet(ui: &mut egui::Ui, mode: Mode, demo: &mut f32, checked: &mut boo
 ///
 /// Pixel comparisons run at `kittest.toml`'s floor everywhere except the hosted
 /// macOS runner's paravirtual GPU, where `gpu_jitter` runs the render pass and
-/// skips only the baseline diff against the reference Mac's PNGs.
+/// skips the baseline diff against the reference Mac's PNGs.
 fn options() -> SnapshotOptions {
     SnapshotOptions::default()
 }
