@@ -161,3 +161,42 @@ plot:\n  - mark: dot\n    data: { from: t }\n    x: skewed\n    y: skewed\n",
         assert_eq!(read, own);
     }
 }
+
+#[test]
+fn query_unless_returns_batches_when_not_cancelled() {
+    use std::sync::atomic::AtomicBool;
+    let session = session_for(TWO_PLOTS);
+    let reader = session.region_reader().expect("a reader opens");
+    let cancelled = AtomicBool::new(false);
+    let batches = reader
+        .query_unless("SELECT count(*) FROM t", &cancelled)
+        .expect("query succeeds")
+        .expect("not cancelled");
+    let count = batches[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .expect("count is a bigint")
+        .value(0);
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn query_unless_skips_when_already_cancelled() {
+    use std::sync::atomic::AtomicBool;
+    let session = session_for(TWO_PLOTS);
+    let reader = session.region_reader().expect("a reader opens");
+    let cancelled = AtomicBool::new(true);
+    let started = Instant::now();
+    let outcome = reader
+        .query_unless(
+            "SELECT count(*) FROM range(100000000000) a, range(1000) b",
+            &cancelled,
+        )
+        .expect("cancelled read returns Ok(None)");
+    assert!(outcome.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "skipped preparing and executing the cancelled query"
+    );
+}

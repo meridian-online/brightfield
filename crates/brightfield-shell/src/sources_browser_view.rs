@@ -98,7 +98,7 @@ impl<T: Send + 'static> Reads<T> {
             let read = Arc::clone(&self.read);
             let at = path.to_path_buf();
             let wake = wake.cloned();
-            let worker = std::thread::spawn(move || {
+            let worker = crate::window::spawn_worker("sources-preview", move || {
                 let _ = tx.send(read(&at));
                 if let Some(ctx) = wake {
                     ctx.request_repaint();

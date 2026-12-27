@@ -1332,6 +1332,7 @@ version = "0.1.12"
 dependencies = [
  "arcform",
  "arrow",
+ "base64 0.22.1",
  "block2 0.6.2",
  "brightfield-conformance",
  "brightfield-engine",
@@ -1354,6 +1355,7 @@ dependencies = [
  "egui_kittest",
  "egui_table",
  "egui_tiles",
+ "flate2",
  "image",
  "indexmap",
  "jsonschema",
@@ -1368,6 +1370,7 @@ dependencies = [
  "peniko",
  "plist",
  "pollster",
+ "regex",
  "rfd",
  "rustix 1.1.6",
  "serde",

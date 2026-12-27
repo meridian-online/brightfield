@@ -21,6 +21,13 @@ pub mod semantic;
 pub mod sources;
 pub mod sql_ast;
 
+/// Stack size for worker threads that execute DuckDB queries, parse SQL, open or
+/// preview Protocols, compose dashboards, or render reports (8 MiB, matching the
+/// macOS main thread's default instead of Rust's 2 MiB worker default). Untouched
+/// virtual stack pages consume no resident memory, and matching the main thread
+/// prevents worker-only stack overflows on deeply nested queries or debug frames.
+pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 mod column_sources;
 mod execute;
 mod load;
@@ -97,7 +104,7 @@ pub use sql_gate::{
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
-    ProtocolRunGuard, StepPreviewResult, WarmSchema,
+    ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
 };
 
 use crate::error::EngineError;

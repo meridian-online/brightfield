@@ -487,6 +487,49 @@ impl RegionReader {
         Ok(arrow.collect())
     }
 
+    /// [`Self::query`], giving up before preparing, between `prepare` and
+    /// execution, and between Arrow batches once `cancelled` is set.
+    ///
+    /// DuckDB does not check [`Self::interrupt`] while `prepare` parses,
+    /// binds and optimises `sql`, and clears a pending interrupt when
+    /// `query_arrow` begins. Checking `cancelled` right after `prepare` stops
+    /// a run cancelled during `prepare` from starting execution at all
+    /// (`query_while_stops_between_prepare_and_execution`).
+    ///
+    /// # Errors
+    ///
+    /// DuckDB's, including the error an [`Self::interrupt`] causes.
+    pub fn query_unless(
+        &self,
+        sql: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<Vec<RecordBatch>>, duckdb::Error> {
+        self.query_while(sql, || cancelled.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    fn query_while(
+        &self,
+        sql: &str,
+        mut stopped: impl FnMut() -> bool,
+    ) -> Result<Option<Vec<RecordBatch>>, duckdb::Error> {
+        if stopped() {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare(sql)?;
+        if stopped() {
+            return Ok(None);
+        }
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        let mut batches = Vec::new();
+        for batch in arrow {
+            if stopped() {
+                return Ok(None);
+            }
+            batches.push(batch);
+        }
+        Ok(Some(batches))
+    }
+
     /// [`Session::rebin_numeric_column`] on this reader's connection: the same
     /// statement over `table`, so a worker can bin a column of the session's
     /// rows again while the session's own connection keeps serving the window.
@@ -2497,5 +2540,47 @@ vconcat:
             .column_min_max(&src, "n", None, "root/slider")
             .expect("post-invalidation query");
         assert_eq!(after, Some((10.0, 99.0)));
+    }
+
+    #[test]
+    fn query_while_stops_between_prepare_and_execution() {
+        let yaml = "data:\n  t:\n    - { x: 1, y: 1 }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .expect("session")
+            .session;
+        let reader = session.region_reader().expect("reader opens");
+
+        // Stop fires on the second check (after `prepare`, before `query_arrow`).
+        // The cross-join would run for minutes if execution started, yet
+        // `prepare` still runs first: verified by checking invalid SQL below.
+        let mut checks = 0usize;
+        let started = std::time::Instant::now();
+        let outcome = reader
+            .query_while(
+                "SELECT count(*) FROM range(100000000000) a, range(1000) b",
+                || {
+                    checks += 1;
+                    checks >= 2
+                },
+            )
+            .expect("stopping after prepare returns Ok(None)");
+        assert!(outcome.is_none(), "execution was skipped after prepare");
+        assert_eq!(checks, 2, "checked once before prepare and once after");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "did not execute the cross-join"
+        );
+
+        // Control: when the first check is false, `prepare` really runs and
+        // rejects invalid SQL before the second check.
+        let mut invalid_checks = 0usize;
+        let err = reader.query_while("SELECT * FROM no_such_table_xyz", || {
+            invalid_checks += 1;
+            invalid_checks >= 2
+        });
+        assert!(err.is_err(), "prepare ran and rejected the missing table");
+        assert_eq!(invalid_checks, 1, "stopped at prepare error before check 2");
     }
 }

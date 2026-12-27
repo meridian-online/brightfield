@@ -1595,7 +1595,7 @@ impl MeridianApp {
     /// (`TabMode::ReadOnlySubGrid`).
     #[must_use]
     pub fn is_join_subgrid_readonly(&self) -> bool {
-        if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(super::ModelDoc::shown) {
             return false;
         }
         let grid_visible = matches!(
@@ -2370,6 +2370,7 @@ impl MeridianApp {
         else {
             return;
         };
+        let mut preview_blocked_toast_shown = false;
         for action in actions {
             match action {
                 JoinWorkbenchAction::SetKind(_)
@@ -2383,6 +2384,18 @@ impl MeridianApp {
                 | JoinWorkbenchAction::RemoveExcludedValue { .. }
                 | JoinWorkbenchAction::SetExcludeNulls { .. }
                 | JoinWorkbenchAction::UndoAllCleaning => {
+                    if self.reference_joins.preview_runs_in(&dir) {
+                        self.restore_model_join_workbench_state(&relationship);
+                        if !preview_blocked_toast_shown {
+                            self.toasts.push(Toast::new(
+                                Severity::Info,
+                                "Wait for the reference-join preview to finish, then try again.",
+                            ));
+                            preview_blocked_toast_shown = true;
+                        }
+                        ctx.request_repaint();
+                        continue;
+                    }
                     let changed = self
                         .join_workbench
                         .state
@@ -2404,6 +2417,14 @@ impl MeridianApp {
                     self.open_model_in_grid(ctx, &Selection::Relationship(relationship.clone()));
                 }
                 JoinWorkbenchAction::ConfirmSchemaBreakingApply => {
+                    if self.reference_joins.preview_runs_in(&dir) {
+                        self.toasts.push(Toast::new(
+                            Severity::Info,
+                            "Wait for the reference-join preview to finish, then try again.",
+                        ));
+                        ctx.request_repaint();
+                        return;
+                    }
                     if let Some(pending) = self.join_workbench.pending_model_rewrite.take() {
                         let runner = self
                             .runner
@@ -2411,6 +2432,7 @@ impl MeridianApp {
                             .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
                         if let (Some(runner), Some(model_doc)) = (runner, self.model.as_mut()) {
                             self.join_workbench.worker.drain_dir(&dir);
+                            self.reference_joins.drain_dir(&dir);
                             match rewrite_committed_join(
                                 &runner,
                                 &dir,
@@ -2470,6 +2492,19 @@ impl MeridianApp {
     }
 
     fn apply_model_drop_confirm_choice(&mut self, ctx: &egui::Context, choice: DropConfirmChoice) {
+        if !matches!(choice, DropConfirmChoice::Cancel)
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let Some(confirm) = self.join_workbench.pending_drop_confirm.take() else {
             return;
         };
@@ -2539,6 +2574,7 @@ impl MeridianApp {
                 let dir = self.model.as_ref().map(|m| m.doc.protocol.dir.clone());
                 if let (Some(runner), Some(dir)) = (runner, dir.as_ref()) {
                     self.join_workbench.worker.drain_dir(dir);
+                    self.reference_joins.drain_dir(dir);
                     if let Err(err) = remove_materialised_join_steps(&runner, dir, &confirm.plan) {
                         self.toasts.push(Toast::new(
                             Severity::Error,
@@ -2573,7 +2609,53 @@ impl MeridianApp {
         }
     }
 
+    /// Rebuild the Model-view Join Profile workbench fields from `self.model`
+    /// after an edit was refused, preserving UI-only presentation fields.
+    fn restore_model_join_workbench_state(&mut self, rel_name: &str) {
+        let Some(rel) = self.model.as_ref().and_then(|m| {
+            m.doc
+                .model
+                .relationships
+                .iter()
+                .find(|r| r.name == rel_name)
+                .cloned()
+        }) else {
+            self.join_workbench.clear_model_state();
+            return;
+        };
+        let mut rebuilt = workbench_state_from_relationship(&rel);
+        if let Some(prev) = self.join_workbench.state.as_ref() {
+            rebuilt.expanded = prev.expanded;
+            rebuilt.height = prev.height;
+            rebuilt.active_tab = if tab_mode(rebuilt.kind, prev.active_tab) == TabMode::Hidden {
+                JoinGridTab::All
+            } else {
+                prev.active_tab
+            };
+            rebuilt.bar_filter = prev.bar_filter;
+            rebuilt.key_filter = prev.key_filter.clone();
+            rebuilt.mapping_popover = prev.mapping_popover.clone();
+            rebuilt.profile = prev.profile.clone();
+            rebuilt.loading = prev.loading;
+            rebuilt.error = prev.error.clone();
+        }
+        self.join_workbench.state = Some(rebuilt);
+    }
+
     fn persist_model_join_workbench_edit(&mut self, ctx: &egui::Context, rel_name: &str) {
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.restore_model_join_workbench_state(rel_name);
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let Some(state) = self.join_workbench.state.as_ref() else {
             return;
         };
@@ -3181,6 +3263,14 @@ impl MeridianApp {
         else {
             return;
         };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let (cfg, next_initial_cfg) = match self.join_workbench.state.as_ref() {
             Some(state) => (
                 build_commit_config(state, Some(step_name.clone())),
@@ -3232,6 +3322,7 @@ impl MeridianApp {
         };
         let model_opt = self.model.as_ref().map(|m| m.doc.model.clone());
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         match rewrite_committed_join(&runner, &dir, model_opt.as_ref(), &step_name, &cfg) {
             Ok((updated_model, _res)) => {
                 if let (Some(updated), Some(model_doc)) = (updated_model, self.model.as_mut()) {

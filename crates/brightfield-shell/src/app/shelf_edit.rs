@@ -205,6 +205,7 @@ impl ShelfWorker {
         let (next, busy, begun) = (self.next.clone(), self.busy.clone(), self.begun.clone());
         let spawned = std::thread::Builder::new()
             .name("shelf-page".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || Self::serve(&next, &busy, &begun));
         match spawned {
             Ok(worker) => {
@@ -302,7 +303,7 @@ pub(super) struct ShelfPreview {
     /// writes.
     edits: Vec<ChartEdit>,
     /// The page of the kept spec: its live session and its composition.
-    kept: (LiveDashboard, Composed),
+    pub(super) kept: (LiveDashboard, Composed),
     /// Slider drag handles belonging to `kept`, restored on `drop_shelf_preview`.
     kept_drags: crate::interval_drag::IntervalDrags,
 }

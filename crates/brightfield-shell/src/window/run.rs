@@ -450,9 +450,11 @@ impl MeridianApp {
         if self.runner.is_none() {
             return;
         }
-        // Ensure no background JoinProfileWorker query holds a read-only lock
-        // on this Protocol's DuckDB file before `arc run` opens it for writing.
+        // Ensure no background JoinProfileWorker or ReferenceMatchWorker query
+        // holds a read-only lock on this Protocol's DuckDB file before `arc run`
+        // opens it for writing.
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
         // resolving bound secrets errors so the previous log survives, `last_run` reports a
@@ -542,7 +544,7 @@ impl MeridianApp {
     /// source is held in the grid.
     pub(super) fn runs_through_model_pane(&self) -> bool {
         self.protocol.doc.model.source().is_none()
-            && self.model.as_ref().is_some_and(ModelDoc::shown)
+            && self.model.as_deref().is_some_and(ModelDoc::shown)
     }
 
     /// **Run the Protocol this window holds** — the `run-protocol` verb, and
@@ -841,7 +843,12 @@ impl MeridianApp {
     /// confirmation sheet's or Secrets for this run's answer is not.
     #[must_use]
     pub fn run_in_progress(&self) -> bool {
-        self.running_here().is_some() || self.asset_run_here() || self.secret_run_here()
+        self.running_here().is_some()
+            || self.asset_run_here()
+            || self.secret_run_here()
+            || self
+                .active_reference_protocol_dir()
+                .is_some_and(|dir| self.reference_joins.preview_runs_in(&dir))
     }
 
     /// The run under way for the document this window holds now, if one is.
@@ -863,6 +870,7 @@ impl MeridianApp {
             || self.adding_to(dir)
             || self.asset_runs_folder(dir)
             || self.secret_runs_folder(dir)
+            || self.reference_joins.preview_runs_in(dir)
     }
 
     /// Whether any run this window started has yet to land, whichever
@@ -889,6 +897,7 @@ impl MeridianApp {
             || self.asset_preflight_outstanding()
             || self.open_writing()
             || self.node_preview_running()
+            || self.reference_preview_under_way()
     }
 
     /// How far the run under way for the document open now has got, read from the live stream

@@ -1,6 +1,8 @@
 //! The navigator rail's Protocol spine, outline, places strip, uniform left
 //! stage headers, plumbing drawers, and thin spine.
 
+use std::collections::BTreeMap;
+
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind};
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject};
@@ -81,11 +83,13 @@ impl Item<ProtocolDoc> for OutlinePane {
                     .iter()
                     .find(|(_, n)| Some(&n.label) == o.selected_table.as_ref())
                     .map(|(id, _)| id.clone());
+                let empty_cte = BTreeMap::new();
                 let input = RailGraphInput {
                     graph: &o.graph,
                     statuses: &o.statuses,
                     marks: &o.marks,
                     row_counts: &o.row_counts,
+                    cte_measurements: &empty_cte,
                     warning_badges: &o.warning_badges,
                     picked_step: o.selected_step.as_ref(),
                     override_hash,
@@ -125,6 +129,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let row_counts = doc.model.graph_row_counts();
+                let cte_measurements = doc.model.cte_measurements().clone();
                 let warning_badges = doc.model.graph_warning_badges();
                 let focused = doc.model.selection_site();
                 let picked_step = doc.model.picked_step().cloned();
@@ -150,6 +155,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     statuses: &statuses,
                     marks: &marks,
                     row_counts: &row_counts,
+                    cte_measurements: &cte_measurements,
                     warning_badges: &warning_badges,
                     picked_step: picked_step.as_ref(),
                     override_hash: 0,

@@ -239,6 +239,7 @@ pub mod protocol_panels;
 pub mod protocols_dir;
 pub mod ranked_bars;
 pub mod receipt;
+pub mod reference_joins;
 pub mod refusal;
 pub mod region_names;
 pub mod regions;

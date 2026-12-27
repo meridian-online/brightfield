@@ -350,6 +350,16 @@ pub(crate) struct ChartStash {
     chart_moves: Vec<ExploratoryMove>,
 }
 
+impl ChartStash {
+    /// Signal any dense-region worker on the stashed dashboard to stop,
+    /// without waiting for its threads.
+    pub(crate) fn stop_regions(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.regions_mut().stop_all();
+        }
+    }
+}
+
 /// **The work a document holds for the Protocol rather than for its chart**:
 /// the grid view not yet recorded, the statements kept from the palette, the
 /// steps being removed, and their Step back moves. It belongs to the table,

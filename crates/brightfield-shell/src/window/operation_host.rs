@@ -291,6 +291,7 @@ impl ByExampleSampleRead {
         let worker_stop = std::sync::Arc::clone(&stop);
         let worker = std::thread::Builder::new()
             .name("by-example-sample".into())
+            .stack_size(super::WORKER_STACK_BYTES)
             .spawn(move || {
                 let chain = source.chain_reading(std::slice::from_ref(&table));
                 let (root, chain) = source.read_over(chain);

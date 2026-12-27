@@ -76,7 +76,7 @@ impl MeridianApp {
     /// Model view, and empty Protocols draw no console).
     fn console_can_draw(&self) -> bool {
         !self.front_door_is_live()
-            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(super::ModelDoc::shown)
             && self.empty_protocol.is_none()
     }
 
@@ -167,7 +167,7 @@ impl MeridianApp {
                     .to_owned(),
             ));
         }
-        if self.node_preview.runs_in(&dir) {
+        if self.node_preview.runs_in(&dir) || self.reference_joins.preview_runs_in(&dir) {
             return Err(StepBackError::Refused(
                 "A step's preview is still running in this Protocol. Step the Protocol back once \
                  it finishes."

@@ -647,7 +647,7 @@ impl ColumnProfiles {
         let stopped = stop.clone();
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("column-profiles", move || {
             let ctx = crate::extensions_ensure::EnsureContext {
                 runner: runner.as_ref(),
                 protocol_dir: protocol_dir.as_deref(),

@@ -269,7 +269,7 @@ impl DraftReads {
         let read_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = read_count.clone();
         let worker_hooks = hooks.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("draft-reads", move || {
             let emit_status = |number: u64, msg: Option<String>| {
                 let _ = tell.send(WorkerMsg::Status(number, msg));
                 wake();

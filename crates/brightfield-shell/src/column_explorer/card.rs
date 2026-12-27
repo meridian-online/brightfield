@@ -254,6 +254,10 @@ pub struct CardDrawn {
     /// `at_the_rail_s_narrowest_nothing_overlaps_or_clips_to_nothing` holds
     /// to never below [`Self::rect`]'s bottom.
     pub content_bottom: f32,
+    /// Reference-join summary lines rendered inside this open card, if any.
+    pub reference_joins: Vec<String>,
+    /// Clickable Join buttons rendered for reference joins inside this open card.
+    pub reference_join_buttons: Vec<(String, egui::Rect)>,
 }
 
 /// What a card's body draws, read off the column's shape.
@@ -399,8 +403,29 @@ fn filter_note(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> Opti
     }
 }
 
+/// Maximum number of reference-join offers rendered inside one open column card.
+const MAX_CARD_REF_JOINS: usize = 3;
+
+/// Fixed vertical height of one reference-join item inside an open column card:
+/// title, matched column + share, columns gained + licence/size, and Join button.
+const CARD_REF_ITEM_HEIGHT: f32 = 3.0 * LINE + control::HEIGHT_XS + spacing::SPACE_2;
+
+fn ref_joins_block_height(items: &[crate::reference_joins::ReferenceSuggestionItem]) -> f32 {
+    if items.is_empty() {
+        return 0.0;
+    }
+    let shown = items.len().min(MAX_CARD_REF_JOINS);
+    let overflow = usize::from(items.len() > MAX_CARD_REF_JOINS) as f32 * LINE;
+    BODY_GAP + LINE + spacing::SPACE_1 + shown as f32 * CARD_REF_ITEM_HEIGHT + overflow
+}
+
 /// How tall `column`'s card is at `width`, from arithmetic alone.
-pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerFilter<'_>) -> f32 {
+pub(super) fn height(
+    column: &ExplorerColumn<'_>,
+    width: f32,
+    filter: &ExplorerFilter<'_>,
+    reference_joins: &[crate::reference_joins::ReferenceSuggestionItem],
+) -> f32 {
     let content = (width - 2.0 * INSET_X).max(1.0);
     let body = match body_of(column) {
         Body::Numeric(_) => {
@@ -432,7 +457,8 @@ pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerF
     } else {
         0.0
     };
-    HEADER_HEIGHT + BODY_GAP + body + note + BOTTOM
+    let refs_h = ref_joins_block_height(reference_joins);
+    HEADER_HEIGHT + BODY_GAP + body + note + refs_h + BOTTOM
 }
 
 /// Draw `column`'s card into `rect`.
@@ -455,9 +481,14 @@ pub(super) fn draw_card(
     );
     let noted = filter_note(column, &input.filter);
     let note_h = if noted.is_some() { NOTE_HEIGHT } else { 0.0 };
+    let ref_items = input.reference_joins_for(column.name());
+    let refs_h = ref_joins_block_height(ref_items);
     let body = egui::Rect::from_min_max(
         egui::pos2(rect.left() + INSET_X, header_rect.bottom() + BODY_GAP),
-        egui::pos2(rect.right() - INSET_X, rect.bottom() - BOTTOM - note_h),
+        egui::pos2(
+            rect.right() - INSET_X,
+            rect.bottom() - BOTTOM - note_h - refs_h,
+        ),
     );
     let parts = match body_of(column) {
         Body::Numeric(m) => {
@@ -546,13 +577,157 @@ pub(super) fn draw_card(
         );
         said.to_owned()
     });
+    let mut ref_lines = Vec::new();
+    let mut ref_buttons = Vec::new();
+    let mut content_bottom = parts_bottom(&parts, body) + note_h;
+    if !ref_items.is_empty() {
+        let mut y = body.bottom() + note_h + BODY_GAP;
+        let heading = "REFERENCE JOINS";
+        let head_galley = text_ink::fit(
+            &painter,
+            heading,
+            figure_font(),
+            body.width(),
+            paint(palette.secondary),
+        );
+        painter.galley(
+            egui::pos2(body.left(), y),
+            head_galley,
+            paint(palette.secondary),
+        );
+        y += LINE + spacing::SPACE_1;
+
+        let shown = ref_items.len().min(MAX_CARD_REF_JOINS);
+        for (idx, item) in ref_items.iter().take(shown).enumerate() {
+            let s = &item.suggestion;
+            let title_text = format!("{} \u{b7} {}", s.dataset_title, s.grade.label());
+            let line1 = format!(
+                "{} \u{b7} {}",
+                item.matched_column_line(),
+                s.match_share_line()
+            );
+            let line2 = format!(
+                "{} \u{b7} {}",
+                s.columns_gained_line(3),
+                item.licence_and_size_line()
+            );
+            for (text, colour) in [
+                (&title_text, palette.primary),
+                (&line1, palette.secondary),
+                (&line2, palette.secondary),
+            ] {
+                let galley =
+                    text_ink::fit(&painter, text, figure_font(), body.width(), paint(colour));
+                painter.galley(egui::pos2(body.left(), y), galley, paint(colour));
+                y += LINE;
+            }
+            ref_lines.push(title_text);
+            ref_lines.push(line1);
+            ref_lines.push(line2);
+
+            let btn_rect = egui::Rect::from_min_size(
+                egui::pos2(body.left(), y),
+                egui::vec2(body.width().min(130.0), control::HEIGHT_XS),
+            );
+            if item.already_joined {
+                let galley = text_ink::fit(
+                    &painter,
+                    "Already joined",
+                    figure_font(),
+                    btn_rect.width(),
+                    paint(palette.secondary),
+                );
+                painter.galley(btn_rect.min, galley, paint(palette.secondary));
+                ref_lines.push("Already joined".to_string());
+            } else {
+                let btn_label = if crate::reference_joins::needs_download_confirmation(s) {
+                    "Download & join"
+                } else {
+                    "Join"
+                };
+                let hit = btn_rect.intersect(clip);
+                let enabled = item.unavailable.is_none();
+                let ink = if enabled {
+                    palette.primary
+                } else {
+                    palette.secondary
+                };
+                painter.rect_stroke(
+                    btn_rect,
+                    3.0,
+                    egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
+                    egui::StrokeKind::Inside,
+                );
+                let galley = text_ink::fit(
+                    &painter,
+                    btn_label,
+                    figure_font(),
+                    (btn_rect.width() - 8.0).max(1.0),
+                    paint(ink),
+                );
+                painter.galley(
+                    egui::pos2(
+                        btn_rect.left() + 4.0,
+                        btn_rect.center().y - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    paint(ink),
+                );
+                if hit.width() > 0.0 && hit.height() > 0.0 {
+                    let ctrl_name = format!("{btn_label} {}", s.dataset_id);
+                    let resp = ui.interact(
+                        hit,
+                        egui::Id::new(("col-card-ref-join", column.name(), idx)),
+                        egui::Sense::click(),
+                    );
+                    let resp = if let Some(why) = &item.unavailable {
+                        resp.on_hover_text(why.as_str())
+                    } else {
+                        resp.on_hover_text(s.verification.tooltip())
+                    };
+                    if enabled && resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if enabled && resp.clicked() {
+                        drawn.action = Some(ExplorerAction::AcceptReferenceJoin(Box::new(
+                            item.into_request(),
+                        )));
+                    }
+                    drawn
+                        .controls
+                        .push(chrome::NamedControl::labelled(hit, ctrl_name.clone()));
+                    ref_buttons.push((ctrl_name, hit));
+                }
+            }
+            y += control::HEIGHT_XS + spacing::SPACE_2;
+        }
+        if ref_items.len() > MAX_CARD_REF_JOINS {
+            let more = format!(
+                "+{} more in Inspector",
+                ref_items.len() - MAX_CARD_REF_JOINS
+            );
+            let galley = text_ink::fit(
+                &painter,
+                &more,
+                figure_font(),
+                body.width(),
+                paint(palette.secondary),
+            );
+            painter.galley(egui::pos2(body.left(), y), galley, paint(palette.secondary));
+            ref_lines.push(more);
+            y += LINE;
+        }
+        content_bottom = y;
+    }
     CardDrawn {
         column: column.name().to_owned(),
         rect,
         header,
-        content_bottom: parts_bottom(&parts, body) + note_h,
+        content_bottom,
         parts,
         filter_note,
+        reference_joins: ref_lines,
+        reference_join_buttons: ref_buttons,
     }
 }
 

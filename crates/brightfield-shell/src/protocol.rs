@@ -61,6 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
+use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
@@ -196,6 +197,9 @@ pub struct ProtocolModel {
     /// Whether the compact Spine filter strip is currently expanded (used when
     /// the canvas holds a view other than Graph).
     pub spine_filter_open: bool,
+    /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
+    /// keyed by CTE node id (`cte.<protocol>.<relation>#<name>`).
+    cte_measurements: BTreeMap<AssetId, CteMeasurement>,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -421,6 +425,7 @@ impl ProtocolModel {
             filter_matches: FilterMatches::default(),
             filter_search_focused: false,
             spine_filter_open: false,
+            cte_measurements: BTreeMap::new(),
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -953,6 +958,45 @@ pub struct ProtocolDoc {
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
     /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
     rail_graph: RailGraphSlot,
+    /// Whether the optional ambient vector field sits behind the Protocol
+    /// canvas (off by default). Mirrored from the window before `present()` and
+    /// pane drawing.
+    pub ambient_field: bool,
+    /// Whether reduced motion is active for this frame. Mirrored from the
+    /// window before pane drawing; stops both edge-dot and ambient-field motion.
+    pub reduce_motion: bool,
+    /// Whether the native window has keyboard focus this frame. Mirrored from
+    /// the window before pane drawing; motion runs only while focused.
+    pub window_focused: bool,
+    /// Whether a modal overlay currently covers the window. Mirrored from the
+    /// window before pane drawing; pauses canvas motion in place behind the
+    /// modal scrim without advancing time or scheduling repaints.
+    pub overlay_open: bool,
+    /// Whether [`Self::overlay_open`] was already true on the previous frame,
+    /// so the opening frame latches its clock before subsequent modal frames
+    /// stay frozen at that exact timestamp.
+    pub(crate) was_overlay_open: bool,
+    /// Last motion timestamp in seconds observed before a modal overlay froze
+    /// the canvas.
+    pub(crate) last_active_motion_secs: f64,
+    /// Optional deterministic motion clock in seconds for tests and captures
+    /// (`None` uses egui's frame clock).
+    pub motion_time_override: Option<f64>,
+    /// Smoothed per-grid-point angles and frozen timestamp for the ambient
+    /// vector field layer behind the canvas.
+    pub(crate) ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState,
+    /// Number of moving flow dots painted on the canvas in the last frame.
+    /// Cleared at the top of each frame.
+    pub last_flow_dots_drawn: usize,
+    /// Number of ambient-field segments painted behind the canvas in the last
+    /// frame. Cleared at the top of each frame.
+    pub last_ambient_segments_drawn: usize,
+    /// Whether the canvas scheduled a follow-up animation repaint on the last
+    /// frame. Cleared at the top of each frame.
+    pub last_motion_requested_repaint: bool,
+    /// Monotonic counter incremented each time `ProtocolDoc::present`
+    /// re-encodes the Vello node texture rather than reusing the cached slot.
+    pub canvas_present_count: u64,
 }
 
 /// Which visual mark variant a [`ThinMarkDrawn`] represents in
@@ -1023,6 +1067,7 @@ pub(crate) struct RailGraphInput<'a> {
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     pub marks: &'a BTreeMap<StepId, meridian_egui::StepMark>,
     pub row_counts: &'a BTreeMap<AssetId, u64>,
+    pub cte_measurements: &'a BTreeMap<AssetId, CteMeasurement>,
     pub warning_badges: &'a BTreeMap<AssetId, String>,
     pub picked_step: Option<&'a StepId>,
     pub override_hash: u64,
@@ -1059,11 +1104,13 @@ fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
     h
 }
 
-/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts` and
-/// `warning_badges`) so [`CanvasKey`] and [`RailGraphKey`] stay `Copy` and
-/// invalidate whenever row counts or warning badges change.
+/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts`,
+/// `cte_measurements`, and `warning_badges`) so [`CanvasKey`] and
+/// [`RailGraphKey`] stay `Copy` and invalidate whenever row counts, CTE
+/// schemas/estimates, or warning badges change.
 fn hash_graph_metadata(
     row_counts: &BTreeMap<AssetId, u64>,
+    cte_measurements: &BTreeMap<AssetId, CteMeasurement>,
     warning_badges: &BTreeMap<AssetId, String>,
 ) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1078,6 +1125,22 @@ fn hash_graph_metadata(
     for (id, count) in row_counts {
         mix(id.as_bytes());
         mix(&count.to_le_bytes());
+    }
+    mix(&[0xfd]);
+    for (id, cte) in cte_measurements {
+        mix(id.as_bytes());
+        mix(&(cte.columns.len() as u64).to_le_bytes());
+        for col in &cte.columns {
+            mix(col.name.as_bytes());
+            mix(col.data_type.as_bytes());
+        }
+        match cte.estimated_rows {
+            Some(est) => {
+                mix(&[1]);
+                mix(&est.to_le_bytes());
+            }
+            None => mix(&[0]),
+        }
     }
     mix(&[0xfe]);
     for (id, badge) in warning_badges {
@@ -1332,6 +1395,10 @@ pub struct CanvasKey {
     dev_width: u32,
     dev_height: u32,
     dark: bool,
+    /// Whether the node raster omits its opaque canvas backdrop so the optional
+    /// ambient field layer can show through behind the nodes. Contains no time
+    /// term: animating the ambient field never invalidates the node texture.
+    transparent_canvas: bool,
     /// Which of the graph's three drawings the raster holds.
     detail: GraphDetail,
     /// Which view chip draws filled — a raster input like the others, because
@@ -1646,6 +1713,18 @@ impl ProtocolDoc {
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
+            ambient_field: false,
+            reduce_motion: false,
+            window_focused: true,
+            overlay_open: false,
+            was_overlay_open: false,
+            last_active_motion_secs: 0.0,
+            motion_time_override: None,
+            ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState::default(),
+            last_flow_dots_drawn: 0,
+            last_ambient_segments_drawn: 0,
+            last_motion_requested_repaint: false,
+            canvas_present_count: 0,
         }
     }
 
@@ -1706,6 +1785,18 @@ impl ProtocolDoc {
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
+            ambient_field: false,
+            reduce_motion: false,
+            window_focused: true,
+            overlay_open: false,
+            was_overlay_open: false,
+            last_active_motion_secs: 0.0,
+            motion_time_override: None,
+            ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState::default(),
+            last_flow_dots_drawn: 0,
+            last_ambient_segments_drawn: 0,
+            last_motion_requested_repaint: false,
+            canvas_present_count: 0,
         }
     }
 
@@ -1871,6 +1962,12 @@ impl ProtocolDoc {
         self.sink_output = None;
         self.reveal_output_ask = None;
         self.copy_uri_ask = None;
+        self.ambient_state.reset();
+        self.was_overlay_open = false;
+        self.last_active_motion_secs = 0.0;
+        self.last_flow_dots_drawn = 0;
+        self.last_ambient_segments_drawn = 0;
+        self.last_motion_requested_repaint = false;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
@@ -1934,7 +2031,11 @@ impl ProtocolDoc {
         };
         let marks_hash = hash_step_marks(input.marks);
         let picked_step_hash = hash_opt_step(input.picked_step);
-        let metadata_hash = hash_graph_metadata(input.row_counts, input.warning_badges);
+        let metadata_hash = hash_graph_metadata(
+            input.row_counts,
+            input.cte_measurements,
+            input.warning_badges,
+        );
         let key = RailGraphKey {
             generation,
             filter_gen,
@@ -1963,6 +2064,7 @@ impl ProtocolDoc {
                 filter_matches: (input.override_hash == 0 && self.model.filter_matches.active)
                     .then_some(&self.model.filter_matches),
                 row_counts: Some(input.row_counts),
+                cte_measurements: Some(input.cte_measurements),
                 warning_badges: Some(input.warning_badges),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
@@ -2348,6 +2450,7 @@ impl ProtocolDoc {
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
+                transparent_canvas: self.ambient_field,
                 detail: GraphDetail::for_scale(scale),
                 showing: match &self.returns_to {
                     Some(crate::window::CanvasHolds::View { node, view }) => self
@@ -2370,7 +2473,8 @@ impl ProtocolDoc {
         let marks_hash = hash_step_marks(&self.model.step_marks());
         let row_counts = self.model.graph_row_counts();
         let warning_badges = self.model.graph_warning_badges();
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash =
+            hash_graph_metadata(&row_counts, self.model.cte_measurements(), &warning_badges);
         self.canvas_key(ppp, mode, marks_hash, metadata_hash)
     }
 
@@ -2390,7 +2494,8 @@ impl ProtocolDoc {
         let row_counts = self.model.graph_row_counts();
         let warning_badges = self.model.graph_warning_badges();
         let marks_hash = hash_step_marks(&marks);
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash =
+            hash_graph_metadata(&row_counts, self.model.cte_measurements(), &warning_badges);
         let (key, dev) = self.canvas_key(ppp, mode, marks_hash, metadata_hash);
         if self.canvas.presented(&key) {
             return;
@@ -2399,13 +2504,17 @@ impl ProtocolDoc {
         let Some(host) = self.canvas.host_mut() else {
             return;
         };
-        // The raster's own page tone. The asset scene paints its own canvas
-        // rectangle over this, so it is only ever seen through the scene's
-        // antialiased edges — but it is a token either way, and resolved for
-        // the mode like every other colour this file paints. It has to be in
-        // the presented key for that to mean anything: a raster held over a
-        // mode switch would keep the tone it was baked at.
-        let base = Color::from_token(semantic(mode.is_dark()).surfaces.raised);
+        let (background, base) = if self.ambient_field {
+            (
+                brightfield_render::asset_scene::CanvasBackground::Transparent,
+                Color::TRANSPARENT,
+            )
+        } else {
+            (
+                brightfield_render::asset_scene::CanvasBackground::Opaque,
+                Color::from_token(semantic(mode.is_dark()).surfaces.raised),
+            )
+        };
         // Build the scene under an immutable borrow, then present (mutable host).
         let scene = {
             let mut s = vello::Scene::new();
@@ -2424,22 +2533,28 @@ impl ProtocolDoc {
                     .active
                     .then_some(&self.model.filter_matches),
                 row_counts: Some(&row_counts),
+                cte_measurements: Some(self.model.cte_measurements()),
                 warning_badges: Some(&warning_badges),
             };
-            brightfield_render::asset_scene::detail::render_asset_graph_at_scale(
+            let hulls = self.model.stage_hulls();
+            brightfield_render::asset_scene::detail::render_asset_graph_at_scale_with_background(
                 &mut s,
-                self.model.layout(),
-                self.model.displayed_graph(),
-                &graph_marks,
-                &self.model.stage_hulls(),
-                scale,
-                mode.is_dark(),
+                &brightfield_render::asset_scene::detail::ScaledGraphRender {
+                    layout: self.model.layout(),
+                    graph: self.model.displayed_graph(),
+                    marks: &graph_marks,
+                    hulls: &hulls,
+                    scale,
+                    dark: mode.is_dark(),
+                    background,
+                },
             );
             let mut scaled = vello::Scene::new();
             scaled.append(&s, Some(kurbo::Affine::scale(f64::from(ppp))));
             scaled
         };
         let id = host.present_keyed(CANVAS_PANE, &scene, dev, base);
+        self.canvas_present_count = self.canvas_present_count.saturating_add(1);
         self.canvas.record(key, id);
     }
 }
