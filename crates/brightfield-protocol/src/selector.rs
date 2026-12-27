@@ -580,6 +580,26 @@ pub(crate) fn glob_match(pattern_lower: &str, text_lower: &str) -> bool {
     p == pat.len()
 }
 
+/// Whether an `op:` pattern (`<name>` or `<name>@<version>`, lower-case) names
+/// the operator `name` at `version`.
+///
+/// A manifest pins a major version (`splink@1`) while arc's reading carries the
+/// full one (`1.0.0`), so a version also matches when it is the leading whole
+/// components of the operator's: `1` and `1.0` match `1.0.0`, and `1` does not
+/// match `10.0.0`.
+fn operator_matches(pattern_lower: &str, name: &str, version: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some((name_pat, version_pat)) = pattern_lower.split_once('@') else {
+        return glob_match(pattern_lower, &name);
+    };
+    let version = version.to_ascii_lowercase();
+    glob_match(name_pat, &name)
+        && (glob_match(version_pat, &version)
+            || version
+                .strip_prefix(version_pat)
+                .is_some_and(|rest| rest.starts_with('.')))
+}
+
 /// Evaluate `raw_query` against `eval_graph`, `folded`, and `signals`.
 #[must_use]
 pub(crate) fn evaluate_query(
@@ -922,17 +942,11 @@ fn evaluate_clause(
 
     match &clause.atom {
         SelectorAtom::Op(pat) => {
-            let match_version = pat.contains('@');
             for (step_id, seam) in &eval_graph.seams {
                 let SeamKind::Op { name, version } = &seam.kind else {
                     continue;
                 };
-                let candidate = if match_version {
-                    format!("{name}@{version}").to_ascii_lowercase()
-                } else {
-                    name.to_ascii_lowercase()
-                };
-                if glob_match(pat, &candidate) {
+                if operator_matches(pat, name, version) {
                     add_matched_step(eval_graph, folded, step_id, true, &mut matched, &mut seeds);
                 }
             }
@@ -1280,6 +1294,18 @@ mod tests {
         assert!(glob_match("*", ""));
         assert!(glob_match("exact", "exact"));
         assert!(!glob_match("exact", "exact_extra"));
+    }
+
+    #[test]
+    fn operator_versions_match_by_whole_leading_components() {
+        assert!(operator_matches("splink@1", "splink", "1"));
+        assert!(operator_matches("splink@1", "splink", "1.2.3"));
+        assert!(operator_matches("splink@1.2", "splink", "1.2.3"));
+        assert!(operator_matches("splink@10", "splink", "10.0.0"));
+        assert!(!operator_matches("splink@1", "splink", "10.0.0"));
+        assert!(!operator_matches("splink@1.2", "splink", "1.20.0"));
+        assert!(!operator_matches("splink@2", "splink", "1.0.0"));
+        assert!(!operator_matches("http_fetch@1", "splink", "1.0.0"));
     }
 
     #[test]
