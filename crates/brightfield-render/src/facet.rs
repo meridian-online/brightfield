@@ -319,7 +319,7 @@ impl FacetGrid {
                 bottom: self.outer.height - rect.y1,
                 left: rect.x0,
             },
-            self.outer.insets,
+            self.outer.insets.fit_in(rect.width(), rect.height()),
         )
     }
 

@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     Asset, CheckSection, ChecksSummary, Contract, ContractAssetKind, MeasureSection, Outcome,
-    SkipReason, Step, StepKind, StepState,
+    PossibleCopy, SkipReason, Step, StepKind, StepState,
 };
 use crate::graph::{
     AssetGraph, AssetId, AssetKind, AssetNode, Edge, Seam, SeamKind, StepId, EXPORT_OP, GATE_OP,
@@ -71,6 +71,9 @@ pub struct RunView {
     pub param_sources: BTreeMap<String, String>,
     /// How the run's checks fared, as the record counts them.
     pub checks: ChecksSummary,
+    /// Files beside `arcform.yaml` that the run named as possible synced-drive
+    /// copies and did not read, in record order.
+    pub possible_copies: Vec<PossibleCopy>,
 }
 
 /// The execution-status channel a seam renders — the per-step run
@@ -151,7 +154,6 @@ pub(crate) fn millis(seconds: Option<f64>) -> Option<u64> {
     let seconds = seconds.filter(|s| s.is_finite() && *s >= 0.0)?;
     // A value past what a u64 of milliseconds holds saturates, and the
     // timings that add these saturate too.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Some((seconds * 1000.0).round() as u64)
 }
 
@@ -177,6 +179,12 @@ pub struct AssetMeta {
     pub bytes: Option<u64>,
     /// Content hash, when computed.
     pub content_hash: Option<String>,
+    /// Coarse kind recorded by the run contract (`File`, `Directory`, `Remote`, `Table`, …).
+    pub contract_kind: ContractAssetKind,
+    /// Relative or absolute path (or remote URI for `Remote` assets) recorded by the run contract.
+    pub path: Option<String>,
+    /// Name of the step that produced this asset, when any.
+    pub produced_by: Option<StepId>,
 }
 
 /// The built protocol view: the pure [`AssetGraph`] the layout/collapse/render
@@ -277,15 +285,17 @@ fn crate_asset_id(proto: &str, asset: &Asset) -> AssetId {
     let tail = flat_tail(&asset.id);
     match asset.kind {
         ContractAssetKind::Source => format!("source.{proto}.{tail}"),
-        ContractAssetKind::File => format!("file.{proto}.{tail}"),
+        ContractAssetKind::File | ContractAssetKind::Directory | ContractAssetKind::Remote => {
+            format!("file.{proto}.{tail}")
+        }
         // Every relation-shaped asset lives under `asset.` (Table/Internal); the
         // node's kind carries the finer distinction.
         _ => format!("asset.{proto}.{tail}"),
     }
 }
 
-/// The node label per kind: SOURCE = host, FILE = its path, everything else the
-/// relation name.
+/// The node label per kind: SOURCE = host, FILE/DIRECTORY/REMOTE = its path or URI,
+/// everything else the relation name.
 fn node_label(asset: &Asset) -> String {
     match asset.kind {
         ContractAssetKind::Source => host_of(
@@ -294,7 +304,9 @@ fn node_label(asset: &Asset) -> String {
                 .as_deref()
                 .unwrap_or_else(|| flat_tail(&asset.id)),
         ),
-        ContractAssetKind::File => flat_tail(&asset.id).to_string(),
+        ContractAssetKind::File | ContractAssetKind::Directory | ContractAssetKind::Remote => {
+            flat_tail(&asset.id).to_string()
+        }
         _ => asset.name.clone(),
     }
 }
@@ -488,7 +500,9 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         let id = id_of[asset.id.as_str()].clone();
         let mut kind = match asset.kind {
             ContractAssetKind::Source => AssetKind::Source,
-            ContractAssetKind::File => AssetKind::File,
+            ContractAssetKind::File | ContractAssetKind::Directory | ContractAssetKind::Remote => {
+                AssetKind::File
+            }
             ContractAssetKind::Table | ContractAssetKind::Model => AssetKind::Table,
             // A dashboard carries a spec of its own and is drawn as the node it
             // is — not folded into a produced file, which is what reached the
@@ -561,6 +575,11 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 in_place,
                 bytes: asset.bytes,
                 content_hash: asset.content_hash.clone(),
+                contract_kind: asset.kind,
+                path: asset.path.clone().or_else(|| {
+                    (asset.kind == ContractAssetKind::Remote).then(|| asset.name.clone())
+                }),
+                produced_by: asset.produced_by.clone(),
             },
         );
     }
@@ -834,6 +853,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
             .filter_map(|p| Some((p.key.clone()?, p.source.clone()?)))
             .collect(),
         checks: contract.run.checks,
+        possible_copies: contract.run.protocol.possible_copies.clone(),
     };
 
     ContractView {
@@ -1348,6 +1368,40 @@ steps:
         assert_eq!(
             c_class.step_stages.get("check_consumed_fallback"),
             Some(&ResolvedStage::Acquire)
+        );
+    }
+
+    #[test]
+    fn contract_view_preserves_possible_copies_from_run_record() {
+        let json = r#"{
+            "contract_version": "b5/1",
+            "run": {
+                "run_id": "r1",
+                "protocol": {
+                    "name": "synced",
+                    "possible_copies": [
+                        { "file": "arcform (conflicted copy).yaml", "warning": "copy 1" },
+                        { "file": "arcform-DESKTOP.yaml", "warning": "copy 2" }
+                    ]
+                },
+                "outcome": "success"
+            },
+            "assets": [],
+            "steps": []
+        }"#;
+        let view = build_contract_view(&parse_contract(json.as_bytes()).expect("parses"));
+        assert_eq!(
+            view.run.possible_copies,
+            vec![
+                PossibleCopy {
+                    file: "arcform (conflicted copy).yaml".to_string(),
+                    warning: "copy 1".to_string(),
+                },
+                PossibleCopy {
+                    file: "arcform-DESKTOP.yaml".to_string(),
+                    warning: "copy 2".to_string(),
+                },
+            ]
         );
     }
 }

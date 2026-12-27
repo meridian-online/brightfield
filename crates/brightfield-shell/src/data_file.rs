@@ -398,6 +398,17 @@ const PATTERN_CHARACTERS: &[char] = &['*', '?', '[', ']', '{', '}'];
 /// (see `PATTERN_CHARACTERS`) or one carrying a control character; or a path
 /// naming something that is neither a file nor a folder.
 pub fn accept(chosen: &str) -> Result<PathBuf, String> {
+    accept_with_json(chosen, false)
+}
+
+/// [`accept`], also admitting `.json` and `.ndjson` source files explicitly
+/// chosen in the sources browser (outside the front door's `.json` chart-spec
+/// route).
+fn accept_source(chosen: &str) -> Result<PathBuf, String> {
+    accept_with_json(chosen, true)
+}
+
+fn accept_with_json(chosen: &str, allow_json: bool) -> Result<PathBuf, String> {
     if let Some(scheme) = url_scheme(chosen) {
         return Err(format!(
             "{chosen}: Brightfield opens files on this machine, and `{scheme}:` \
@@ -413,6 +424,7 @@ pub fn accept(chosen: &str) -> Result<PathBuf, String> {
         // A folder is opened for what is in it, whatever its name ends in.
         _ if path.is_dir() => {}
         Some(ext) if OPENABLE_EXTENSIONS.contains(&ext.as_str()) => {}
+        Some(ext) if allow_json && matches!(ext.as_str(), "json" | "ndjson") => {}
         Some(ext) => {
             return Err(format!(
                 "{chosen}: Brightfield opens {}; this is a .{ext}.",
@@ -1346,22 +1358,96 @@ pub fn set_preference(
     column: &str,
     prefer: crate::column_record::Prefer,
 ) -> Result<(), String> {
+    set_preference_record(path, column, prefer).map(|_| ())
+}
+
+/// As [`set_preference`], returning the updated [`crate::column_record::FieldRecord`] for `column`
+/// so callers can recompute its [`crate::representation::Representation`] immediately.
+///
+/// # Errors
+///
+/// The record cannot be found, read or written.
+pub fn set_preference_record(
+    path: &Path,
+    column: &str,
+    prefer: crate::column_record::Prefer,
+) -> Result<crate::column_record::FieldRecord, String> {
     let (package, resource) = record_location(path)?;
     let mut record = crate::column_record::read_record(&package, &resource)?.unwrap_or_default();
-    record.fields.entry(column.to_string()).or_default().prefer = prefer;
-    crate::column_record::write_record(&package, &resource, &record)
+    let updated = {
+        let entry = record.fields.entry(column.to_string()).or_default();
+        entry.prefer = prefer;
+        entry.clone()
+    };
+    crate::column_record::write_record(&package, &resource, &record)?;
+    Ok(updated)
+}
+
+/// File-metadata stamp (`modified`, `len`) for a column-record package file (`None` when the file
+/// does not exist yet).
+pub type PackageStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+/// Read the current [`PackageStamp`] of `package` from filesystem metadata.
+#[must_use]
+pub fn package_stamp(package: &Path) -> PackageStamp {
+    let meta = std::fs::metadata(package).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+/// Snapshot of a file's column-record package location, its filesystem stamp, and the recorded
+/// column preferences read from it (`None` when the package could not be parsed).
+#[derive(Debug, Clone)]
+pub struct PreferencesSnapshot {
+    pub package: PathBuf,
+    pub stamp: PackageStamp,
+    pub preferences: Option<BTreeMap<String, crate::column_record::Prefer>>,
+}
+
+/// Resolve the column-record package for `path`, its current [`PackageStamp`], and its recorded
+/// column preferences. Returns `None` when `path` has no lasting column record
+/// ([`record_location`]). Returns a snapshot with `preferences: None` when the package path exists
+/// but could not be read, so a caller caching by `(package, stamp)` retries when the file changes.
+#[must_use]
+pub fn preferences_snapshot(path: &Path) -> Option<PreferencesSnapshot> {
+    let (package, resource) = record_location(path).ok()?;
+    let stamp = package_stamp(&package);
+    let preferences = crate::column_record::read_record(&package, &resource)
+        .ok()
+        .map(|record| {
+            record
+                .map(|r| {
+                    r.fields
+                        .into_iter()
+                        .filter(|(_, field)| {
+                            field.prefer.number_format.is_some()
+                                || field.prefer.date_format.is_some()
+                        })
+                        .map(|(name, field)| (name, field.prefer))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    Some(PreferencesSnapshot {
+        package,
+        stamp,
+        preferences,
+    })
+}
+
+/// Recorded column preferences of the file at `path`: `None` when `path` has no lasting column
+/// record ([`record_location`]) or its package cannot be read, `Some(map)` otherwise (with an
+/// empty map when no column records a preference yet).
+#[must_use]
+pub fn preferences_of(path: &Path) -> Option<BTreeMap<String, crate::column_record::Prefer>> {
+    preferences_snapshot(path).and_then(|snap| snap.preferences)
 }
 
 /// What the record of the file at `path` prefers for `column`: empty when it records none, or
 /// the record cannot be found or read.
 #[must_use]
 pub fn preference_of(path: &Path, column: &str) -> crate::column_record::Prefer {
-    record_location(path)
-        .and_then(|(package, resource)| crate::column_record::read_record(&package, &resource))
-        .ok()
-        .flatten()
-        .and_then(|mut record| record.fields.remove(column))
-        .map(|field| field.prefer)
+    preferences_of(path)
+        .and_then(|mut prefs| prefs.remove(column))
         .unwrap_or_default()
 }
 
@@ -1437,12 +1523,29 @@ pub(crate) fn open_all_in_mode(
     runner: &crate::run::Runner,
     mode: Mode,
 ) -> Result<Opened, String> {
-    open_all_with_type_source(
+    open_all_in_mode_cancellable(paths, runner, mode, None)
+}
+
+/// [`open_all_in_mode`], stopping early when `cancel` is signalled on window
+/// teardown.
+pub(crate) fn open_all_in_mode_cancellable(
+    paths: &[PathBuf],
+    runner: &crate::run::Runner,
+    mode: Mode,
+    cancel: Option<&crate::own_files::OpenCancel>,
+) -> Result<Opened, String> {
+    open_all_inner(
         paths,
         runner,
         &crate::discovery::Dovetail::new(runner),
-        LoadOptions::packaged().type_source,
-        mode,
+        OpenAllOptions {
+            joins: &[],
+            name_as: None,
+            allow_json: false,
+            type_source: LoadOptions::packaged().type_source,
+            mode,
+            cancel,
+        },
     )
 }
 
@@ -1481,6 +1584,48 @@ fn open_all_with(
     )
 }
 
+/// Options shared by [`open_all_with_type_source`] and
+/// [`open_selected_in_mode_cancellable`].
+struct OpenAllOptions<'a> {
+    joins: &'a [crate::own_files::AcceptedJoin],
+    name_as: Option<&'a Path>,
+    allow_json: bool,
+    type_source: Option<TypeSourceSpec>,
+    mode: Mode,
+    cancel: Option<&'a crate::own_files::OpenCancel>,
+}
+
+/// Open files explicitly selected in the sources browser as one new Protocol,
+/// accepting `.json`/`.ndjson` files, writing `joins` as decided by the analyst
+/// and naming the Protocol after `name_as` when given, stopping early when
+/// `cancel` is signalled on window teardown.
+///
+/// # Errors
+///
+/// As [`open_all`].
+pub(crate) fn open_selected_in_mode_cancellable(
+    paths: &[PathBuf],
+    joins: &[crate::own_files::AcceptedJoin],
+    name_as: Option<&Path>,
+    runner: &crate::run::Runner,
+    mode: Mode,
+    cancel: Option<&crate::own_files::OpenCancel>,
+) -> Result<Opened, String> {
+    open_all_inner(
+        paths,
+        runner,
+        &crate::discovery::Dovetail::new(runner),
+        OpenAllOptions {
+            joins,
+            name_as,
+            allow_json: true,
+            type_source: LoadOptions::packaged().type_source,
+            mode,
+            cancel,
+        },
+    )
+}
+
 /// [`open_all_with`] with an explicit semantic type source handed to both the raw-table profile
 /// and the opened grid copy.
 fn open_all_with_type_source(
@@ -1490,12 +1635,49 @@ fn open_all_with_type_source(
     type_source: Option<TypeSourceSpec>,
     mode: Mode,
 ) -> Result<Opened, String> {
+    open_all_inner(
+        paths,
+        runner,
+        dovetail,
+        OpenAllOptions {
+            joins: &[],
+            name_as: None,
+            allow_json: false,
+            type_source,
+            mode,
+            cancel: None,
+        },
+    )
+}
+
+fn open_all_inner(
+    paths: &[PathBuf],
+    runner: &crate::run::Runner,
+    dovetail: &dyn crate::discovery::Discovery,
+    options: OpenAllOptions<'_>,
+) -> Result<Opened, String> {
+    let OpenAllOptions {
+        joins,
+        name_as,
+        allow_json,
+        type_source,
+        mode,
+        cancel,
+    } = options;
+    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
     // A path refused among several is passed over with its reason, as a folder passes over a file
     // it cannot read, and the rest open; only a gesture none of whose paths is accepted fails.
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
     for path in paths {
-        match accept(&path.to_string_lossy()) {
+        let checked = if allow_json {
+            accept_source(&path.to_string_lossy())
+        } else {
+            accept(&path.to_string_lossy())
+        };
+        match checked {
             Ok(path) => accepted.push(path),
             Err(why) if paths.len() > 1 => {
                 // Recorded as discovery records a file it passes over: the reason alone, since the
@@ -1518,17 +1700,20 @@ fn open_all_with_type_source(
     };
 
     use crate::own_files as own;
-    let mut protocol = own::create_all(&accepted, refused)?;
+    let mut protocol = own::create_all_named(&accepted, name_as, refused)?;
     // The folder is in the Protocols folder from here on, where the door lists it and the reopen
     // rule reads its sources, so an open that fails after this takes it away again rather than
     // leave a Protocol half made (`a_failed_open_leaves_no_protocol_behind`).
     let made = (|| -> Result<Option<OpenedFile>, String> {
-        own::run_loads(&protocol, runner)?;
+        own::run_loads_cancellable(&protocol, runner, cancel)?;
         let profile_options = LoadOptions {
             type_source: type_source.clone(),
             ..LoadOptions::default()
         };
-        own::profile_with(&mut protocol, &profile_options)?;
+        own::profile_with_cancel(&mut protocol, &profile_options, cancel)?;
+        if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+            return Err(own::OPEN_CANCELLED.to_string());
+        }
         own::write_packages(&protocol)?;
         // A single table has nothing to relate, so dovetail is not asked about it. When
         // dovetail's sample pass fails, the open still shows the tables, each unclear with no
@@ -1536,14 +1721,32 @@ fn open_all_with_type_source(
         // pass runs dovetail again and says why in the status line if it fails too.
         let stand_in = crate::discovery::StandIn;
         let model = if one_part.is_none() {
-            crate::discovery::sample_pass(dovetail, &protocol).or_else(|e| {
+            let sample = match cancel {
+                Some(c) => crate::discovery::sample_pass_unless_cancelled(
+                    dovetail,
+                    &protocol,
+                    &crate::discovery::Cancel::from_flag(c.shared_flag()),
+                ),
+                None => crate::discovery::sample_pass(dovetail, &protocol),
+            };
+            if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+                return Err(own::OPEN_CANCELLED.to_string());
+            }
+            let mut model = sample.or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables open unclear: {e}");
                 crate::discovery::sample_pass(&stand_in, &protocol)
-            })?
+            })?;
+            for join in joins {
+                model = own::accept_join_if_present(&model, join)?;
+            }
+            model
         } else {
             // The stand-in is the discoverer here, so its failure is the open's, not one to retry.
             crate::discovery::sample_pass(&stand_in, &protocol)?
         };
+        if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+            return Err(own::OPEN_CANCELLED.to_string());
+        }
         // A single table has nothing to relate, so no model is written for it, and its folder is
         // not one the door lists as an own-files Protocol.
         if one_part.is_none() {
@@ -1555,7 +1758,10 @@ fn open_all_with_type_source(
         if one_part.is_some() {
             own::add_countries_for_a_map(&protocol, runner);
         }
-        own::run_loads(&protocol, runner)?;
+        own::run_loads_cancellable(&protocol, runner, cancel)?;
+        if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+            return Err(own::OPEN_CANCELLED.to_string());
+        }
         one_part
             .as_ref()
             .map(|_| open_one_table_with(&protocol, type_source.clone(), mode))

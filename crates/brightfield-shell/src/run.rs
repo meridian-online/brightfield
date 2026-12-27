@@ -831,6 +831,47 @@ impl Run {
         Self::start(runner, dir, BTreeMap::new(), Turn::Held, || {}).wait()
     }
 
+    /// Run `runner` on `dir` synchronously on the caller's thread, returning
+    /// `None` if `cancelled` is raised before or while the `arc` subprocess
+    /// runs (killing and reaping the child when cancelled mid-run).
+    ///
+    /// When `take_lock` is `true`, acquires `run_lock` (aborting if `cancelled`
+    /// while waiting); when `false`, the caller already holds the folder's lock.
+    pub(crate) fn run_to_end_unless_cancelled(
+        runner: &Runner,
+        dir: &Path,
+        take_lock: bool,
+        cancelled: &AtomicBool,
+    ) -> Option<Finished> {
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(log) = refusal_for_run(dir) {
+            return Some(Finished {
+                record: None,
+                log,
+                succeeded: false,
+            });
+        }
+        let lock = if take_lock {
+            Some(crate::run_lock::wait_unless_cancelled(dir, cancelled)?)
+        } else {
+            None
+        };
+        if !crate::protocol_panels::wait_for_db_reads_unless_cancelled(dir, cancelled) {
+            drop(lock);
+            return None;
+        }
+        let finished = run_to_completion_unless_cancelled(
+            &runner.program,
+            dir,
+            ZeroizingSecrets::new(BTreeMap::new()),
+            Some(cancelled),
+        );
+        drop(lock);
+        finished
+    }
+
     /// Start the worker of a run, which comes by the folder's run lock as `turn` says.
     fn start(
         runner: &Runner,
@@ -847,21 +888,7 @@ impl Run {
         // So does one with a step this edition cannot run, whatever its trust.
         // The same refusal as [`crate::trust::refuses_run`], with the manifest read once for both
         // the refusal and the words that give its reason.
-        let beyond = crate::beyond_edition::of_folder(dir, crate::edition::current());
-        let refused = match &beyond {
-            Some(beyond) => Some(format!(
-                "{} was not run. {} {}",
-                dir.display(),
-                crate::beyond_edition::sentence(beyond),
-                beyond.runs_it()
-            )),
-            None if crate::trust::revoked_and_untrusted(dir) => Some(format!(
-                "{} is not trusted, so it was not run. Open it again and trust it in the banner \
-                 over the canvas.",
-                dir.display()
-            )),
-            None => None,
-        };
+        let refused = refusal_for_run(dir);
         if let Some(log) = refused {
             drop(secrets);
             tx.send(Finished {
@@ -1230,7 +1257,27 @@ pub(crate) fn arc_with_args_and_env(
 /// not by which is newest: a run that ends before its step loop writes no
 /// record, and reading the newest one then would report the previous run's
 /// outcome as this one's.
-fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) -> Finished {
+fn run_to_completion(program: &Path, dir: &Path, secrets: ZeroizingSecrets) -> Finished {
+    run_to_completion_unless_cancelled(program, dir, secrets, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
+}
+
+/// [`run_to_completion`], returning `None` if `cancelled` is raised before or
+/// while the `arc` child runs. A child still running when cancelled is killed
+/// and reaped so process teardown leaves no orphan `arc` subprocess behind.
+fn run_to_completion_unless_cancelled(
+    program: &Path,
+    dir: &Path,
+    mut secrets: ZeroizingSecrets,
+    cancelled: Option<&AtomicBool>,
+) -> Option<Finished> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        secrets.clear_and_zeroize();
+        return None;
+    }
     let _hold = hold_for(dir);
     let before: BTreeSet<PathBuf> = record_paths_newest_first(dir).into_iter().collect();
     // Refuse implicit pack downloads inside `Run::begin`
@@ -1240,18 +1287,28 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
     let mut args = vec!["run".to_string(), "--no-download-assets".to_string()];
     args.extend(crate::run_params::args(dir));
     let (output, stdin_write_error) = if secrets.is_empty() {
-        let output = arc_command(program, dir, args).output();
+        let output = match cancelled {
+            Some(flag) => {
+                let mut command = arc_command(program, dir, args);
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                match wait_child_unless_cancelled(command, flag) {
+                    WaitChild::Cancelled => return None,
+                    WaitChild::Done(res) => res,
+                }
+            }
+            None => arc_command(program, dir, args).output(),
+        };
         (output, None)
     } else {
         let payload = match serde_json::to_string(secrets.as_map()) {
             Ok(json) => Zeroizing::new(json),
             Err(_) => {
                 secrets.clear_and_zeroize();
-                return Finished {
+                return Some(Finished {
                     record: None,
                     log: "Brightfield could not prepare this run's secrets.".to_string(),
                     succeeded: false,
-                };
+                });
             }
         };
         secrets.clear_and_zeroize();
@@ -1266,11 +1323,11 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
             Ok(child) => child,
             Err(e) => {
                 drop(payload);
-                return Finished {
+                return Some(Finished {
                     record: None,
                     log: format!("Brightfield could not start its background engine: {e}"),
                     succeeded: false,
-                };
+                });
             }
         };
         let mut write_err: Option<String> = None;
@@ -1294,11 +1351,11 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
     let output = match output {
         Ok(output) => output,
         Err(e) => {
-            return Finished {
+            return Some(Finished {
                 record: None,
                 log: format!("Brightfield could not start its background engine: {e}"),
                 succeeded: false,
-            }
+            })
         }
     };
     let record = record_paths_newest_first(dir)
@@ -1318,10 +1375,88 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
         }
         log.push_str(err);
     }
-    Finished {
+    Some(Finished {
         record,
         log,
         succeeded: output.status.success() && stdin_write_error.is_none(),
+    })
+}
+
+enum WaitChild {
+    Cancelled,
+    Done(std::io::Result<std::process::Output>),
+}
+
+/// Spawn `command` and wait for it to finish, killing and reaping the child if
+/// `cancelled` becomes `true` before it exits.
+fn wait_child_unless_cancelled(mut command: Command, cancelled: &AtomicBool) -> WaitChild {
+    if cancelled.load(Ordering::Acquire) {
+        return WaitChild::Cancelled;
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return WaitChild::Done(Err(e)),
+    };
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return WaitChild::Cancelled;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_reader
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stderr = stderr_reader
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                return WaitChild::Done(Ok(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return WaitChild::Done(Err(e));
+            }
+        }
+    }
+}
+
+/// Refusal log when `dir` cannot be run by this edition or is untrusted.
+fn refusal_for_run(dir: &Path) -> Option<String> {
+    let beyond = crate::beyond_edition::of_folder(dir, crate::edition::current());
+    match &beyond {
+        Some(beyond) => Some(format!(
+            "{} was not run. {} {}",
+            dir.display(),
+            crate::beyond_edition::sentence(beyond),
+            beyond.runs_it()
+        )),
+        None if crate::trust::revoked_and_untrusted(dir) => Some(format!(
+            "{} is not trusted, so it was not run. Open it again and trust it in the banner over \
+             the canvas.",
+            dir.display()
+        )),
+        None => None,
     }
 }
 
@@ -1435,6 +1570,29 @@ pub struct LastRun {
     pub age: String,
     /// The run's state, as the window draws it.
     pub state: brightfield_workbench::RunState,
+    /// How long the run's steps took, in milliseconds: the sum of the durations the run's
+    /// record holds for them. `None` where no record holds one, as for a run that ended
+    /// without a record, or one recorded before arc measured its steps.
+    pub duration_ms: Option<u64>,
+}
+
+/// How long a run took, as the window's foot writes it: seconds to one place under ten
+/// (`1.9 s`), whole seconds under a minute (`42 s`), then minutes and seconds (`2 min 5 s`,
+/// and `3 min` on the minute).
+#[must_use]
+pub fn run_duration_words(ms: u64) -> String {
+    let tenths = ms.saturating_add(50) / 100;
+    if tenths < 100 {
+        return format!("{}.{} s", tenths / 10, tenths % 10);
+    }
+    let seconds = ms.saturating_add(500) / 1000;
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    match (seconds / 60, seconds % 60) {
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, rest) => format!("{minutes} min {rest} s"),
+    }
 }
 
 /// The day a run that finished at `finished_at`, an RFC 3339 time as `arc` records it, ran, and
@@ -1502,6 +1660,27 @@ mod tests {
         assert!(!is_child_run(true, &["sales.csv", "--source-dir"]));
         assert!(!is_child_run(true, &["run", "--dir", "/p"]));
         assert!(!is_child_run::<&str>(true, &[]));
+    }
+
+    #[test]
+    fn a_runs_duration_is_written_to_the_place_its_length_calls_for() {
+        for (ms, words) in [
+            (0, "0.0 s"),
+            (1_900, "1.9 s"),
+            (1_949, "1.9 s"),
+            (1_950, "2.0 s"),
+            (9_949, "9.9 s"),
+            // Ten seconds to the nearest tenth is written whole.
+            (9_950, "10 s"),
+            (42_400, "42 s"),
+            (59_499, "59 s"),
+            (59_500, "1 min"),
+            (125_000, "2 min 5 s"),
+            (180_000, "3 min"),
+            (3_725_000, "62 min 5 s"),
+        ] {
+            assert_eq!(run_duration_words(ms), words, "{ms} ms");
+        }
     }
 
     /// Watched redden, three mutations, each alone: the tarball candidate

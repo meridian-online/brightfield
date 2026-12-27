@@ -8,7 +8,8 @@ use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnd
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_categories_apply,
-    colour_log_quantile_applies, colour_override_applies, colour_reverse_applies,
+    colour_diverging_applies, colour_log_quantile_applies, colour_reverse_applies,
+    colour_steps_applies,
 };
 use brightfield_spec::ast::{
     Component, Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef,
@@ -346,9 +347,27 @@ const DOMAIN_QUANTILE_SAYS: &str = "Which rows the quantiles are cut from. Auto 
     the rows drawn, so a sweep elsewhere re-cuts them; fixed holds the first draw's.";
 
 /// The values colour's scale row steps through, in the order `l` steps them.
-/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] leaves the last
-/// two off a chart whose colour they do not set.
+/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] keeps the
+/// scales this chart's marks draw (`colour_scales_are_offered_only_where_a_mark_draws_them`).
 pub const COLOUR_SCALE_STEPS: [&str; 5] = ["linear", "diverging", "steps", "quantile", "log"];
+
+/// The subset of [`COLOUR_SCALE_STEPS`] a chart's marks draw, in order.
+fn offered_colour_scales(
+    diverging: bool,
+    steps: bool,
+    log_quantile: bool,
+) -> &'static [&'static str] {
+    match (diverging, steps, log_quantile) {
+        (true, true, true) => &COLOUR_SCALE_STEPS,
+        (true, true, false) => &["linear", "diverging", "steps"],
+        (true, false, true) => &["linear", "diverging", "quantile", "log"],
+        (true, false, false) => &["linear", "diverging"],
+        (false, true, true) => &["linear", "steps", "quantile", "log"],
+        (false, true, false) => &["linear", "steps"],
+        (false, false, true) => &["linear", "quantile", "log"],
+        (false, false, false) => &["linear"],
+    }
+}
 
 /// What the scheme row reads on a diverging scale that names no scheme: the
 /// pair brightfield draws, which a file holds as its three colours.
@@ -372,7 +391,7 @@ pub fn own_colour_range(spec: &Spec, plot: &PlotNode) -> Option<Vec<[f32; 4]>> {
 /// The colours of any `colorRange` on `plot` the renderer draws: two or more
 /// that it reads as colours, brightfield's pair included. A stepped scale over
 /// them draws one step per colour and leaves `colorN` unread.
-fn drawn_colour_range(spec: &Spec, plot: &PlotNode) -> Option<Vec<[f32; 4]>> {
+pub(crate) fn drawn_colour_range(spec: &Spec, plot: &PlotNode) -> Option<Vec<[f32; 4]>> {
     let colours = resolve_colour_range(plot, &spec.params)?
         .into_iter()
         .map(|name| brightfield_render::mark::parse_colour_literal(name).map(|c| c.components))
@@ -396,7 +415,6 @@ pub fn pivot_text(n: f64) -> String {
         return "0".to_string();
     }
     let places = (3.0 - n.abs().log10().floor()).clamp(0.0, 10.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let fixed = format!("{n:.*}", places as usize);
     let trimmed = if fixed.contains('.') {
         fixed.trim_end_matches('0').trim_end_matches('.')
@@ -1093,10 +1111,10 @@ impl SettingRow {
     pub fn steps(&self) -> bool {
         self.reason.is_none()
             && match self.name {
-                SCALE_ROW if self.colour.is_some() => self
-                    .colour
-                    .as_ref()
-                    .is_some_and(|f| f.offered().contains(&self.value.as_str())),
+                SCALE_ROW if self.colour.is_some() => self.colour.as_ref().is_some_and(|f| {
+                    let offered = f.offered();
+                    offered.len() > 1 && offered.contains(&self.value.as_str())
+                }),
                 SCALE_ROW if self.linear_only_scale => {
                     (SCALE_STEPS.contains(&self.value.as_str()) && self.value != SCALE_STEPS[0])
                         || self.drawn_instead.is_some()
@@ -1369,18 +1387,21 @@ pub struct ColourScaleFacts {
     pub count: Option<usize>,
     /// Whether the scale is cut at the rows' quantiles, whose auto count is its own.
     pub quantile: bool,
-    /// Whether the chart's marks draw `log` and `quantile`, which the scale row
-    /// offers only then.
-    pub log_quantile: bool,
-    /// Whether the file's scale is a `log` or `quantile` that Brightfield draws
-    /// and this chart's marks do not, which the foot words as the chart's limit.
+    /// The scale words this chart's marks draw, in [`COLOUR_SCALE_STEPS`] order.
+    /// Always begins with `"linear"`.
+    pub offered_scales: &'static [&'static str],
+    /// Whether the file's scale is one Brightfield draws on other marks and
+    /// this chart's marks do not, which the foot words as the chart's limit.
     pub undrawn_here: bool,
     /// Whether the scale is diverging, which the scheme row offers its own two
     /// schemes for.
     pub diverging: bool,
-    /// The colours of the analyst's own `colorRange`, which the chart draws in
-    /// place of any scheme and the scheme row reads as custom. `None` where the
-    /// file writes brightfield's pair or no range.
+    /// The colours of a rendered `colorRange`, which the chart draws in place
+    /// of any scheme and the scheme row reads as custom. `None` where the file
+    /// writes no range, or writes brightfield's diverging pair on an active
+    /// diverging scale (where the pair reads as `blue-red`, auto). Off
+    /// diverging, brightfield's pair is kept as `Some` so it reads as custom
+    /// and can be replaced or cleared.
     pub range: Option<Vec<[f32; 4]>>,
 }
 
@@ -1400,11 +1421,7 @@ impl ColourScaleFacts {
     /// The values the scale row steps through on this chart.
     #[must_use]
     pub fn offered(&self) -> &'static [&'static str] {
-        if self.log_quantile {
-            &COLOUR_SCALE_STEPS
-        } else {
-            &COLOUR_SCALE_STEPS[..3]
-        }
+        self.offered_scales
     }
 
     /// brightfield's own count for the scale: nine quantiles, else five steps.
@@ -1422,6 +1439,26 @@ impl ColourScaleFacts {
     #[must_use]
     pub fn steps_set(&self) -> bool {
         self.count.is_some_and(|count| count != self.auto_count())
+    }
+}
+
+/// An offer to keep this axis's format specifier as its column's preference
+/// in the source record, so the grid, the tooltip and generated tiles follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatPreferenceOffer {
+    /// The column whose preference would be updated.
+    pub column: String,
+    /// Whether the preference writes `number_format` or `date_format`.
+    pub kind: crate::column_format::FormatKind,
+    /// The specifier to record.
+    pub specifier: String,
+}
+
+impl FormatPreferenceOffer {
+    /// The inline action text drawn beneath the format row.
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!("Use as {}'s format", self.column)
     }
 }
 
@@ -1443,6 +1480,11 @@ pub struct FormatFacts {
     /// in muted ink beside the value. `None` where no scale has been drawn, or the
     /// axis draws no text a number format sets.
     pub sample: Option<String>,
+    /// Offer to keep this axis's specifier as the column's recorded preference.
+    /// Populated by [`ChannelSettings::with_preference_offers`] when the axis
+    /// holds a valid specifier that differs from the column's rule and current
+    /// preference, and the column belongs to a source with a lasting record.
+    pub prefer_offer: Option<FormatPreferenceOffer>,
 }
 
 /// The settings rows of the four channels: the mark's size and opacity, and the
@@ -1648,6 +1690,47 @@ impl ChannelSettings {
         self
     }
 
+    /// Offer to keep each axis's format specifier as its column's recorded preference where
+    /// `x` / `y` gives `(column, kind, current_prefer)`. Only offered when the format row
+    /// applies, does not warn, holds a specifier that parses for `kind`, and that specifier
+    /// differs from both the column's rule format and its currently recorded preference.
+    #[must_use]
+    pub fn with_preference_offers(
+        mut self,
+        x: Option<(&str, crate::column_format::FormatKind, Option<&str>)>,
+        y: Option<(&str, crate::column_format::FormatKind, Option<&str>)>,
+    ) -> Self {
+        for (rows, axis) in [(&mut self.x, x), (&mut self.y, y)] {
+            let Some((column, kind, current_prefer)) = axis else {
+                continue;
+            };
+            let Some(row) = rows.iter_mut().find(|row| row.name == FORMAT_ROW) else {
+                continue;
+            };
+            if row.reason.is_some() || row.warns() {
+                continue;
+            }
+            let Some(facts) = row.format.as_mut() else {
+                continue;
+            };
+            let Some(specifier) = facts.specifier.as_deref() else {
+                continue;
+            };
+            if facts.rule.as_deref() == Some(specifier) || current_prefer == Some(specifier) {
+                continue;
+            }
+            if !kind.accepts(specifier) {
+                continue;
+            }
+            facts.prefer_offer = Some(FormatPreferenceOffer {
+                column: column.to_string(),
+                kind,
+                specifier: specifier.to_string(),
+            });
+        }
+        self
+    }
+
     /// These rows with the counts of rows falling past each axis's fixed ends,
     /// read from the composed plot.
     #[must_use]
@@ -1819,7 +1902,6 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
     match mark.options.get(key) {
         None | Some(ValueOrParamRef::Value(SpecValue::Null)) => MarkNumber::Unset,
         Some(ValueOrParamRef::Param(param)) => MarkNumber::TheFiles(format!("${}", param.0)),
-        #[allow(clippy::cast_precision_loss)]
         Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => MarkNumber::Number(*n as f64),
         Some(ValueOrParamRef::Value(SpecValue::Float(n))) => MarkNumber::Number(*n),
         Some(ValueOrParamRef::Value(SpecValue::String(word))) => word
@@ -1829,6 +1911,55 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
             .filter(|n| key == "opacity" && n.is_finite())
             .map_or_else(|| MarkNumber::TheFiles(word.clone()), MarkNumber::Number),
         Some(ValueOrParamRef::Value(_)) => MarkNumber::TheFiles(AN_EXPRESSION.to_string()),
+    }
+}
+
+/// Whether `mark` reads colour from data (a non-literal `fill` binding, or a
+/// transform-filled mark whose spec omits `fill:`), rather than painting a
+/// literal-ink backdrop or ghost layer.
+pub(crate) fn mark_reads_colour_data(mark: &Mark) -> bool {
+    binding(mark, "fill") != Binding::Unset
+        || (matches!(
+            mark.kind,
+            MarkKind::Hexbin | MarkKind::Raster | MarkKind::Heatmap
+        ) && !mark.options.contains_key("fill"))
+}
+
+/// The marks on `plot` whose colour reads data (excluding literal-ink backdrop
+/// or ghost layers), optionally restricted to the marks `drawn` rendered.
+///
+/// Falls back to `drawn` (or all marks of `plot`) when `plot` itself declares
+/// no data-coloured mark, as in unit fixtures that omit `fill:` on the spec and
+/// pass the mark kind explicitly. When `plot` declares data-coloured marks whose
+/// intersection with `drawn` is empty (for instance, a crossfiltered hexbin that
+/// returned zero rows while its literal-ink ghost dots still rendered), keeps
+/// the plot's data-coloured marks so literal-ink layers never leak in.
+pub(crate) fn coloured_marks_of(plot: &PlotNode, drawn: Option<&[MarkKind]>) -> Vec<MarkKind> {
+    let plot_coloured: Vec<MarkKind> = marks_of(plot)
+        .into_iter()
+        .filter(|mark| mark_reads_colour_data(mark))
+        .map(|mark| mark.kind)
+        .collect();
+    if plot_coloured.is_empty() {
+        return drawn.map_or_else(
+            || marks_of(plot).into_iter().map(|m| m.kind).collect(),
+            <[MarkKind]>::to_vec,
+        );
+    }
+    match drawn {
+        Some(marks) => {
+            let active: Vec<MarkKind> = plot_coloured
+                .iter()
+                .copied()
+                .filter(|kind| marks.contains(kind))
+                .collect();
+            if active.is_empty() {
+                plot_coloured
+            } else {
+                active
+            }
+        }
+        None => plot_coloured,
     }
 }
 
@@ -1876,29 +2007,32 @@ fn colour_rows(
     // A plot with nothing on colour has no scale, domain, pivot or steps to set:
     // those rows are muted with the reason, before any other they would give.
     let unbound = |reason: &str| (!bound).then(|| reason.to_string());
-    let diverging = resolve_colour_scale_diverging(plot, &spec.params);
-    let quantize = resolve_colour_scale_quantize(plot, &spec.params);
     // While no marks are handed in no judge speaks, and every scale is offered.
-    let log_quantile = marks.is_none_or(|marks| {
-        // A backdrop or ghost layer in a literal ink builds no ramp, so the marks
-        // whose fill reads data are the ones asked.
-        let coloured: Vec<MarkKind> = marks_of(plot)
-            .into_iter()
-            .filter(|mark| binding(mark, "fill") != Binding::Unset)
-            .map(|mark| mark.kind)
-            .filter(|kind| marks.contains(kind))
-            .collect();
-        colour_log_quantile_applies(if coloured.is_empty() {
-            marks
-        } else {
-            &coloured
-        })
-    });
+    let (diverging_applies, steps_applies, log_quantile_applies) = match marks {
+        Some(marks) => {
+            let judged = coloured_marks_of(plot, Some(marks));
+            (
+                colour_diverging_applies(&judged),
+                colour_steps_applies(&judged),
+                colour_log_quantile_applies(&judged),
+            )
+        }
+        None => (true, true, true),
+    };
+    let offered_scales =
+        offered_colour_scales(diverging_applies, steps_applies, log_quantile_applies);
+    let files_diverging = resolve_colour_scale_diverging(plot, &spec.params);
+    let files_quantize = resolve_colour_scale_quantize(plot, &spec.params);
     let files_quantile = resolve_colour_scale_quantile(plot, &spec.params);
     let files_log = resolve_colour_scale_log(plot, &spec.params);
-    let quantile = log_quantile && files_quantile;
-    let log = log_quantile && files_log;
-    let undrawn_here = bound && !log_quantile && (files_quantile || files_log);
+    let diverging = diverging_applies && files_diverging;
+    let quantize = steps_applies && files_quantize;
+    let quantile = log_quantile_applies && files_quantile;
+    let log = log_quantile_applies && files_log;
+    let undrawn_here = bound
+        && ((!diverging_applies && files_diverging)
+            || (!steps_applies && files_quantize)
+            || (!log_quantile_applies && (files_quantile || files_log)));
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
         _ => None,
@@ -1923,22 +2057,28 @@ fn colour_rows(
                 .then(|| resolve_colour_steps(plot, &spec.params).unwrap_or(DEFAULT_COLOUR_STEPS))
         },
         quantile,
-        log_quantile,
+        offered_scales,
         undrawn_here,
         diverging,
-        range: own_colour_range(spec, plot),
+        // On a diverging scale brightfield's own blue-red pair is auto (`blue-red`),
+        // not custom. Off diverging (including a chart whose marks ignore
+        // `diverging`), any rendered `colorRange`, the pair included, overrides
+        // `colorScheme`, so the scheme row reads it as custom and lets the user
+        // replace or clear it.
+        range: if diverging {
+            own_colour_range(spec, plot)
+        } else {
+            drawn_colour_range(spec, plot)
+        },
     };
     // With nothing on colour the file's scale and domain keys draw nothing, and
     // the muted rows offer no way to clear them: those rows read their auto,
     // unset, as the legend row does.
-    let files_scale = files_own_word(
-        plot.attributes.get("colorScale"),
-        if log_quantile {
-            &["linear", "diverging", "quantize", "quantile", "log"]
-        } else {
-            &["linear", "diverging", "quantize"]
-        },
-    );
+    let wire_offered: Vec<&'static str> = offered_scales
+        .iter()
+        .map(|&word| if word == "steps" { "quantize" } else { word })
+        .collect();
+    let files_scale = files_own_word(plot.attributes.get("colorScale"), &wire_offered);
     let scale_word = if !bound {
         "linear"
     } else if let Some(word) = files_scale.as_deref() {
@@ -2024,11 +2164,11 @@ fn colour_rows(
                 .or_else(|| own_steps.then(|| STEPS_OWN_COLOURS.to_string())),
         )
     };
-    // Over names, only the marks the composition gives the file's colours draw
-    // them. A map coloured by names keeps the default colours, so its row warns.
-    let custom_names_reason = if marks
-        .is_none_or(|marks| colour_override_applies(marks) || colour_categories_apply(marks))
-    {
+    // Over names, the marks the composition gives the file's colours draw
+    // them (matching `compose.rs`: data-coloured marks under `steps_applies`,
+    // or any categorical-override mark). A map coloured by names keeps the
+    // default colours, so its row warns.
+    let custom_names_reason = if steps_applies || marks.is_some_and(colour_categories_apply) {
         SCHEME_NAMES_THE_FILES
     } else {
         SCHEME_NAMES
@@ -2369,6 +2509,7 @@ fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
                     };
                     top_tick_text(scale, target, format_read.as_ref())
                 }),
+                prefer_offer: None,
             }),
             ..row(
                 FORMAT_ROW,

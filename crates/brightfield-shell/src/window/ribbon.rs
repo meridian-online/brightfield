@@ -635,7 +635,7 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return None;
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some((Context::Model, String::new()));
         }
         let model = &self.protocol.doc.model;
@@ -701,8 +701,10 @@ impl MeridianApp {
     /// Where a refused command's sentence is anchored, read off what the last
     /// frame drew: the command itself, or its stage's tab.
     fn reason_anchor(&self, longname: &str) -> Option<egui::Rect> {
+        // During a run the progress readout stands where Run does, and a refused Run key's
+        // sentence is shown under it.
         if longname == RUN_PROTOCOL {
-            if let Some(run) = self.run_rect {
+            if let Some(run) = self.run_rect.or(self.activity_rect) {
                 return Some(run);
             }
         }
@@ -830,6 +832,13 @@ impl MeridianApp {
     #[must_use]
     pub fn ribbon_tab_rects(&self) -> &[(crate::ribbon::RibbonPick, egui::Rect)] {
         &self.ribbon_tab_rects
+    }
+
+    /// Whether the last frame's title band had less room than its tabs take, so the last of
+    /// them was drawn cut.
+    #[must_use]
+    pub const fn ribbon_tabs_cut(&self) -> bool {
+        self.ribbon_tabs_cut
     }
 
     /// Where the last frame drew each command of the ribbon's row.

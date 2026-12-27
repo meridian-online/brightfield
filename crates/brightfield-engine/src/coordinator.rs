@@ -330,6 +330,7 @@ impl QueryLoop {
 
         let worker = std::thread::Builder::new()
             .name("brightfield-query".to_string())
+            .stack_size(crate::WORKER_STACK_BYTES)
             .spawn(move || worker_loop(coordinator, &req_rx, &res_tx))
             .expect("spawn query worker thread");
 

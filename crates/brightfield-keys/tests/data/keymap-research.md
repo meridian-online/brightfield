@@ -279,6 +279,12 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `read-columnar` | `ctrl-k` | 2 / 4 / 2 | `ctrl-k` = columnar table read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 | `parse-xml` | `ctrl-m` | 2 / 4 / 2 | `ctrl-m` = XML markup parse; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 | `tokenise-text` | `ctrl-l` | 2 / 4 / 2 | `ctrl-l` = lex / language tokenise; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `read-yaml` | `ctrl-y` | 2 / 5 / 2 | `ctrl-y` = YAML read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `read-log` | `ctrl-e` | 2 / 3 / 2 | `ctrl-e` = event log read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `read-ods` | `ctrl-u` | 2 / 1 / 2 | `ctrl-u` = OpenDocument read; `o` and `s` are Open and Save off the Mac and `d` lists files, so it takes one of the Control letters left |
+| `read-google-sheet` | `ctrl-h` | 2 / 2 / 2 | `ctrl-h` = Google Sheet read, for the h in sheet; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `read-xml` | `ctrl-i` | 2 / 2 / 2 | `ctrl-i` = import XML records, beside `ctrl-m` (`parse-xml`); Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `read-html-table` | `ctrl-f` | 2 / 2 / 1 | `ctrl-f` = fetch a table from a web page; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 
@@ -298,6 +304,7 @@ it is. The step back is **Data**-tier, since Save writes it and `u` takes it bac
 | `move-version-cursor-up` | `k` · `up` | 4 / 4 / 5 | home-row `k` = up (vim, lazygit's commit list); the arrow is its twin; agrees with the grid's, the shelf's and the Protocol panel's `k` |
 | `step-back-to-version` | `enter` | 3 / 4 / 5 | enter = take the row under the cursor (the shelf's keep, telescope, fzf); a Data verb, since Save writes it; `u` takes it back |
 | `return-to-now` | `escape` | 4 / 4 / 5 | esc = back out one level (the Esc ladder), as the shelf's `back-out-of-shelf`; writes nothing |
+| `open-protocol-versions` | `p` | 2 / 5 / 3 | p = Protocol, in the Versions panel's own context |
 
 ### The spine's pick — the table an operation reads, in a key context of its own
 

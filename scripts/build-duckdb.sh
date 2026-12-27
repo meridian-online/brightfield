@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the managed edition's DuckDB: one library, libduckdb.dylib, with seven
+# Build the managed edition's DuckDB: one library, libduckdb.dylib, with nine
 # extensions compiled into it, and DuckDB's own command-line shell linked
 # against that library rather than carrying a copy of its own.
 #
@@ -12,6 +12,8 @@
 #                         @rpath/libduckdb.dylib
 #   lib/libgeos*.dylib    GEOS, which spatial uses, as its own library beside
 #                         it, since GEOS is LGPL-2.1
+#   lib/libmariadb*.dylib MariaDB Connector/C, which mysql_scanner uses, as its
+#                         own library beside it, since it is LGPL-2.1-or-later
 #   include/              duckdb.h and the other C API headers
 #   bin/duckdb            DuckDB's shell, which loads lib/libduckdb.dylib through
 #                         its rpaths: @executable_path/../lib here, and
@@ -281,12 +283,12 @@ cp "${SRC}/src/include/duckdb.h" "${SRC}/src/include/duckdb_extension.h" \
 
 install_name_tool -id "@rpath/libduckdb.dylib" "${OUT}/lib/libduckdb.dylib"
 
-# The vcpkg libraries the library links dynamically: GEOS's two, which the
-# triplet builds shared because GEOS is LGPL-2.1 (scripts/duckdb-managed/
-# triplets/). Each is copied beside the library, named by @rpath, and found
-# through the library's @loader_path rpath, which is lib/ here and
-# Contents/Frameworks/ in the app. Any other library outside the system's
-# fails the build, so nothing lands in the app without being chosen.
+# The vcpkg libraries the library links dynamically: GEOS's two (LGPL-2.1) and
+# MariaDB Connector/C (LGPL-2.1-or-later), which the triplet builds shared
+# (scripts/duckdb-managed/triplets/). Each is copied beside the library, named
+# by @rpath, and found through the library's @loader_path rpath, which is lib/
+# here and Contents/Frameworks/ in the app. Any other library outside the
+# system's fails the build, so nothing lands in the app without being chosen.
 VCPKG_LIB="${BUILD}/vcpkg_installed/arm64-osx-brightfield/lib"
 # A staged file keeps only the rpaths given here: the link leaves ones into this
 # build's tree, which would load a library from the build instead of from
@@ -299,7 +301,8 @@ clear_rpaths() {
 clear_rpaths "${OUT}/lib/libduckdb.dylib"
 install_name_tool -add_rpath "@loader_path" "${OUT}/lib/libduckdb.dylib"
 non_system() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true; }
-staged=()
+staged_geos=0
+staged_mariadb=0
 pending=("${OUT}/lib/libduckdb.dylib")
 while [ "${#pending[@]}" -gt 0 ]; do
   next=()
@@ -313,8 +316,9 @@ while [ "${#pending[@]}" -gt 0 ]; do
         *) fail "$(basename "$file") links ${dep}, which is neither DuckDB nor a vcpkg library this build chose to ship" ;;
       esac
       case "$name" in
-        libgeos*.dylib) ;;
-        *) fail "$(basename "$file") links ${name} dynamically; only GEOS is meant to ship as its own library" ;;
+        libgeos*.dylib) staged_geos=$((staged_geos + 1)) ;;
+        libmariadb*.dylib) staged_mariadb=$((staged_mariadb + 1)) ;;
+        *) fail "$(basename "$file") links ${name} dynamically; only GEOS and libmariadb are meant to ship as their own libraries" ;;
       esac
       [ "$dep" = "@rpath/${name}" ] || install_name_tool -change "$dep" "@rpath/${name}" "$file"
       if [ ! -f "${OUT}/lib/${name}" ]; then
@@ -325,14 +329,14 @@ while [ "${#pending[@]}" -gt 0 ]; do
         install_name_tool -id "@rpath/${name}" "${OUT}/lib/${name}"
         clear_rpaths "${OUT}/lib/${name}"
         install_name_tool -add_rpath "@loader_path" "${OUT}/lib/${name}"
-        staged+=("$name")
         next+=("${OUT}/lib/${name}")
       fi
     done < <(non_system "$file")
   done
   pending=("${next[@]+"${next[@]}"}")
 done
-[ "${#staged[@]}" -gt 0 ] || fail "the library links no GEOS library of its own; the triplet should build GEOS shared"
+[ "$staged_geos" -gt 0 ] || fail "the library links no GEOS library of its own; the triplet should build GEOS shared"
+[ "$staged_mariadb" -gt 0 ] || fail "the library links no libmariadb library of its own; the triplet should build libmariadb shared"
 # The shell's build-tree rpaths point into this checkout; replace them with the
 # two layouts it runs from.
 clear_rpaths "${OUT}/bin/duckdb"

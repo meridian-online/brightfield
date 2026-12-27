@@ -98,10 +98,10 @@ The bundle holds:
 | `Contents/Helpers/brightfield-helper` | A copy of the same executable. The window starts it as arc for a run and as dovetail for join proposals (`Runner::for_executable`, `crates/brightfield-shell/src/run.rs`) |
 | `Contents/Helpers/duckdb` | DuckDB's shell from Meridian's build, which arc runs a Protocol's SQL steps with |
 | `Contents/Helpers/finetype` | FineType's command line, at the pinned tag, which arc's FineType operators run |
-| `Contents/Frameworks/` | `libduckdb.dylib`, with the extensions compiled in, and GEOS beside it |
+| `Contents/Frameworks/` | `libduckdb.dylib`, with the extensions compiled in, and GEOS and `libmariadb` beside it |
 | `Contents/Resources/finetype/` | FineType's model and taxonomy catalogue, with `bundle-manifest.sha256` over them. No extension file: FineType is compiled into the library |
 | `Contents/Resources/` | The icon, `LICENSE` and the examples, as in the full edition |
-| `Contents/Resources/licenses/` | The third-party licence notices: GEOS's LGPL-2.1 text and the offer of its source, the C libraries', DuckDB's and FineType's licences, and the Rust crates compiled into each executable and the library (`docs/managed-duckdb.md`) |
+| `Contents/Resources/licenses/` | The third-party licence notices: GEOS's and `libmariadb`'s LGPL-2.1 texts and source offers, the C libraries', DuckDB's and FineType's licences, and the Rust crates compiled into each executable and the library (`docs/managed-duckdb.md`) |
 
 No `.duckdb_extension` file is in the bundle, because `codesign` cannot sign one, and every piece of code in a Store bundle is signed.
 

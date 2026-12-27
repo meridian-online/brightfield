@@ -71,6 +71,8 @@ pub(super) struct VersionShown {
     /// The page drawn before the cursor moved: its live session and its
     /// composition.
     pub(super) kept: (LiveDashboard, Composed),
+    /// Slider drag handles belonging to `kept`, restored on `return_to_now`.
+    pub(super) kept_drags: crate::interval_drag::IntervalDrags,
 }
 
 /// Why [`ChartDoc::save_chart_at`] did not write the chart. Each variant's
@@ -730,14 +732,14 @@ impl ChartDoc {
             };
         match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
-                let shown_live = self.live.replace(live);
+                let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
                 // moved, not the version drawn before this one.
-                let kept = match self.version_shown.take() {
-                    Some(previous) => previous.kept,
+                let (kept, kept_drags) = match self.version_shown.take() {
+                    Some(previous) => (previous.kept, previous.kept_drags),
                     None => match shown_live {
-                        Some(live) => (live, shown_composed),
+                        Some(live) => ((live, shown_composed), shown_drags),
                         None => return false,
                     },
                 };
@@ -746,6 +748,7 @@ impl ChartDoc {
                     at,
                     kind,
                     kept,
+                    kept_drags,
                 });
                 // A refusal named the version drawn before this one.
                 self.interaction_fault = None;
@@ -777,7 +780,7 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        self.put_back(shown.kept);
+        self.put_back(shown.kept, shown.kept_drags);
         true
     }
 
@@ -840,6 +843,7 @@ impl ChartDoc {
         self.versions.clear_cursor();
         // The version's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
+        self.register_seeded_selections();
         true
     }
 }
@@ -906,5 +910,183 @@ mod tests {
             version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
         assert!(spec.data.contains_key("prices"), "the table has no rows");
         assert!(named.is_empty());
+    }
+
+    /// Swapping the live session via `show_version` and restoring it via
+    /// `return_to_now` clears cached `page_inputs` so the incoming spec's
+    /// inputs (including newly added ones and seeded menu values) rebuild.
+    #[test]
+    fn show_version_and_return_to_now_rebuild_page_inputs() {
+        const NOW_SPEC: &str = "\
+params:
+  f: { select: intersect }
+data:
+  t:
+    - { grp: A, x: 1, y: 10 }
+    - { grp: B, x: 2, y: 20 }
+vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: grp
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $f }
+        x: x
+        y: y
+    width: 300
+    height: 180
+";
+        const VERSION_SPEC: &str = "\
+params:
+  f: { select: intersect }
+data:
+  t:
+    - { grp: A, x: 1, y: 10 }
+    - { grp: B, x: 2, y: 20 }
+vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: grp
+    value: A
+  - input: search
+    as: $f
+    from: t
+    column: grp
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $f }
+        x: x
+        y: y
+    width: 300
+    height: 180
+";
+        let mut live =
+            crate::pipeline::LiveDashboard::load_str(NOW_SPEC, None).expect("initial live");
+        let composed = live.present().expect("initial present");
+        let mut doc = super::ChartDoc::empty();
+        doc.open(composed);
+        doc.attach_live(live);
+        crate::inputs::sync_page_inputs(&mut doc);
+        assert_eq!(doc.page_inputs.menus.len(), 1);
+        assert!(doc.page_inputs.searches.is_empty());
+        assert!(
+            !doc.selection_active(),
+            "unseeded initial spec starts with no active selections"
+        );
+
+        let shown = doc.show_version(
+            "v1",
+            std::time::SystemTime::UNIX_EPOCH,
+            brightfield_protocol::chart_history::HistoryKind::Save,
+            VERSION_SPEC,
+        );
+        assert!(shown, "version loads");
+        assert!(
+            doc.selection_active(),
+            "previewed version's seeded menu value is tracked"
+        );
+        crate::inputs::sync_page_inputs(&mut doc);
+        assert_eq!(
+            doc.page_inputs.searches.len(),
+            1,
+            "incoming version's search input built"
+        );
+
+        assert!(doc.return_to_now(), "returns to original live session");
+        assert!(
+            !doc.selection_active(),
+            "returning to an unseeded session must not leak the previewed version's selection"
+        );
+        crate::inputs::sync_page_inputs(&mut doc);
+        assert_eq!(
+            doc.page_inputs.menus.len(),
+            1,
+            "original menu rebuilt on return_to_now"
+        );
+        assert!(doc.page_inputs.searches.is_empty());
+    }
+
+    /// Previewing a version with a slider at the same component path and a
+    /// different default value starts with fresh `IntervalDrags`, and returning
+    /// to now restores the original session's drag handle.
+    #[test]
+    fn show_version_scopes_interval_drags_and_restores_on_return_to_now() {
+        const NOW_SPEC: &str = "\
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 50, y: 2 }
+    - { v: 100, y: 3 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    value: 90
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+    width: 300
+    height: 180
+";
+        const VERSION_SPEC: &str = "\
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 50, y: 2 }
+    - { v: 100, y: 3 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    value: 30
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+    width: 300
+    height: 180
+";
+        let mut live =
+            crate::pipeline::LiveDashboard::load_str(NOW_SPEC, None).expect("initial live");
+        let composed = live.present().expect("initial present");
+        let mut doc = super::ChartDoc::empty();
+        doc.open(composed);
+        doc.attach_live(live);
+        let key = doc.composed.intervals[0].key().to_string();
+        doc.interval_drags.note(&key, 75.0);
+        assert_eq!(doc.interval_drags.peek(&key), Some(75.0));
+
+        assert!(doc.show_version(
+            "v1",
+            std::time::SystemTime::UNIX_EPOCH,
+            brightfield_protocol::chart_history::HistoryKind::Save,
+            VERSION_SPEC,
+        ));
+        assert_eq!(
+            doc.interval_drags.peek(&key),
+            None,
+            "preview starts with fresh drag handles instead of reusing outgoing 75.0"
+        );
+        assert_eq!(doc.interval_drags.shown(&key, 30.0), 30.0);
+
+        assert!(doc.return_to_now());
+        assert_eq!(
+            doc.interval_drags.peek(&key),
+            Some(75.0),
+            "returning to now restores the original session's drag handle"
+        );
     }
 }

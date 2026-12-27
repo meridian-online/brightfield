@@ -144,7 +144,17 @@ fn every_explorer_operator_arc_holds_has_a_keys_entry_and_catalogue_words() {
         .iter()
         .map(|(_, _, entry)| entry.longname.to_string())
         .collect();
-    let expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    // `html_link_discover` is described, checked, recorded, and run by the
+    // pinned arc even though arc keeps `explorer_facing: false` until a later
+    // catalogue bump; verify arc describes it and allow it beside the listing.
+    let mut expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    if declared_verbs.contains("op-html-link-discover")
+        && !expected_verbs.contains("op-html-link-discover")
+    {
+        operation::describe_operator(&runner(), "html_link_discover")
+            .expect("arc describes html_link_discover");
+        expected_verbs.insert("op-html-link-discover".to_string());
+    }
     assert_eq!(
         declared_verbs, expected_verbs,
         "brightfield-keys operator entries must match arc's explorer-facing operators"
@@ -250,21 +260,22 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
     }
 
     // Exercise the per-slot derivation check immediately via scoped test slots
-    // so `verb_entry` drift against `all_operator_entries` is caught even while
-    // production `OPERATORS` is empty.
-    static TEST_PARQUET: OperatorUi = OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
+    // so `verb_entry` drift against `all_operator_entries` is caught on unbuilt
+    // Publish and Connect slots as well as production built slots.
+    static TEST_DUCKLAKE: OperatorUi = OperatorUi {
+        op_name: "ducklake_publish",
+        op_ref: "ducklake_publish@1",
+        verb: "op-ducklake-publish",
         stage: Stage::Publish,
-        icon: "download",
-        start: OperatorStart::Table { role: "input" },
+        icon: "upload",
+        start: OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_registry_test_defaults,
         field_widget: None,
         check: None,
         full_edition: false,
         name_rule: registry_test_step_name,
+        follow: None,
     };
     static TEST_FETCH: OperatorUi = OperatorUi {
         op_name: "http_fetch",
@@ -279,8 +290,9 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         check: None,
         full_edition: false,
         name_rule: registry_test_step_name,
+        follow: None,
     };
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET, &TEST_FETCH];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE, &TEST_FETCH];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let test_reg = registry();
         for ui in &TEST_SLOTS {
@@ -332,9 +344,9 @@ fn each_built_operations_draft_names_only_what_arc_describes() {
 fn each_built_operation_is_filed_under_its_stage() {
     for ui in operation_ui::built() {
         let stage = match ui.long_name {
-            "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar" => {
-                Stage::Connect
-            }
+            "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
+            | "read-elements" | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet"
+            | "read-xml" | "read-html-table" => Stage::Connect,
             "join-tables"
             | "append-rows"
             | "join-positional"
@@ -355,6 +367,7 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "classify-neighbours"
             | "resample-series"
             | "tokenise-text" => Stage::Model,
+            "write-file" | "write-delimited" | "write-json" | "write-columnar" => Stage::Publish,
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);
@@ -590,6 +603,10 @@ fn every_place_names_an_operation_by_its_title() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
+            win.key(egui::Key::Enter);
+            win.settle();
+        }
+        if win.app.open_overlay() == Some("destination") {
             win.key(egui::Key::Enter);
             win.settle();
         }

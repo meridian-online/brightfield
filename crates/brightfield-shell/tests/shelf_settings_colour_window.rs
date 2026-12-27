@@ -2099,3 +2099,155 @@ fn quantile_and_log_redraw_the_chart_and_its_legend_and_are_kept() {
     reopened.press(egui::Key::Backspace);
     assert_eq!(reopened.row(SCALE_ROW).value, "linear");
 }
+
+/// **In the window, each chart offers the colour scales its marks draw.** A
+/// cell hero stays on `linear` (and keeps its scheme sequential when a file
+/// sets an ignored `diverging`), a hexbin hero over grey ghost dots steps
+/// straight from `linear` to `steps` and redraws as `Scale::Quantized`, and a
+/// choropleth steps from `linear` to `quantile` and `log` and redraws both.
+#[test]
+fn colour_scale_row_in_the_window_offers_only_what_the_hero_mark_draws() {
+    let reopen_with = |name: &str, body: &dyn Fn(&str) -> String| -> Window {
+        let mut w = Window::housing(name);
+        w.save();
+        let chart = std::fs::read_dir(w.folder.join("dashboards"))
+            .expect("Save wrote a dashboards folder")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "yaml"))
+            .expect("Save wrote a chart file");
+        let data = w.folder.join(HOUSING_FILE);
+        std::fs::write(&chart, body(data.to_str().expect("utf-8 path"))).expect("the hero writes");
+        let mut w = w.reopen();
+        w.open_colour_settings();
+        w
+    };
+
+    // 1. Cell hero (actually drawn with discrete axes and numeric fill):
+    //    linear only; `l` does nothing.
+    let drawn_cell = |extra: &str| {
+        format!(
+            "data:\n  grid:\n    - {{ x: a, y: p, v: 2 }}\n    - {{ x: a, y: q, v: 5 }}\n    - {{ x: b, y: p, v: 12 }}\n    - {{ x: b, y: q, v: 25 }}\nplot:\n  - mark: cell\n    data: {{ from: grid }}\n    x: x\n    y: y\n    fill: v\n  - legend: color\nwidth: 400\nheight: 300\n{extra}"
+        )
+    };
+    let mut cell = reopen_with("scale-cell", &|_data| drawn_cell(""));
+    assert!(matches!(
+        cell.hero().scales.get(Channel::Fill),
+        Some(Scale::Sequential { .. })
+    ));
+    cell.move_to_row(SCALE_ROW);
+    assert_eq!(cell.row(SCALE_ROW).value, "linear");
+    assert!(!cell.row(SCALE_ROW).steps());
+    cell.type_letter(egui::Key::L, "l");
+    assert_eq!(cell.row(SCALE_ROW).value, "linear");
+
+    // Cell hero with hand-written ignored `colorScale: diverging` and no
+    // `colorScheme`: changing scheme records `viridis -> blues` (not `blue-red`)
+    // in the move note, and Backspace resets to `viridis` without writing
+    // Brightfield's diverging colorRange.
+    let mut cell_div = reopen_with("scale-cell-div", &|_data| {
+        drawn_cell("colorScale: diverging\n")
+    });
+    assert!(cell_div.row(SCALE_ROW).warns());
+    assert_eq!(cell_div.row(SCALE_ROW).drawn_instead, Some("linear"));
+    assert_eq!(cell_div.row(SCHEME_ROW).value, "viridis");
+    cell_div.move_to_row(SCHEME_ROW);
+    cell_div.type_letter(egui::Key::L, "l");
+    assert_eq!(cell_div.row(SCHEME_ROW).value, "blues");
+    assert_eq!(
+        cell_div.note().as_deref(),
+        Some("colour scheme: viridis \u{2192} blues"),
+        "move note records sequential viridis, not diverging blue-red"
+    );
+    cell_div.press(egui::Key::Backspace);
+    assert_eq!(cell_div.row(SCHEME_ROW).value, "viridis");
+    cell_div.save();
+    let text = cell_div.chart_text();
+    assert!(
+        !text.contains("colorRange"),
+        "resetting scheme on an ignored diverging cell writes no diverging colorRange:\n{text}"
+    );
+
+    // 2. Hexbin hero highlighted over grey ghost dots (same layer shape as the
+    //    earthquake map): steps linear -> steps and stops.
+    let mut hex = reopen_with("scale-hexbin", &|data| {
+        format!(
+            "params:\n  sel: {{ select: crossfilter }}\ndata:\n  opened:\n    file: '{data}'\nplot:\n  - mark: dot\n    data: {{ from: opened }}\n    x: longitude\n    y: latitude\n    fill: '#b7b3ae'\n  - mark: hexbin\n    data: {{ from: opened, filterBy: $sel }}\n    x: longitude\n    y: latitude\n    fill: {{ count: }}\nwidth: 400\nheight: 300\n"
+        )
+    });
+    hex.move_to_row(SCALE_ROW);
+    assert_eq!(hex.row(SCALE_ROW).value, "linear");
+    hex.type_letter(egui::Key::L, "l");
+    assert_eq!(hex.row(SCALE_ROW).value, "steps");
+    assert!(matches!(
+        hex.hero().scales.get(Channel::Fill),
+        Some(Scale::Quantized { .. })
+    ));
+    hex.type_letter(egui::Key::L, "l");
+    assert_eq!(
+        hex.row(SCALE_ROW).value,
+        "steps",
+        "hexbin stops after steps"
+    );
+
+    // 3. Choropleth (`geo`) hero: steps linear -> quantile -> log and stops.
+    let mut geo = reopen_with("scale-geo", &|_data| {
+        "data:\n  regions:\n    - { name: a, v: 2, geom: '{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[9,0],[9,9],[0,9],[0,0]]]}' }\n    - { name: b, v: 20, geom: '{\"type\":\"Polygon\",\"coordinates\":[[[10,0],[19,0],[19,9],[10,9],[10,0]]]}' }\n    - { name: c, v: 200, geom: '{\"type\":\"Polygon\",\"coordinates\":[[[20,0],[29,0],[29,9],[20,9],[20,0]]]}' }\nplot:\n  - mark: geo\n    data: { from: regions }\n    fill: v\n  - legend: color\nwidth: 400\nheight: 300\n"
+            .to_string()
+    });
+    geo.move_to_row(SCALE_ROW);
+    assert_eq!(geo.row(SCALE_ROW).value, "linear");
+    geo.type_letter(egui::Key::L, "l");
+    assert_eq!(geo.row(SCALE_ROW).value, "quantile");
+    assert!(matches!(
+        geo.hero().scales.get(Channel::Fill),
+        Some(Scale::Quantile { .. })
+    ));
+    geo.type_letter(egui::Key::L, "l");
+    assert_eq!(geo.row(SCALE_ROW).value, "log");
+    assert!(matches!(
+        geo.hero().scales.get(Channel::Fill),
+        Some(Scale::LogSequential { .. })
+    ));
+    geo.type_letter(egui::Key::L, "l");
+    assert_eq!(geo.row(SCALE_ROW).value, "log", "geo stops after log");
+
+    // 4. A hexbin carrying a leftover diverging pair `colorRange` (e.g. after
+    //    switching a diverging dot chart to hexbin) shows `custom` on the
+    //    scheme row; stepping to a sequential scheme removes `colorRange` so
+    //    the chosen scheme actually renders.
+    let pair = brightfield_render::scale::own_diverging_range();
+    let pair_yaml = pair
+        .iter()
+        .map(|[r, g, b, _]| {
+            format!(
+                "'#{:02x}{:02x}{:02x}'",
+                (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut hex_pair = reopen_with("scale-hexbin-pair", &|data| {
+        format!(
+            "data:\n  opened:\n    file: '{data}'\nplot:\n  - mark: hexbin\n    data: {{ from: opened }}\n    x: longitude\n    y: latitude\n    fill: {{ count: }}\ncolorScale: diverging\ncolorRange: [{pair_yaml}]\nwidth: 400\nheight: 300\n"
+        )
+    });
+    assert!(hex_pair.row(SCALE_ROW).warns());
+    assert_eq!(hex_pair.row(SCHEME_ROW).value, "custom");
+    hex_pair.move_to_row(SCHEME_ROW);
+    // `l` steps from custom to viridis (clearing colorRange), then `l` to blues.
+    hex_pair.type_letter(egui::Key::L, "l");
+    assert_eq!(hex_pair.row(SCHEME_ROW).value, "viridis");
+    hex_pair.type_letter(egui::Key::L, "l");
+    assert_eq!(hex_pair.row(SCHEME_ROW).value, "blues");
+    assert_eq!(hex_pair.fill_stops(), SequentialScheme::Blues.stops());
+    hex_pair.save();
+    let text = hex_pair.chart_text();
+    assert!(text.contains("colorScheme: blues"), "{text}");
+    assert!(
+        !text.contains("colorRange"),
+        "choosing a scheme removes the leftover diverging colorRange:\n{text}"
+    );
+}

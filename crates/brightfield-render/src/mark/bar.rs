@@ -224,6 +224,26 @@ pub fn plan_bar_x_labels(
     let Some(label_form) = channel_map.label() else {
         return Vec::new();
     };
+    let (filtered_batch, held_cm, remapped_highlight);
+    let (batch, channel_map, highlight) = match super::filter_rows_for_mark(batch, channel_map) {
+        super::MarkFilterRows::Unfiltered => (batch, channel_map, highlight),
+        super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
+        super::MarkFilterRows::Filtered { batch: kept, rows } => {
+            if rows.is_empty() {
+                return Vec::new();
+            }
+            held_cm = super::hold_opacity_range(channel_map, batch);
+            filtered_batch = kept;
+            remapped_highlight = highlight.map(|held| {
+                let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
+                HighlightState {
+                    predicate: Box::new(move |i| lit.get(i).copied().unwrap_or(true)),
+                    otherwise: held.otherwise.clone(),
+                }
+            });
+            (&filtered_batch, &held_cm, remapped_highlight.as_ref())
+        }
+    };
     let (Some(band_col), Some(value_col)) =
         (channel_map.get(Channel::Y), channel_map.get(Channel::X))
     else {
@@ -1471,5 +1491,37 @@ mod tests {
             .collect();
         texts.sort();
         assert_eq!(texts, ["5", "7"]);
+    }
+
+    #[test]
+    fn bar_x_labels_exclude_filtered_out_rows() {
+        use arrow::array::{BooleanArray, Float64Array, StringArray};
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, false),
+            Field::new("val", DataType::Float64, false),
+            Field::new("keep", DataType::Boolean, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec!["a", "b", "c"])),
+                Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])),
+                Arc::new(BooleanArray::from(vec![true, false, true])),
+            ],
+        )
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Y, "cat".to_string());
+        cm.insert(Channel::X, "val".to_string());
+        cm.set_wants_band(Channel::Y);
+        cm.set_label(LabelForm::Count);
+        cm.set_filter_column("keep".to_string());
+        let scales = infer_scales(&batch, &cm, (0.0, 400.0), (400.0, 0.0));
+        let mut texts: Vec<String> = super::plan_bar_x_labels(&batch, &cm, &scales, None)
+            .into_iter()
+            .map(|label| label.text)
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["10", "30"]);
     }
 }

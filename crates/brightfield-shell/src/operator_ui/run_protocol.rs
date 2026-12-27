@@ -1003,6 +1003,7 @@ pub static UI: OperatorUi = OperatorUi {
     check: Some(check),
     full_edition: false,
     name_rule: step_name,
+    follow: None,
 };
 
 /// Slot reader for `run_protocol@1`, registered in [`super::OPERATORS`].

@@ -2,17 +2,13 @@
 //! would list a Protocol's tables and runs say what the open chart is instead.
 
 use crate::support::{
-    harness::{compose, example, housing},
+    harness::{compose, example, housing, ConsoleTab},
     scenes,
 };
 
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::window::Boot;
 use brightfield_workbench::arrangement::LEDGER_RAIL;
-
-/// The console's tabs, by their place on the strip.
-const RUN_LOG: usize = 0;
-const PROBLEMS: usize = 1;
 
 /// What the rails say to a Protocol's author over a Protocol with nothing in
 /// it, none of which is true of a chart.
@@ -30,18 +26,6 @@ fn opened(name: &str) -> scenes::Window {
     let boot = Boot::open(&path.to_string_lossy(), Flow::Vertical, None)
         .unwrap_or_else(|e| panic!("{name} opens: {e}"));
     scenes::Window::open(boot)
-}
-
-/// Put the console on the tab at `index`, opening it first if it is closed.
-fn console_tab(win: &mut scenes::Window, index: usize) {
-    if win.app.rail_is_collapsed(LEDGER_RAIL) {
-        win.press("cmd-j");
-    }
-    let name = win
-        .app
-        .rail_name_rect(LEDGER_RAIL, index)
-        .unwrap_or_else(|| panic!("the console drew no tab at {index}"));
-    win.click(name.center());
 }
 
 #[track_caller]
@@ -67,7 +51,7 @@ fn says_nothing_of_a_protocol(win: &scenes::Window) {
 #[test]
 fn the_rails_over_a_chart_spec_describe_that_spec() {
     let mut win = opened("bars.yaml");
-    console_tab(&mut win, RUN_LOG);
+    win.console_tab(ConsoleTab::RunLog);
     says(&win, "No Protocol is open");
     says(
         &win,
@@ -82,7 +66,7 @@ fn the_rails_over_a_chart_spec_describe_that_spec() {
     );
     says_nothing_of_a_protocol(&win);
 
-    console_tab(&mut win, PROBLEMS);
+    win.console_tab(ConsoleTab::Problems);
     says(
         &win,
         "bars.yaml is a chart opened on its own, with no steps to run. Open a data file or a \
@@ -107,7 +91,7 @@ fn a_spec_of_two_plots_is_called_a_dashboard_and_names_both_sources() {
 #[test]
 fn opening_a_data_file_over_a_chart_takes_the_charts_words_away() {
     let mut win = opened("bars.yaml");
-    console_tab(&mut win, RUN_LOG);
+    win.console_tab(ConsoleTab::RunLog);
     says(&win, "No Protocol is open");
     says(&win, "Nothing to run");
 
@@ -139,5 +123,74 @@ fn a_chart_with_no_file_is_not_named_after_one() {
         &win,
         "This is a chart opened on its own. Open a data file or a Protocol to list its tables \
          and steps here.",
+    );
+}
+
+/// A chart opened on its own has no Protocol to run, so the status band's run
+/// status reads "Console" and is the console's control and nothing more: with
+/// the console put away, which draws nothing, a click on it opens the console
+/// again on the tab it last showed.
+#[test]
+fn the_status_bands_console_entry_reopens_a_bare_charts_console() {
+    use brightfield_shell::window::{OPEN_CONSOLE_CONTROL_NAME, RUN_STATUS_CONSOLE, RUN_STATUS_ID};
+
+    let mut win = opened("bars.yaml");
+    win.console_tab(ConsoleTab::Problems);
+    let close = win
+        .app
+        .rail_collapse_rect(LEDGER_RAIL)
+        .expect("the open console drew the control that closes it");
+    win.click(close.center());
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the console did not close"
+    );
+    assert_eq!(
+        win.app.region_rect(LEDGER_RAIL),
+        None,
+        "the console put away still drew"
+    );
+
+    let entry = win
+        .app
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == RUN_STATUS_ID)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| {
+            panic!(
+                "the status band drew no run status: {:?}",
+                win.app.rail().drawn
+            )
+        });
+    let words: Vec<&str> = win
+        .drawn
+        .iter()
+        .filter(|(at, _)| entry.expand(1.0).contains_rect(*at))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(
+        words,
+        [RUN_STATUS_CONSOLE],
+        "over a chart with no Protocol to run the run status tells of a run"
+    );
+    assert!(
+        win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.name == OPEN_CONSOLE_CONTROL_NAME && c.rect == entry),
+        "the entry is not named for what its click does"
+    );
+
+    win.click(entry.center());
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a click on the status band's Console left the console put away"
+    );
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Problems"),
+        "the console did not open on the tab it last showed"
     );
 }

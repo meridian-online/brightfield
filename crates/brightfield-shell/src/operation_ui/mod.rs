@@ -79,7 +79,14 @@ pub mod pivot_table;
 pub mod promote_headers;
 pub mod read_columnar;
 pub mod read_delimited;
+pub mod read_elements;
 pub mod read_file;
+pub mod read_google_sheet;
+pub mod read_html_table;
+pub mod read_log;
+pub mod read_ods;
+pub mod read_xml;
+pub mod read_yaml;
 pub mod reads;
 pub mod rename_column;
 pub mod reorder_columns;
@@ -99,6 +106,10 @@ pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
 pub mod window_column;
+pub mod write_columnar;
+pub mod write_delimited;
+pub mod write_file;
+pub mod write_json;
 
 pub use reads::DraftAnswer;
 
@@ -581,7 +592,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 69] = [
+pub const OPERATIONS: [(&str, Slot); 75] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -638,14 +649,20 @@ pub const OPERATIONS: [(&str, Slot); 69] = [
     ("generate-rows", generate_rows::ui),
     ("manage-ddl", manage_ddl::ui),
     ("read-columnar", read_columnar::ui),
-    ("read-elements", unbuilt),
+    ("read-elements", read_elements::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
     ("parse-address", unbuilt),
-    ("write-file", unbuilt),
-    ("write-delimited", unbuilt),
-    ("write-json", unbuilt),
-    ("write-columnar", unbuilt),
+    ("write-file", write_file::ui),
+    ("write-delimited", write_delimited::ui),
+    ("write-json", write_json::ui),
+    ("write-columnar", write_columnar::ui),
+    ("read-yaml", read_yaml::ui),
+    ("read-log", read_log::ui),
+    ("read-ods", read_ods::ui),
+    ("read-google-sheet", read_google_sheet::ui),
+    ("read-xml", read_xml::ui),
+    ("read-html-table", read_html_table::ui),
     ("write-xlsx", unbuilt),
     ("write-xml", unbuilt),
     ("write-html-table", unbuilt),

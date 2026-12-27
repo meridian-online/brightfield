@@ -405,6 +405,9 @@ fn which_protocol_sheet_preserves_picker_open_how() {
     // First open the folder (registers the multi-table Protocol in recents).
     win.queue.push(OpenRequest::Path(pair));
     win.step();
+    if win.app.sources_browser().is_some() {
+        win.press_key(egui::Key::Enter);
+    }
 
     // Now open `left.csv` tagged as Picker: because it belongs to a multi-table
     // Protocol, Brightfield raises the Which Protocol sheet.
@@ -461,6 +464,9 @@ fn model_pane_whole_run_emits_protocol_run() {
     // Open the two-CSV folder into the model pane, wait for discovery, then trigger a whole run.
     win.queue.push(OpenRequest::Path(pair));
     win.step();
+    if win.app.sources_browser().is_some() {
+        win.press_key(egui::Key::Enter);
+    }
     win.app
         .model_pane_mut()
         .expect("the folder opens into the model pane")

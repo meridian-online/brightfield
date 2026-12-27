@@ -226,6 +226,12 @@ pub fn infer_scales_in(
     ink: ChartInk,
 ) -> ScaleSet {
     let mut set = ScaleSet::in_ink(ink);
+    set.set_plot_frame((
+        x_range.0.min(x_range.1),
+        x_range.0.max(x_range.1),
+        y_range.0.min(y_range.1),
+        y_range.0.max(y_range.1),
+    ));
 
     for (channel, col_name) in channel_map.iter() {
         if *channel == Channel::R {
@@ -403,6 +409,12 @@ pub fn infer_scales_multi_in(
     }
 
     let mut set = ScaleSet::in_ink(ink);
+    set.set_plot_frame((
+        x_range.0.min(x_range.1),
+        x_range.0.max(x_range.1),
+        y_range.0.min(y_range.1),
+        y_range.0.max(y_range.1),
+    ));
 
     for channel in &all_channels {
         if *channel == Channel::R {

@@ -885,11 +885,16 @@ fn record_step_with_history_and_metadata(
         argv.push("--secret");
         argv.push(secret);
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     // No `--dir`: the child stands in `dir`, and arc's default is its working
     // directory. Passing `dir` too would resolve a relative one twice.
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -957,8 +962,13 @@ pub fn record_sql_with_metadata(
     metadata.push_args(&mut argv);
     argv.push("--");
     argv.push(sql);
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = arc_with_args(runner, dir, &argv);
     if out.succeeded {
+        snap.finish();
         Ok(out.stdout.trim().to_string())
     } else {
         Err(refusal(&out.stderr))
@@ -1004,12 +1014,17 @@ pub fn reorder_step_before(
 ) -> Result<String, String> {
     let from = format!("name={step}");
     let to = format!("before={before}");
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = arc_with_args(
         runner,
         dir,
         &["edit-protocol", "reorder", "steps", &from, &to],
     );
     if out.succeeded {
+        snap.finish();
         Ok(out.stdout.trim().to_string())
     } else {
         Err(refusal(&out.stderr))
@@ -1059,9 +1074,14 @@ pub fn record_operator_with_history(
         argv.push("--description");
         argv.push(desc);
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1129,9 +1149,14 @@ pub fn update_operator_with_history(
             argv.push("--clear-description");
         }
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1232,9 +1257,14 @@ pub fn update_step_with_history(
         }
         SecretsUpdate::Clear => argv.push("--clear-secrets"),
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1244,11 +1274,37 @@ pub fn update_step_with_history(
     }
 }
 
+/// Format `text` as a double-quoted single-line YAML scalar, escaping control
+/// characters and Unicode line separators so the value round-trips verbatim on
+/// one line.
+fn yaml_double_quoted(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Format `text` as a safe single-line YAML scalar: bare when it starts with
 /// an ASCII letter or underscore, uses plain identifier/path bytes, and is not
-/// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
-/// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
-/// deserialising as numbers.
+/// a YAML boolean or null keyword; double-quoted with escapes when it contains
+/// a control character or line separator; single-quoted otherwise so
+/// numeric-looking strings such as `2024`, `1.5`, `0x10`, or `1e3` stay
+/// strings rather than deserialising as numbers.
 pub(crate) fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
@@ -1266,6 +1322,11 @@ pub(crate) fn yaml_scalar(text: &str) -> String {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
     if plain {
         text.to_string()
+    } else if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        yaml_double_quoted(text)
     } else {
         format!("'{}'", text.replace('\'', "''"))
     }
@@ -1390,6 +1451,10 @@ pub fn record_check(
         item.push_str(&format!("{indent}  severity: warn\n"));
     }
 
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = if manifest.steps.is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
@@ -1401,6 +1466,7 @@ pub fn record_check(
         arc_with_args(runner, dir, &["edit-protocol", "append", "steps", &item])
     };
     if out.succeeded {
+        snap.finish();
         Ok(rel_path)
     } else {
         let _ = std::fs::remove_file(&full_path);
@@ -1477,6 +1543,10 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
         return Ok(StepRemoval::Gone);
     };
     // The history as it stands, so the entries arc's delete adds are known for its own.
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let history_before = history_ids(runner, dir);
     let path = format!("steps[{at}]");
     let out = arc_with_args(runner, dir, &["edit-protocol", "delete", &path]);
@@ -1501,9 +1571,9 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
                 .steps
                 .iter()
                 .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
-            return Ok(StepRemoval::Removed {
-                left_behind: delete_model(dir, model.filter(|_| !still_named)),
-            });
+            let left_behind = delete_model(dir, model.filter(|_| !still_named));
+            snap.finish();
+            return Ok(StepRemoval::Removed { left_behind });
         }
     }
     if restore_before_delete(runner, dir, history_before.as_deref()) {
@@ -2698,6 +2768,19 @@ mod step_values_tests {
             yaml_scalar("don't drop rows: check"),
             "'don''t drop rows: check'"
         );
+        for raw in [
+            "test -f a\ntest -f b",
+            "a\tb\rc\\\"d",
+            "line\u{2028}sep\u{0007}",
+        ] {
+            let encoded = yaml_scalar(raw);
+            assert!(
+                !encoded.contains('\n') && !encoded.contains('\r'),
+                "single-line YAML scalar: {encoded:?}"
+            );
+            let decoded: String = serde_yaml::from_str(&encoded).expect("valid YAML scalar");
+            assert_eq!(decoded, raw, "round-trips {encoded:?}");
+        }
     }
 
     #[test]

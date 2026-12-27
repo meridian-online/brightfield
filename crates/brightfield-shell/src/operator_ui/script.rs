@@ -637,6 +637,7 @@ pub static UV: OperatorUi = OperatorUi {
     check: Some(check),
     full_edition: true,
     name_rule: step_name,
+    follow: None,
 };
 
 /// The `bun@1` operator slot: run a JavaScript or TypeScript script.
@@ -653,6 +654,7 @@ pub static BUN: OperatorUi = OperatorUi {
     check: Some(check),
     full_edition: true,
     name_rule: step_name,
+    follow: None,
 };
 
 /// The `uvr@1` operator slot: run an R script.
@@ -669,6 +671,7 @@ pub static UVR: OperatorUi = OperatorUi {
     check: Some(check),
     full_edition: true,
     name_rule: step_name,
+    follow: None,
 };
 
 /// Slot reader for `uv@1`, registered in [`super::OPERATORS`].

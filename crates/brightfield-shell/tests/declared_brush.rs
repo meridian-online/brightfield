@@ -53,3 +53,107 @@ fn a_brush_that_reads_a_second_layers_column_keeps_its_rectangle() {
         .committed_rect
         .is_some());
 }
+
+/// Adding a layer from another table on a chart that already has a brush leaves
+/// the brush filtering sibling charts by the original table's column and keeps
+/// its committed rectangle drawn.
+#[test]
+fn adding_a_layer_from_another_table_leaves_an_existing_brush_on_its_original_column() {
+    use brightfield_engine::{ColumnProfile, SemanticType};
+    use brightfield_shell::shelf_edit::{add_layer, put_column_layer, RuleWritten};
+    use brightfield_spec::analysis::ComponentPath;
+    use brightfield_spec::layout::PlotAxis;
+    use brightfield_spec::{parse_spec, serialise_spec, Format};
+
+    let col = |name: &str| ColumnProfile {
+        name: name.to_string(),
+        type_name: "DOUBLE".to_string(),
+        non_null: 2,
+        nulls: 0,
+        distinct: 2,
+        distinct_approximate: false,
+        min: None,
+        max: None,
+        semantic: SemanticType::NotAsked,
+        moments: None,
+        temporal: None,
+        top: None,
+        top_values: Vec::new(),
+        example: None,
+    };
+
+    const SPEC: &str = "\
+params:
+  brush: { select: crossfilter }
+data:
+  stores:
+    - { revenue: 1, margin: 1 }
+    - { revenue: 2, margin: 2 }
+    - { revenue: 3, margin: 3 }
+    - { revenue: 9, margin: 9 }
+  benchmarks:
+    - { period: 1, goal: 2 }
+    - { period: 9, goal: 8 }
+vconcat:
+  - width: 400
+    height: 200
+    plot:
+      - { mark: dot, data: { from: stores, filterBy: $brush }, x: revenue, y: margin }
+      - { select: intervalX, as: $brush }
+  - width: 400
+    height: 200
+    plot:
+      - { mark: dot, data: { from: stores, filterBy: $brush }, x: revenue, y: margin }
+";
+    let mut spec = parse_spec(SPEC, Format::Yaml).expect("parses").spec;
+    let plot0 = ComponentPath("root/vconcat[0]".to_string());
+    let benchmarks = [col("period"), col("goal")];
+    let (_, layer) =
+        add_layer(&mut spec, &plot0, "benchmarks", &benchmarks).expect("adds second table layer");
+    assert_eq!(layer, 1);
+    let kept = RuleWritten::default();
+    put_column_layer(
+        &mut spec,
+        &plot0,
+        layer,
+        PlotAxis::X,
+        "period",
+        &benchmarks,
+        &kept,
+    )
+    .expect("binds x on benchmarks layer");
+    put_column_layer(
+        &mut spec,
+        &plot0,
+        layer,
+        PlotAxis::Y,
+        "goal",
+        &benchmarks,
+        &kept,
+    )
+    .expect("binds y on benchmarks layer");
+
+    let yaml = serialise_spec(&spec).expect("serialises edited dashboard");
+    let mut stage = Stage::open(&yaml);
+    assert_eq!(stage.rows(0), 4, "plot 0 stores layer");
+    assert_eq!(stage.rows(1), 2, "plot 0 benchmarks layer");
+    assert_eq!(stage.rows(2), 4, "plot 1 sibling over stores");
+
+    let from = stage.at(0, On::Number(1.5), On::Number(5.0));
+    let to = stage.at(0, On::Number(3.5), On::Number(5.0));
+    stage.drag(from, to);
+
+    let held = stage.held("brush");
+    assert!(
+        held.len() == 1 && held[0].contains("\"revenue\"") && !held[0].contains("\"period\""),
+        "brush stayed on stores.revenue: {held:?}"
+    );
+    assert_eq!(
+        stage.rows(2),
+        2,
+        "sibling chart over stores filtered cleanly"
+    );
+    assert!(stage.app.chart_doc().composed.plots[0]
+        .committed_rect
+        .is_some());
+}

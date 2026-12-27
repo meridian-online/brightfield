@@ -7,15 +7,13 @@ use std::path::PathBuf;
 
 use brightfield_workbench::{chrome, PaneKey, Recent, Request, RunState};
 use meridian_design::{radius, semantic, spacing};
-use meridian_egui::{NotificationId, Picker, Severity, Toast};
+use meridian_egui::{NotificationId, Severity, Toast};
 
-use crate::overlays::HelpSheet;
 use crate::protocol::{mono_font, ui_font};
 
 use super::protocol_folder::{Move, DOOR_RENAME_UNDER_A_RUN, MOVE_PROTOCOL_BANNER, OPEN_WRITING};
 use super::{
-    display_name, now_secs, plural, remembered_id, MeridianApp, ModelDoc, Overlay, PlaceEdit,
-    PlaceField,
+    display_name, now_secs, plural, remembered_id, MeridianApp, ModelDoc, PlaceEdit, PlaceField,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,6 +83,39 @@ pub(super) const DOOR_COLUMN_WIDTH: f32 = {
         by_cards
     } else {
         by_rows
+    }
+};
+
+/// What the door leaves between its column and its sheet's left and right
+/// edges, where the window is too narrow for the column to stand centred with
+/// room to spare.
+///
+/// Less than [`chrome::view_padding`], which it keeps above and below: at the
+/// default window the Datasets row takes the sheet's whole width but this, and
+/// a wider padding wrapped the sixth card to a second row.
+pub(super) const DOOR_SIDE_PADDING: f32 = spacing::SPACE_2;
+
+/// What the door's navigator rail opens at, outer, in logical points: the
+/// navigator's own default, or what the default window has left once the
+/// door's column, its side padding and the gaps round its sheet are taken out,
+/// whichever is less.
+///
+/// The door's row of cards is sized to stand on one row of the default window
+/// (`DOOR_COLUMN_WIDTH`), and the rail beside it holds two lines of words, so
+/// the rail is what gives way. [`spacing::SPACE_1`] is kept spare, so the row's
+/// last card is not laid out against the exact edge.
+/// `the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen` holds it.
+pub const DOOR_NAVIGATOR_WIDTH: f32 = {
+    let door = DOOR_COLUMN_WIDTH
+        + 2.0 * DOOR_SIDE_PADDING
+        + spacing::SPACE_1
+        + chrome::sheet_inset()
+        + chrome::region_gap();
+    let left = brightfield_workbench::persist::DEFAULT_WINDOW_SIZE[0] - door;
+    if left < brightfield_workbench::arrangement::NAVIGATOR_RAIL_WIDTH {
+        left
+    } else {
+        brightfield_workbench::arrangement::NAVIGATOR_RAIL_WIDTH
     }
 };
 
@@ -248,11 +279,10 @@ pub struct DoorRow {
 ///
 /// Sized so the door's six cards and their five gaps lie on one row of the
 /// door's content column at the default 1280-point window. That column is
-/// not the window: the navigator rail and the panel margins come off it, and
-/// `ui.available_width()` measured inside the door's scroll area at the
-/// default size is 1024. `6 × 156 + 5 × 16 = 1016` fits it with 8 points
-/// spare; 157 would be the widest whole width, and 158 and up wrap the sixth
-/// card to a second row.
+/// not the window: the door's navigator rail, the gaps round the door's sheet
+/// and [`DOOR_SIDE_PADDING`] come off it, and [`DOOR_NAVIGATOR_WIDTH`] is
+/// worked out so that what is left holds `6 × 156 + 5 × 16 = 1016` with 2
+/// points spare. A wider card narrows that rail, down to its floor.
 /// `the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen` is what
 /// holds it.
 const CARD_WIDTH: f32 = 156.0;
@@ -627,7 +657,7 @@ impl MeridianApp {
         self.charts.doc.is_empty()
             && !self.protocol.doc.model.has_assets()
             && self.tiles.is_none()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && self.empty_protocol.is_none()
             // A restricted Protocol is open even with no steps or panels to draw: its band says
             // what it is and offers Trust.
@@ -1029,7 +1059,7 @@ impl MeridianApp {
             });
 
         if open_help {
-            self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+            self.open_help(ui.ctx());
         }
         if new_protocol {
             self.ask_new_protocol();
@@ -1128,9 +1158,10 @@ impl MeridianApp {
             clicks.new_protocol = true;
         }
         ui.add_space(spacing::CONTROL_GAP);
+        // The button says the name of the sheet it opens.
         let help_label = match help_key {
-            Some(k) => format!("Keyboard help  {k}"),
-            None => "Keyboard help".to_string(),
+            Some(k) => format!("{}  {k}", super::KEYS_SHEET_TITLE),
+            None => super::KEYS_SHEET_TITLE.to_string(),
         };
         let help = ui.button(egui::RichText::new(help_label).font(ui_font()));
         self.door_help = Some(help.rect);
@@ -1412,7 +1443,7 @@ impl MeridianApp {
         if ui.is_rect_visible(rect) {
             let painter = ui.painter().with_clip_rect(rect);
             if response.hovered() {
-                painter.rect_filled(rect, radius::NONE, chrome::colour(sem.surfaces.raised));
+                painter.rect_filled(rect, radius::NONE, chrome::colour(door_row_hover(sem)));
             }
             let mid = rect.center().y;
             if !renaming {
@@ -1661,9 +1692,29 @@ impl MeridianApp {
     }
 }
 
+/// The fill under a hovered row of the door's Protocol list, which is the row F2 renames. The
+/// door stands on a sheet, so it is the tone a row on a sheet takes under the pointer.
+fn door_row_hover(sem: &semantic::Semantic) -> meridian_design::colour::Rgba {
+    sem.rows.hover_background
+}
+
 #[cfg(test)]
 mod tests {
     use super::relative_time;
+
+    /// A hovered row of the door's list shows against the sheet the door stands on, in light and
+    /// in dark: the raised tone under it would be no fill at all.
+    #[test]
+    fn a_hovered_door_row_shows_against_the_sheet() {
+        for dark in [false, true] {
+            let sem = meridian_design::semantic(dark);
+            assert_ne!(
+                super::door_row_hover(sem),
+                sem.surfaces.raised,
+                "dark: {dark}"
+            );
+        }
+    }
 
     /// Every bucket of a Protocols row's relative time, walked from both
     /// sides of every boundary.
