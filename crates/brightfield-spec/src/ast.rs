@@ -326,7 +326,7 @@ impl Interactor {
     /// its kind on the other axis, and each `x` or `y` it names under
     /// `channels:` the other. A pan or zoom's own `x:`, `y:`, `xfield:` and
     /// `yfield:` change places too, so it moves the selection it moved. `None`
-    /// where nothing changes.
+    /// where the turned one is the same as this.
     #[must_use]
     pub fn turned(&self) -> Option<Self> {
         let mut turned = self.clone();
