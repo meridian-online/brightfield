@@ -667,7 +667,8 @@ fn offers_the_protocol_form(app: &brightfield_shell::window::MeridianApp) -> boo
         .is_some_and(|offered| offered.missing().is_none())
 }
 
-/// The three forms that add a step running a script are refused in the managed edition, each
+/// The three forms that add a step running a script, and the one whose operator starts uv to
+/// fetch from a REST API, are refused in the managed edition, each
 /// saying the command needs Brightfield Studio, on a Protocol where the form that runs another
 /// Protocol is offered.
 #[test]
@@ -688,6 +689,8 @@ fn the_script_step_forms_need_brightfield_studio() {
         ("op-uv", "Run a Python script"),
         ("op-bun", "Run a JavaScript or TypeScript script"),
         ("op-uvr", "Run an R script"),
+        // Its operator starts uv, as a Python script's does.
+        ("op-dlt", "Fetch from a REST API"),
     ] {
         let refusal = format!("{title} needs Brightfield Studio.");
         assert_eq!(
@@ -773,7 +776,7 @@ fn the_script_step_forms_are_offered_in_the_full_edition() {
         "the Protocol opens",
         offers_the_protocol_form,
     );
-    for verb in ["op-uv", "op-bun", "op-uvr"] {
+    for verb in ["op-uv", "op-bun", "op-uvr", "op-dlt"] {
         assert_eq!(
             app.availability_of(verb)
                 .as_ref()

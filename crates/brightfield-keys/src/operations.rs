@@ -127,8 +127,8 @@ fn protocol_operator(longname: &'static str, label: &'static str, help: &'static
     )
 }
 
-/// A `Protocol`-scoped operator that runs a script the Protocol carries, with
-/// a program from outside the app.
+/// A `Protocol`-scoped operator that starts a program from outside the app,
+/// as one that runs a script the Protocol carries does.
 fn script_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
     operator_entry(
         longname,
@@ -1349,7 +1349,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_DLT_BUILT,
             Stage::Connect,
-            protocol_operator(
+            script_operator(
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",

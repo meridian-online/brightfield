@@ -607,7 +607,19 @@ mod tests {
                 ui.verb
             );
         }
+        // A built slot is marked when its operator starts a program from
+        // outside the app, by the table the edition check reads.
+        for ui in built() {
+            let starts_one = crate::beyond_edition::OPERATORS
+                .iter()
+                .find(|(name, _)| *name == ui.op_name)
+                .is_none_or(|(_, program)| {
+                    program.is_some_and(|p| p != crate::beyond_edition::FINETYPE)
+                });
+            assert_eq!(ui.full_edition, starts_one, "{}", ui.op_name);
+        }
         assert!(by_verb("op-uv").is_some_and(|u| u.full_edition));
+        assert!(by_verb("op-dlt").is_some_and(|u| u.full_edition));
         assert!(by_verb("op-convert-charset").is_some_and(|u| !u.full_edition));
         assert!(by_verb("op-run-protocol").is_some_and(|u| !u.full_edition));
         static FULL: OperatorUi = OperatorUi {

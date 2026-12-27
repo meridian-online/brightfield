@@ -335,6 +335,13 @@ pub struct TypedStep {
 }
 
 impl TypedStep {
+    /// Whether the step holds no SQL of its own: it runs an operator or a
+    /// command, and its `statement` is empty.
+    #[must_use]
+    pub fn holds_no_sql(&self) -> bool {
+        self.operator.is_some() || self.command.is_some()
+    }
+
     /// The step as one of the steps after the load, on the first table it
     /// reads: a SQL step with the statement as its argument, a check step, an
     /// operator step, a command step, or, for a step an operation made, that

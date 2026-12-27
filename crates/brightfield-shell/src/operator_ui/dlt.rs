@@ -658,7 +658,7 @@ pub static UI: OperatorUi = OperatorUi {
     defaults,
     field_widget: Some(field_widget),
     check: None,
-    full_edition: false,
+    full_edition: true,
     name_rule: step_name,
     follow: None,
 };

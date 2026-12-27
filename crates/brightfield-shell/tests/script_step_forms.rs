@@ -141,6 +141,29 @@ impl Window {
         self.settle();
     }
 
+    /// Click the spine's row for `step`, which opens the step in the canvas.
+    fn click_step_row(&mut self, step: &str) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.run(vec![press(
+                egui::Key::B,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )]);
+            self.settle();
+        }
+        let row = self
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.matches_step(step))
+            .cloned()
+            .unwrap_or_else(|| panic!("no spine row for {step}"));
+        let at = row
+            .step_rect
+            .unwrap_or_else(|| panic!("no place to click for {step}: {row:?}"))
+            .center();
+        self.click(at);
+    }
+
     fn open_protocol(&mut self, dir: &Path) {
         let ctx = self.ctx.clone();
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
@@ -539,6 +562,84 @@ fn an_r_script_step_is_found_filled_kept_saved_and_run() {
         // arc runs a copy of the script with its pins written beneath it.
         script_argument_ends_with: "/script.R",
     });
+}
+
+/// A kept script step, not yet saved, holds an operator and no SQL. Opened from its row it is
+/// given no SQL buffer, SQL typed for it lands nowhere, and Save writes the operator step.
+#[test]
+fn a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit() {
+    let (_held, root) = isolate("kept_operator_opens");
+    let proto = root.join("proto");
+    let script = "scripts/clean.py";
+    protocol_with(
+        &proto,
+        "kept_operator_opens",
+        &[(script, "print('clean')\n")],
+    );
+
+    let mut win = Window::empty(&root.join("history"));
+    win.open_protocol(&proto);
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.start_operator("op-uv", &ctx),
+        "the form starts on a trusted Protocol: {:?}",
+        win.app.operation_said()
+    );
+    win.wait_for_operator_form();
+    win.set("reads", serde_json::json!(["input.csv"]));
+    win.set("produces", serde_json::json!([PRODUCED]));
+    win.settle();
+    assert!(win.can_keep(), "{:?}", win.first_fault());
+    win.keep();
+    assert!(
+        win.app.making_operator().is_none(),
+        "the form was kept: {:?}",
+        win.app.operation_said()
+    );
+    let kept = win.app.chart_doc().typed_steps().to_vec();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let name = kept[0].name.clone();
+    assert!(kept[0].holds_no_sql());
+    assert!(kept[0].statement.is_empty());
+
+    win.click_step_row(&name);
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.step.as_deref(), Some(name.as_str()), "{}", win.said());
+    assert!(snap.buffer.is_none(), "no SQL is held: {:?}", snap.buffer);
+    assert!(win.app.step_sql_buffer(&name).is_none());
+
+    // SQL typed for the step, as the editor would type it, has no buffer to land in.
+    win.app.set_step_sql_text(&ctx, &name, "SELECT 1 AS n");
+    win.settle();
+    assert!(win.app.step_sql_buffer(&name).is_none());
+    let kept = win.app.chart_doc().typed_steps().to_vec();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        kept[0].operator.as_ref().map(|o| o.op_ref.as_str()),
+        Some("uv@1")
+    );
+
+    win.cmd_s();
+    assert!(
+        win.app.chart_doc().typed_steps().is_empty(),
+        "Save recorded the step: {}",
+        win.said()
+    );
+    let manifest = std::fs::read_to_string(proto.join(arc::spec::MANIFEST_FILENAME))
+        .expect("the Protocol file");
+    let saved: serde_yaml::Value =
+        serde_yaml::from_str(&manifest).expect("the Protocol file is YAML");
+    let step = saved["steps"]
+        .as_sequence()
+        .and_then(|steps| {
+            steps
+                .iter()
+                .find(|s| s["name"].as_str() == Some(name.as_str()))
+        })
+        .unwrap_or_else(|| panic!("the saved step {name}:\n{manifest}"));
+    assert_eq!(step["op"].as_str(), Some("uv@1"), "{manifest}");
+    assert_eq!(step["with"]["script"].as_str(), Some(script), "{manifest}");
+    assert!(step.get("sql").is_none(), "{manifest}");
 }
 
 #[test]

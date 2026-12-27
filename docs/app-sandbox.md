@@ -82,7 +82,7 @@ What the managed edition does with each of the five kinds of step that run somet
 | A line of shell (`command:`) | Run a command is greyed, and says "Run a command needs Brightfield Studio." | Opens restricted, naming the step and the program its line starts. |
 | Another Protocol (`run_protocol@1`) | Run a reusable Protocol is offered, and its form opens. | Runs when the other Protocol is a folder whose steps the edition runs. Otherwise opens restricted, as below. |
 
-The three script commands are greyed through the `FullEdition` need their slots carry (`OperatorUi::full_edition`), and Run a command through the same need on its registry entry, so the palette, the ribbon and a refused start say the one sentence.
+The three script commands are greyed through the `FullEdition` need their slots carry (`OperatorUi::full_edition`), as is Fetch from a REST API, whose `dlt` operator starts `uv`, and Run a command through the same need on its registry entry, so the palette, the ribbon and a refused start say the one sentence.
 
 A `run_protocol` step is read through to the Protocol it runs (`child_beyond` in `beyond_edition.rs`):
 
