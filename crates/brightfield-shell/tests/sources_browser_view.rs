@@ -1,9 +1,10 @@
 //! **The sources browser, drawn**: by click as well as by key, its foot naming the keys of the
 //! column that holds them, its previews read off the frame thread, and its colours the window's
-//! theme in both modes. And the window around it: New Protocol, `A` and Add source… open it, a
-//! folder whose tables dovetail proposes joins between opens it on that folder's canvas, from the
-//! picker and from a drop alike, a folder with no join is added at once, and what the browser adds is kept in the
-//! Protocol with the joins accepted on its canvas.
+//! theme in both modes. And the window around it: New Protocol, `A` and Add source… open it. A
+//! folder holding two or more non-`.json` data files opens the Add sources list on its own files
+//! first (whether or not any tables join, from the picker and from a drop alike, and even when its
+//! parent cannot be listed), a folder with one such file skips the list, and the ticked files load
+//! into the Protocol with the joins accepted on its canvas.
 //!
 //! The view's tests draw a [`Sheet`] into a plain context over folders of this file's own, with
 //! previews that answer at once or wait for the test. The window's tests run a headless window
@@ -681,12 +682,12 @@ fn analyst_keeps(win: &Window, left: (&str, &str), right: (&str, &str)) -> bool 
     })
 }
 
-/// The App Sandbox grants a dropped folder and not the one it sits in, so the browser, which lists
-/// a folder in its parent, has nothing to show the joins on. A parent that can be passed through
-/// and not listed refuses the same read.
+/// The App Sandbox grants a dropped folder and not the one it sits in. The Add sources sheet
+/// lists the dropped folder's own files directly rather than its parent, so both editions show the
+/// same file picker even when the parent cannot be listed.
 #[cfg(unix)]
 #[test]
-fn a_folder_whose_parent_cannot_be_listed_lands_on_the_model() {
+fn a_folder_whose_parent_cannot_be_listed_opens_the_add_sources_list() {
     use std::os::unix::fs::PermissionsExt;
     let place = input("unlisted-parent");
     let folder = retail(&place);
@@ -697,9 +698,8 @@ fn a_folder_whose_parent_cannot_be_listed_lands_on_the_model() {
     allow(0o311);
     let unlisted = std::fs::read_dir(&place).is_err();
     let mut win = Window::new();
-    win.app.open_queue().push(OpenRequest::Path(folder));
+    win.app.open_queue().push(OpenRequest::Path(folder.clone()));
     win.settle();
-    allow(0o755);
 
     assert!(
         unlisted,
@@ -707,15 +707,41 @@ fn a_folder_whose_parent_cannot_be_listed_lands_on_the_model() {
     );
     assert_eq!(
         win.app.open_overlay(),
-        None,
-        "no sheet covers the diagram: {}",
+        Some("sources-browser"),
+        "the Add sources list opens on the folder's own files: {}",
         win.said()
     );
-    let pane = win.app.model_pane().expect("the model is drawn");
-    assert_eq!(pane.protocol.sources.tables.len(), 3);
     assert!(
-        !pane.model.relationships.is_empty(),
-        "with dovetail's joins on it"
+        win.app.model_pane().is_none(),
+        "nothing has loaded before the user confirms"
+    );
+    let b = win.browser();
+    assert_eq!(b.dir(), folder.as_path());
+    assert_eq!(b.marks.len(), 3, "all three CSVs start ticked");
+
+    // Untick the first file (customers.csv) and confirm: only the two remaining files load.
+    win.key(egui::Key::Space);
+    win.key(egui::Key::Enter);
+    allow(0o755);
+
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win.app.model_pane().expect("the model is drawn");
+    let names: Vec<&str> = pane
+        .protocol
+        .sources
+        .tables
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["loyalty_visits", "stores"],
+        "only the ticked files loaded"
+    );
+    assert_eq!(
+        pane.protocol.dir.file_name().unwrap(),
+        "retail",
+        "named after the dropped folder"
     );
 }
 
@@ -732,27 +758,42 @@ fn a_folder_with_a_proposed_join_opens_the_browser_on_it_before_adding() {
         "the browser opens on the folder: {}",
         win.said()
     );
+    assert!(
+        win.app.open_protocol_dir().is_none(),
+        "no Protocol is created until the user confirms"
+    );
+    assert_eq!(win.browser().dir(), folder.as_path());
+    assert_eq!(win.browser().focus, Pane::List);
+    assert_eq!(win.browser().marks.len(), 3);
+    win.until("suggested joins arrive", 60, |w| {
+        !w.browser().canvas_joins().is_empty()
+    });
+    let joins: Vec<ProposedJoin> = win
+        .browser()
+        .canvas_joins()
+        .iter()
+        .map(|(j, _)| j.clone())
+        .collect();
+    assert!(
+        win.browser()
+            .canvas_joins()
+            .iter()
+            .all(|(_, accepted)| !accepted),
+        "none accepted yet"
+    );
+
+    // Tab to suggested joins, Space accepts the first, and Enter creates the Protocol with it.
+    win.key(egui::Key::Tab);
+    assert_eq!(win.browser().focus, Pane::Canvas);
+    win.key(egui::Key::Space);
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     let made = win.app.open_protocol_dir().expect("the Protocol was made");
     assert_eq!(
         made.file_name().unwrap(),
         "retail",
         "named after the folder"
     );
-    let b = win.browser();
-    assert_eq!(b.canvas_folder(), Some(folder.as_path()));
-    assert_eq!(b.focus, Pane::Canvas, "its canvas holds the keys");
-    let joins: Vec<ProposedJoin> = b.canvas_joins().iter().map(|(j, _)| j.clone()).collect();
-    assert!(!joins.is_empty(), "dovetail's joins are on the canvas");
-    assert!(
-        b.canvas_joins().iter().all(|(_, accepted)| !accepted),
-        "none accepted yet"
-    );
-
-    // Space accepts the first, and Enter adds the folder: it is a source already, so the join
-    // is kept in its model as the analyst's, and nothing is added twice.
-    win.key(egui::Key::Space);
-    win.key(egui::Key::Enter);
-    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     let first = &joins[0];
     assert!(
         analyst_keeps(
@@ -769,7 +810,7 @@ fn a_folder_with_a_proposed_join_opens_the_browser_on_it_before_adding() {
         "the folder's three tables, once each"
     );
 
-    // From a drop on the door, alike.
+    // From a drop on the door, alike; pressing Esc cancels without creating a Protocol.
     let dropped = retail(&input("proposed-drop"));
     let mut win = Window::new();
     assert!(win.app.front_door_is_live());
@@ -787,15 +828,22 @@ fn a_folder_with_a_proposed_join_opens_the_browser_on_it_before_adding() {
         "a dropped folder opens the browser on it too: {}",
         win.said()
     );
-    assert_eq!(win.browser().canvas_folder(), Some(dropped.as_path()));
-    assert!(!win.browser().canvas_joins().is_empty());
+    assert_eq!(win.browser().dir(), dropped.as_path());
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(
+        win.app.front_door_is_live(),
+        "cancelling leaves the window on the front door with nothing loaded"
+    );
 }
 
 #[test]
-fn a_folder_of_one_table_or_no_joins_is_added_at_once() {
+fn a_folder_of_one_table_skips_the_list_and_two_without_joins_opens_it() {
+    // A folder with one non-json data file skips the list (even if a .json file sits beside it).
     let one = input("one-table").join("quakes");
     std::fs::create_dir_all(&one).expect("a folder");
     std::fs::write(one.join("quakes.csv"), QUAKES).expect("a CSV");
+    std::fs::write(one.join("datapackage.json"), "{\"name\":\"quakes\"}\n").expect("a json");
     let mut win = Window::new();
     win.app.open_queue().push(OpenRequest::Path(one));
     win.settle();
@@ -806,6 +854,7 @@ fn a_folder_of_one_table_or_no_joins_is_added_at_once() {
         win.said()
     );
 
+    // Two data files with no joins still open the Add sources list first so the user can pick.
     let apart = input("no-joins").join("apart");
     std::fs::create_dir_all(&apart).expect("a folder");
     std::fs::write(
@@ -818,20 +867,166 @@ fn a_folder_of_one_table_or_no_joins_is_added_at_once() {
         "colour,hex\nred,#ff0000\ngreen,#00ff00\nblue,#0000ff\n",
     )
     .expect("a CSV");
-    let mut win = Window::new();
-    win.app.open_queue().push(OpenRequest::Path(apart));
+    let mut win = Window::previewing(instant(Vec::new()));
+    win.app.open_queue().push(OpenRequest::Path(apart.clone()));
     win.settle();
-    let pane = win.app.model_pane().expect("two tables open the model");
-    assert!(
-        pane.model.relationships.is_empty(),
-        "dovetail proposes no join between them: {:?}",
-        pane.model.relationships
-    );
     assert_eq!(
         win.app.open_overlay(),
-        None,
-        "with no join to accept, the model is drawn at once"
+        Some("sources-browser"),
+        "two tables with no joins still open the list first"
     );
+    assert!(win.app.model_pane().is_none(), "nothing loaded yet");
+    assert_eq!(win.browser().marks.len(), 2);
+
+    // Unticking colours.csv leaves only weather.csv, which loads straight onto its one-table Grid.
+    win.key(egui::Key::Space);
+    assert_eq!(win.browser().marks.len(), 1);
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let own = win
+        .app
+        .own_protocol()
+        .expect("one ticked file opens on its grid");
+    assert_eq!(own.sources.tables.len(), 1);
+    assert_eq!(own.sources.tables[0].name, "weather");
+
+    // Keeping both ticked loads both into the Model diagram.
+    let mut win2 = Window::previewing(instant(Vec::new()));
+    win2.app.open_queue().push(OpenRequest::Path(apart));
+    win2.settle();
+    assert_eq!(win2.app.open_overlay(), Some("sources-browser"));
+    win2.key(egui::Key::Enter);
+    let pane = win2
+        .app
+        .model_pane()
+        .expect("two ticked files open the model");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+    assert!(pane.model.relationships.is_empty());
+}
+
+#[test]
+fn a_folder_with_json_lists_it_unticked_and_checkbox_clicks_pick_files() {
+    let dir = input("folder-with-json").join("mixed");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let a = dir.join("alpha.csv");
+    let b = dir.join("beta.csv");
+    let json = dir.join("events.json");
+    std::fs::write(&a, QUAKES).expect("alpha csv");
+    std::fs::write(&b, CUSTOMERS).expect("beta csv");
+    std::fs::write(
+        &json,
+        "[{\"id\":1,\"kind\":\"click\"},{\"id\":2,\"kind\":\"view\"}]\n",
+    )
+    .expect("events json");
+
+    let mut win = Window::previewing(instant(Vec::new()));
+    win.app.open_queue().push(OpenRequest::Path(dir));
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("sources-browser"));
+    assert!(win.browser().marks.contains(&a));
+    assert!(win.browser().marks.contains(&b));
+    assert!(
+        !win.browser().marks.contains(&json),
+        ".json starts unticked"
+    );
+
+    // Click beta.csv's checkbox to untick it and events.json's checkbox to tick it.
+    let click_box = |win: &mut Window, path: &Path| {
+        let rect = win
+            .app
+            .sources_browser()
+            .expect("browser open")
+            .drawn()
+            .checkboxes
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("checkbox for {}", path.display()));
+        let at = rect.center();
+        win.run(vec![
+            egui::Event::PointerMoved(at),
+            button_at(at, true),
+            button_at(at, false),
+        ]);
+        win.settle();
+    };
+    click_box(&mut win, &b);
+    assert!(
+        !win.browser().marks.contains(&b),
+        "clicking unticks beta.csv"
+    );
+    click_box(&mut win, &json);
+    assert!(
+        win.browser().marks.contains(&json),
+        "clicking ticks events.json"
+    );
+
+    // Tab into Pane::Places, then click the confirm button ("Add 2 files"): it must still confirm.
+    win.key(egui::Key::Tab);
+    assert_eq!(win.browser().focus, Pane::Places);
+    let confirm = win
+        .app
+        .sources_browser()
+        .expect("browser open")
+        .drawn()
+        .confirm_rect
+        .expect("confirm button drawn");
+    let at = confirm.center();
+    win.run(vec![
+        egui::Event::PointerMoved(at),
+        button_at(at, true),
+        button_at(at, false),
+    ]);
+    win.settle();
+
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win
+        .app
+        .model_pane()
+        .expect("two ticked files open the model");
+    let names: Vec<&str> = pane
+        .protocol
+        .sources
+        .tables
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(names, ["alpha", "events"]);
+}
+
+#[test]
+fn a_folder_over_preview_table_limit_opens_list_and_defers_joins() {
+    let dir = input("over-16").join("many");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for i in 0..17 {
+        std::fs::write(dir.join(format!("t{i:02}.csv")), QUAKES).expect("a csv");
+    }
+    let mut win = Window::new();
+    win.app.open_queue().push(OpenRequest::Path(dir));
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("sources-browser"));
+    assert_eq!(win.browser().marks.len(), 17);
+    // The real `propose_joins` hits the 16-file limit without running dovetail and reports it.
+    win.until("join preview reports the 16-file limit", 10, |w| {
+        w.app
+            .sources_browser()
+            .and_then(|s| s.drawn().joins_note.as_deref())
+            .is_some_and(|n| n.contains("17 data files") && n.contains("Model diagram"))
+    });
+    assert!(win.browser().canvas_joins().is_empty());
+
+    // Untick 15 files so only 2 load.
+    for _ in 0..15 {
+        win.key(egui::Key::Space);
+    }
+    assert_eq!(win.browser().marks.len(), 2);
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win
+        .app
+        .model_pane()
+        .expect("two ticked files open the model");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
 }
 
 #[test]
@@ -1472,7 +1667,11 @@ fn an_add_from_the_browser_keeps_the_folder_with_its_accepted_joins() {
 #[test]
 fn a_folder_dropped_on_an_empty_protocol_opens_the_browser_on_its_canvas() {
     let folder = retail(&input("dropped-on-empty"));
-    let mut win = Window::previewing(instant(Vec::new()));
+    let join = ProposedJoin::new(
+        ("loyalty_visits", "customer_id"),
+        ("customers", "customer_id"),
+    );
+    let mut win = Window::previewing(instant(vec![join.clone()]));
     win.app
         .make_new_protocol_in(&win.ctx.clone(), &input("dropped-on-empty-protocols"));
     win.settle();
@@ -1491,40 +1690,43 @@ fn a_folder_dropped_on_an_empty_protocol_opens_the_browser_on_its_canvas() {
     assert_eq!(
         win.app.open_overlay(),
         Some("sources-browser"),
-        "the folder is added and the browser opens on its canvas: {}",
+        "the Add sources list opens before adding: {}",
         win.said()
     );
-    let b = win.browser();
-    assert_eq!(b.canvas_folder(), Some(folder.as_path()));
-    assert_eq!(b.focus, Pane::Canvas);
-    let first = b
-        .canvas_joins()
-        .first()
-        .map(|(j, _)| j.clone())
-        .expect("dovetail's joins are on the canvas");
-    assert!(b.canvas_joins().iter().all(|(_, accepted)| !accepted));
+    assert!(
+        win.app.empty_protocol().is_some(),
+        "nothing has been added to the empty Protocol yet"
+    );
+    assert_eq!(win.browser().dir(), folder.as_path());
+    assert_eq!(win.browser().marks.len(), 3);
+    win.until("suggested joins arrive", 10, |w| {
+        !w.browser().canvas_joins().is_empty()
+    });
 
+    // Accept the suggested join, then confirm: the Protocol is named after the dropped folder.
+    win.key(egui::Key::Tab);
+    assert_eq!(win.browser().focus, Pane::Canvas);
     win.key(egui::Key::Space);
     win.key(egui::Key::Enter);
     assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(
         analyst_keeps(
             &win,
-            (&first.left.0, &first.left.1),
-            (&first.right.0, &first.right.1)
+            (&join.left.0, &join.left.1),
+            (&join.right.0, &join.right.1)
         ),
         "the accepted join is the analyst's"
     );
+    let pane = win.app.model_pane().expect("the model");
     assert_eq!(
-        win.app
-            .model_pane()
-            .expect("the model")
-            .protocol
-            .sources
-            .tables
-            .len(),
+        pane.protocol.sources.tables.len(),
         3,
         "the folder's tables, added once"
+    );
+    assert_eq!(
+        pane.protocol.dir.file_name().unwrap(),
+        "retail",
+        "the Untitled Protocol took the dropped folder's name"
     );
 }
 
@@ -1662,11 +1864,11 @@ fn the_sources_browser_on_a_folders_canvas_dark_baseline() {
     canvas_baseline(Mode::Dark, "sources_browser_canvas_dark");
 }
 
-/// A folder whose Protocol a worker made while a draft was made over the table open before it
-/// asks about the draft, and agreeing opens the Protocol the worker made as its first open: the
-/// browser opens on the folder's proposed joins, as it does for the folder opened over no draft.
+/// Opening a folder of two or more tables over an unsaved draft shows the Add sources list first
+/// without disturbing the draft; confirming raises the close question, and agreeing builds the
+/// Protocol of the ticked files on a worker and lands on the Model diagram.
 #[test]
-fn a_folder_made_on_a_worker_over_a_draft_still_opens_the_browser_on_its_joins() {
+fn a_folder_opened_over_a_draft_asks_after_confirming_files() {
     let folder = retail(&input("proposed-over-draft"));
     let csv = input("proposed-over-draft-table").join("over_draft_housing.csv");
     std::fs::copy(
@@ -1674,17 +1876,11 @@ fn a_folder_made_on_a_worker_over_a_draft_still_opens_the_browser_on_its_joins()
         &csv,
     )
     .expect("the housing sample copies");
-    let mut win = Window::new();
+    let mut win = Window::previewing(instant(Vec::new()));
     win.app.set_opening_protocols_on_a_worker(true);
     win.app.open_queue().push(OpenRequest::Path(csv));
     win.until("the table opens", 120, |w| {
         w.app.opening_protocol().is_none() && w.app.open_protocol_dir().is_some()
-    });
-
-    win.app.hold_worker_opens(true);
-    win.app.open_queue().push(OpenRequest::Path(folder.clone()));
-    win.until("the folder's Protocol is made", 120, |w| {
-        w.app.worker_open_read()
     });
     win.app
         .chart_doc_mut()
@@ -1694,8 +1890,20 @@ fn a_folder_made_on_a_worker_over_a_draft_still_opens_the_browser_on_its_joins()
         });
     win.settle();
     assert!(win.app.carries_unsaved_mark(), "the filter is a draft");
-    win.app.hold_worker_opens(false);
+
+    // Opening the folder shows Add sources first; Esc leaves the draft untouched.
+    win.app.open_queue().push(OpenRequest::Path(folder.clone()));
     win.settle();
+    assert_eq!(win.app.open_overlay(), Some("sources-browser"));
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(win.app.carries_unsaved_mark(), "Esc preserved the draft");
+
+    // Confirming the folder's files raises the close question; agreeing lands on the Model diagram.
+    win.app.open_queue().push(OpenRequest::Path(folder));
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("sources-browser"));
+    win.key(egui::Key::Enter);
     assert_eq!(
         win.app.open_overlay(),
         Some("close-question"),
@@ -1707,14 +1915,20 @@ fn a_folder_made_on_a_worker_over_a_draft_still_opens_the_browser_on_its_joins()
         &ctx,
         brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
     );
-    win.settle();
+    win.until("the model opens", 120, |w| {
+        w.app.opening_protocol().is_none() && w.app.model_pane().is_some()
+    });
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert_eq!(
-        win.app.open_overlay(),
-        Some("sources-browser"),
-        "the browser opens on the folder: {}",
-        win.said()
+        win.app
+            .model_pane()
+            .expect("model pane")
+            .protocol
+            .sources
+            .tables
+            .len(),
+        3
     );
-    assert_eq!(win.browser().canvas_folder(), Some(folder.as_path()));
 }
 
 #[test]

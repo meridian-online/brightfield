@@ -122,7 +122,6 @@ fn use_weight(at_secs: u64, now_secs: u64) -> u64 {
     let age = now_secs.saturating_sub(at_secs) as f64;
     let factor = 0.5_f64.powf(age / FRECENCY_HALF_LIFE_SECS as f64);
     // In range: the product lies between 0 and FRESH_USE_WEIGHT.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let weight = (FRESH_USE_WEIGHT * factor).round() as u64;
     weight.max(1)
 }

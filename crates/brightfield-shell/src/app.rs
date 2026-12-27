@@ -328,8 +328,11 @@ pub(crate) struct ChartStash {
     generated_text_saved: bool,
     protocol_tables: Vec<String>,
     layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+    generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
+    generated_title_units: std::collections::BTreeMap<String, String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
+    interval_drags: IntervalDrags,
     explorer_filter: crate::explorer_filter::ExplorerFilterState,
     /// The edits the stashed chart draws and its file does not hold, with
     /// their undo, so the chart put back reads Edited as it draws.
@@ -345,6 +348,16 @@ pub(crate) struct ChartStash {
     /// the table's moves travel with the table's work through
     /// [`ChartDoc::take_protocol_work`] and [`ChartDoc::put_protocol_work`].
     chart_moves: Vec<ExploratoryMove>,
+}
+
+impl ChartStash {
+    /// Signal any dense-region worker on the stashed dashboard to stop,
+    /// without waiting for its threads.
+    pub(crate) fn stop_regions(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.regions_mut().stop_all();
+        }
+    }
 }
 
 /// **The work a document holds for the Protocol rather than for its chart**:
@@ -822,6 +835,10 @@ pub struct ChartDoc {
     /// and a headless test drives it; see [`crate::interval_drag`] for why the
     /// handle position cannot live in [`Self::composed`].
     pub interval_drags: IntervalDrags,
+    /// Live models and drawn rects for spec-declared page inputs (`menu`,
+    /// `slider`, `search`, `table`). Cleared on document swaps and rebuilt
+    /// lazily on first draw.
+    pub page_inputs: crate::inputs::PageInputsState,
     /// Whether an input widget is being dragged on this frame — see
     /// [`Self::set_input_dragging`].
     input_dragging: bool,
@@ -922,6 +939,11 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// Original generated scales and title units captured before an in-place preference update
+    /// clears `scale` or changes `title_unit`, so a still-live scaled histogram keeps its bin
+    /// tooltip unit and recognises its original generated axis title if the column is swapped.
+    generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
+    generated_title_units: std::collections::BTreeMap<String, String>,
     /// [`Self::column_facts`] measured over the rows the grid's `where` keeps,
     /// with the condition they were measured under and the profiles they were
     /// measured from: the last answer the window's worker read, kept while a
@@ -1062,6 +1084,7 @@ impl ChartDoc {
             active_selections: Vec::new(),
             explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
+            page_inputs: crate::inputs::PageInputsState::default(),
             input_dragging: false,
             interaction_fault: None,
             shelf_refusal: None,
@@ -1082,6 +1105,8 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            generated_scales: std::collections::BTreeMap::new(),
+            generated_title_units: std::collections::BTreeMap::new(),
             grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
@@ -1182,6 +1207,7 @@ impl ChartDoc {
             active_selections: Vec::new(),
             explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
+            page_inputs: crate::inputs::PageInputsState::default(),
             input_dragging: false,
             interaction_fault: None,
             shelf_refusal: None,
@@ -1202,6 +1228,8 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            generated_scales: std::collections::BTreeMap::new(),
+            generated_title_units: std::collections::BTreeMap::new(),
             grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
@@ -1243,6 +1271,7 @@ impl ChartDoc {
         self.explorer_filter.clear();
         // The handle positions described the replaced document's sliders.
         self.interval_drags.clear();
+        self.page_inputs.clear();
         self.input_dragging = false;
         // …and the fault described the replaced document's gesture. Left
         // standing it would put the outgoing spec's banner over the incoming
@@ -1252,6 +1281,7 @@ impl ChartDoc {
         // …and an edit made to the replaced document is not this one's, nor
         // a column previewed on it.
         self.pending_edits.clear();
+        self.versions.list_protocol(false);
         self.versions.invalidate();
         self.versions.clear_cursor();
         self.version_shown = None;
@@ -1276,6 +1306,8 @@ impl ChartDoc {
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
+        self.generated_scales.clear();
+        self.generated_title_units.clear();
         self.grid_rows_facts = None;
         self.selected_tile = None;
         self.selected_untiled = None;
@@ -1415,6 +1447,7 @@ impl ChartDoc {
             path,
             text_saved: false,
         });
+        self.page_inputs.clear();
         ChartStash {
             composed: std::mem::replace(&mut self.composed, Composed::empty()),
             live: self.live.take(),
@@ -1425,8 +1458,11 @@ impl ChartDoc {
             generated_text_saved: std::mem::take(&mut self.generated_text_saved),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             layer_profiles: std::mem::take(&mut self.layer_profiles),
+            generated_scales: std::mem::take(&mut self.generated_scales),
+            generated_title_units: std::mem::take(&mut self.generated_title_units),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
+            interval_drags: std::mem::take(&mut self.interval_drags),
             explorer_filter: std::mem::take(&mut self.explorer_filter),
             pending_edits: std::mem::take(&mut self.pending_edits),
             stepped_back: self.stepped_back.take(),
@@ -1453,6 +1489,8 @@ impl ChartDoc {
     /// Text the editor saved into the chart's generated file meanwhile is its
     /// unsaved work, in place of any version it was stepped back to.
     pub(crate) fn unstash(&mut self, stash: ChartStash) {
+        let draft_scales = std::mem::take(&mut self.generated_scales);
+        let draft_title_units = std::mem::take(&mut self.generated_title_units);
         let text_saved = self.text_saved_behind_draft();
         self.open(stash.composed);
         self.live = stash.live;
@@ -1463,8 +1501,17 @@ impl ChartDoc {
         self.generated_text_saved = stash.generated_text_saved;
         self.protocol_tables = stash.protocol_tables;
         self.layer_profiles = stash.layer_profiles;
+        self.generated_scales = stash.generated_scales;
+        for (col, scale) in draft_scales {
+            self.generated_scales.entry(col).or_insert(scale);
+        }
+        self.generated_title_units = stash.generated_title_units;
+        for (col, unit) in draft_title_units {
+            self.generated_title_units.entry(col).or_insert(unit);
+        }
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
+        self.interval_drags = stash.interval_drags;
         self.explorer_filter = stash.explorer_filter;
         self.pending_edits = stash.pending_edits;
         self.stepped_back = stash.stepped_back;
@@ -1585,7 +1632,63 @@ impl ChartDoc {
         // A keep the replaced page settled was that page's, not this one's.
         self.shelf_keep_landed = false;
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
+        let _ = self.replace_live(live);
+    }
+
+    /// Register non-grid, non-navigation selection clauses currently held by
+    /// the live session (such as a menu declaring an initial `value:`) so
+    /// `selection_active()` and `clear_selection()` track and retract them
+    /// without sweeping pan/zoom navigation clauses into Clear Selection.
+    pub(super) fn register_seeded_selections(&mut self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let pan_zoom_contribs: std::collections::HashSet<ComponentPath> =
+            brightfield_spec::analysis::build_pan_zoom_bindings(live.spec())
+                .into_iter()
+                .map(|b| b.contributor)
+                .collect();
+        for (name, entries) in live.session().current_selections() {
+            for (contributor, _) in entries {
+                if contributor.0 != crate::app::GRID_CONTRIBUTOR
+                    && !pan_zoom_contribs.contains(contributor)
+                {
+                    let entry = (name.clone(), contributor.clone());
+                    if !self.active_selections.contains(&entry) {
+                        self.active_selections.push(entry);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Install a new live session, clearing cached page-input widgets and
+    /// scoping `interval_drags` to the incoming session, replacing non-grid
+    /// active selections with those held on the incoming session. Returns the
+    /// outgoing `(live, interval_drags)` so preview paths can restore both.
+    pub(super) fn replace_live(
+        &mut self,
+        live: LiveDashboard,
+    ) -> (Option<LiveDashboard>, IntervalDrags) {
+        self.page_inputs.clear();
+        let prev_drags = std::mem::take(&mut self.interval_drags);
+        self.active_selections
+            .retain(|(_, c)| c.0 == crate::app::GRID_CONTRIBUTOR);
+        let previous = self.live.replace(live);
+        self.register_seeded_selections();
+        (previous, prev_drags)
+    }
+
+    /// Install a rebuilt `(live, composed)` pair, resetting prior gestures,
+    /// slider drag handles, and cached page-input widgets while keeping
+    /// selections seeded on load by the rebuilt session.
+    pub(super) fn install_rebuilt_live(&mut self, live: LiveDashboard, composed: Composed) {
+        self.page_inputs.clear();
+        self.interval_drags.clear();
         self.live = Some(live);
+        self.composed = composed;
+        self.forget_gestures();
+        self.register_seeded_selections();
     }
 
     /// Take the live dashboard out of this document so it can be parked back in
@@ -1593,6 +1696,8 @@ impl ChartDoc {
     pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
         self.settle_shelf_keep();
         self.cancel_shelf_load();
+        self.page_inputs.clear();
+        self.interval_drags.clear();
         self.live.take()
     }
 
@@ -1602,9 +1707,10 @@ impl ChartDoc {
     }
 
     /// Restore previously parked active selection handles after attaching the
-    /// session.
+    /// session, keeping any seeded non-grid selections held by the live session.
     pub(crate) fn restore_active_selections(&mut self, selections: Vec<(String, ComponentPath)>) {
         self.active_selections = selections;
+        self.register_seeded_selections();
     }
 
     /// Whether a live session is behind this document — whether gestures can
@@ -1994,6 +2100,54 @@ impl ChartDoc {
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
         self.grid_rows_facts = None;
+    }
+
+    /// Original generated scale of `column` prior to an in-place preference update, if any.
+    #[must_use]
+    pub(crate) fn generated_scale(&self, column: &str) -> Option<crate::representation::Scale> {
+        self.generated_scales.get(column).copied()
+    }
+
+    /// Original generated title unit of `column` prior to an in-place preference update, if any.
+    #[must_use]
+    pub(crate) fn generated_title_unit(&self, column: &str) -> Option<&str> {
+        self.generated_title_units.get(column).map(String::as_str)
+    }
+
+    /// Refresh the grid header band, filtered header band (if active), and tile columns after
+    /// `column`'s recorded display preference changed in place.
+    pub fn update_column_representation(
+        &mut self,
+        columns: &[ColumnFacts],
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        if let Some(prev) = self.column_facts.get(column) {
+            if let Some(scale) = prev.representation.scale {
+                self.generated_scales
+                    .entry(column.to_string())
+                    .or_insert(scale);
+            }
+            if let Some(unit) = &prev.representation.title_unit {
+                self.generated_title_units
+                    .entry(column.to_string())
+                    .or_insert_with(|| unit.clone());
+            }
+        }
+        let prev_rows = self
+            .grid_rows_facts
+            .as_ref()
+            .map(|(cond, _, profiles)| (cond.clone(), std::sync::Arc::clone(profiles)));
+        self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
+        self.grid_rows_facts = prev_rows.map(|(cond, profiles)| {
+            let narrowed = std::rc::Rc::new(self.column_facts.narrowed(&profiles));
+            (cond, narrowed, profiles)
+        });
+        for facts in &mut self.tile_columns {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
     }
 
     /// **What the grid's header band describes**: [`Self::column_facts`]

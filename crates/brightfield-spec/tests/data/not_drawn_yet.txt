@@ -35,7 +35,6 @@ area: z
 areaX: channels
 areaX: clip
 areaX: facetAnchor
-areaX: filter
 areaX: margin
 areaX: marginBottom
 areaX: marginLeft
@@ -53,7 +52,6 @@ areaX: x2
 areaY: channels
 areaY: clip
 areaY: facetAnchor
-areaY: filter
 areaY: margin
 areaY: marginBottom
 areaY: marginLeft
@@ -363,7 +361,6 @@ axisY: z
 barX: channels
 barX: clip
 barX: facetAnchor
-barX: filter
 barX: insetBottom
 barX: insetLeft
 barX: insetRight
@@ -386,7 +383,6 @@ barX: z
 barY: channels
 barY: clip
 barY: facetAnchor
-barY: filter
 barY: insetBottom
 barY: insetLeft
 barY: insetRight
@@ -409,7 +405,6 @@ barY: z
 cell: channels
 cell: clip
 cell: facetAnchor
-cell: filter
 cell: insetBottom
 cell: insetLeft
 cell: insetRight
@@ -793,7 +788,6 @@ densityY: x
 densityY: z
 dot: clip
 dot: facetAnchor
-dot: filter
 dot: frameAnchor
 dot: margin
 dot: marginBottom
@@ -989,7 +983,6 @@ geo: channels
 geo: clip
 geo: facet
 geo: facetAnchor
-geo: filter
 geo: fx
 geo: fy
 geo: margin
@@ -1377,7 +1370,6 @@ line: channels
 line: clip
 line: facetAnchor
 line: fillOpacity
-line: filter
 line: margin
 line: marginBottom
 line: marginLeft
@@ -1392,7 +1384,6 @@ lineX: channels
 lineX: clip
 lineX: facetAnchor
 lineX: fillOpacity
-lineX: filter
 lineX: margin
 lineX: marginBottom
 lineX: marginLeft
@@ -1407,7 +1398,6 @@ lineY: channels
 lineY: clip
 lineY: facetAnchor
 lineY: fillOpacity
-lineY: filter
 lineY: margin
 lineY: marginBottom
 lineY: marginLeft
@@ -1670,7 +1660,6 @@ rasterTile: width
 rect: channels
 rect: clip
 rect: facetAnchor
-rect: filter
 rect: insetBottom
 rect: insetLeft
 rect: insetRight
@@ -1694,7 +1683,6 @@ rect: z
 rectX: channels
 rectX: clip
 rectX: facetAnchor
-rectX: filter
 rectX: insetBottom
 rectX: insetLeft
 rectX: insetRight
@@ -1720,7 +1708,6 @@ rectX: z
 rectY: channels
 rectY: clip
 rectY: facetAnchor
-rectY: filter
 rectY: insetBottom
 rectY: insetLeft
 rectY: insetRight
@@ -1766,7 +1753,6 @@ regressionY: z
 ruleX: channels
 ruleX: clip
 ruleX: facetAnchor
-ruleX: filter
 ruleX: inset
 ruleX: insetBottom
 ruleX: insetTop
@@ -1790,7 +1776,6 @@ ruleX: y2
 ruleY: channels
 ruleY: clip
 ruleY: facetAnchor
-ruleY: filter
 ruleY: inset
 ruleY: insetLeft
 ruleY: insetRight
@@ -1879,10 +1864,8 @@ text: channels
 text: clip
 text: facetAnchor
 text: fillOpacity
-text: filter
 text: fontStyle
 text: fontWeight
-text: frameAnchor
 text: lineAnchor
 text: lineHeight
 text: lineWidth

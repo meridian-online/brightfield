@@ -874,6 +874,7 @@ impl ChartDoc {
         let ctx = ctx.clone();
         let worker = std::thread::Builder::new()
             .name("row-marks-count".to_owned())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 let counts = reader.query(&sql).ok().map(|batches| {
                     let mut counts = Counts::default();

@@ -255,6 +255,10 @@ pub struct FileWrite {
     pub range: (usize, usize),
     /// Where it writes, when that is a string and not an expression.
     pub to: Option<String>,
+    /// Whether the target is a directory (`EXPORT DATABASE`, a target ending in
+    /// `/`, or `COPY ... TO` with `PARTITION_BY`, `PER_THREAD_OUTPUT`,
+    /// `FILE_SIZE_BYTES`, or `ROW_GROUPS_PER_FILE`).
+    pub is_dir: bool,
 }
 
 /// What a SQL file writes outside its database ([`file_writes`]).
@@ -314,10 +318,11 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
         let Some(first) = tokens.first() else {
             continue;
         };
-        if let Some(to) = file_write_target(&tokens) {
+        if let Some((to, is_dir)) = file_write_target(&tokens) {
             out.writes.push(FileWrite {
                 range: (fragment.start, fragment.end),
                 to,
+                is_dir,
             });
         } else if !SESSION_WORDS.iter().any(|word| is_word(first, word)) {
             out.makes_more = true;
@@ -463,16 +468,17 @@ fn string_of(token: &Token) -> Option<String> {
     }
 }
 
-/// Where the statement of `tokens` writes a file: `None` for a statement that
-/// does not, and an inner `None` when the destination is an expression.
-fn file_write_target(tokens: &[Token]) -> Option<Option<String>> {
+/// Where the statement of `tokens` writes a file and whether its destination is
+/// a directory: `None` for a statement that does not write, and an inner `None`
+/// when the destination is an expression.
+fn file_write_target(tokens: &[Token]) -> Option<(Option<String>, bool)> {
     // `EXPLAIN ANALYZE` runs the statement it explains.
     let start = tokens
         .iter()
         .position(|t| !is_word(t, "explain") && !is_word(t, "analyze"))?;
     let tokens = &tokens[start..];
     if is_word(&tokens[0], "export") {
-        return Some(tokens.iter().find_map(string_of));
+        return Some((tokens.iter().find_map(string_of), true));
     }
     // `COPY FROM DATABASE a TO b` copies between databases, not to a file.
     if !is_word(&tokens[0], "copy") || tokens.get(1).is_some_and(|t| is_word(t, "from")) {
@@ -484,7 +490,15 @@ fn file_write_target(tokens: &[Token]) -> Option<Option<String>> {
             Token::LParen => depth += 1,
             Token::RParen => depth -= 1,
             _ if depth == 0 && is_word(token, "to") => {
-                return Some(tokens.get(at + 1).and_then(string_of));
+                let to = tokens.get(at + 1).and_then(string_of);
+                let is_dir = to.as_deref().is_some_and(|p| p.ends_with('/'))
+                    || tokens[at + 1..].iter().any(|t| {
+                        is_word(t, "partition_by")
+                            || is_word(t, "per_thread_output")
+                            || is_word(t, "file_size_bytes")
+                            || is_word(t, "row_groups_per_file")
+                    });
+                return Some((to, is_dir));
             }
             _ => {}
         }
@@ -1083,6 +1097,36 @@ mod tests {
             assert_eq!(targets(sql), expected, "{sql}");
         }
         assert_eq!(file_writes("COPY t TO 'unended"), None);
+    }
+
+    #[test]
+    fn a_directory_write_is_told_from_a_file_write() {
+        for (sql, expected) in [
+            ("COPY orders TO 'out/a.parquet' (FORMAT PARQUET);", false),
+            ("COPY (SELECT 1 AS partition_by) TO 'out/a.csv';", false),
+            ("COPY orders TO 'out/2025/' (FORMAT PARQUET);", true),
+            (
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, PARTITION_BY (region));",
+                true,
+            ),
+            (
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, PER_THREAD_OUTPUT);",
+                true,
+            ),
+            (
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, FILE_SIZE_BYTES 1000000);",
+                true,
+            ),
+            (
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, ROW_GROUPS_PER_FILE 1);",
+                true,
+            ),
+            ("EXPORT DATABASE 'exports' (FORMAT PARQUET);", true),
+        ] {
+            let writes = file_writes(sql).expect("it tokenises").writes;
+            assert_eq!(writes.len(), 1, "{sql}");
+            assert_eq!(writes[0].is_dir, expected, "{sql}");
+        }
     }
 
     #[test]

@@ -18,13 +18,3 @@
   mosaic: drawn
   brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
   cause: common-marks
-- layer: 4
-  at: input 1 (menu), choose
-  mosaic: $mesh is 0.5
-  brightfield: no control drawn
-  cause: inputs
-- layer: 4
-  at: input 2 (menu), choose
-  mosaic: $hull is 1
-  brightfield: no control drawn
-  cause: inputs

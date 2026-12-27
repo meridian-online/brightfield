@@ -188,7 +188,6 @@ fn at_data(app: &MeridianApp, plot: usize, x: f64, y: f64) -> egui::Pos2 {
     let scales = &app.chart_doc().composed.plots[plot].scales;
     let sx = scales.get(Channel::X).expect("an x scale");
     let sy = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     egui::pos2(
         rect.min.x + sx.map_f64(x) as f32,
         rect.min.y + sy.map_f64(y) as f32,
@@ -247,7 +246,6 @@ fn a_sweep_across_a_plot_issues_no_query() {
     let landed = at_data(&app, 0, lon, lat);
     let before = executes(&app);
     for step in 0..12 {
-        #[allow(clippy::cast_precision_loss)]
         let at = landed + egui::vec2(step as f32 * 2.0, 0.0);
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
     }

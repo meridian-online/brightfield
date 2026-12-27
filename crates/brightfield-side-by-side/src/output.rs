@@ -158,12 +158,15 @@ impl From<CapturedScale> for Scale {
     }
 }
 
-/// An input widget and the name it writes to.
+/// An input widget and the name it writes to, plus captured table data when
+/// `kind == "table"`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Input {
     pub kind: String,
     #[serde(rename = "as")]
     pub writes: Option<String>,
+    #[serde(default)]
+    pub data: Option<Data>,
 }
 
 /// One thing a person would do, and what it changed.

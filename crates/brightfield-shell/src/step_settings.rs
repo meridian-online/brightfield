@@ -559,12 +559,26 @@ impl MakingSettings {
         if let Some(fault) = self.skip.iter().find_map(|row| row.when.fault()) {
             return Err(fault.to_string());
         }
+        let skip = self
+            .skip
+            .iter()
+            .map(|row| {
+                if row
+                    .was
+                    .is_some_and(|at| self.opened.says.skip.get(at) == Some(&row.when))
+                {
+                    row.when.clone()
+                } else {
+                    row.when.trimmed()
+                }
+            })
+            .collect();
         Ok(Says {
             description: one_line(&self.description),
             attempts,
             wait: attempts.map(|_| wait.unwrap_or(DEFAULT_WAIT)),
             limit,
-            skip: self.skip.iter().map(|row| row.when.trimmed()).collect(),
+            skip,
         })
     }
 
@@ -1272,5 +1286,104 @@ steps:
         let after = saved(&making, &text);
         let read = StepSettings::read(&after, "load").unwrap().unwrap();
         assert_eq!(read.lines(), ["Tried once"]);
+    }
+
+    #[test]
+    fn an_untouched_block_scalar_command_precondition_is_left_byte_for_byte() {
+        let two_line_block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+            "          test -f b\n",
+        );
+        let text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{two_line_block}"),
+        );
+        // Untouched form produces no edits.
+        assert_eq!(form(&text, "load").edits(&text), Ok(Vec::new()));
+
+        // Changing only attempts saves and leaves the two-line block scalar byte for byte.
+        let mut making = form(&text, "load");
+        making.attempts = "3".to_string();
+        let after = saved(&making, &text);
+        assert!(after.contains(two_line_block), "{after}");
+        let read = StepSettings::read(&after, "load").unwrap().unwrap();
+        assert_eq!(read.says.attempts, Some(3), "{after}");
+        assert_eq!(read.says, making.says().unwrap(), "{after}");
+
+        // Adding another condition trims the new row and leaves the block scalar byte for byte.
+        let mut making = form(&text, "load");
+        making.add_skip(SkipWhen::Recent {
+            path: "  data/b.csv  ".to_string(),
+            period: " 7d ".to_string(),
+        });
+        let after_add = saved(&making, &text);
+        assert!(after_add.contains(two_line_block), "{after_add}");
+        let read = StepSettings::read(&after_add, "load").unwrap().unwrap();
+        assert_eq!(read.says.skip.len(), 2, "{after_add}");
+        assert_eq!(read.says.skip[1], recent("data/b.csv"), "{after_add}");
+
+        // Removing the sibling condition leaves the block scalar byte for byte.
+        let mut making = form(&after_add, "load");
+        making.skip.remove(1);
+        let after_rm = saved(&making, &after_add);
+        assert!(after_rm.contains(two_line_block), "{after_rm}");
+        assert_eq!(
+            StepSettings::read(&after_rm, "load")
+                .unwrap()
+                .unwrap()
+                .says
+                .skip
+                .len(),
+            1,
+            "{after_rm}"
+        );
+
+        // One-line `command: |` also keeps its trailing newline untouched.
+        let one_line_block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+        );
+        let one_line_text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{one_line_block}"),
+        );
+        assert_eq!(
+            form(&one_line_text, "load").edits(&one_line_text),
+            Ok(Vec::new())
+        );
+        let mut making = form(&one_line_text, "load");
+        making.attempts = "2".to_string();
+        let after_one = saved(&making, &one_line_text);
+        assert!(after_one.contains(one_line_block), "{after_one}");
+    }
+
+    #[test]
+    fn an_edited_multiline_command_precondition_trims_and_round_trips() {
+        let block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+            "          test -f b\n",
+        );
+        let text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{block}"),
+        );
+        let mut making = form(&text, "load");
+        making.skip[0].when = SkipWhen::Command {
+            command: "  test -f a\ntest -f c  \n".to_string(),
+        };
+        let after = saved(&making, &text);
+        let read = StepSettings::read(&after, "load").unwrap().unwrap();
+        assert_eq!(
+            read.says.skip,
+            [SkipWhen::Command {
+                command: "test -f a\ntest -f c".to_string()
+            }],
+            "{after}"
+        );
     }
 }

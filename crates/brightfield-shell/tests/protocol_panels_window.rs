@@ -179,12 +179,12 @@ impl Window {
 
     /// Open the console on its Versions panel, the strip's third name.
     fn show_versions(&mut self) {
-        let at = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, 2)
-            .expect("the ledger strip drew a third name")
-            .center();
-        self.click(at);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         assert_eq!(
             self.app.rail_pane_title(LEDGER_RAIL).as_deref(),
             Some("Versions")
@@ -1306,9 +1306,14 @@ fn escape_leaves_a_text_field_before_it_leaves_the_panel() {
     let ran = ran_fixture(CO2);
     let mut win = Window::over(open(&ran.dir));
     let at = win.open_bar_tile();
-    // The spec editor, in the ledger, holds the panel's text: click into it.
-    let tab = win.text_at("Editor");
-    win.click(tab.center());
+    // The spec editor, in the console, holds the panel's text: open the
+    // console on it and click into it.
+    crate::support::harness::open_console_tab(
+        &mut win,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(e),
+    );
     let line = win
         .text_rects
         .iter()

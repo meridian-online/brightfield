@@ -54,7 +54,10 @@
 use crate::support::harness::click_at;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::GRAPH_CHIP_HINT;
-use brightfield_shell::window::{Boot, MeridianApp, HOME_CONTROL_NAME};
+use brightfield_shell::window::{
+    Boot, MeridianApp, ACTIVITY_CONTROL_NAME, HOME_CONTROL_NAME, OPEN_CONSOLE_CONTROL_NAME,
+    RUN_STATUS_ID,
+};
 use brightfield_workbench::arrangement::{INSPECTOR_RAIL, LEDGER_RAIL, NAVIGATOR_RAIL};
 use brightfield_workbench::chrome::{NamedBy, NamedControl};
 
@@ -334,7 +337,6 @@ fn the_list_names_the_first_screens_controls_by_name() {
     for (rail, name) in [
         (NAVIGATOR_RAIL, "Show the navigator"),
         (INSPECTOR_RAIL, "Hide the inspector"),
-        (LEDGER_RAIL, "Show the ledger"),
     ] {
         let caret = live.named(name);
         assert_eq!(caret.by, NamedBy::Hover, "{rail}'s caret draws no words");
@@ -345,18 +347,41 @@ fn the_list_names_the_first_screens_controls_by_name() {
         );
     }
 
-    for (i, name) in ["Run log", "Problems", "Versions", "Editor"]
-        .into_iter()
-        .enumerate()
-    {
-        let entry = live.named(name);
-        assert_eq!(entry.by, NamedBy::Label);
-        assert_eq!(
-            Some(entry.rect),
-            live.app.rail_name_rect(LEDGER_RAIL, i),
-            "the control named {name:?} is not the ledger strip's name {i}"
+    // The console is put away on the first screen and draws nothing, so the
+    // list holds none of its controls: no caret, and none of its four names.
+    assert!(live.app.rail_is_collapsed(LEDGER_RAIL));
+    for name in [
+        "Show the ledger",
+        OPEN_CONSOLE_CONTROL_NAME,
+        "Run log",
+        "Problems",
+        "Versions",
+        "Editor",
+    ] {
+        assert!(
+            !live.app.named_controls().iter().any(|c| c.name == name),
+            "the first screen lists a control named {name:?}, which the console put away \
+             does not draw"
         );
     }
+    // What brings it back is the status band's run status, named by what its
+    // click does.
+    let run_status = live.named(ACTIVITY_CONTROL_NAME);
+    assert_eq!(
+        run_status.by,
+        NamedBy::Hover,
+        "the run status's words say how the run went, not what its click does"
+    );
+    assert_eq!(
+        live.app
+            .rail()
+            .rects
+            .iter()
+            .find(|(id, _)| *id == RUN_STATUS_ID)
+            .map(|(_, rect)| *rect),
+        Some(run_status.rect),
+        "the control named {ACTIVITY_CONTROL_NAME:?} is not the status band's run status"
+    );
 
     live.expand_spine();
     let chip = live.named(GRAPH_CHIP_HINT);

@@ -6,6 +6,56 @@ use crate::error::{FrameFault, FrameSide};
 
 use super::{plot_height, plot_width};
 
+/// The plot frame anchor a `text` mark uses to position itself when `x` or `y`
+/// is absent (Mosaic / Observable Plot `frameAnchor` option).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameAnchor {
+    Middle,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl FrameAnchor {
+    /// Parse a Mosaic / Observable Plot `frameAnchor` spelling.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        match name {
+            "middle" => Some(Self::Middle),
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "top-left" => Some(Self::TopLeft),
+            "top-right" => Some(Self::TopRight),
+            "bottom-left" => Some(Self::BottomLeft),
+            "bottom-right" => Some(Self::BottomRight),
+            _ => None,
+        }
+    }
+
+    /// Canonical Mosaic / Observable Plot `frameAnchor` spelling.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Middle => "middle",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+}
+
 /// A plot's four per-side insets resolved from its Mosaic inset attributes.
 ///
 /// `None` = the attribute is absent for that side, so the caller applies its
@@ -676,5 +726,25 @@ mod tests {
             resolve_plot_title(&plot_with(&[("title", SpecValue::Integer(3))])),
             None,
         );
+    }
+
+    #[test]
+    fn frame_anchor_round_trips_all_nine_wire_names() {
+        for name in [
+            "middle",
+            "top",
+            "bottom",
+            "left",
+            "right",
+            "top-left",
+            "top-right",
+            "bottom-left",
+            "bottom-right",
+        ] {
+            let anchor = FrameAnchor::from_wire(name).expect("recognised frameAnchor");
+            assert_eq!(anchor.wire_name(), name);
+        }
+        assert_eq!(FrameAnchor::from_wire("center"), None);
+        assert_eq!(FrameAnchor::from_wire(""), None);
     }
 }

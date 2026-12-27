@@ -16,9 +16,11 @@ description = "Brightfield application models: framework-free state machines and
 
 [dependencies]
 brightfield-spec = { workspace = true }
+brightfield-sql = { workspace = true }
 brightfield-engine = { workspace = true }
 # For the palette's frecency, which the history file keeps between sessions.
 brightfield-keys = { workspace = true }
+regex = "1"
 serde_json = { workspace = true }
 
 [dev-dependencies]

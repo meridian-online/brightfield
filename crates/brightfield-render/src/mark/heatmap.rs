@@ -8,7 +8,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
-use super::density::build_kde_grid;
+use super::density::{build_kde_grid_with_steps, kde_cell_steps};
 use super::outline::outline_stroke;
 use super::raster::bin_step;
 use super::{HighlightState, MarkRenderer};
@@ -52,7 +52,9 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 
@@ -136,7 +138,9 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 

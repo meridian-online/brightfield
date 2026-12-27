@@ -325,4 +325,40 @@ impl MeridianApp {
         self.say_operation(ctx, format!("Saved {step} \u{b7} Run to write it again"));
         true
     }
+
+    /// Reveal a written local sink file or folder in the system file browser,
+    /// or raise a calm toast when it is no longer on disk.
+    pub(super) fn reveal_sink_output(&mut self, path: &std::path::Path) {
+        self.last_revealed_path = Some(path.to_path_buf());
+        if !path.exists() {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            self.toasts.push(meridian_egui::Toast::new(
+                meridian_egui::Severity::Warning,
+                format!("Could not find {name} on disk; Run writes it again."),
+            ));
+            return;
+        }
+        self.reveal_asset_path(path);
+    }
+
+    /// Post-Run sink output summary currently shown in the Step section, if any.
+    #[must_use]
+    pub fn inspected_sink_output(&self) -> Option<&crate::protocol::SinkOutputSummary> {
+        self.protocol.doc.sink_output.as_ref()
+    }
+
+    /// Last local output path asked to reveal from the Step section.
+    #[must_use]
+    pub fn last_revealed_path(&self) -> Option<&std::path::Path> {
+        self.last_revealed_path.as_deref()
+    }
+
+    /// Last remote URI copied from the Step section.
+    #[must_use]
+    pub fn last_copied_uri(&self) -> Option<&str> {
+        self.last_copied_uri.as_deref()
+    }
 }

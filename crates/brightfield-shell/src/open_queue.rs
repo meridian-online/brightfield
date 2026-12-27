@@ -1,7 +1,8 @@
 //! The window's ways in, as one queue: what was asked to open, in the order it was asked.
 //!
-//! The front door's picker pushes a request here, and so does a folder, workbook, database or
-//! own-files Protocol named on the command line, through [`crate::window::Boot::open_later`].
+//! The front door's picker pushes a request here, and so does a folder, workbook, database,
+//! Protocol manifest (`arcform.yaml`), or own-files Protocol named on the command line, through
+//! [`crate::window::Boot::open_later`].
 //! Later the Mac's own open events and the `brightfield://open` link push here too. The window
 //! takes the requests at the start of its next frame, so a CSV and a folder of tables chosen at
 //! the door open by one route. A lone flat file named on the command line does not come here: it
@@ -35,6 +36,23 @@ pub enum OpenRequest {
     /// What the sources browser adds to the Protocol open now: these files and folders, with the
     /// joins the analyst accepted on a folder's canvas written into its model.
     AddJoined(Vec<PathBuf>, Vec<crate::own_files::AcceptedJoin>),
+    /// Files explicitly chosen in the sources browser from a dropped or opened
+    /// folder, added to the open Protocol with accepted joins and using
+    /// `name_as` to name an Untitled Protocol when the chosen files come from
+    /// that folder.
+    AddFromFolder {
+        paths: Vec<PathBuf>,
+        joins: Vec<crate::own_files::AcceptedJoin>,
+        name_as: Option<PathBuf>,
+    },
+    /// Files explicitly chosen in the sources browser from a dropped or opened
+    /// folder, opened as a new Protocol with accepted joins and named after
+    /// `name_as` when the chosen files come from that folder.
+    MakeFromSources {
+        paths: Vec<PathBuf>,
+        joins: Vec<crate::own_files::AcceptedJoin>,
+        name_as: Option<PathBuf>,
+    },
     /// A table read from the clipboard, to write into the Protocol open now under this name and
     /// add as a source.
     AddPasted(Arc<crate::paste_table::PastedTable>, String),
@@ -54,19 +72,50 @@ pub enum Route {
 /// The manifest that makes a folder a Protocol.
 const MANIFEST: &str = "arcform.yaml";
 
-/// Where `path` goes: [`Route::Existing`] with the Protocol directory when `path` or its parent
-/// holds `arcform.yaml`, [`Route::Archive`] for a `.zip` whose single top-level folder holds one,
-/// and [`Route::New`] otherwise.
+/// Resolve `path` to an absolute path with `.` and `..` folded, following symlinks only when
+/// `..` traverses a symlink (so an absolute path without `.` or `..` keeps its spelled name).
+fn normalize_path(path: &Path) -> PathBuf {
+    let absolute = if path.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut folded = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if folded.is_symlink() {
+                    if let Ok(target) = std::fs::canonicalize(&folded) {
+                        folded = target;
+                    }
+                }
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
+/// Where `path` goes: [`Route::Existing`] with the normalised Protocol directory when `path` or
+/// its parent holds `arcform.yaml`, [`Route::Archive`] for a `.zip` whose single top-level folder
+/// holds one, and [`Route::New`] otherwise.
 ///
 /// The parent counts so that a data file an earlier Brightfield saved a Protocol beside, and the
 /// manifest itself, open that Protocol rather than making another.
 #[must_use]
 pub fn route(path: &Path) -> Route {
     if path.is_dir() && path.join(MANIFEST).is_file() {
-        return Route::Existing(path.to_path_buf());
+        return Route::Existing(normalize_path(path));
     }
-    if let Some(parent) = path.parent().filter(|p| p.join(MANIFEST).is_file()) {
-        return Route::Existing(parent.to_path_buf());
+    if !path.as_os_str().is_empty() {
+        let normalized = normalize_path(path);
+        if let Some(parent) = normalized.parent() {
+            if parent.join(MANIFEST).is_file() {
+                return Route::Existing(parent.to_path_buf());
+            }
+        }
     }
     if is_protocol_archive(path) {
         return Route::Archive(path.to_path_buf());
@@ -151,7 +200,10 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
 #[must_use]
 pub fn protocol_named(path: &Path) -> Option<PathBuf> {
     match route(path) {
-        Route::Existing(dir) if dir == path || path.file_name().is_some_and(|n| n == MANIFEST) => {
+        Route::Existing(dir)
+            if (path.is_dir() && path.join(MANIFEST).is_file())
+                || path.file_name().is_some_and(|n| n == MANIFEST) =>
+        {
             Some(dir)
         }
         Route::Archive(archive) => Some(archive),

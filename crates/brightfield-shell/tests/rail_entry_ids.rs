@@ -246,7 +246,9 @@ const RAIL_IDS: &[(&str, Owner, Reach)] = &[
         Owner::One("<window>"),
         Reach::Declared("needs `y` pressed over a node on the graph canvas"),
     ),
-    ("chart-idle", Owner::One("<window>"), Reach::Observed),
+    ("status-count", Owner::One("<window>"), Reach::Observed),
+    ("run-status", Owner::One("<window>"), Reach::Observed),
+    ("keys-hint", Owner::One("<window>"), Reach::Observed),
     (
         "chart-selected-rows",
         Owner::One("<window>"),

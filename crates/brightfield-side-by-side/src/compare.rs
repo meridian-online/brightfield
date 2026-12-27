@@ -2,11 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use brightfield_model::inputs::table::PageTableModel;
+use brightfield_render::channel::parse_font_size_str;
 use brightfield_render::mark::parse_colour_literal;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
+use brightfield_spec::layout::collect_input_nodes;
 use brightfield_spec::support::exception_for;
 use brightfield_spec::vocab::is_colour_literal;
-use brightfield_spec::{ImplStatus, InputKind, ParseWarning};
+use brightfield_spec::{InputKind, ParseWarning};
+use brightfield_sql::ir::ScalarValue;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
@@ -121,7 +125,7 @@ pub fn encoding(
             scales(&plot, theirs, &ours, &mut out);
         }
     }
-    tables(mosaic, &mut out);
+    tables(Some(dash), mosaic, &mut out);
     out
 }
 
@@ -188,7 +192,7 @@ pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
             ));
         }
     }
-    tables(mosaic, out);
+    tables(None, mosaic, out);
     let actions = mosaic
         .actions
         .iter()
@@ -204,12 +208,100 @@ pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
     }
 }
 
-/// The window draws no table widget: `InputKind::Table` is unimplemented.
-fn tables(mosaic: &Output, out: &mut Vec<Difference>) {
-    for (i, input) in mosaic.inputs.iter().enumerate() {
-        if input.kind == "table" && InputKind::Table.status() != ImplStatus::Implemented {
-            let at = format!("input {} (table)", i + 1);
+/// Compare captured `input: table` widgets against Brightfield's live
+/// [`PageTableModel`] load (`tables_comparison_catches_mismatched_values_and_row_counts`).
+fn tables(dash: Option<&LiveDashboard>, mosaic: &Output, out: &mut Vec<Difference>) {
+    let nodes = dash
+        .map(|d| collect_input_nodes(d.spec()))
+        .unwrap_or_default();
+    for (i, captured) in mosaic.inputs.iter().enumerate() {
+        if captured.kind != "table" {
+            continue;
+        }
+        let at = format!("input {} (table)", i + 1);
+        let Some(dash) = dash else {
             out.push(Difference::new(3, at, "drawn", "not drawn"));
+            continue;
+        };
+        let Some((path, inp)) = nodes.get(i).filter(|(_, n)| n.kind == InputKind::Table) else {
+            out.push(Difference::new(3, at, "drawn", "missing input node"));
+            continue;
+        };
+        let Some(mut model) = PageTableModel::from_input(dash.spec(), path, inp) else {
+            out.push(Difference::new(
+                3,
+                at,
+                "drawn",
+                "failed to build table model",
+            ));
+            continue;
+        };
+        if let Err(err) = model.refresh(dash.session()) {
+            out.push(Difference::new(3, at, "loaded", format!("error: {err}")));
+            continue;
+        }
+        let Some(theirs) = captured.data.as_ref() else {
+            continue;
+        };
+        if model.rows.len() != theirs.rows {
+            out.push(Difference::new(
+                3,
+                format!("{at}, rows"),
+                theirs.rows.to_string(),
+                model.rows.len().to_string(),
+            ));
+            continue;
+        }
+        let mut ours_cols: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (col_idx, col) in model.columns.iter().enumerate() {
+            let vals: Vec<Value> = model
+                .rows
+                .iter()
+                .map(|row| {
+                    row.values
+                        .get(col_idx)
+                        .and_then(|v| v.as_ref())
+                        .map_or(Value::Null, scalar_to_json)
+                })
+                .collect();
+            ours_cols.insert(col.name.clone(), vals);
+        }
+        for col_name in theirs.columns.keys() {
+            let Some(kept) = theirs.column(col_name) else {
+                continue;
+            };
+            match ours_cols.get(col_name) {
+                Some(values) if kept.holds(values) => {}
+                Some(values) => out.push(Difference::new(
+                    3,
+                    format!("{at}, column {col_name}"),
+                    kept.describe(),
+                    describe(values),
+                )),
+                None => out.push(Difference::new(
+                    3,
+                    format!("{at}, column {col_name}"),
+                    kept.describe(),
+                    "missing",
+                )),
+            }
+        }
+    }
+}
+
+fn scalar_to_json(v: &ScalarValue) -> Value {
+    match v {
+        ScalarValue::Float(f) => json!(*f),
+        ScalarValue::Int(i) => json!(*i),
+        ScalarValue::RawNumber(s) => s
+            .parse::<i64>()
+            .map(|i| json!(i))
+            .or_else(|_| s.parse::<f64>().map(|f| json!(f)))
+            .unwrap_or_else(|_| json!(s)),
+        ScalarValue::Text(s) => json!(s),
+        ScalarValue::Bool(b) => json!(*b),
+        ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => {
+            json!((*us as f64) / 1_000.0)
         }
     }
 }
@@ -315,7 +407,12 @@ fn constant(
         let written = text(theirs);
         let same = same_value(theirs, mine)
             || parse_colour_literal(&written)
-                .is_some_and(|c| json!(encode::hex(c.components)) == *mine);
+                .is_some_and(|c| json!(encode::hex(c.components)) == *mine)
+            || (channel == "fontSize"
+                && theirs
+                    .as_str()
+                    .and_then(parse_font_size_str)
+                    .is_some_and(|px| same_value(&json!(f64::from(px)), mine)));
         return (!same).then(|| (written, text(mine)));
     }
     if let Some(column) = aliased(&ours.columns, channel) {
@@ -634,5 +731,63 @@ mod tests {
     #[test]
     fn a_grid_of_another_aggregate_is_not_held_to_a_count() {
         assert!(grid_with([9.0, 9.0, 9.0], false).is_empty());
+    }
+
+    #[test]
+    fn tables_comparison_catches_mismatched_values_and_row_counts() {
+        let yaml = r#"
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+input: table
+from: t
+columns: [a, b]
+"#;
+        let dash = LiveDashboard::load_str(yaml, None).expect("loads");
+        let matching: Output = serde_json::from_value(json!({
+            "example": "t",
+            "mosaic": "0.36.0",
+            "plots": [],
+            "inputs": [{
+                "kind": "table",
+                "as": null,
+                "data": {
+                    "rows": 2,
+                    "columns": {
+                        "a": { "type": "value", "values": [1, 2] },
+                        "b": { "type": "value", "values": [10, 20] }
+                    }
+                }
+            }],
+            "actions": []
+        }))
+        .expect("matching output");
+        let mut diffs = Vec::new();
+        tables(Some(&dash), &matching, &mut diffs);
+        assert!(diffs.is_empty(), "matching table has 0 diffs: {diffs:?}");
+
+        let mismatched: Output = serde_json::from_value(json!({
+            "example": "t",
+            "mosaic": "0.36.0",
+            "plots": [],
+            "inputs": [{
+                "kind": "table",
+                "as": null,
+                "data": {
+                    "rows": 2,
+                    "columns": {
+                        "a": { "type": "value", "values": [1, 999] },
+                        "b": { "type": "value", "values": [10, 20] }
+                    }
+                }
+            }],
+            "actions": []
+        }))
+        .expect("mismatched output");
+        let mut bad = Vec::new();
+        tables(Some(&dash), &mismatched, &mut bad);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0].at, "input 1 (table), column a");
     }
 }

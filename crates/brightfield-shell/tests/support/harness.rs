@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use brightfield_shell::pipeline::{compose_spec_str, Composed};
 use brightfield_shell::run::Runner;
+use brightfield_shell::window::MeridianApp;
+use brightfield_workbench::arrangement::LEDGER_RAIL;
 
 /// arc, as the `brightfield-shell` binary cargo built for the suite.
 pub fn runner() -> Runner {
@@ -84,6 +86,83 @@ pub fn command() -> egui::Modifiers {
         command: true,
         ..Default::default()
     }
+}
+
+/// A tab of the console, by the place its strip names it at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleTab {
+    RunLog,
+    Problems,
+    Versions,
+    Editor,
+}
+
+impl ConsoleTab {
+    /// Where the console's strip names this tab, counted from its leading end.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::RunLog => 0,
+            Self::Problems => 1,
+            Self::Versions => 2,
+            Self::Editor => 3,
+        }
+    }
+}
+
+/// Open the console where it is put away: by its key, as a keyboard brings
+/// it, or, while a field holds the keyboard and the key is the field's, by a
+/// click on the status band's run status.
+///
+/// A console put away draws nothing, so no click on it opens it. `app` reads
+/// the window's app and `run` draws one frame with the events given, since
+/// each test file drives its own window.
+pub fn open_console<W>(
+    win: &mut W,
+    app: impl Fn(&W) -> &MeridianApp,
+    mut run: impl FnMut(&mut W, Vec<egui::Event>),
+) {
+    if !app(win).rail_is_collapsed(LEDGER_RAIL) {
+        return;
+    }
+    run(win, vec![press(egui::Key::J, command())]);
+    run(win, Vec::new());
+    run(win, Vec::new());
+    if app(win).rail_is_collapsed(LEDGER_RAIL) {
+        let at = app(win)
+            .rail()
+            .rects
+            .iter()
+            .find(|(id, _)| *id == brightfield_shell::window::RUN_STATUS_ID)
+            .map(|(_, rect)| rect.center())
+            .expect("the console's key did not open it, and the status band drew no run status");
+        run(win, vec![egui::Event::PointerMoved(at)]);
+        run(win, vec![button(at, true), button(at, false)]);
+        run(win, Vec::new());
+        run(win, Vec::new());
+    }
+    assert!(
+        !app(win).rail_is_collapsed(LEDGER_RAIL),
+        "neither the console's key nor the status band's run status opened it"
+    );
+}
+
+/// Put the console on `tab`: opened first where it is put away
+/// ([`open_console`]), then by a click on the tab's name on its strip.
+pub fn open_console_tab<W>(
+    win: &mut W,
+    tab: ConsoleTab,
+    app: impl Fn(&W) -> &MeridianApp,
+    mut run: impl FnMut(&mut W, Vec<egui::Event>),
+) {
+    open_console(win, &app, &mut run);
+    let at = app(win)
+        .rail_name_rect(LEDGER_RAIL, tab.index())
+        .unwrap_or_else(|| panic!("the console's strip drew no name for {tab:?}"))
+        .center();
+    run(win, vec![egui::Event::PointerMoved(at)]);
+    run(win, vec![button(at, true), button(at, false)]);
+    run(win, Vec::new());
+    run(win, Vec::new());
 }
 
 /// `source` composed, or a panic that prints it with the refusal.

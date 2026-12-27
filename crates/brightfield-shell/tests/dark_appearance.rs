@@ -280,15 +280,21 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
         0,
         "dark window must not contain light page background pixels"
     );
+    assert_eq!(
+        pixels_of(&image, semantic(false).surfaces.frame),
+        0,
+        "dark window must not contain light frame pixels"
+    );
 
-    // Dark chart surface and dark page background must both be present.
+    // The dark chart surface and the dark frame the window's sheets stand on
+    // must both be present.
     assert!(
         pixels_of(&image, INK_DARK.surface) > 0,
         "chart canvas must render with dark surface token"
     );
     assert!(
-        pixels_of(&image, INK_DARK.page) > 0,
-        "window background must render with dark page token"
+        pixels_of(&image, semantic(true).surfaces.frame) > 0,
+        "the window's ground must render with the dark frame token"
     );
 
     // Every chrome region and the canvas (chart + data grid) must be dark with

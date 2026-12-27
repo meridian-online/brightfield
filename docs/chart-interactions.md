@@ -1,6 +1,6 @@
-# Clicks, hovers and regions
+# Chart interactions: clicks, hovers, regions, brushes, and pan and zoom
 
-How the interactions a chart's file declares choose rows, what each publishes, and why. Read this before changing `contributor.rs`, `clause.rs`, `pick.rs` (in `brightfield-render` or `brightfield-shell`), `mark/drawn.rs`, or how `chart_item.rs` answers a press, a drag or a resting pointer.
+How the interactions a chart's file declares choose rows or navigate views, what each publishes, and why. Read this before changing `contributor.rs`, `clause.rs`, `pick.rs` (in `brightfield-render` or `brightfield-shell`), `mark/drawn.rs`, `navigation.rs`, `app/navigation.rs`, or how `chart_item.rs` answers a press, a drag, a wheel turn or a resting pointer.
 
 ## What each one does
 
@@ -10,11 +10,22 @@ How the interactions a chart's file declares choose rows, what each publishes, a
 | `toggle`, `toggleX`, `toggleY`, `toggleColor`, `toggleZ` | Click a drawn mark | The mark's values on the named channels |
 | `nearest`, `nearestX`, `nearestY` | Rest the pointer | The values of the row nearest it |
 | `region` | Drag | The values of the marks the rectangle touches, each once |
+| `pan`, `panX`, `panY` | Plain drag (secondary drag beside a brush) | The visible range on the named axis selections (`x`, `y`) |
+| `panZoom`, `panZoomX`, `panZoomY` | Plain drag and wheel (secondary drag beside a brush) | The visible range on the named axis selections (`x`, `y`) |
 
 - **Which channels.** `channels:` names them. Without it `toggleX` and `nearestX` read `x`, `toggleY` and `nearestY` read `y`, `nearest` reads both, `toggleColor` reads the fill or stroke and `toggleZ` reads `z`. `toggle` and `region` have to name them. A channel that no mark it can pick from draws a column on is named in a note.
-- **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first. A click and a region pass over a mark that draws a summary of its rows, such as a hexbin, a density or a regression, because none of its shapes stands for a row. A mark whose rows are grouped before it is drawn, such as a histogram or a bar of sums, has only the columns it is grouped by, so an interaction on any other passes over it, and the file gets a note when no mark is left.
+- **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first. A click and a region pass over a mark that draws a summary of its rows, such as a hexbin, a density or a regression, because none of its shapes stands for a row. A hover passes over a regression and a hexgrid whichever channel it reads, because their rows hold no row's position. A mark whose rows are grouped before it is drawn, such as a histogram or a bar of sums, has only the columns it is grouped by, so an interaction on any other passes over it, and the file gets a note when no mark is left.
 - **Every interaction of a plot answers**, in file order. A click is each toggle's and a drag is the brush's.
 - **Off a map's keyed countries**, a toggle on a `geo` plot is a click on a shape; `docs/maps.md` says how it publishes.
+
+## Pan and zoom
+
+- **Declared axes and gestures.** A plot that declares `pan`, `panX`, `panY`, `panZoom`, `panZoomX` or `panZoomY` accepts only the axes and gestures its file names: `pan*` accepts drag only (ignoring wheel scroll), `panZoom*` accepts drag and wheel, `*X` moves only x, and `*Y` moves only y. A single-axis pan or zoom holds the other axis at its unnavigated baseline domain rather than rescaling it to the rows surviving the moved axis's query.
+- **Plain drag vs secondary drag.** On a plot with declared pan or zoom and no brush (`interval*` or `region`), a plain primary drag pans. Where a plot declares both a brush and a pan, plain drag brushes and secondary drag pans. If a plot declares both a click (`toggle*`) and a pan, a click within slop toggles and a drag past slop pans.
+- **Published selections and linked plots.** `x:` and `y:` bind each active axis to a selection (declared or implicit `intersect`); `xfield:` and `yfield:` override the column named in the published interval clause (`x`/`y` channel of the nearest prior mark otherwise). Any plot whose pan or zoom interactor names the same selection follows that selection's interval on settle, and any mark with `filterBy:` on that selection narrows to it. Publishing from one linked plot retracts any sibling pan or zoom contributor's stale clause on that selection so linked views replace the shared viewport instead of intersecting stale ones.
+- **Reset view vs Clear selection.** **Reset view** (`0`) clears all navigation extents and all pan or zoom selection clauses, restoring every linked view without clearing brushes. **Clear selection** (`Escape`) clears brushes and clicks without resetting panned or zoomed views.
+- **No brush wash.** Pan and zoom clauses represent the active viewport rather than a selected sub-region, so `ink_committed_selections` draws no brush band for them.
+- **Undeclared plots.** A plot that declares no pan or zoom interactor keeps Brightfield's built-in navigation (secondary drag, wheel zoom, keyboard pan/zoom under the view's axis lock) and publishes nothing.
 
 ## Picking from what is drawn
 
@@ -27,7 +38,7 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 
 - One value on one field, or several, makes a `Point`, the clause a click on a bar has always made, so what is served from a pre-aggregated table still is. Several fields, or a null among the values, make a `PointSet`.
 - **A region over no mark keeps no row.** One drawn wholly in the margin publishes nothing. A toggle with nothing left chosen clears its clause.
-- **Who published it, and who it spares.** A clause is held under the interaction's own path (`contributor.rs`), so two in one plot do not overwrite each other. The same name says what a crossfilter spares: the plot for a brush, a region or a toggle, and the mark alone for a nearest pick or `peers: false`.
+- **Who published it, and who it spares.** A clause is held under the interaction's own path (`contributor.rs`), so two in one plot do not overwrite each other. The same name says what a crossfilter spares: the plot for a brush, a region, a toggle or a pan/zoom, and the mark alone for a nearest pick or `peers: false`.
 - **Under `select: single`** one clause stands. A new one replaces it whoever made it, and clearing removes whichever stands. So where one click both clears and chooses, the clears are applied first. Shift adds to it even when another plot chose it.
 - **A selection the file does not declare** is made by being named, and combines its clauses as `intersect`. A `filterBy` on one nothing publishes to filters nothing.
 - **A nearest pick on a plain value** sets it to the row's value, or to a list when several channels are named. Leaving the plot keeps the value and clears a selection.
@@ -36,14 +47,17 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 
 - **A drag publishes on release.** Until then only the rectangle is drawn.
 - **A hover publishes once the pointer is still**, and only when the row has changed.
+- **A pan or zoom publishes when it settles** (button release or the first frame with no wheel travel). Until then only the plot under the pointer moves.
 - **A region that touches the same marks as before publishes nothing.** Its rectangle stays for as long as its clause is held, drawn in the style `brush:` gives, or as a dotted line. The rectangle is kept as axis values, so it follows the marks through a zoom. On an axis of categories it is kept as a share of the axis, and is not drawn once the categories change.
 
 ## Where it differs from Mosaic
 
-- **A nearest row is published once the pointer rests**, not at each row it crosses. A pointer on its way across a chart is not a request to query every view.
-- **A click on an earlier mark that draws the same columns chooses its value**, where Mosaic clears. A bar drawn behind its own filtered part is one bar to a reader, and the part that shows is where they click.
+- **A nearest row is published once the pointer rests**, not at each row it crosses (DEV-0022). A pointer on its way across a chart is not a request to query every view.
+- **A click on an earlier mark that draws the same columns chooses its value**, where Mosaic clears (DEV-0023). A bar drawn behind its own filtered part is one bar to a reader, and the part that shows is where they click.
+- **Linked plots follow a pan or zoom when it settles**, not during it (DEV-0024). The plot under the pointer moves with every step while DuckDB queries once at settle.
+- **A plot that declares no pan or zoom can still be panned and zoomed** (DEV-0025). Brightfield offers local view navigation on every continuous chart and publishes nothing for it.
 
-Both are in `DEVIATIONS.md`.
+All four are in `DEVIATIONS.md`.
 
 ## Not offered in the window
 

@@ -153,6 +153,8 @@ fn values(key: &str) -> &'static [&'static str] {
         "label" => &["value", "percent"],
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
+        "filter" => &["{ sql: a % 2 = 1 }"],
+        "frameAnchor" => &["top-left"],
         _ => &["3", "n", "true"],
     }
 }
@@ -209,8 +211,8 @@ fn whole_plot(layers: &[Layer], layout: ChartLayout) -> Scene {
     draw_plot(&entries.iter().collect::<Vec<_>>(), &options).scene
 }
 
-/// What a chart drew: its mark alone, or with `split` the whole plot in the
-/// panels its facet columns split it into.
+/// What a chart drew: its mark alone, or with `split` the whole plot, in the
+/// panels its facet columns split it into if it has any.
 fn drawn(spec: &str, split: bool) -> Option<String> {
     let parsed = parse_spec(spec, Format::Yaml).ok()?;
     let analysis = analyse_spec(&parsed.spec).ok()?;
@@ -316,8 +318,14 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if key == "fill" {
                 with.retain(|(name, _)| *name != "stroke");
             }
+            // A label with a place on both axes has no use for the frame.
+            if key == "frameAnchor" {
+                with.retain(|(name, _)| !matches!(*name, "x" | "y"));
+            }
             with.extend(pairs(beside(key)));
-            let split = FACET_OPTION_KEYS.contains(&key);
+            // The plot drops the rows a `filter` leaves out before the mark
+            // is asked to draw them.
+            let split = FACET_OPTION_KEYS.contains(&key) || key == "filter";
             let without = drawn(&chart(mark, &with), split).unwrap_or_default();
             !values(key).iter().any(|&value| {
                 let mut set = with.clone();
