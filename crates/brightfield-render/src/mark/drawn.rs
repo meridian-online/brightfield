@@ -9,7 +9,6 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use kurbo::{BezPath, Circle, Point, Rect, Stroke, Vec2};
 
 use crate::channel::{Channel, ChannelMap};
-use crate::curve::line_path;
 use crate::paint::Paint;
 use crate::pick::{Element, Outline};
 use crate::scale::{Scale, ScaleSet};
@@ -19,7 +18,7 @@ use super::area::{area_shapes, AreaAxis};
 use super::bar::bar_spans;
 use super::dot::{dot_position, DotRadius};
 use super::line::line_series;
-use super::series::curve_of;
+use super::series::LinePainter;
 use super::text::{printed, TEXT_MARK_SIZE};
 use super::{
     column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
@@ -66,9 +65,10 @@ pub fn elements(
         }
     };
     let mut found = found.unwrap_or_default();
-    // A label's box is worked out where `dx` and `dy` have moved it to.
+    // A label's box and a country's shape are worked out where `dx` and `dy`
+    // have moved them to.
     let moved = Vec2::new(channel_map.style().dx, channel_map.style().dy);
-    if kind != MarkKind::Text && moved != Vec2::ZERO {
+    if !matches!(kind, MarkKind::Text | MarkKind::Geo) && moved != Vec2::ZERO {
         for element in &mut found {
             element.outline.shift(moved);
         }
@@ -79,6 +79,8 @@ pub fn elements(
 /// Where each row of `batch` sits, from its `x` and `y`: the points a nearest
 /// pick measures to. A mark that places a row by one axis alone has the plot's
 /// own middle on the other, so a pick along the placed axis still finds it.
+/// A point is where the scales put the row, whatever `dx` and `dy` move the
+/// mark by, as Mosaic's nearest interactors measure it.
 #[must_use]
 pub fn row_points(
     batch: &RecordBatch,
@@ -278,35 +280,30 @@ fn cells(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec
 }
 
 /// One element for each series, which carries the first row the series holds.
+/// A line that changes its look along the way has one for each stretch of it.
 fn lines(
     axis: LineAxis,
     batch: &RecordBatch,
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let width = stroke_width(batch, map);
-    let curve = curve_of(map);
+    let painter = LinePainter::of(batch, map, scales, LINE_STROKE_WIDTH);
     Some(
         line_series(axis, batch, map, scales)?
-            .into_iter()
-            .filter(|points| points.len() >= 2)
-            .filter_map(|points| {
-                let width = width(points[0].0);
-                let row = points.iter().map(|(row, _)| *row).min()?;
-                let points: Vec<Point> = points.into_iter().map(|(_, p)| p).collect();
-                Some(Element {
-                    row,
-                    outline: Outline::Stroke {
-                        path: line_path(&points, curve),
-                        width,
-                    },
-                })
+            .iter()
+            .flat_map(|points| painter.shapes(points))
+            .map(|line| Element {
+                row: line.row,
+                outline: Outline::Stroke {
+                    path: line.path,
+                    width: line.width,
+                },
             })
             .collect(),
     )
 }
 
-/// How wide a line or a rule is drawn at each row.
+/// How wide a rule is drawn at each row.
 fn stroke_width(batch: &RecordBatch, map: &ChannelMap) -> impl Fn(usize) -> f64 {
     let paint = Paint::of(map, batch, Stroke::new(LINE_STROKE_WIDTH));
     move |row| paint.width(row)
@@ -669,6 +666,49 @@ mod tests {
                 assert_eq!(width, 9.0);
             }
         }
+    }
+
+    /// A line that changes width along the way is picked stretch by stretch, each
+    /// at its own width and standing for the rows drawn that way.
+    #[test]
+    fn a_line_that_changes_its_look_is_picked_by_each_stretch_it_drew() {
+        let style = MarkStyle {
+            curve: Curve::Basis,
+            series: Series::Column("s".to_string()),
+            stroke_width: Some(NumberOrColumn::Column("w".to_string())),
+            ..MarkStyle::default()
+        };
+        let columns = vec![
+            (
+                "x",
+                numbers(&[Some(5.0), Some(1.0), Some(2.0), Some(3.0), Some(4.0)]),
+            ),
+            (
+                "y",
+                numbers(&[Some(4.0), Some(2.0), Some(7.0), Some(5.0), Some(6.0)]),
+            ),
+            (
+                "w",
+                numbers(&[Some(20.0), Some(1.0), Some(1.0), Some(20.0), Some(20.0)]),
+            ),
+            ("s", words(&["p"; 5])),
+        ];
+        let (found, drawn, again) = paths(
+            MarkKind::LineY,
+            columns,
+            &[(Channel::X, "x"), (Channel::Y, "y")],
+            style,
+        );
+        let stretches: Vec<(usize, f64)> = found
+            .iter()
+            .map(|e| match e.outline {
+                Outline::Stroke { width, .. } => (e.row, width),
+                _ => panic!("a line is a stroke"),
+            })
+            .collect();
+        // The thin points are rows 1 and 2. The thick ones are 3, 4 and 0.
+        assert_eq!(stretches, [(1, 1.0), (0, 20.0)]);
+        assert_eq!(drawn, again);
     }
 
     /// `dx` and `dy` move what is drawn, so they move what a click lands on.

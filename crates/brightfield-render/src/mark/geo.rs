@@ -964,12 +964,16 @@ impl GeoFeatures {
             return Self::default();
         };
         let projection = channel_map.projection().unwrap_or_default();
+        let moved = Affine::translate((channel_map.style().dx, channel_map.style().dy));
         let paths = geoms
             .iter()
             .enumerate()
             .filter_map(|(row, geom)| {
                 let text = geom.as_deref()?;
-                Some((row, feature_path(text, projection, x_scale, y_scale)?))
+                Some((
+                    row,
+                    moved * feature_path(text, projection, x_scale, y_scale)?,
+                ))
             })
             .collect();
         Self { paths }
@@ -1209,6 +1213,16 @@ mod tests {
         assert_eq!(features.geo_feature_at(px(22.0, 5.0)), Some(1));
         assert_eq!(features.geo_feature_at(px(25.0, 5.0)), None, "the hole");
         assert_eq!(features.geo_feature_at(px(15.0, 5.0)), None, "between");
+
+        // `dx` moves the shapes drawn, and what a click lands on with them.
+        let mut moved = cm;
+        moved.set_style(brightfield_spec::layout::MarkStyle {
+            dx: px(10.0, 0.0).x - px(0.0, 0.0).x,
+            ..Default::default()
+        });
+        let features = GeoFeatures::of(&batch, &moved, &scales);
+        assert_eq!(features.geo_feature_at(px(5.0, 5.0)), None);
+        assert_eq!(features.geo_feature_at(px(15.0, 5.0)), Some(0));
     }
 
     #[test]

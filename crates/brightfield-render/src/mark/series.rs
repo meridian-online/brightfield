@@ -2,10 +2,11 @@
 //! whose colour or width may change along it.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::Series;
-use kurbo::{Point, Stroke};
+use kurbo::{BezPath, Point, Stroke};
 use peniko::Color;
 use vello::Scene;
 
@@ -63,6 +64,24 @@ pub(super) fn curve_of(channel_map: &ChannelMap) -> CurveStyle {
         curve: style.curve,
         tension: style.tension,
     }
+}
+
+/// A part of a line drawn in one colour and width.
+struct Stretch {
+    /// The place in the line's points of the stretch's first point.
+    start: usize,
+    /// The place of its last point.
+    end: usize,
+    look: (Color, f64),
+    /// The places of the points whose own look it is.
+    alike: Range<usize>,
+}
+
+/// One line as it is stroked.
+pub(super) struct LineShape {
+    pub(super) row: usize,
+    pub(super) path: BezPath,
+    pub(super) width: f64,
 }
 
 /// Draws a mark's lines.
@@ -147,32 +166,65 @@ impl<'a> LinePainter<'a> {
         if points.len() < 2 && self.markers.is_empty() {
             return;
         }
+        for stretch in self.stretches(points) {
+            let Stretch {
+                start, end, look, ..
+            } = stretch;
+            let along: Vec<Point> = points[start..=end].iter().map(|(_, p)| *p).collect();
+            if along.len() > 1 || !self.markers.is_empty() {
+                let markers =
+                    stretch_markers(self.markers, self.in_series, start, end, points.len());
+                self.draw_stretch(scene, points[start].0, &along, look, markers);
+            }
+        }
+    }
+
+    /// The stretches `draw` cuts the line through `points` into: one for a line
+    /// of one look.
+    fn stretches(&self, points: &[(usize, Point)]) -> Vec<Stretch> {
         let ink = |row: usize| {
             (
                 self.paint.stroke_colour(self.colour(row), row),
                 self.paint.width(row),
             )
         };
+        let mut stretches = Vec::new();
         let mut start = 0;
         while start < points.len() {
             let look = ink(points[start].0);
             // The point that changes the look is this stretch's last and the
             // next one's first, so the line has no gap.
-            let end = (start + 1..points.len())
-                .find(|&i| ink(points[i].0) != look)
-                .unwrap_or(points.len() - 1);
-            let last = end == points.len() - 1 && ink(points[end].0) == look;
-            let stretch: Vec<Point> = points[start..=end].iter().map(|(_, p)| *p).collect();
-            if stretch.len() > 1 || !self.markers.is_empty() {
-                let markers =
-                    stretch_markers(self.markers, self.in_series, start, end, points.len());
-                self.draw_stretch(scene, points[start].0, &stretch, look, markers);
-            }
-            if last {
-                break;
-            }
-            start = end;
+            let changes = (start + 1..points.len()).find(|&i| ink(points[i].0) != look);
+            let end = changes.unwrap_or(points.len() - 1);
+            stretches.push(Stretch {
+                start,
+                end,
+                look,
+                alike: start..changes.unwrap_or(points.len()),
+            });
+            start = changes.unwrap_or(points.len());
         }
+        stretches
+    }
+
+    /// The lines `draw` strokes through `points`, for a pointer to be tested
+    /// against. Each carries the first row of those that share its look.
+    pub(super) fn shapes(&self, points: &[(usize, Point)]) -> Vec<LineShape> {
+        self.stretches(points)
+            .into_iter()
+            .filter(|stretch| stretch.end > stretch.start && stretch.look.1 > 0.0)
+            .filter_map(|stretch| {
+                let along: Vec<Point> = points[stretch.start..=stretch.end]
+                    .iter()
+                    .map(|(_, p)| *p)
+                    .collect();
+                Some(LineShape {
+                    row: points[stretch.alike].iter().map(|(row, _)| *row).min()?,
+                    path: line_path(&along, self.curve),
+                    width: stretch.look.1,
+                })
+            })
+            .collect()
     }
 
     fn draw_stretch(

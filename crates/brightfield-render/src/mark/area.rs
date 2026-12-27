@@ -69,8 +69,11 @@ fn area_spans(
         .flatten()
     {
         // A value that is not a number has no height, and one in a stack would
-        // take away the place of the series above it.
-        let (Some(place), Some(value)) = (along[row], values[row].filter(|v| v.is_finite())) else {
+        // take away the place of the series above it. A place that is not a
+        // number is nowhere on the axis.
+        let finite = |v: &f64| v.is_finite();
+        let (Some(place), Some(value)) = (along[row].filter(finite), values[row].filter(finite))
+        else {
             continue;
         };
         if !stacks {
@@ -332,6 +335,13 @@ mod tests {
         let values = [Some(f64::NAN), Some(2.0), Some(3.0), Some(4.0)];
         let spans = super::area_spans(&batch, &cm, &along, &values);
         let expected = [None, Some((0.0, 2.0)), Some((0.0, 3.0)), Some((2.0, 6.0))];
+        assert_eq!(spans, expected);
+
+        // A row whose place is a NaN has no band, and holds up no other.
+        let along = [Some(0.0), Some(f64::NAN), Some(0.0), Some(1.0)];
+        let values = [Some(1.0), Some(2.0), Some(3.0), Some(4.0)];
+        let spans = super::area_spans(&batch, &cm, &along, &values);
+        let expected = [Some((0.0, 1.0)), None, Some((1.0, 4.0)), Some((0.0, 4.0))];
         assert_eq!(spans, expected);
     }
 }

@@ -80,10 +80,17 @@ const DATA: &str = "data:
     - { a: 8, b: 6, c: q, d: w, n: 6, m: 0.3 }
 ";
 
-/// The channels a mark needs to draw something, or `None` for a mark whose
-/// chart needs a file this test does not make.
-fn channels(mark: &str) -> Option<&'static str> {
-    Some(match mark {
+/// The same rows for a `geo` mark, which draws shapes in place of points: two
+/// that overlap in part, under each of two names.
+const SHAPES: &str = r#"data:
+  t:
+    - { a: 1, b: 4, c: p, d: u, n: 1, m: 0.2, outline: '{"type":"Polygon","coordinates":[[[0,0],[9,0],[9,9],[0,0]]]}', shape: '{"type":"Polygon","coordinates":[[[0,0],[9,0],[0,9],[0,0]]]}' }
+    - { a: 2, b: 7, c: q, d: v, n: 2, m: 0.9, outline: '{"type":"Polygon","coordinates":[[[5,0],[20,0],[20,9],[5,0]]]}', shape: '{"type":"Polygon","coordinates":[[[5,0],[20,0],[5,9],[5,0]]]}' }
+"#;
+
+/// The channels a mark needs to draw something.
+fn channels(mark: &str) -> &'static str {
+    match mark {
         "barX" => "x: b, y: c",
         "barY" => "x: c, y: b",
         "cell" => "x: c, y: d",
@@ -95,9 +102,9 @@ fn channels(mark: &str) -> Option<&'static str> {
         "text" => "x: a, y: b, text: c",
         "densityX" => "x: a",
         "densityY" => "y: a",
-        "geo" => return None,
+        "geo" => "geometry: outline",
         _ => "x: a, y: b",
-    })
+    }
 }
 
 /// What an option needs beside it before it can show.
@@ -136,6 +143,7 @@ fn values(key: &str) -> &'static [&'static str] {
         "x" | "y" => &["n", "d"],
         "x1" | "y1" | "x2" | "y2" => &["m", "a"],
         "text" => &["d"],
+        "geometry" => &["shape"],
         "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }"],
         "filterBy" => &["$p"],
         "thresholds" => &["3"],
@@ -278,7 +286,8 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
         .iter()
         .map(|(key, value)| format!("    {key}: {value}\n"))
         .collect();
-    format!("params:\n  p: {{ select: single }}\n{DATA}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}")
+    let data = if mark == "geo" { SHAPES } else { DATA };
+    format!("params:\n  p: {{ select: single }}\n{data}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}")
 }
 
 fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {
@@ -290,10 +299,7 @@ fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {
 
 /// The options on `mark` that change nothing.
 fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
-    let Some(channels) = channels(mark) else {
-        return Vec::new();
-    };
-    let mut base = pairs(channels);
+    let mut base = pairs(channels(mark));
     base.extend([("fill", "steelblue"), ("stroke", "black")]);
     assert!(
         drawn(&chart(mark, &base), false).is_some(),
