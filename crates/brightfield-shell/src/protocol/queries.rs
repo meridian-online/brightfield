@@ -1,5 +1,5 @@
-//! Graph, table, chart, column, step-removal, inspector-fact, and breadcrumb
-//! queries on [`ProtocolModel`], plus outline column chords and the shelf
+//! Graph, table, chart, column, step-removal, inspector-fact, and header/title
+//! crumb queries on [`ProtocolModel`], plus outline column chords and the shelf
 //! column list.
 
 use std::collections::{BTreeMap, BTreeSet};
