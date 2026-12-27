@@ -72,13 +72,13 @@ pub enum Route {
 /// The manifest that makes a folder a Protocol.
 const MANIFEST: &str = "arcform.yaml";
 
-/// Resolve `dir` to an absolute path with `.` and `..` folded, following symlinks only when
+/// Resolve `path` to an absolute path with `.` and `..` folded, following symlinks only when
 /// `..` traverses a symlink (so an absolute path without `.` or `..` keeps its spelled name).
-fn normalize_dir(dir: &Path) -> PathBuf {
-    let absolute = if dir.as_os_str().is_empty() {
+fn normalize_path(path: &Path) -> PathBuf {
+    let absolute = if path.as_os_str().is_empty() {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     } else {
-        std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
     };
     let mut folded = PathBuf::new();
     for component in absolute.components() {
@@ -107,12 +107,14 @@ fn normalize_dir(dir: &Path) -> PathBuf {
 #[must_use]
 pub fn route(path: &Path) -> Route {
     if path.is_dir() && path.join(MANIFEST).is_file() {
-        return Route::Existing(normalize_dir(path));
+        return Route::Existing(normalize_path(path));
     }
-    if let Some(parent) = path.parent() {
-        let dir = normalize_dir(parent);
-        if dir.join(MANIFEST).is_file() {
-            return Route::Existing(dir);
+    if !path.as_os_str().is_empty() {
+        let normalized = normalize_path(path);
+        if let Some(parent) = normalized.parent() {
+            if parent.join(MANIFEST).is_file() {
+                return Route::Existing(parent.to_path_buf());
+            }
         }
     }
     if is_protocol_archive(path) {

@@ -2527,6 +2527,20 @@ fn a_protocol_named_by_its_manifest_on_the_command_line_opens_restricted_like_it
         "a trusted Protocol named by arcform.yaml opens unrestricted: {}",
         said(&trusted_app)
     );
+    assert!(
+        !trusted_app.front_door_is_live(),
+        "trusted command-line reopen must leave the front door and open the Protocol: {}",
+        said(&trusted_app)
+    );
+    assert!(
+        said(&trusted_app).is_empty(),
+        "trusted command-line reopen must raise no banners: {}",
+        said(&trusted_app)
+    );
+    assert!(
+        brightfield_keys::availability(&run_verb, &trusted_app.situation()).is_available(),
+        "Run must be live on a trusted command-line reopen"
+    );
 }
 
 /// Neither `--force-sample` nor renaming `arcform.yaml` to another filename lets an untrusted

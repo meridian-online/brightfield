@@ -806,6 +806,20 @@ fn bare_arcform_yaml_from_inside_folder_opens_restricted_and_reopens_trusted() {
         win.app.restricted().is_none(),
         "trusted bare arcform.yaml must open unrestricted"
     );
+    assert!(
+        !win.app.front_door_is_live(),
+        "trusted bare arcform.yaml must leave the front door"
+    );
+    assert_eq!(
+        win.app.notifications().iter().count(),
+        0,
+        "trusted bare arcform.yaml must raise no error banners"
+    );
+    assert_eq!(
+        resolved(&opened_data_file(&win.app)),
+        resolved(&proto.join("readings.csv")),
+        "trusted bare arcform.yaml must load the Protocol's data file"
+    );
 }
 
 /// **Relative manifest spellings with `..` or subdirectories (`../arcform.yaml`,
@@ -853,6 +867,33 @@ fn relative_manifest_spellings_normalise_restricted_ancestors_and_reopen_path() 
         (sibling.as_path(), "../palmer_penguins/arcform.yaml"),
         (root.0.as_path(), "palmer_penguins/arcform.yaml"),
     ];
+
+    // Relative paths ending in `..` or `.` must fold before computing `parent()`, so
+    // `..` from inside a Protocol does not misroute to the Protocol itself and `.` from a
+    // subdirectory inside a Protocol routes to the enclosing Protocol just like its absolute path.
+    cwd.enter(&proto);
+    assert_eq!(
+        route(Path::new("..")),
+        Route::New(PathBuf::from("..")),
+        "`..` from inside a Protocol whose parent is not a Protocol must not misroute to cwd"
+    );
+    cwd.enter(&child);
+    assert_eq!(
+        route(Path::new("../..")),
+        Route::New(PathBuf::from("../..")),
+        "`../..` from a subdirectory inside a Protocol must not misroute to the Protocol"
+    );
+    assert_eq!(
+        route(Path::new(".")),
+        Route::Existing(canonical_proto.clone()),
+        "`.` from a subdirectory inside a Protocol must route to the enclosing Protocol"
+    );
+    cwd.enter(&root.0);
+    assert_eq!(
+        route(Path::new("palmer_penguins/..")),
+        Route::New(PathBuf::from("palmer_penguins/..")),
+        "`<proto>/..` from outside must fold `..` before checking parent"
+    );
 
     for (from, spelling) in cases {
         cwd.enter(from);
@@ -942,6 +983,15 @@ fn relative_manifest_spellings_normalise_restricted_ancestors_and_reopen_path() 
         assert!(
             win.app.restricted().is_none(),
             "trusted {spelling} must open unrestricted"
+        );
+        assert!(
+            !win.app.front_door_is_live(),
+            "trusted {spelling} must leave the front door"
+        );
+        assert_eq!(
+            resolved(&opened_data_file(&win.app)),
+            resolved(&proto.join("readings.csv")),
+            "trusted {spelling} must load the Protocol's data file"
         );
         let reopen = win
             .app
