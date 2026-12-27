@@ -641,7 +641,10 @@ pub fn local_writes_outside(dir: &Path) -> Vec<PathBuf> {
         let Ok(sql) = std::fs::read_to_string(dir.join(file)) else {
             continue;
         };
-        let writes = brightfield_protocol::sql_assets::file_writes(&sql)
+        if !crate::sql_reading::may_write_a_file(&sql) {
+            continue;
+        }
+        let writes = crate::sql_reading::file_writes(&sql)
             .map(|found| found.writes)
             .unwrap_or_default();
         for to in writes.into_iter().filter_map(|write| write.to) {

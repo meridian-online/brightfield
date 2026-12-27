@@ -22,7 +22,8 @@
 //! - the writing statements of a step that also makes a table, which runs
 //!   without them;
 //! - such a step whole, when its SQL does not rebuild its tables from scratch
-//!   ([`rebuilds`]) or a step that follows from it does not, since the next Run
+//!   ([`rebuilds`], read from arc's reading of it) or a step that follows from
+//!   it does not, since the next Run
 //!   would repeat it;
 //! - a step that reads a file one of those would write and that is not on disk
 //!   yet, and each step that reads or changes what such a step makes, since the
@@ -45,7 +46,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use brightfield_protocol::sql_assets::{file_writes, mentions, rebuilds, string_literals};
+use brightfield_protocol::sql_assets::{mentions, string_literals};
+
+use crate::sql_reading::{file_writes, may_write_a_file, rebuilds};
 use serde_yaml::Value;
 
 use crate::run::{Finished, Run, Runner};
@@ -729,6 +732,8 @@ pub(crate) fn strip_for_sample_secret_check(
                 .is_some()
                     || crate::preview_connections::hook_written_to(
                         loaded,
+                        &reading,
+                        hook_key,
                         hook_step,
                         sql.as_deref(),
                     )
@@ -840,6 +845,8 @@ impl Without {
                     .is_some()
                         || crate::preview_connections::hook_written_to(
                             &loaded,
+                            &protocol,
+                            hook_key,
                             hook_step,
                             sql.as_deref(),
                         )
@@ -913,7 +920,7 @@ impl Without {
             let mut found = match found {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
-                Err(_) if !may_write(&sql) => return Ok(true),
+                Err(_) if !may_write_a_file(&sql) => return Ok(true),
                 Err(why) => return Err(why),
             };
             let all = found.writes.len();
@@ -1228,12 +1235,6 @@ impl Without {
             .filter(|name| self.left_out.contains(name))
             .collect())
     }
-}
-
-/// Whether `sql`, which does not read as SQL, holds a word that writes a file.
-fn may_write(sql: &str) -> bool {
-    let sql = sql.to_ascii_lowercase();
-    sql.contains("copy") || sql.contains("export")
 }
 
 /// The pipeline steps of `reading`, in run order: its lifecycle hooks left out.

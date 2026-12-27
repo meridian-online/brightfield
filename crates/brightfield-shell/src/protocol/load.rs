@@ -338,8 +338,7 @@ impl ProtocolInputs {
             let disk_norm = disk_text.replace("\r\n", "\n");
             let ran_norm = ran_text.replace("\r\n", "\n");
             let without_writes = || {
-                brightfield_protocol::sql_assets::file_writes(&disk_norm)
-                    .map(|found| found.cut_from(&disk_norm))
+                crate::sql_reading::file_writes(&disk_norm).map(|found| found.cut_from(&disk_norm))
             };
             if disk_norm.trim_end() != ran_norm.trim_end()
                 && !(self.run_is_preview
@@ -1084,48 +1083,55 @@ fn read_protocol_from_path(
     let abs_dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut raw: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| format!("protocol parse error: {e}"))?;
+    let scratch = tempfile::tempdir().map_err(|e| format!("create scratch dir: {e}"))?;
     let mut pointed: Vec<(String, String)> = Vec::new();
-    let rewrite_step = |step: &mut serde_yaml::Mapping, pointed: &mut Vec<(String, String)>| {
-        for key in ["sql", "check", "measure"] {
-            if let Some(serde_yaml::Value::String(file)) = step.get_mut(key) {
-                let path = abs_dir.join(&*file).to_string_lossy().into_owned();
-                pointed.push((path.clone(), std::mem::replace(file, path)));
-            }
-        }
-    };
+    let mut hooks: Vec<&mut serde_yaml::Mapping> = Vec::new();
     if let Some(top) = raw.as_mapping_mut() {
-        if let Some(steps) = top
-            .get_mut("steps")
-            .and_then(serde_yaml::Value::as_sequence_mut)
-        {
-            for step in steps
-                .iter_mut()
-                .filter_map(serde_yaml::Value::as_mapping_mut)
-            {
-                rewrite_step(step, &mut pointed);
+        let mut steps = None;
+        let mut declared_hooks = None;
+        for (key, value) in top.iter_mut() {
+            match key.as_str() {
+                Some("steps") => steps = Some(value),
+                Some("hooks") => declared_hooks = Some(value),
+                _ => {}
             }
         }
-        if let Some(hooks) = top
-            .get_mut("hooks")
-            .and_then(serde_yaml::Value::as_mapping_mut)
+        for step in steps
+            .and_then(serde_yaml::Value::as_sequence_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_yaml::Value::as_mapping_mut)
         {
-            for key in ["on_init", "on_success", "on_failure", "on_exit"] {
-                if let Some(step) = hooks
-                    .get_mut(key)
-                    .and_then(serde_yaml::Value::as_mapping_mut)
-                {
-                    rewrite_step(step, &mut pointed);
+            for key in ["sql", "check", "measure"] {
+                if let Some(serde_yaml::Value::String(file)) = step.get_mut(key) {
+                    let path = abs_dir.join(&*file).to_string_lossy().into_owned();
+                    pointed.push((path.clone(), std::mem::replace(file, path)));
+                }
+            }
+        }
+        if let Some(declared) = declared_hooks.and_then(serde_yaml::Value::as_mapping_mut) {
+            for (key, value) in declared.iter_mut() {
+                let is_hook = key.as_str().is_some_and(|key| {
+                    ["on_init", "on_success", "on_failure", "on_exit"].contains(&key)
+                });
+                if let Some(step) = value.as_mapping_mut().filter(|_| is_hook) {
+                    hooks.push(step);
                 }
             }
         }
     }
+    // arc reads a hook's SQL only from inside the folder it reads, so each is staged there.
+    pointed.extend(crate::unknown_operator::stage_hook_sql(
+        hooks,
+        &abs_dir,
+        scratch.path(),
+    ));
     pointed.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
     let restore = |msg: &mut String| {
         for (abs, rel) in &pointed {
             *msg = msg.replace(abs.as_str(), rel);
         }
     };
-    let scratch = tempfile::tempdir().map_err(|e| format!("create scratch dir: {e}"))?;
     let staged_yaml =
         serde_yaml::to_string(&raw).map_err(|e| format!("serialise manifest: {e}"))?;
     std::fs::write(
@@ -1274,6 +1280,28 @@ fn replace_read_warning(reading: &mut arc::spec::ProtocolReading, model: &str, e
     }
 }
 
+/// Hand arc's reading of each SQL step of `reading` to [`crate::sql_reading`], by
+/// the step's text in `sql_by_step`, so the sink checks a frame asks
+/// ([`crate::protocol::ProtocolModel::is_sink_step`]) find the reading arc made on load rather
+/// than asking DuckDB again. A Protocol with connections is left out: arc reads
+/// its steps' tables against them, which a reading of the text alone does not.
+fn remember_step_readings(
+    reading: &arc::spec::ProtocolReading,
+    sql_by_step: &BTreeMap<StepId, String>,
+) {
+    if !reading.connections.is_empty() {
+        return;
+    }
+    for step in &reading.steps {
+        if step.kind == arc::spec::StepKind::Hook || step.connection.is_some() {
+            continue;
+        }
+        if let Some(sql) = sql_by_step.get(&step.name) {
+            crate::sql_reading::remember(sql, &step.statements);
+        }
+    }
+}
+
 pub(super) fn inputs_from_graph(
     protocol: String,
     graph_full: AssetGraph,
@@ -1281,6 +1309,9 @@ pub(super) fn inputs_from_graph(
     reading: Option<arc::spec::ProtocolReading>,
 ) -> ProtocolInputs {
     let sheet_rows = synth_sheet_rows(&graph_full);
+    if let Some(reading) = &reading {
+        remember_step_readings(reading, sql_by_step);
+    }
     ProtocolInputs {
         protocol,
         graph_full,

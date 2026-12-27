@@ -622,6 +622,8 @@ pub fn sample_run(
                     .is_some()
                         || crate::preview_connections::hook_written_to(
                             &manifest,
+                            &reading,
+                            hook_key,
                             hook_step,
                             sql.as_deref(),
                         )

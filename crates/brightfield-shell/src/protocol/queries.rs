@@ -659,8 +659,8 @@ impl ProtocolModel {
                         | brightfield_protocol::contract::ContractAssetKind::Remote
                 )
         }) || self.sql_sources.get(step).is_some_and(|sql| {
-            brightfield_protocol::sql_assets::file_writes(sql)
-                .is_some_and(|fw| !fw.writes.is_empty())
+            crate::sql_reading::may_write_a_file(sql)
+                && crate::sql_reading::file_writes(sql).is_some_and(|fw| !fw.writes.is_empty())
         })
     }
 
@@ -824,7 +824,7 @@ impl ProtocolModel {
             {
                 return Some(cached);
             }
-            if let Some(to) = brightfield_protocol::sql_assets::file_writes(&gen_step.argument)
+            if let Some(to) = crate::sql_reading::file_writes(&gen_step.argument)
                 .and_then(|fw| fw.writes.into_iter().find_map(|w| w.to))
             {
                 let kind = if is_remote_destination(&to) {
@@ -835,8 +835,11 @@ impl ProtocolModel {
                 return Some((to, kind));
             }
         }
-        let sql = self.sql_sources.get(step)?;
-        let to = brightfield_protocol::sql_assets::file_writes(sql)
+        let sql = self
+            .sql_sources
+            .get(step)
+            .filter(|sql| crate::sql_reading::may_write_a_file(sql))?;
+        let to = crate::sql_reading::file_writes(sql)
             .and_then(|fw| fw.writes.into_iter().find_map(|w| w.to))?;
         let kind = if is_remote_destination(&to) {
             brightfield_engine::SinkOutputKind::Url

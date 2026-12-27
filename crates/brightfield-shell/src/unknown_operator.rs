@@ -129,12 +129,12 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
     let Some((mut raw, unknown)) = stand_in_text(dir) else {
         return Err(refused);
     };
-    let pointed = point_sql_at(&mut raw, dir);
-    let text = serde_yaml::to_string(&raw).map_err(Error::from)?;
     let scratch = tempfile::tempdir().map_err(|source| Error::FileRead {
         path: std::env::temp_dir(),
         source,
     })?;
+    let pointed = point_sql_at(&mut raw, dir, scratch.path());
+    let text = serde_yaml::to_string(&raw).map_err(Error::from)?;
     let copy = scratch.path().join(MANIFEST_FILENAME);
     std::fs::write(&copy, text).map_err(|source| Error::FileRead { path: copy, source })?;
     // arc names a SQL file it could not read by the path it was given: put back the path in the
@@ -279,10 +279,16 @@ fn stand_in(text: &str) -> Option<(Value, Vec<Unknown>)> {
 
 /// Every step of the manifest `raw`, its steps and then its hooks, as YAML mappings.
 fn steps_mut(raw: &mut Value) -> Vec<&mut Mapping> {
+    let (mut steps, hooks) = parts_mut(raw);
+    steps.extend(hooks);
+    steps
+}
+
+/// The pipeline steps of the manifest `raw`, and its hooks, as YAML mappings.
+fn parts_mut(raw: &mut Value) -> (Vec<&mut Mapping>, Vec<&mut Mapping>) {
     let Some(top) = raw.as_mapping_mut() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let mut found = Vec::new();
     let mut steps = None;
     let mut hooks = None;
     for (key, value) in top.iter_mut() {
@@ -292,9 +298,11 @@ fn steps_mut(raw: &mut Value) -> Vec<&mut Mapping> {
             _ => {}
         }
     }
-    if let Some(seq) = steps.and_then(Value::as_sequence_mut) {
-        found.extend(seq.iter_mut().filter_map(Value::as_mapping_mut));
-    }
+    let steps = steps
+        .and_then(Value::as_sequence_mut)
+        .map(|seq| seq.iter_mut().filter_map(Value::as_mapping_mut).collect())
+        .unwrap_or_default();
+    let mut found = Vec::new();
     if let Some(hooks) = hooks.and_then(Value::as_mapping_mut) {
         for (key, value) in hooks.iter_mut() {
             if key.as_str().is_some_and(|k| HOOKS.contains(&k)) {
@@ -304,7 +312,7 @@ fn steps_mut(raw: &mut Value) -> Vec<&mut Mapping> {
             }
         }
     }
-    found
+    (steps, found)
 }
 
 /// Make `step` a stand-in when its operator is one arc does not know, and answer what it was.
@@ -325,11 +333,13 @@ fn stand_in_step(step: &mut Mapping) -> Option<Unknown> {
     })
 }
 
-/// Name each SQL file of the manifest `raw` by its path in `dir`, so arc reads it from there, and
-/// answer each path given with the file as written, longest path first.
-fn point_sql_at(raw: &mut Value, dir: &Path) -> Vec<(String, String)> {
+/// Name each SQL file of the manifest `raw`'s steps by its path in `dir`, so arc reads it from
+/// there, and stage each hook's in `scratch`, the folder arc reads the manifest from
+/// ([`stage_hook_sql`]). Answer each path given with the file as written, longest path first.
+fn point_sql_at(raw: &mut Value, dir: &Path, scratch: &Path) -> Vec<(String, String)> {
+    let (steps, hooks) = parts_mut(raw);
     let mut pointed = Vec::new();
-    for step in steps_mut(raw) {
+    for step in steps {
         for key in SQL_KEYS {
             if let Some(Value::String(file)) = step.get_mut(*key) {
                 let path = dir.join(&*file).to_string_lossy().into_owned();
@@ -337,8 +347,51 @@ fn point_sql_at(raw: &mut Value, dir: &Path) -> Vec<(String, String)> {
             }
         }
     }
+    pointed.extend(stage_hook_sql(hooks, dir, scratch));
     // A path that begins another is put back after it, so it does not cut the longer one short.
     pointed.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    pointed
+}
+
+/// Copy the SQL file of each of `hooks`, a manifest's hooks whose files are in `dir`, to the same
+/// path under `scratch`, where arc reads the manifest from: arc reads a hook's SQL only from
+/// inside the folder it reads. A path arc would refuse in `dir`, one that leaves it by name or
+/// is a link out of it, is named by its path in `dir` instead, so arc refuses it there too; a
+/// file that is not there is left for arc to say so. Answer each path so named with the file as
+/// written.
+pub(crate) fn stage_hook_sql(
+    hooks: Vec<&mut Mapping>,
+    dir: &Path,
+    scratch: &Path,
+) -> Vec<(String, String)> {
+    let mut pointed = Vec::new();
+    for hook in hooks {
+        let Some(Value::String(file)) = hook.get_mut("sql") else {
+            continue;
+        };
+        let rel = Path::new(file.as_str());
+        let by_name = rel.is_relative()
+            && !rel
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir));
+        let source = dir.join(rel);
+        let staged = by_name
+            && match (source.canonicalize(), dir.canonicalize()) {
+                (Ok(found), Ok(folder)) if found.starts_with(&folder) => {
+                    let copy = scratch.join(rel);
+                    copy.parent()
+                        .is_none_or(|parent| std::fs::create_dir_all(parent).is_ok())
+                        && std::fs::copy(&found, &copy).is_ok()
+                }
+                (Ok(_), _) => false,
+                // Not there: arc says so by the path as written.
+                (Err(_), _) => true,
+            };
+        if !staged {
+            let path = source.to_string_lossy().into_owned();
+            pointed.push((path.clone(), std::mem::replace(file, path)));
+        }
+    }
     pointed
 }
 
@@ -411,5 +464,53 @@ mod tests {
         assert_eq!(hook.op.as_deref(), Some("notify@1"));
         assert_eq!(hook.command, None);
         assert!(hook.with.is_some());
+    }
+
+    /// A Protocol with an operator arc does not know and a `sql:` hook opens restricted: arc reads
+    /// a hook's SQL only from inside the folder it reads, so the hook's file is staged there.
+    #[test]
+    fn a_protocol_with_an_unknown_operator_and_a_sql_hook_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sql")).unwrap();
+        std::fs::write(
+            dir.path().join("sql/init.sql"),
+            "CREATE OR REPLACE TABLE seen AS SELECT 1 AS n;",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("sql/a.sql"),
+            "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(MANIFEST_FILENAME),
+            "name: p\nhooks:\n  on_init:\n    name: init\n    sql: sql/init.sql\nsteps:\n  - name: a\n    \
+             sql: sql/a.sql\n  - name: g\n    op: geocode@1\n",
+        )
+        .unwrap();
+        let options = ReadOptions {
+            duckdb: crate::run::reading_duckdb(),
+        };
+        assert!(
+            arc::spec::read_protocol(dir.path(), &options).is_err(),
+            "arc alone refuses it"
+        );
+        let reading = read_protocol(dir.path(), &options).expect("it is read past the operator");
+        let hook = reading
+            .steps
+            .iter()
+            .find(|step| step.kind == StepKind::Hook)
+            .expect("the hook is read");
+        assert_eq!(hook.creates, vec!["seen".to_string()]);
+
+        // A hook whose file leaves the folder is still refused.
+        std::fs::write(
+            dir.path().join(MANIFEST_FILENAME),
+            "name: p\nhooks:\n  on_init:\n    name: init\n    sql: ../init.sql\nsteps:\n  - name: g\n    \
+             op: geocode@1\n",
+        )
+        .unwrap();
+        let refused = read_protocol(dir.path(), &options).expect_err("a hook outside is refused");
+        assert!(refused.to_string().contains("outside"), "{refused}");
     }
 }
