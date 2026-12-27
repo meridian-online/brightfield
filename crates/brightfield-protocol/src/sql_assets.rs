@@ -248,7 +248,7 @@ pub fn split_statements(sql: &str) -> Vec<Fragment> {
 }
 
 /// Whether `sql` tokenises as DuckDB SQL, so the word and literal scans below
-/// ([`mentions`], [`string_literals`]) see all of it.
+/// ([`mentions`], [`string_literals`]) read it rather than an empty token list.
 #[must_use]
 pub fn tokenises(sql: &str) -> bool {
     Tokenizer::new(&DuckDbDialect {}, sql).tokenize().is_ok()

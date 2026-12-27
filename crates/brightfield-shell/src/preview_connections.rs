@@ -520,7 +520,7 @@ pub(crate) fn hook_written_to(
 /// arc's reading of the lifecycle hook under `hook_key` of `manifest`: arc lists
 /// the hooks among its steps, `on_init` first and the rest after the pipeline,
 /// each as a [`StepKind::Hook`], in the order `manifest` declares them. `None`
-/// when `reading` does not hold them all, or names the hook otherwise.
+/// when `reading` holds a different number of hooks, or names the hook otherwise.
 fn hook_reading<'a>(
     manifest: &Manifest,
     reading: &'a ProtocolReading,

@@ -12,7 +12,8 @@
 //! each reading is kept by its text ([`statements`]), and a Protocol's load hands
 //! over the readings arc already made of its steps ([`remember`]). A caller on the
 //! window's frame looks for the words first ([`may_write_a_file`]): SQL that says
-//! neither `COPY` nor `EXPORT` writes no file, and is never read for one.
+//! neither `COPY` nor `EXPORT` writes no file, and is not read for one
+//! (`sql_without_either_word_may_not_write_a_file`).
 //!
 //! What arc cannot classify fails closed: a statement it could not read that says
 //! either word makes [`file_writes`] answer `None`, as SQL that does not read, and
@@ -68,8 +69,8 @@ pub fn statements(sql: &str) -> Option<Readings> {
 }
 
 /// Keep `statements`, arc's reading of a Protocol step whose SQL is `sql`, so a
-/// later [`statements`] of the same text is not read again. Only a reading DuckDB
-/// made of every statement is kept, since that is the reading [`statements`]
+/// later [`statements`] of the same text is not read again. A reading is kept when
+/// DuckDB made it of every statement (`only_a_reading_duckdb_made_is_remembered`), since that is the reading [`statements`]
 /// would make.
 pub fn remember(sql: &str, statements: &[StatementReading]) {
     if statements.is_empty() || statements.iter().any(|s| s.read_by != "duckdb") {
