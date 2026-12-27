@@ -1,16 +1,18 @@
 //! Regression mark renderer (`regressionY` and `regressionX`) with confidence band.
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath, Line};
-use peniko::{Color, Fill};
+use kurbo::{BezPath, Point};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::curve::{line_path, CurveStyle};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, ScaleSet};
 
 use super::{
-    column_as_f64, dash_polyline, HighlightState, MarkOpacity, MarkRenderer, StrokeColour,
-    BAND_ALPHA, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP, LINE_STROKE_WIDTH,
+    column_as_f64, dash_polyline, HighlightState, MarkRenderer, StrokeColour, BAND_ALPHA,
+    BEYOND_FRAME_DASH, BEYOND_FRAME_GAP, LINE_STROKE_WIDTH,
 };
 
 /// Two-tailed Student-t critical value for confidence level `ci` and sample
@@ -194,7 +196,7 @@ impl RegressionRenderer {
         };
 
         const SAMPLES: usize = 32;
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(LINE_STROKE_WIDTH));
         let stroke_colour = StrokeColour::of(scales, channel_map, batch);
 
         // Stroke colour resolution: one row per group (if any), else default.
@@ -230,8 +232,7 @@ impl RegressionRenderer {
             };
             let s = s_sq.max(0.0).sqrt();
 
-            let base_colour = stroke_colour.resolve(row);
-            let colour = opacity.apply(base_colour, row);
+            let colour = stroke_colour.resolve(row);
 
             // Sample CI band points.
             let mut upper: Vec<(f64, f64)> = Vec::with_capacity(SAMPLES);
@@ -270,19 +271,25 @@ impl RegressionRenderer {
                 }
                 band.close_path();
 
-                let [cr, cg, cb, _] = base_colour.components;
-                let band_colour = opacity.apply(Color::new([cr, cg, cb, BAND_ALPHA]), row);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, band_colour, None, &band);
+                // A band that names how solid its fill is keeps to it.
+                let alpha = if channel_map.style().fill_opacity.is_some() {
+                    1.0
+                } else {
+                    BAND_ALPHA
+                };
+                let [cr, cg, cb, _] = colour.components;
+                let band_colour = Color::new([cr, cg, cb, alpha]);
+                paint.fill(scene, row, &band, band_colour);
 
                 // …and, when the interval it draws was computed from rows the
                 // frame excludes, break its two edges on the fit's own rhythm.
                 // The fill stays; only the boundary picks up the texture, at
                 // the band's own alpha so it stays the quieter statement.
                 if beyond_frame {
-                    let edge = kurbo::Stroke::new(LINE_STROKE_WIDTH);
                     for bound in [&upper, &lower] {
                         for run in dash_polyline(bound, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP) {
-                            scene.stroke(&edge, Affine::IDENTITY, band_colour, None, &run);
+                            let edge = paint.fill_colour(band_colour, row);
+                            paint.draw_inked(scene, &run, None, Some((edge, LINE_STROKE_WIDTH)));
                         }
                     }
                 }
@@ -293,22 +300,13 @@ impl RegressionRenderer {
             // Same colour, same width, same geometry: only the texture moves,
             // so the mark keeps its identity while ceasing to look like a fit
             // over the visible points.
-            let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
-            let segments = if beyond_frame {
-                dash_polyline(&line_pts, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP)
+            if beyond_frame {
+                for run in dash_polyline(&line_pts, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP) {
+                    paint.stroke(scene, row, &run, colour);
+                }
             } else {
-                line_pts
-                    .windows(2)
-                    .map(|w| {
-                        Line::new(
-                            kurbo::Point::new(w[0].0, w[0].1),
-                            kurbo::Point::new(w[1].0, w[1].1),
-                        )
-                    })
-                    .collect()
-            };
-            for line in segments {
-                scene.stroke(&stroke, Affine::IDENTITY, colour, None, &line);
+                let fit: Vec<Point> = line_pts.into_iter().map(Point::from).collect();
+                paint.stroke(scene, row, &line_path(&fit, CurveStyle::default()), colour);
             }
         }
     }

@@ -22,7 +22,7 @@ use duckdb::Connection;
 use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
     live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
-    quote, refusal, warm_page_of, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
+    quote, refusal, warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
     PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
 };
 use crate::sql_ast::{
@@ -2137,7 +2137,8 @@ impl crate::WarmPreview {
                     quote(&preview_table)
                 );
                 self.conn.execute_batch(&create_sql).map_err(refused)?;
-                let page = warm_page_of(&self.conn, &preview_table, None, limit as u64, &refused)?;
+                let page =
+                    warm_page_of_in_tx(&self.conn, &preview_table, None, limit as u64, &refused)?;
                 let (total_rows, profiles) =
                     profile_of_table(&self.conn, &preview_table, &refused_in)?;
                 Ok(StepPreviewResult {

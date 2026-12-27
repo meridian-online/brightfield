@@ -467,7 +467,7 @@ fn every_gated_component_has_light_and_dark_goldens() {
             let name = format!("gallery_{}_{suffix}", info.id.replace('-', "_"));
             let mut harness = solo_harness(component, mode, 2.0);
             harness.run();
-            harness.snapshot_options(&name, &gpu_jitter::options(SnapshotOptions::default(), 0));
+            gpu_jitter::harness_snapshot_options(&mut harness, &name, &SnapshotOptions::default());
             results.extend(harness.take_snapshot_results());
         }
     }

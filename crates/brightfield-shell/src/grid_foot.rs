@@ -71,14 +71,16 @@
 //! [`ChartDoc::apply_grid_view`]: crate::app::ChartDoc::apply_grid_view
 //! [`ChartDoc::foot_offer`]: crate::app::ChartDoc::foot_offer
 
-use brightfield_engine::{CellLiteral, RowsAudience, RowsView, Session};
+use brightfield_engine::{lex_sql, CellLiteral, RowsAudience, RowsView, Session};
 use brightfield_workbench::chrome;
-use meridian_design::{semantic, spacing};
+use meridian_design::{control, semantic, spacing};
 
 use crate::app::ChartDoc;
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint, MarkShape};
 use crate::data_grid::{cell_font, grid_state_id, GridPage};
 use crate::design::Mode;
 use crate::pipeline::LiveDashboard;
+use crate::step_editor::sql_layout_job_with_marks;
 use crate::text_ink;
 
 /// The band's height, in logical points, taken off the foot of the grid tile.
@@ -281,6 +283,9 @@ enum InitialSelection {
     /// Select the whole text (or place the caret at 0 when empty), replacing
     /// any stale cursor remembered in egui state.
     All,
+    /// Place a collapsed caret at a specific character index (direct pointer
+    /// click inside an applied resting chip clause).
+    Caret(usize),
 }
 
 /// The field being edited.
@@ -351,6 +356,26 @@ pub struct FootDrawn {
     pub marks_rect: egui::Rect,
     /// What the count of marked rows reads.
     pub marks_text: String,
+    /// Shared column mark chips painted for known columns in the resting
+    /// `where` clause.
+    pub where_marks: Vec<ColumnMarkDrawn>,
+    /// Shared column mark chips painted for known columns in the resting
+    /// `order by` clause.
+    pub order_marks: Vec<ColumnMarkDrawn>,
+}
+
+/// Read-only inputs for one frame of [`foot_band`].
+pub struct FootBandInput<'a> {
+    /// `(rows, columns)` shown by the grid above the band.
+    pub counts: (u64, usize),
+    /// Fixed `[where, order by]` strings for a read-only step preview, or
+    /// `None` for an interactive band.
+    pub fixed: Option<&'a [String; 2]>,
+    /// Light or dark theme mode.
+    pub mode: Mode,
+    /// Table column marks used to render known column references as shared
+    /// chips at rest and kind-coloured tokens while editing.
+    pub column_marks: &'a ColumnMarkIndex,
 }
 
 /// **A typed filter the grid previews**: the view it would apply, and the
@@ -386,13 +411,42 @@ pub struct FootState {
     /// step's preview, asking the window to run the Protocol and open that
     /// field on the run's real table.
     pub(crate) preview_foot_click: Option<FootField>,
+    /// Cached [`ColumnMarkIndex`] built from the last
+    /// [`crate::column_header::ColumnBandFacts`] allocation so idle grid frames
+    /// reuse it without reallocating.
+    cached_marks: Option<(
+        std::rc::Rc<crate::column_header::ColumnBandFacts>,
+        std::rc::Rc<ColumnMarkIndex>,
+    )>,
 }
 
 impl FootState {
+    /// Reuse the cached [`ColumnMarkIndex`] while `facts` points to the same
+    /// [`crate::column_header::ColumnBandFacts`] allocation, rebuilding when
+    /// facts change.
+    pub(crate) fn column_marks_for(
+        &mut self,
+        facts: &std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    ) -> std::rc::Rc<ColumnMarkIndex> {
+        if let Some((cached_facts, cached_index)) = &self.cached_marks {
+            if std::rc::Rc::ptr_eq(cached_facts, facts) {
+                return std::rc::Rc::clone(cached_index);
+            }
+        }
+        let built = std::rc::Rc::new(ColumnMarkIndex::from_band_facts(facts.as_ref()));
+        self.cached_marks = Some((std::rc::Rc::clone(facts), std::rc::Rc::clone(&built)));
+        built
+    }
     /// The field being edited and its text.
     #[must_use]
     pub fn asking(&self) -> Option<(FootField, &str)> {
         self.asking.as_ref().map(|a| (a.field, a.text.as_str()))
+    }
+
+    /// What the band drew on its most recent frame.
+    #[must_use]
+    pub const fn drawn(&self) -> Option<&FootDrawn> {
+        self.drawn.as_ref()
     }
 
     /// Start editing `field` with `text` in it.
@@ -1094,11 +1148,78 @@ fn apply_initial_selection(ctx: &egui::Context, asking: &Asking, selection: Init
                 )
             }
         }
+        InitialSelection::Caret(idx) => {
+            let clamped = idx.min(asking.text.chars().count());
+            egui::text::CCursorRange::one(egui::text::CCursor::new(clamped))
+        }
     };
     let id = asking.field.id();
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(range));
     egui::TextEdit::store_state(ctx, id, state);
+}
+
+/// Painted segment in a resting foot clause used to map a direct pointer
+/// click to the corresponding source-text character index.
+enum IdleSegment {
+    Text {
+        x: f32,
+        char_start: usize,
+        galley: std::sync::Arc<egui::Galley>,
+    },
+    Chip {
+        rect: egui::Rect,
+        name_rect: egui::Rect,
+        char_start: usize,
+        char_end: usize,
+    },
+}
+
+/// Map an x-coordinate click inside a resting chip clause to the nearest
+/// source-text character offset so direct clicks edit in place instead of
+/// selecting the whole clause.
+fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: usize) -> usize {
+    for seg in segments {
+        match seg {
+            IdleSegment::Text {
+                x,
+                char_start,
+                galley,
+            } => {
+                if click_x <= *x {
+                    return (*char_start).min(total_chars);
+                }
+                if click_x <= *x + galley.size().x {
+                    let local = galley
+                        .cursor_from_pos(egui::vec2((click_x - *x).max(0.0), 0.0))
+                        .index
+                        .0;
+                    return (char_start + local).min(total_chars);
+                }
+            }
+            IdleSegment::Chip {
+                rect,
+                name_rect,
+                char_start,
+                char_end,
+            } => {
+                if click_x <= rect.left() || click_x <= name_rect.left() {
+                    return (*char_start).min(total_chars);
+                }
+                if click_x <= rect.right() {
+                    if click_x >= name_rect.right() || name_rect.width() <= 0.0 {
+                        return (*char_end).min(total_chars);
+                    }
+                    let frac = ((click_x - name_rect.left()) / name_rect.width()).clamp(0.0, 1.0);
+                    let len = char_end.saturating_sub(*char_start);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let offset = (frac * len as f32).round() as usize;
+                    return (char_start + offset).min(total_chars);
+                }
+            }
+        }
+    }
+    total_chars
 }
 
 /// The words of the foot band's control that retracts the chart selection
@@ -1157,10 +1278,14 @@ pub fn foot_band(
     rect: egui::Rect,
     doc: &mut ChartDoc,
     state: &mut FootState,
-    counts: (u64, usize),
-    fixed: Option<&[String; 2]>,
-    mode: Mode,
+    input: FootBandInput<'_>,
 ) -> FootOutcome {
+    let FootBandInput {
+        counts,
+        fixed,
+        mode,
+        column_marks,
+    } = input;
     let sem = semantic(mode.is_dark());
     let painter = ui.painter_at(rect);
     let muted = chrome::colour(sem.text.muted);
@@ -1349,6 +1474,7 @@ pub fn foot_band(
     let mut slot_rects = [egui::Rect::NOTHING; 2];
     let mut word_rects = [egui::Rect::NOTHING; 2];
     let mut interactives = [false; 2];
+    let mut field_marks: [Vec<ColumnMarkDrawn>; 2] = [Vec::new(), Vec::new()];
 
     for (slot, (field, from, to)) in [
         (FootField::Where, left, split - spacing::SPACE_3),
@@ -1450,28 +1576,211 @@ pub fn foot_band(
                 extend_order_on_space(&child, asking);
             }
         }
-        let before_show = state
-            .asking
-            .as_ref()
-            .filter(|_| editing)
-            .map(|a| a.text.clone());
-        let text: &mut String = match state.asking.as_mut().filter(|_| editing) {
-            Some(asking) => &mut asking.text,
-            None => &mut idle_text,
-        };
-        let response = egui::TextEdit::singleline(text)
-            .id(field.id())
-            .font(font.clone())
-            .text_color(ink)
-            .frame(egui::Frame::NONE)
-            .desired_width(field_rect.width().max(0.0))
-            .interactive(interactive)
-            .show(&mut child)
-            .response
-            .response;
-        texts[slot].clone_from(text);
+        let idle_tokens = (!editing && !idle_text.is_empty() && !column_marks.is_empty())
+            .then(|| lex_sql(&idle_text));
+        let idle_col_tokens = idle_tokens
+            .as_deref()
+            .map(|toks| column_marks.sql_column_tokens(&idle_text, toks))
+            .unwrap_or_default();
 
-        let slot_clicked = slot_hit.as_ref().is_some_and(egui::Response::clicked);
+        let (text_focused, chip_clicked, clicked_caret, text_changed_before) = if !editing
+            && !idle_col_tokens.is_empty()
+        {
+            // At rest with known column references: keep `field.id()` in the
+            // widget/AccessKit tree so focus transitions on click or Enter
+            // never point at an absent node, and paint non-column fragments in
+            // normal clause ink with known columns as shared ColumnMark chips.
+            texts[slot].clone_from(&idle_text);
+            let chip_sense = if interactive {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let mut chip_resp = child.interact(field_rect, field.id(), chip_sense);
+            if interactive {
+                chip_resp = chip_resp.on_hover_cursor(egui::CursorIcon::Text);
+            } else if fixed.is_some() {
+                chip_resp = chip_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            let mut segments: Vec<IdleSegment> = Vec::new();
+            if field_rect.is_positive() {
+                let clip_painter = ui.painter_at(field_rect);
+                let paint_params =
+                    MarkPaint::new(font.clone(), control::ICON_XS, MarkShape::Chip, mode);
+                let min_chip = ColumnMark::min_chip_width(&clip_painter, &font, control::ICON_XS);
+                let first_prefix_w = idle_text
+                    .get(..idle_col_tokens[0].0.start)
+                    .filter(|s| !s.is_empty())
+                    .map_or(0.0, |prefix| {
+                        clip_painter
+                            .layout_no_wrap(prefix.to_owned(), font.clone(), ink)
+                            .size()
+                            .x
+                    });
+                if first_prefix_w + min_chip > field_rect.width() {
+                    // Narrow slot cannot fit even the first column chip: fall
+                    // back to elided plain clause text so the active filter or
+                    // sort stays legible rather than painting a blank slot.
+                    let g = text_ink::fit(
+                        &clip_painter,
+                        &idle_text,
+                        font.clone(),
+                        field_rect.width(),
+                        ink,
+                    );
+                    let sz = g.size();
+                    segments.push(IdleSegment::Text {
+                        x: field_rect.left(),
+                        char_start: 0,
+                        galley: std::sync::Arc::clone(&g),
+                    });
+                    clip_painter.galley(
+                        egui::pos2(field_rect.left(), field_rect.center().y - sz.y / 2.0),
+                        g,
+                        ink,
+                    );
+                } else {
+                    let mut x = field_rect.left();
+                    let mut cursor = 0usize;
+                    for (span, mark) in &idle_col_tokens {
+                        if x >= field_rect.right() {
+                            break;
+                        }
+                        if span.start > cursor {
+                            if let Some(frag) = idle_text.get(cursor..span.start) {
+                                let room = (field_rect.right() - x).max(0.0);
+                                if room > 0.0 {
+                                    let g =
+                                        text_ink::fit(&clip_painter, frag, font.clone(), room, ink);
+                                    let elided = g.elided;
+                                    let sz = g.size();
+                                    segments.push(IdleSegment::Text {
+                                        x,
+                                        char_start: idle_text[..cursor].chars().count(),
+                                        galley: std::sync::Arc::clone(&g),
+                                    });
+                                    clip_painter.galley(
+                                        egui::pos2(x, field_rect.center().y - sz.y / 2.0),
+                                        g,
+                                        ink,
+                                    );
+                                    x += sz.x;
+                                    if elided {
+                                        cursor = idle_text.len();
+                                        break;
+                                    }
+                                    cursor = span.start;
+                                }
+                            }
+                        }
+                        let room = (field_rect.right() - x).max(0.0);
+                        if room < min_chip {
+                            // Let the trailing suffix branch elide `idle_text[cursor..]`
+                            // into the remaining room instead of dropping it silently.
+                            break;
+                        }
+                        let bare = mark.with_label(mark.column.clone());
+                        let nat_w = bare.natural_width(
+                            &clip_painter,
+                            &paint_params.font,
+                            paint_params.icon_size,
+                            paint_params.shape,
+                        );
+                        let chip_slot = egui::Rect::from_min_max(
+                            egui::pos2(x, field_rect.top() + 1.0),
+                            egui::pos2(field_rect.right(), field_rect.bottom() - 1.0),
+                        );
+                        let chip = bare.paint(&clip_painter, chip_slot, &paint_params);
+                        segments.push(IdleSegment::Chip {
+                            rect: chip.rect,
+                            name_rect: chip.name_rect,
+                            char_start: idle_text[..span.start].chars().count(),
+                            char_end: idle_text[..span.end].chars().count(),
+                        });
+                        x = chip.rect.right();
+                        field_marks[slot].push(chip);
+                        if nat_w > room {
+                            // Chip itself elided to fit `room`: stop here so no
+                            // stray clipped ellipsis paints after it.
+                            cursor = idle_text.len();
+                            break;
+                        }
+                        cursor = span.end;
+                    }
+                    if cursor < idle_text.len() && x < field_rect.right() {
+                        if let Some(tail) = idle_text.get(cursor..) {
+                            let room = (field_rect.right() - x).max(0.0);
+                            if room > 0.0 {
+                                let g = text_ink::fit(&clip_painter, tail, font.clone(), room, ink);
+                                let sz = g.size();
+                                segments.push(IdleSegment::Text {
+                                    x,
+                                    char_start: idle_text[..cursor].chars().count(),
+                                    galley: std::sync::Arc::clone(&g),
+                                });
+                                clip_painter.galley(
+                                    egui::pos2(x, field_rect.center().y - sz.y / 2.0),
+                                    g,
+                                    ink,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let clicked_caret = if interactive && chip_resp.clicked() {
+                chip_resp
+                    .interact_pointer_pos()
+                    .filter(|p| field_rect.contains(*p))
+                    .map(|p| caret_from_idle_click(p.x, &segments, idle_text.chars().count()))
+            } else {
+                None
+            };
+            (
+                false,
+                chip_resp.clicked() || (interactive && chip_resp.has_focus()),
+                clicked_caret,
+                None,
+            )
+        } else {
+            let before_show = state
+                .asking
+                .as_ref()
+                .filter(|_| editing)
+                .map(|a| a.text.clone());
+            let text: &mut String = match state.asking.as_mut().filter(|_| editing) {
+                Some(asking) => &mut asking.text,
+                None => &mut idle_text,
+            };
+            let mut edit = egui::TextEdit::singleline(text)
+                .id(field.id())
+                .font(font.clone())
+                .text_color(ink)
+                .frame(egui::Frame::NONE)
+                .desired_width(field_rect.width().max(0.0))
+                .interactive(interactive);
+            let dark = mode.is_dark();
+            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = sql_layout_job_with_marks(
+                    buf.as_str(),
+                    &[],
+                    None,
+                    None,
+                    Some(column_marks),
+                    font.clone(),
+                    dark,
+                );
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            if editing && !column_marks.is_empty() {
+                edit = edit.layouter(&mut layouter);
+            }
+            let response = edit.show(&mut child).response.response;
+            texts[slot].clone_from(text);
+            (response.has_focus(), false, None, before_show)
+        };
+
+        let slot_clicked = chip_clicked || slot_hit.as_ref().is_some_and(egui::Response::clicked);
         let slot_pressed = slot_hit
             .as_ref()
             .is_some_and(egui::Response::is_pointer_button_down_on);
@@ -1482,7 +1791,7 @@ pub fn foot_band(
         }
 
         if editing {
-            let focused = response.has_focus();
+            let focused = text_focused;
             let Some(asking) = state.asking.as_mut() else {
                 continue;
             };
@@ -1517,7 +1826,7 @@ pub fn foot_band(
                 }
                 asking.had_focus = focused;
             }
-            if before_show.as_deref() != Some(asking.text.as_str()) {
+            if text_changed_before.as_deref() != Some(asking.text.as_str()) {
                 // The field typed something itself: an `=` now extends nothing.
                 asking.last_sign = None;
             }
@@ -1542,14 +1851,18 @@ pub fn foot_band(
                     egui::Stroke::new(1.5, chrome::colour(sem.borders.focus)),
                 );
             }
-        } else if interactive && (response.has_focus() || slot_clicked) {
+        } else if interactive && (text_focused || slot_clicked) {
             state.ask(field, idle_text);
             if let Some(asking) = state.asking.as_mut() {
-                if response.has_focus() {
+                if text_focused {
                     asking.focus = false;
                     // Pointer click landed directly inside the TextEdit: keep
                     // the caret where the reader clicked.
                     asking.initial_selection = InitialSelection::None;
+                } else if let Some(caret) = clicked_caret {
+                    child.memory_mut(|m| m.request_focus(field.id()));
+                    asking.focus = true;
+                    asking.initial_selection = InitialSelection::Caret(caret);
                 } else {
                     child.memory_mut(|m| m.request_focus(field.id()));
                     asking.focus = true;
@@ -1574,6 +1887,7 @@ pub fn foot_band(
     let [where_rect, order_rect] = slot_rects;
     let [where_word_rect, order_word_rect] = word_rects;
     let [where_interactive, order_interactive] = interactives;
+    let [where_marks, order_marks] = field_marks;
     state.drawn = Some(FootDrawn {
         rect,
         where_rect,
@@ -1590,6 +1904,8 @@ pub fn foot_band(
         clear_rect,
         marks_rect,
         marks_text: marks_drawn,
+        where_marks,
+        order_marks,
     });
     outcome
 }
@@ -1714,6 +2030,369 @@ mod tests {
         assert_eq!(
             combine_where_conditions(Some("(name = 'a)b')"), r#""x" = 1"#),
             r#"(name = 'a)b') AND ("x" = 1)"#
+        );
+    }
+
+    #[test]
+    fn focusing_or_clicking_a_resting_chip_field_enters_edit_mode() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 120.0));
+        let band_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
+
+        let mut doc = ChartDoc::empty();
+        doc.apply_grid_view(RowsView {
+            condition: Some("price > 10".to_owned()),
+            order: None,
+        });
+        let mut state = FootState::default();
+
+        // Frame 1: draws resting chip for `price`.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        let drawn = state.drawn().expect("drawn");
+        assert_eq!(drawn.where_marks.len(), 1);
+        assert_eq!(drawn.where_marks[0].column, "price");
+
+        // Frame 2: keyboard/AccessKit focus lands on `FootField::Where.id()`.
+        ctx.memory_mut(|m| m.request_focus(FootField::Where.id()));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        assert_eq!(state.asking(), Some((FootField::Where, "price > 10")));
+
+        // Empty `sql_layout_job_with_marks` keeps a single section so an empty
+        // focused input lays out a row with positive caret height.
+        let empty_job =
+            sql_layout_job_with_marks("", &[], None, None, Some(&marks), cell_font(), false);
+        assert_eq!(empty_job.sections.len(), 1);
+    }
+
+    #[test]
+    fn narrow_resting_where_falls_back_to_elided_plain_text_instead_of_blank() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("house_age", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        // Narrow band where `where` keeps its floor (40 pt) minus the 10 pt
+        // unrecorded dot (~30 pt), narrower than `ColumnMark::min_chip_width`.
+        let band_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(210.0, FOOT_BAND_HEIGHT));
+        let mut doc = ChartDoc::empty();
+        doc.apply_grid_view(RowsView {
+            condition: Some("house_age > 20".to_owned()),
+            order: None,
+        });
+        let mut state = FootState::default();
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(band_rect),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        let drawn = state.drawn().expect("narrow foot band drawn");
+        assert!(drawn.where_dot, "unrecorded dot must be drawn");
+        assert!(
+            drawn.where_marks.is_empty(),
+            "narrow slot must fall back to plain text instead of painting a clipped chip"
+        );
+        let mut painted_clause = false;
+        fn visit(shape: &egui::Shape, found: &mut bool) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("house_age") => {
+                    *found = true;
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, found)),
+                _ => {}
+            }
+        }
+        for c in &out.shapes {
+            visit(&c.shape, &mut painted_clause);
+        }
+        assert!(
+            painted_clause,
+            "narrow resting where slot must still paint elided plain text for `house_age > 20`"
+        );
+    }
+
+    #[test]
+    fn two_column_resting_where_elides_second_column_without_repeating_operator() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+        marks.insert(ColumnMark::from_storage("quantity", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        // Sweep narrow-to-mid band widths to find one where the first chip
+        // (`price`) and intervening `" > 10 AND "` fit, while `quantity` does
+        // not fit as a chip and must be elided without repeating `" > 10 AND "`.
+        let mut exercised = false;
+        for band_w in (240..420).step_by(8) {
+            let band_rect = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(band_w as f32, FOOT_BAND_HEIGHT),
+            );
+            let mut doc = ChartDoc::empty();
+            doc.apply_grid_view(RowsView {
+                condition: Some("price > 10 AND quantity < 5".to_owned()),
+                order: None,
+            });
+            let mut state = FootState::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(band_rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = foot_band(
+                        ui,
+                        band_rect,
+                        &mut doc,
+                        &mut state,
+                        FootBandInput {
+                            counts: (10, 2),
+                            fixed: None,
+                            mode: Mode::Light,
+                            column_marks: &marks,
+                        },
+                    );
+                },
+            );
+            let drawn = state.drawn().expect("drawn");
+            if drawn.where_marks.len() == 1 {
+                exercised = true;
+                let mut texts = Vec::new();
+                fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+                    match shape {
+                        egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                        _ => {}
+                    }
+                }
+                for c in &out.shapes {
+                    collect(&c.shape, &mut texts);
+                }
+                let op_count = texts.iter().filter(|t| t.contains("> 10")).count();
+                assert!(
+                    op_count <= 1,
+                    "width {band_w}: intervening operator painted {op_count} times: {texts:?}"
+                );
+            }
+        }
+        assert!(
+            exercised,
+            "width sweep must exercise the partial two-column resting chip case"
+        );
+    }
+
+    #[test]
+    fn clicking_inside_resting_chip_clause_places_caret_without_selecting_predicate() {
+        use crate::column_mark::{ColumnMark, ColumnMarkIndex};
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        let band_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
+        let mut doc = ChartDoc::empty();
+        doc.apply_grid_view(RowsView {
+            condition: Some("price > 10".to_owned()),
+            order: None,
+        });
+        let mut state = FootState::default();
+
+        let run_frame = |ctx: &egui::Context,
+                         doc: &mut ChartDoc,
+                         state: &mut FootState,
+                         events: Vec<egui::Event>| {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(band_rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = foot_band(
+                        ui,
+                        band_rect,
+                        doc,
+                        state,
+                        FootBandInput {
+                            counts: (10, 1),
+                            fixed: None,
+                            mode: Mode::Light,
+                            column_marks: &marks,
+                        },
+                    );
+                },
+            );
+        };
+
+        // Frame 1: draw resting clause with `price` chip.
+        run_frame(&ctx, &mut doc, &mut state, Vec::new());
+        let drawn = state.drawn().expect("drawn").clone();
+        assert_eq!(drawn.where_marks.len(), 1);
+        let chip_right = drawn.where_marks[0].rect.right();
+        // Click to the right of the chip over the trailing `" > 10"` literal.
+        let click_pos = egui::pos2(chip_right + 42.0, drawn.where_rect.center().y);
+        assert!(drawn.where_rect.contains(click_pos));
+
+        // Frame 2 + 3: pointer down & up to click inside `" > 10"`.
+        run_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        // Frame 4: TextEdit receives focus with collapsed caret from click.
+        run_frame(&ctx, &mut doc, &mut state, Vec::new());
+        // Frame 5: typing `"0"` appends to the literal rather than replacing the predicate.
+        run_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            vec![egui::Event::Text("0".to_owned())],
+        );
+        let (_, edited) = state.asking().expect("still editing where");
+        assert!(
+            edited.starts_with("price > "),
+            "direct pointer click on literal must preserve predicate, got {edited:?}"
+        );
+        assert!(
+            edited.contains("100") || edited.contains("010"),
+            "typed digit must edit the literal in place, got {edited:?}"
+        );
+
+        // Label click path (`where` word) still selects the entire clause.
+        let mut doc2 = ChartDoc::empty();
+        doc2.apply_grid_view(RowsView {
+            condition: Some("price > 10".to_owned()),
+            order: None,
+        });
+        let mut state2 = FootState::default();
+        let ctx2 = egui::Context::default();
+        run_frame(&ctx2, &mut doc2, &mut state2, Vec::new());
+        let label_center = state2.drawn().expect("drawn").where_word_rect.center();
+        run_frame(
+            &ctx2,
+            &mut doc2,
+            &mut state2,
+            vec![
+                egui::Event::PointerMoved(label_center),
+                egui::Event::PointerButton {
+                    pos: label_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &ctx2,
+            &mut doc2,
+            &mut state2,
+            vec![
+                egui::Event::PointerMoved(label_center),
+                egui::Event::PointerButton {
+                    pos: label_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(&ctx2, &mut doc2, &mut state2, Vec::new());
+        run_frame(
+            &ctx2,
+            &mut doc2,
+            &mut state2,
+            vec![egui::Event::Text("price < 5".to_owned())],
+        );
+        assert_eq!(
+            state2.asking().map(|(_, t)| t),
+            Some("price < 5"),
+            "clicking the where label must keep whole-clause selection"
         );
     }
 }

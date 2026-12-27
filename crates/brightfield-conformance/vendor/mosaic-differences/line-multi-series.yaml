@@ -4,21 +4,6 @@
   brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
   cause: common-marks
 - layer: 3
-  at: plot 1, mark 2 (lineY), strokeOpacity
-  mosaic: '0.9'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (lineY), curve
-  mosaic: monotone-x
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (lineY), z
-  mosaic: '7470 values, 45 different: Bethesda-Rockville-Frederick, MD Met Div x166, Boston-Cambridge-Quincy, MA NECTA Div x166, Boston-Cambridge-Quincy, MA-NH Met NECTA x166'
-  brightfield: not read
-  cause: grouping-column
-- layer: 3
   at: plot 1, mark 3 (dot), fill
   mosaic: currentColor
   brightfield: the mark's default colour

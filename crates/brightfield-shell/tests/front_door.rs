@@ -2883,7 +2883,7 @@ fn door_surface(mode: Mode, name: &str) {
     let (w, h) = capture_png_at(Boot::empty(), mode, 1.0, DOOR_SIZE, &out, Vec::new())
         .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     assert!(w > 0 && h > 0, "{name}: empty capture");
-    egui_kittest::image_snapshot(&read_rgba(&out), name);
+    gpu_jitter::image_snapshot(&read_rgba(&out), name);
 }
 
 #[test]
@@ -2926,7 +2926,7 @@ fn returning_door_surface(mode: Mode, name: &str) {
     })
     .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     assert!(w > 0 && h > 0, "{name}: empty capture");
-    egui_kittest::image_snapshot(&read_rgba(&out), name);
+    gpu_jitter::image_snapshot(&read_rgba(&out), name);
 }
 
 #[test]
@@ -3240,14 +3240,7 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
     };
     let _config = datasets_into_scratch(&format!("thumbnails_{set}_{mode:?}"));
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/starts");
-    // The hosted macOS runner's paravirtual GPU rounds up to 6 pixels of a
-    // thumbnail differently from the reference Mac, in both modes (hosted run
-    // 43995385670: edgar-gleif-crosswalk-chart 6, signals-dashboard 5 and 4,
-    // the rest 1 to 5). One budget covers each thumbnail in the set.
-    let options = gpu_jitter::options(
-        egui_kittest::SnapshotOptions::default().output_path(&assets),
-        6,
-    );
+    let options = egui_kittest::SnapshotOptions::default().output_path(&assets);
     let mut failures = Vec::new();
     for start in starts {
         let mut boot =
@@ -3294,7 +3287,7 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
             Mode::Light => start.id.to_string(),
             Mode::Dark => format!("{}-dark", start.id),
         };
-        if let Err(e) = egui_kittest::try_image_snapshot_options(&thumb, name, &options) {
+        if let Err(e) = gpu_jitter::try_image_snapshot_options(&thumb, name, &options) {
             failures.push(format!("{}: {e}", start.id));
         }
     }
