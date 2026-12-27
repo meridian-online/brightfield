@@ -1961,7 +1961,7 @@ impl MeridianApp {
 }
 
 /// Whether `table` names the countries join step (`<held>_countries` or
-/// `opened_countries`), which carries every column of the held table alongside
+/// `opened_countries`), which carries the held table's columns alongside
 /// boundary columns added by the join.
 fn is_countries_join_table(table: Option<&str>, held_label: Option<&str>) -> bool {
     let joined = |held: &str| {
