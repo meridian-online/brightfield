@@ -1697,6 +1697,50 @@ impl MeridianApp {
             .any(|t| t.name == step && t.holds_no_sql())
     }
 
+    /// What the pane draws for `step` when it is a kept operator step, from
+    /// the step the window holds: its name and operator, its description, its
+    /// `with:` values in their order, and what it reads and writes. `None` for
+    /// a saved step, whose values arc describes.
+    fn kept_operator_summary(&self, step: &str) -> Option<KeptOperatorSummary> {
+        let typed = self
+            .charts
+            .doc
+            .typed_steps()
+            .iter()
+            .find(|t| t.name == step)?;
+        let operator = typed.operator.as_ref()?;
+        let mut lines = Vec::new();
+        if let Some(with) = operator.with.as_object() {
+            for (key, value) in with {
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                lines.push(format!("{key}: {value}"));
+            }
+        }
+        let names = |assets: &[crate::typed_sql::TypedAsset]| {
+            assets
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !operator.reads.is_empty() {
+            lines.push(format!("Reads: {}", names(&operator.reads)));
+        }
+        if !operator.produces.is_empty() {
+            lines.push(format!("Writes: {}", names(&operator.produces)));
+        }
+        Some(KeptOperatorSummary {
+            title: format!("{step} \u{b7} {}", operator.op_ref),
+            description: operator
+                .description
+                .clone()
+                .filter(|d| !d.trim().is_empty()),
+            lines,
+        })
+    }
+
     /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`. A
     /// kept operator or command step is given no buffer.
     pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
@@ -2658,6 +2702,36 @@ impl MeridianApp {
                         .color(to_color32(sem.text.muted)),
                 );
             }
+        } else if let Some(kept) = self.kept_operator_summary(step) {
+            // A kept operator step is in no file yet, so arc has nothing to
+            // describe: the pane draws what the window holds of it
+            // (`a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+            egui::ScrollArea::vertical()
+                .id_salt(("step-kept-op", step))
+                .auto_shrink([false, false])
+                .show(&mut top_ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&kept.title)
+                            .font(ui_font())
+                            .color(to_color32(sem.text.primary)),
+                    );
+                    if let Some(description) = &kept.description {
+                        ui.add_space(spacing::SPACE_2);
+                        ui.label(
+                            egui::RichText::new(description)
+                                .font(ui_font())
+                                .color(to_color32(sem.text.secondary)),
+                        );
+                    }
+                    ui.add_space(spacing::SPACE_2);
+                    for line in &kept.lines {
+                        ui.label(
+                            egui::RichText::new(line)
+                                .font(mono_font())
+                                .color(to_color32(sem.text.muted)),
+                        );
+                    }
+                });
         } else if is_op {
             egui::ScrollArea::vertical()
                 .id_salt(("step-op-values", step))
@@ -3178,6 +3252,16 @@ fn status_lead_text(
         StepPreviewStatus::NeedsTrust => "Needs trusting".to_owned(),
         StepPreviewStatus::Unreadable(_) => "Unreadable".to_owned(),
     }
+}
+
+/// A kept operator step as the pane draws it.
+struct KeptOperatorSummary {
+    /// The step's name and its operator reference.
+    title: String,
+    /// The step's description, when it has one.
+    description: Option<String>,
+    /// A line for each `with:` value, then what the step reads and writes.
+    lines: Vec<String>,
 }
 
 #[cfg(test)]

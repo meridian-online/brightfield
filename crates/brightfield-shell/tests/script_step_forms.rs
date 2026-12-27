@@ -651,6 +651,32 @@ fn a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit() {
     assert!(snap.buffer.is_none(), "no SQL is held: {:?}", snap.buffer);
     assert!(win.app.step_sql_buffer(&name).is_none());
 
+    // The pane draws the step the window holds. arc is not asked to describe
+    // a step that is in no file, so two seconds on, time enough for an answer
+    // to land, the pane still holds no refusal from arc.
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        win.settle();
+    }
+    assert!(
+        win.app.step_values_view().is_none(),
+        "arc was asked to describe a kept step"
+    );
+    for line in [
+        format!("{name} \u{b7} uv@1"),
+        format!("script: {script}"),
+        format!("Writes: {PRODUCED}"),
+    ] {
+        assert!(win.draws(&line), "{line} is not drawn: {:?}", win.last_text);
+    }
+    assert!(
+        !win.last_text
+            .iter()
+            .any(|(_, text)| text.contains("no step named")),
+        "{:?}",
+        win.last_text
+    );
+
     // SQL typed for the step, as the editor would type it, has no buffer to land in.
     win.app.set_step_sql_text(&ctx, &name, "SELECT 1 AS n");
     win.settle();
