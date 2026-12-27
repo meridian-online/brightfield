@@ -4,7 +4,8 @@
 use crate::ast::{Component, Input, PlotNode, Spec};
 
 use super::{
-    compute_layout, compute_layout_with, plot_above_legend, LayoutNode, Rect, PLOT_TITLE_BAND,
+    compute_layout, compute_layout_with, is_legend_host, plot_above_legend, LayoutNode, Rect,
+    PLOT_TITLE_BAND,
 };
 
 // ---------------------------------------------------------------------------
@@ -511,6 +512,115 @@ fn collect_below_legends(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Legends of a plot that holds no mark
+// ---------------------------------------------------------------------------
+
+/// A legend that is drawn where it stands on the page, in its own box: one in
+/// a plot that holds legends and no mark, or a standalone one whose `for:`
+/// names such a plot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLegend {
+    /// Component path of the legend node. One in a plot has the path of the
+    /// plot's item (`<plot>/plot[<index>]`).
+    pub path: String,
+    /// Component path of the plot whose scale the legend shows.
+    pub plot_path: String,
+    /// The legend's box, on the same plane as [`PlacedPlot::rect`].
+    pub rect: Rect,
+}
+
+/// The legends of a spec that are drawn where they stand
+/// ([`PageLegend`]), in file order: each legend in a plot that holds legends
+/// and no mark ([`is_legend_host`]), and each standalone legend whose `for:`
+/// names such a plot. A plot with a mark draws its legends in the band at its
+/// right or under it, so none of them is listed here.
+///
+/// A `for:` that two plots answer to means the later of them, and one that is
+/// a `$param` names no plot.
+#[must_use]
+pub fn page_legends_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> Vec<PageLegend> {
+    let plots = collect_plot_nodes(spec);
+    if !plots.iter().any(|(_, plot)| is_legend_host(plot)) {
+        return Vec::new();
+    }
+    let Some(tree) = compute_layout_with(spec, viewport, title_height) else {
+        return Vec::new();
+    };
+    let mut boxes = Vec::new();
+    collect_legend_boxes(&tree, "root", &mut boxes);
+    let standalone = collect_legend_nodes(spec);
+    let host_named = |legend: &crate::ast::LegendNode| -> Option<&str> {
+        let Some(crate::ast::ValueOrParamRef::Value(crate::ast::SpecValue::String(named))) =
+            legend.options.get("for")
+        else {
+            return None;
+        };
+        plots
+            .iter()
+            .rev()
+            .find(|(_, plot)| {
+                matches!(plot.attributes.get("name"), Some(crate::ast::SpecValue::String(n)) if n == named)
+            })
+            .filter(|(_, plot)| is_legend_host(plot))
+            .map(|(path, _)| path.as_str())
+    };
+    boxes
+        .into_iter()
+        .filter_map(|(path, own_plot, rect)| {
+            let plot_path = match own_plot {
+                Some(plot_path) => plots
+                    .iter()
+                    .find(|(p, plot)| *p == plot_path && is_legend_host(plot))
+                    .map(|(p, _)| p.clone())?,
+                None => {
+                    let (_, legend) = standalone.iter().find(|(p, _)| *p == path)?;
+                    host_named(legend)?.to_string()
+                }
+            };
+            Some(PageLegend {
+                path,
+                plot_path,
+                rect,
+            })
+        })
+        .collect()
+}
+
+/// Each legend's box in the layout, with its path and, for one in a plot, the
+/// plot's path.
+fn collect_legend_boxes(
+    node: &LayoutNode,
+    path: &str,
+    out: &mut Vec<(String, Option<String>, Rect)>,
+) {
+    match node {
+        LayoutNode::Legend { rect } => out.push((path.to_string(), None, *rect)),
+        LayoutNode::Plot { children, .. } => {
+            for (i, child) in children.iter().enumerate() {
+                if let LayoutNode::Legend { rect } = child {
+                    out.push((format!("{path}/plot[{i}]"), Some(path.to_string()), *rect));
+                }
+            }
+        }
+        LayoutNode::HConcat { children, .. } => {
+            for (i, child) in children.iter().enumerate() {
+                collect_legend_boxes(child, &format!("{path}/hconcat[{i}]"), out);
+            }
+        }
+        LayoutNode::VConcat { children, .. } => {
+            for (i, child) in children.iter().enumerate() {
+                collect_legend_boxes(child, &format!("{path}/vconcat[{i}]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::SLIDER_SPEC;
@@ -686,5 +796,70 @@ hconcat:
         let joined = placed_legend_nodes(&parsed.spec, Rect::zero());
         assert_eq!(joined.len(), 1);
         assert_eq!(joined[0].1.channel, crate::vocab::LegendChannel::Color);
+    }
+
+    /// A plot that holds a legend and no mark is as large as its legend, and
+    /// the legend beside it and for it takes a box of its own: neither is drawn
+    /// in a plot's band, so each needs room on the page. A legend's `width:`
+    /// and `height:` size its box.
+    #[test]
+    fn a_plot_of_legends_alone_is_as_large_as_they_are() {
+        use super::super::{PAGE_LEGEND_HEIGHT, PAGE_LEGEND_WIDTH};
+        let parsed = parse_spec(
+            "hconcat:\n  - plot:\n    - legend: opacity\n    - legend: symbol\n      width: 200\n      height: 30\n    name: host\n    width: 0\n    height: 20\n    opacityDomain: [0, 100]\n  - hspace: 10\n  - legend: opacity\n    for: host\n",
+            Format::Yaml,
+        )
+        .expect("parse");
+        let legends = page_legends_with(&parsed.spec, Rect::zero(), &|_, _| PLOT_TITLE_BAND);
+        let found: Vec<(&str, &str, Rect)> = legends
+            .iter()
+            .map(|l| (l.path.as_str(), l.plot_path.as_str(), l.rect))
+            .collect();
+        let (w, h) = (PAGE_LEGEND_WIDTH, PAGE_LEGEND_HEIGHT);
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "root/hconcat[0]/plot[0]",
+                    "root/hconcat[0]",
+                    Rect::new(0.0, 0.0, w, h)
+                ),
+                (
+                    "root/hconcat[0]/plot[1]",
+                    "root/hconcat[0]",
+                    Rect::new(0.0, h, 200.0, 30.0)
+                ),
+                (
+                    "root/hconcat[2]",
+                    "root/hconcat[0]",
+                    Rect::new(w + 10.0, 0.0, w, h)
+                ),
+            ]
+        );
+        let plots = placed_plots(&parsed.spec, Rect::zero());
+        assert_eq!(plots[0].rect, Rect::new(0.0, 0.0, w, h + 30.0));
+    }
+
+    /// A plot with a mark keeps the size it had, its legends are not listed as
+    /// standing on the page, and a standalone legend for it keeps its box.
+    #[test]
+    fn a_plot_with_a_mark_lists_no_page_legend() {
+        let parsed = parse_spec(
+            "data:\n  t:\n    - { x: 1, y: 2 }\nhconcat:\n  - plot:\n    - { mark: dot, data: { from: t }, x: x, y: y }\n    - legend: opacity\n    name: p\n    width: 300\n    height: 200\n  - legend: symbol\n    for: p\n",
+            Format::Yaml,
+        )
+        .expect("parse");
+        assert_eq!(
+            page_legends_with(&parsed.spec, Rect::zero(), &|_, _| PLOT_TITLE_BAND),
+            Vec::new()
+        );
+        assert_eq!(
+            placed_plots(&parsed.spec, Rect::zero())[0].rect,
+            Rect::new(0.0, 0.0, 300.0, 200.0)
+        );
+        assert_eq!(
+            placed_legends(&parsed.spec, Rect::zero())[0].rect,
+            Rect::new(300.0, 0.0, 120.0, 24.0)
+        );
     }
 }

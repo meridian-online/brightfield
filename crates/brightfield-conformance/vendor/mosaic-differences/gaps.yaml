@@ -24,7 +24,7 @@
 - id: gesture-columns
   missing: A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing.
 - id: legends
-  missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
+  missing: A plot that draws no mark draws its legends but makes no scale to compare, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
   missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
 - id: hexagons

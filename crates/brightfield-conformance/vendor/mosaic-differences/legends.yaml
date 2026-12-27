@@ -54,7 +54,72 @@
   brightfield: none
   cause: legends
 - layer: 4
-  at: example
-  mosaic: 14 actions
-  brightfield: not drawn
+  at: plot 1, legend 1, click
+  mosaic: $toggle is [[foo]]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 1, legend 2, click
+  mosaic: $toggle is [[foo]]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 2, legend 1, click
+  mosaic: $toggle is [[foo]]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 2, legend 2, click
+  mosaic: $toggle is [[foo]]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 3, legend 1, brush
+  mosaic: $interval is [25, 75]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 3, legend 2, brush
+  mosaic: $interval is [25, 75]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 5, legend 1, brush
+  mosaic: $interval is [25, 75]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 5, legend 2, brush
+  mosaic: $interval is [25, 75]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 7, legend 1, brush
+  mosaic: $interval is [3.16228, 31.6228]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 7, legend 2, brush
+  mosaic: $interval is [3.16228, 31.6228]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 8, legend 1, brush
+  mosaic: $interval is [-50, 50]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 8, legend 2, brush
+  mosaic: $interval is [-50, 50]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 9, legend 1, brush
+  mosaic: $interval is [-50, 50]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: plot 9, legend 2, brush
+  mosaic: $interval is [-50, 50]
+  brightfield: the legend selects nothing
   cause: legends

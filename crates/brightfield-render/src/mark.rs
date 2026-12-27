@@ -1162,6 +1162,35 @@ pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) 
     held
 }
 
+/// The two values the opacity column of `channel_map` is clear and solid at
+/// over `batch`, as a mark drawn from them reads it: the range the map holds,
+/// or the one its rows give. `None` for a mark with no opacity column, or one
+/// that holds no number. What a legend over the plot's opacity shows.
+#[must_use]
+pub fn opacity_extent(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<(f64, f64)> {
+    channel_map.opacity_range().or_else(|| {
+        channel_map
+            .opacity_column()
+            .and_then(|col| column_as_f64(batch, col))
+            .and_then(|raw| opacity_range(&raw))
+    })
+}
+
+/// The different values `column` holds over `batch`, as text, in the order a
+/// colour scale lists its categories ([`crate::scale::order_categories`]).
+/// `None` when the batch has no such column or it does not read as text.
+#[must_use]
+pub fn distinct_categories(batch: &RecordBatch, column: &str) -> Option<Vec<String>> {
+    let mut names: Vec<String> = column_as_string(batch, column)?
+        .into_iter()
+        .flatten()
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    crate::scale::order_categories(&mut names);
+    Some(names)
+}
+
 /// Outcome of applying a mark's own `filter:` column to a batch before drawing.
 pub(crate) enum MarkFilterRows<'a> {
     /// No `filter:` option (or every row passed); draw `batch` as-is.

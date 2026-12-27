@@ -14,9 +14,6 @@ use brightfield_spec::{parse_spec_path, NameSurface, ParseWarning};
 /// What is still not answered: the name warned of, and the file it is allowed
 /// in, or `None` for any.
 const ALLOWED: &[(&str, Option<&str>)] = &[
-    // Legends.
-    ("opacity", None),
-    ("symbol", None),
     // A legend over a channel worked out in SQL has no column to filter by.
     ("a color legend with no column", Some("wind-map.yaml")),
     // A plot split into panels takes no brush, a limit that stays.

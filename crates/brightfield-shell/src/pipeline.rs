@@ -390,6 +390,12 @@ pub struct Composed {
     /// a diagnostic that arrives separately from the picture it is about
     /// arrives at the wrong time.
     pub mark_faults: Vec<MarkFault>,
+    /// **The legends that stand on the page in boxes of their own**: those of
+    /// each plot that holds legends and no mark, which the composition places
+    /// no chart for, and so no band beside one. Each is drawn into its box by
+    /// [`crate::legend::draw_page_legends`], with what it shows read from the
+    /// plot's own keys. Empty on a generated dashboard.
+    pub page_legends: Vec<crate::legend::PageLegend>,
     /// **The mode this picture's ink was resolved in.** The colours in
     /// [`Self::scene`] — the chart surface, the grid, the axes, the marks, the
     /// legend — came from this mode's tokens, and the scene is a finished
@@ -576,6 +582,7 @@ impl Composed {
             diagnostics: LoadDiagnostics::default(),
             run_state: None,
             mark_faults: Vec::new(),
+            page_legends: Vec::new(),
             mode: Mode::Light,
             rows: None,
             timings: ComposeTimings::default(),

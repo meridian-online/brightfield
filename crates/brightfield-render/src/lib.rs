@@ -32,6 +32,7 @@ pub mod scale;
 pub mod scene;
 pub mod screen_lock;
 pub mod selection;
+pub mod symbol;
 pub mod text;
 pub mod title;
 pub mod tooltip;

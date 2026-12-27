@@ -2654,7 +2654,7 @@ impl Item<ChartDoc> for ChartItem {
         // **The legend at a plot's right**, drawn from the same scales the
         // raster was composed against, into the band the plot gave up for it.
         // `legend_rect` is the hero's band, in window space.
-        let mut rights: Vec<(usize, egui::Rect)> = Vec::new();
+        let mut rights: Vec<legend::DrawnLegend> = Vec::new();
         doc.legend_rect = doc.raster_rect.and_then(|raster| {
             let band = doc.composed.plots.get(HERO_PLOT)?.legend_right?;
             Some(egui::Rect::from_min_size(
@@ -2663,7 +2663,9 @@ impl Item<ChartDoc> for ChartItem {
             ))
         });
         if let (Some(raster), true) = (doc.raster_rect, textured) {
-            rights = legend::draw_right(ui, raster.min, &doc.composed);
+            rights = legend::draw_right_legends(ui, raster.min, &doc.composed);
+            // The legends of plots that hold no mark, each in its own box.
+            legend::draw_page_legends(ui, raster.min, &doc.composed);
         }
 
         // **The legend under its plot**, when the file puts it there. The layout
@@ -2671,14 +2673,14 @@ impl Item<ChartDoc> for ChartItem {
         // raster above is already the height that is left; what this adds is
         // the room under the raster that the band stands in, and the legend
         // drawn into the layout's own rect.
-        let mut belows: Vec<(usize, egui::Rect)> = Vec::new();
+        let mut belows: Vec<legend::DrawnLegend> = Vec::new();
         if let Some(raster) = doc.raster_rect {
             let overhang = legend::below_overhang(&doc.composed);
             if overhang > 0.0 {
                 ui.allocate_exact_size(egui::vec2(raster.width(), overhang), egui::Sense::hover());
             }
             if textured {
-                belows = legend::draw_below(ui, raster.min, &doc.composed, mode);
+                belows = legend::draw_below_legends(ui, raster.min, &doc.composed, mode);
             }
         }
 
@@ -2691,8 +2693,11 @@ impl Item<ChartDoc> for ChartItem {
             let hero = rights
                 .iter()
                 .chain(belows.iter())
-                .find(|(i, _)| *i == HERO_PLOT)
-                .map(|(_, r)| *r);
+                .find(|drawn| {
+                    drawn.plot == Some(HERO_PLOT)
+                        && drawn.legend.channel == brightfield_spec::vocab::LegendChannel::Color
+                })
+                .map(|drawn| drawn.rect);
             if let (Some(block), Some(plot), Some(raster)) =
                 (hero, doc.composed.plots.get(HERO_PLOT), doc.raster_rect)
             {
@@ -4234,6 +4239,7 @@ mod tests {
             legend_label: brightfield_spec::layout::AxisTitle::Derive,
             legend_below: None,
             legend_right: None,
+            legends: crate::legend::PlotLegends::default(),
             axes: brightfield_render::axis::PlotAxes::default(),
             title_box: None,
             y_tick_label_boxes: Vec::new(),

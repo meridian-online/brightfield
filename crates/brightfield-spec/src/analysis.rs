@@ -2770,25 +2770,6 @@ pub struct LegendBinding {
     pub contributor: ComponentPath,
 }
 
-/// The names Observable Plot draws as a shape. One of these on `symbol:` is a
-/// shape written out, not a column.
-const SYMBOL_NAMES: &[&str] = &[
-    "asterisk",
-    "circle",
-    "cross",
-    "diamond",
-    "diamond2",
-    "hexagon",
-    "plus",
-    "square",
-    "square2",
-    "star",
-    "times",
-    "triangle",
-    "triangle2",
-    "wye",
-];
-
 /// The mark channels a legend channel reads, in the order they are tried on
 /// each mark.
 fn legend_mark_channels(channel: crate::vocab::LegendChannel) -> &'static [&'static str] {
@@ -2805,7 +2786,8 @@ fn legend_mark_channels(channel: crate::vocab::LegendChannel) -> &'static [&'sta
 /// written out (`stroke: '#ccc'`, `symbol: star`, a number), one bound to a
 /// param and one worked out in SQL or by an aggregate are not columns, so a
 /// mark with nothing else, such as a frame drawn first, is passed over.
-fn plot_legend_column(
+#[must_use]
+pub fn plot_legend_column(
     plot: &crate::ast::PlotNode,
     channel: crate::vocab::LegendChannel,
 ) -> Option<String> {
@@ -2813,7 +2795,7 @@ fn plot_legend_column(
     let written_out = |name: &str| match channel {
         LegendChannel::Color => crate::vocab::is_colour_literal(name),
         LegendChannel::Opacity => name.trim().parse::<f64>().is_ok(),
-        LegendChannel::Symbol => SYMBOL_NAMES.contains(&name.trim()),
+        LegendChannel::Symbol => crate::layout::Symbol::from_wire(name.trim()).is_some(),
     };
     plot.items.iter().find_map(|item| {
         let Component::Mark(m) = item else {

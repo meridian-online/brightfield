@@ -885,6 +885,7 @@ impl PanelTiles {
                 // ink over the page, not part of the raster.
                 crate::legend::draw_right(&body_ui, page.min, composed);
                 crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
+                crate::legend::draw_page_legends(&body_ui, page.min, composed);
                 let response = ui
                     .interact(
                         rect.intersect(ui.clip_rect()),

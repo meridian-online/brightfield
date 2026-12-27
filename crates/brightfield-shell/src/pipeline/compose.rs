@@ -258,6 +258,7 @@ fn skipped_plot_handle(
         legend_label: brightfield_spec::layout::AxisTitle::Derive,
         legend_below: None,
         legend_right: None,
+        legends: crate::legend::PlotLegends::default(),
         axes: PlotAxes::default(),
         title_box: None,
         y_tick_label_boxes: Vec::new(),
@@ -1647,6 +1648,29 @@ pub(super) fn compose_from_results(
                     .collect()
                 })
                 .unwrap_or_default();
+            // What the rows drawn say of the opacity and symbol channels, for
+            // a legend over either: the first opacity column and the values it
+            // is clear and solid at, and the values of the symbol column when
+            // a mark's rows hold it.
+            let opacity_data = drawn.iter().find_map(|&mi| {
+                let column = channel_maps[mi].opacity_column()?;
+                let batch = batches.get(mi).and_then(Option::as_ref)?;
+                let ends = brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
+                Some((column.to_string(), ends))
+            });
+            let symbol_data = plot_node
+                .and_then(|node| {
+                    brightfield_spec::analysis::plot_legend_column(
+                        node,
+                        brightfield_spec::vocab::LegendChannel::Symbol,
+                    )
+                })
+                .and_then(|column| {
+                    drawn.iter().find_map(|&mi| {
+                        let batch = batches.get(mi).and_then(Option::as_ref)?;
+                        brightfield_render::mark::distinct_categories(batch, &column)
+                    })
+                });
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,
@@ -1680,6 +1704,11 @@ pub(super) fn compose_from_results(
                 legend_label: brightfield_spec::layout::AxisTitle::Derive,
                 legend_below: None,
                 legend_right,
+                legends: crate::legend::PlotLegends {
+                    opacity_data,
+                    symbol_data,
+                    ..Default::default()
+                },
                 axes,
                 title_box: titles
                     .plot
@@ -1704,7 +1733,7 @@ pub(super) fn compose_from_results(
         if mini_only {
             break (placements, plots, per_tile);
         }
-        crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);
+        crate::legend::declare_legends(spec, viewport, &concat_title_height, mode, &mut plots);
         let drawn = crate::legend::right_legend_bands(&plots, &carved);
         if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
@@ -1717,7 +1746,14 @@ pub(super) fn compose_from_results(
     let page_inputs =
         brightfield_spec::layout::placed_inputs_with(spec, viewport, &concat_title_height);
     let inputs_only = collect_marks(spec).is_empty() && !page_inputs.is_empty();
-    let no_charts = page_has_no_charts(spec) || inputs_only;
+    // The legends of plots that hold no mark, which stand on the page in boxes
+    // of their own. A page that draws one is not a page that drew nothing.
+    let page_legends = if plot_placements.is_none() {
+        crate::legend::page_legends(spec, viewport, &concat_title_height, mode)
+    } else {
+        Vec::new()
+    };
+    let no_charts = page_has_no_charts(spec) || inputs_only || !page_legends.is_empty();
     if placements.is_empty() && any_active && !no_charts {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
@@ -1744,6 +1780,7 @@ pub(super) fn compose_from_results(
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.x + p.rect.width)
             .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
+            .chain(page_legends.iter().map(|l| l.rect.x + l.rect.width))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         let h = plots
@@ -1751,6 +1788,7 @@ pub(super) fn compose_from_results(
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.y + p.rect.height)
             .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
+            .chain(page_legends.iter().map(|l| l.rect.y + l.rect.height))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         (w, h)
@@ -1759,6 +1797,7 @@ pub(super) fn compose_from_results(
             .iter()
             .map(|p| p.rect.x + p.rect.width)
             .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
+            .chain(page_legends.iter().map(|l| l.rect.x + l.rect.width))
             .chain(concat_titles.iter().map(|ct| ct.rect.x + ct.rect.width))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1766,6 +1805,7 @@ pub(super) fn compose_from_results(
             .iter()
             .map(|p| p.rect.y + p.rect.height)
             .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
+            .chain(page_legends.iter().map(|l| l.rect.y + l.rect.height))
             .chain(concat_titles.iter().map(|ct| ct.rect.y + ct.rect.height))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1826,6 +1866,7 @@ pub(super) fn compose_from_results(
         // from the run's contract.
         run_state: None,
         mark_faults,
+        page_legends,
         mode,
         // Attached by the caller with `with_row_count`, at the call site
         // that still holds the `Session` a count is read from —

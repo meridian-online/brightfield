@@ -441,12 +441,12 @@ vocab_enum! {
 vocab_enum! {
     /// Known legend channels. Keyed to the `legend:` discriminator value.
     pub enum LegendChannel {
-        // A standalone `legend: color` renders its `for:` plot's colour scale as
-        // swatches at the legend's layout rect (multi-view inc 6, headless
-        // composite). Opacity/symbol legends have no renderer yet.
+        // Each channel's legend is drawn beside or under the plot it is for:
+        // swatches or a ramp for colour, a ramp for opacity, and a row for
+        // each shape for symbol.
         Color => ("color", Implemented),
-        Opacity => ("opacity", Unimplemented),
-        Symbol => ("symbol", Unimplemented),
+        Opacity => ("opacity", Implemented),
+        Symbol => ("symbol", Implemented),
     }
 }
 
@@ -1185,12 +1185,13 @@ mod tests {
         assert!(MarkKind::from_wire("fooBar").is_none());
     }
 
-    /// Sequential colour scale. `LegendChannel::Color`
-    /// stays Implemented — it now covers continuous (gradient-bar) legends as
-    /// well as categorical (swatch) legends.
+    /// Each legend channel is drawn: colour as swatches or a ramp, opacity as
+    /// a ramp, and symbol as a row for each shape.
     #[test]
-    fn legend_color_channel_stays_implemented() {
-        assert_eq!(LegendChannel::Color.status(), ImplStatus::Implemented);
+    fn each_legend_channel_is_implemented() {
+        for channel in LegendChannel::all() {
+            assert_eq!(channel.status(), ImplStatus::Implemented, "{channel:?}");
+        }
     }
 
     /// RE-PINNED by the hexbin follow-up, then by geo.
@@ -1277,8 +1278,7 @@ mod tests {
                 ComponentKind::VSpace,
                 ComponentKind::Legend,
             ],
-            "all six composition components render; a Legend whose CHANNEL is \
-             unimplemented is caught by preflight's channel arm, not here"
+            "all six composition components render"
         );
     }
 }

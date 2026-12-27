@@ -104,11 +104,12 @@ fn maybe_push_layout(kind: ComponentKind, entries: &mut Vec<SupportEntry>) {
 }
 
 /// A standalone `legend:` node is renderable only when BOTH the Legend
-/// component and its declared channel are Implemented — `legend: symbol` /
-/// `legend: opacity` have no renderer (their `LegendChannel` stays
-/// Unimplemented), so the channel's status decides the entry even though
-/// `ComponentKind::Legend` itself is Implemented. The entry keeps the Legend
-/// component identity: it is the `legend:` node that cannot render.
+/// component and its declared channel are Implemented, so a channel with no
+/// renderer decides the entry even though `ComponentKind::Legend` itself is
+/// Implemented. The entry keeps the Legend component identity: it is the
+/// `legend:` node that cannot render. Colour, opacity and symbol are each
+/// drawn, so none of them is listed
+/// (`dfconf_preflight_lists_no_legend_whose_channel_is_drawn`).
 fn push_legend(legend: &brightfield_spec::ast::LegendNode, entries: &mut Vec<SupportEntry>) {
     let component_status = ComponentKind::Legend.status();
     let status = if component_status == ImplStatus::Implemented {
@@ -221,46 +222,23 @@ mod tests {
     }
 
     #[test]
-    fn dfconf_preflight_legend_channel_gates_renderability() {
-        // ComponentKind::Legend is Implemented, but only
-        // the `color` channel renders — `legend: symbol` / `legend: opacity`
-        // are still unrenderable (LegendChannel Unimplemented), so the legend
-        // arm must consult the CHANNEL status, not just the component's.
-        let symbol = parse(
-            "hconcat:\n  - plot:\n    - mark: dot\n      data: { from: t }\n  - legend: symbol\n",
-        );
-        let report = preflight(&symbol);
-        let legend_entries: Vec<&SupportEntry> = report
-            .entries
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e.identity,
-                    ComponentIdentity::Component(ComponentKind::Legend)
-                )
-            })
-            .collect();
-        assert_eq!(
-            legend_entries.len(),
-            1,
-            "an unrenderable legend channel must surface exactly one entry"
-        );
-        assert_eq!(legend_entries[0].status, ImplStatus::Unimplemented);
-        assert_eq!(legend_entries[0].surface, Surface::Layout);
-
-        // `legend: color` renders end-to-end: no Legend entry at all.
-        let color = parse(
-            "hconcat:\n  - plot:\n    - mark: dot\n      data: { from: t }\n  - legend: color\n",
-        );
-        assert!(
-            !preflight(&color).entries.iter().any(|e| {
-                matches!(
-                    e.identity,
-                    ComponentIdentity::Component(ComponentKind::Legend)
-                )
-            }),
-            "an Implemented channel must not appear in preflight"
-        );
+    fn dfconf_preflight_lists_no_legend_whose_channel_is_drawn() {
+        // Preflight records what does not render. Each legend channel is
+        // drawn, so a legend on any of them is not listed.
+        for channel in ["color", "opacity", "symbol"] {
+            let spec = parse(&format!(
+                "hconcat:\n  - plot:\n    - mark: dot\n      data: {{ from: t }}\n  - legend: {channel}\n"
+            ));
+            assert!(
+                !preflight(&spec).entries.iter().any(|e| {
+                    matches!(
+                        e.identity,
+                        ComponentIdentity::Component(ComponentKind::Legend)
+                    )
+                }),
+                "`legend: {channel}` is drawn and must not appear in preflight"
+            );
+        }
     }
 
     #[test]

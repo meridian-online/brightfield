@@ -1,0 +1,1325 @@
+//! What the legends of the opacity and symbol channels say, what a legend's
+//! own options ask of its block, the legends of a plot that holds no mark, and
+//! what a drawn legend reports of where it stands.
+//!
+//! An opacity legend is a ramp, as a number column's colour legend is, so it is
+//! one: [`LegendSpec::Sequential`], [`LegendSpec::Log`] or [`LegendSpec::Steps`]
+//! whose colours are the legend's ink at the opacity each value is drawn at.
+//! A symbol legend is a list, as a categorical colour legend is, with a shape
+//! where that one has a swatch ([`LegendSpec::Symbols`]).
+
+use brightfield_render::ink::ChartInk;
+use brightfield_render::scale::{
+    apply_colour_override, diverging_scale, diverging_stops, ColourOverride, Scale, ScaleSet,
+    SequentialScheme,
+};
+use brightfield_render::symbol::{symbol_path, Symbol};
+use brightfield_spec::ast::{
+    Component, LegendNode, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
+};
+use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::layout::{
+    collect_legend_nodes, literal_attribute, page_legends_with, resolve_colour_label,
+    resolve_colour_pivot, resolve_colour_reverse, resolve_colour_scale_diverging,
+    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scheme_name,
+    resolve_colour_steps, AxisTitle, Rect, DEFAULT_QUANTILE_STEPS,
+};
+use brightfield_spec::vocab::LegendChannel;
+use brightfield_spec::Spec;
+use indexmap::IndexMap;
+use meridian_design::semantic;
+use meridian_egui::Mode;
+
+use super::{legend_label_of, LegendSpec};
+use brightfield_render::channel::Channel;
+
+/// One row of a symbol legend: a name of the symbol scale's domain and the
+/// shape its dots are drawn as.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SymbolEntry {
+    /// The name, as the domain spells it.
+    pub label: String,
+    /// The shape.
+    pub symbol: Symbol,
+    /// The colour the name has on the plot's colour scale, straight-alpha
+    /// RGBA, when the column that picks the shape picks the colour too. `None`
+    /// draws the shape in the legend's ink.
+    pub colour: Option<[f32; 4]>,
+    /// Whether the shape is filled in. A shape made of lines is outlined
+    /// whatever the marks are.
+    pub filled: bool,
+}
+
+/// What a legend's own options ask of its block, beside its `label:`.
+///
+/// `columns` lays a list of swatches or shapes out in that many columns,
+/// wherever the legend is drawn. The rest are read by a legend drawn along the
+/// page, under its plot or standing by itself: `width` and `height` are the
+/// box the legend is drawn in, the margins are taken off that box's sides, and
+/// `tick_size` is the length of the tick drawn from a ramp to each of its
+/// values. A legend at a plot's right is sized by its plot and reads `columns`
+/// alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LegendOptions {
+    /// `columns:`, at least one.
+    pub columns: Option<usize>,
+    /// `width:`, in points.
+    pub width: Option<f32>,
+    /// `height:`, in points.
+    pub height: Option<f32>,
+    /// `tickSize:`, in points.
+    pub tick_size: Option<f32>,
+    /// `marginLeft:`, in points.
+    pub margin_left: Option<f32>,
+    /// `marginRight:`, in points.
+    pub margin_right: Option<f32>,
+    /// `marginTop:`, in points.
+    pub margin_top: Option<f32>,
+    /// `marginBottom:`, in points.
+    pub margin_bottom: Option<f32>,
+}
+
+impl LegendOptions {
+    /// The options `legend` writes. A value that is no number, a negative one
+    /// and a `$param` are read as not written.
+    #[must_use]
+    pub fn of(legend: &LegendNode) -> Self {
+        let number = |key: &str| match legend.options.get(key) {
+            Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => Some(*n as f32),
+            Some(ValueOrParamRef::Value(SpecValue::Float(f))) if f.is_finite() => Some(*f as f32),
+            _ => None,
+        };
+        let positive = |key: &str| number(key).filter(|v| *v > 0.0);
+        let unsigned = |key: &str| number(key).filter(|v| *v >= 0.0);
+        Self {
+            columns: positive("columns").map(|n| (n as usize).max(1)),
+            width: positive("width"),
+            height: positive("height"),
+            tick_size: unsigned("tickSize"),
+            margin_left: unsigned("marginLeft"),
+            margin_right: unsigned("marginRight"),
+            margin_top: unsigned("marginTop"),
+            margin_bottom: unsigned("marginBottom"),
+        }
+    }
+
+    /// `rect` as the box the options ask for: no wider than `width` and no
+    /// taller than `height`, kept at `rect`'s left and centred on its height,
+    /// with each margin taken off its side. With none of them written it is
+    /// `rect`.
+    #[must_use]
+    pub fn boxed(&self, rect: egui::Rect) -> egui::Rect {
+        let sides = [
+            self.width,
+            self.height,
+            self.margin_left,
+            self.margin_right,
+            self.margin_top,
+            self.margin_bottom,
+        ];
+        if sides.iter().all(Option::is_none) {
+            return rect;
+        }
+        let width = self.width.map_or(rect.width(), |w| w.min(rect.width()));
+        let height = self.height.map_or(rect.height(), |h| h.min(rect.height()));
+        let top = rect.center().y - height / 2.0;
+        let left = rect.left() + self.margin_left.unwrap_or(0.0);
+        let right = rect.left() + width - self.margin_right.unwrap_or(0.0);
+        let top_in = top + self.margin_top.unwrap_or(0.0);
+        let bottom = top + height - self.margin_bottom.unwrap_or(0.0);
+        egui::Rect::from_min_max(
+            egui::pos2(left, top_in),
+            egui::pos2(right.max(left), bottom.max(top_in)),
+        )
+    }
+}
+
+/// One legend a plot draws: the channel it is for, the legend of the file that
+/// governs it, what it shows and what it is named.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlotLegend {
+    /// The channel.
+    pub channel: LegendChannel,
+    /// The component path of the legend that governs this one: its `label:`
+    /// and options are the ones read. One in a plot has the path of the plot's
+    /// item (`<plot>/plot[<index>]`), which is the path a legend's binding to a
+    /// selection carries.
+    pub path: Option<String>,
+    /// What the legend shows.
+    pub spec: LegendSpec,
+    /// The name drawn over or beside it, `None` for none.
+    pub name: Option<String>,
+    /// The legend's own options.
+    pub options: LegendOptions,
+}
+
+/// What a plot's handle holds of its legends beside the colour legend's
+/// placement: the legend of the file that governs the colour legend, the
+/// opacity and symbol legends the plot draws at its right, and what its rows
+/// say of the opacity and symbol channels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlotLegends {
+    /// The component path of the legend that governs the plot's colour legend.
+    pub colour_path: Option<String>,
+    /// That legend's options.
+    pub colour_options: LegendOptions,
+    /// The opacity and symbol legends the plot draws at its right, in that
+    /// order. Set by `declare_legends`, empty until then.
+    pub others: Vec<PlotLegend>,
+    /// The opacity column of the first mark drawn that has one, and the two
+    /// values its rows are clear and solid at.
+    pub opacity_data: Option<(String, (f64, f64))>,
+    /// The different values of the plot's symbol column over the rows drawn,
+    /// when the rows hold that column.
+    pub symbol_data: Option<Vec<String>>,
+}
+
+/// A legend drawn where it stands on the page, in a box of its own: one of a
+/// plot that holds no mark, which has no band beside it or under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageLegend {
+    /// The legend.
+    pub legend: PlotLegend,
+    /// The component path of the plot whose scale it shows.
+    pub plot_path: String,
+    /// Its box on the page plane.
+    pub rect: Rect,
+}
+
+/// A part of a drawn legend a pointer can be over.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LegendPart {
+    /// One row of a list: the swatch or shape and its label. `index` is the
+    /// row's place in the legend's entries.
+    Entry {
+        /// The entry's index.
+        index: usize,
+        /// What the row covers.
+        rect: egui::Rect,
+    },
+    /// A ramp. The domain's low end is at the ramp's left when `horizontal`
+    /// and at its foot otherwise.
+    Ramp {
+        /// The ramp.
+        rect: egui::Rect,
+        /// Whether the ramp runs along the page.
+        horizontal: bool,
+    },
+    /// One block of a stepped legend. `index` counts from the lowest step.
+    Step {
+        /// The step's index.
+        index: usize,
+        /// The block.
+        rect: egui::Rect,
+    },
+}
+
+/// One legend as it was drawn: which legend of which plot, where, and the
+/// parts of it a pointer can be over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnLegend {
+    /// The index of the plot in the composition's plots, `None` for the legend
+    /// of a plot that holds no mark, which the composition places no chart for.
+    pub plot: Option<usize>,
+    /// The plot's component path.
+    pub plot_path: String,
+    /// The legend, with the path of the legend of the file that governs it.
+    pub legend: PlotLegend,
+    /// What the block covers, cut at the room it was drawn in.
+    pub rect: egui::Rect,
+    /// The rows, ramp or steps drawn, each cut at the same room. A part that
+    /// was not drawn, or that the room cut away whole, is not listed.
+    pub parts: Vec<LegendPart>,
+}
+
+/// The ink an opacity ramp is drawn in and a shape with no colour of its own
+/// wears: the ink of the legend's own labels, for the mode the page is in.
+#[must_use]
+pub fn legend_ink(mode: Mode) -> [f32; 4] {
+    let ink = crate::design::to_color32(semantic(mode.is_dark()).text.secondary);
+    let part = |v: u8| f32::from(v) / 255.0;
+    [part(ink.r()), part(ink.g()), part(ink.b()), part(ink.a())]
+}
+
+/// The numbers a plot's attribute `key` lists, as it stands now.
+fn listed_numbers(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    key: &str,
+) -> Option<Vec<f64>> {
+    let SpecValue::Array(items) = literal_attribute(plot, params, key)? else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            SpecValue::Integer(n) => Some(*n as f64),
+            SpecValue::Float(f) if f.is_finite() => Some(*f),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text a plot's attribute `key` holds, as it stands now.
+fn written_name<'a>(
+    plot: &'a PlotNode,
+    params: &'a IndexMap<String, ParamNode>,
+    key: &str,
+) -> Option<&'a str> {
+    match literal_attribute(plot, params, key)? {
+        SpecValue::String(name) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// How many steps an opacity scale that steps is cut into when its
+/// `opacityRange` lists no opacity for each.
+const OPACITY_STEPS: usize = 5;
+
+/// The opacity legend of `plot`: a ramp of `ink` from the opacity the domain's
+/// low end is drawn at to the one its high end is.
+///
+/// The domain is the plot's `opacityDomain`, two numbers with the low one
+/// first, and otherwise `data`, the two values the rows drawn are clear and
+/// solid at. The opacities are the plot's `opacityRange`, and 0 to 1 without
+/// one. `opacityScale: log` gives a ramp with a label at each power of ten,
+/// `quantize` gives steps, and any other scale gives the ramp with its two
+/// ends. `None` for a plot with neither a domain nor rows to read one from.
+#[must_use]
+pub fn opacity_legend(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    data: Option<(f64, f64)>,
+    ink: [f32; 4],
+) -> Option<LegendSpec> {
+    let written = listed_numbers(plot, params, "opacityDomain")
+        .filter(|ends| ends.len() == 2 && ends[0] < ends[1])
+        .map(|ends| (ends[0], ends[1]));
+    let (min, max) = written.or(data)?;
+    let range = listed_numbers(plot, params, "opacityRange").filter(|range| range.len() >= 2);
+    let at = |opacity: f64| {
+        [
+            ink[0],
+            ink[1],
+            ink[2],
+            ink[3] * opacity.clamp(0.0, 1.0) as f32,
+        ]
+    };
+    let stops: Vec<[f32; 4]> = match &range {
+        Some(range) => range.iter().copied().map(at).collect(),
+        None => vec![at(0.0), at(1.0)],
+    };
+    Some(match written_name(plot, params, "opacityScale") {
+        Some("log") if min > 0.0 => {
+            let scale = Scale::LogSequential {
+                domain_min: min,
+                domain_max: max,
+                stops: stops.clone(),
+            };
+            LegendSpec::Log {
+                min,
+                max,
+                ticks: scale.log_decades(),
+                stops,
+            }
+        }
+        Some("quantize") => {
+            // A range that lists more than its two ends lists a step's
+            // opacity each; otherwise the steps are spread between the ends.
+            let scale = if stops.len() > 2 {
+                Scale::Quantized {
+                    domain_min: min,
+                    domain_max: max,
+                    colours: stops,
+                }
+            } else {
+                Scale::quantized(min, max, &stops, OPACITY_STEPS)
+            };
+            let Scale::Quantized { colours, .. } = &scale else {
+                return None;
+            };
+            LegendSpec::Steps {
+                colours: colours.clone(),
+                edges: scale.step_edges()?,
+            }
+        }
+        _ => LegendSpec::Sequential { min, max, stops },
+    })
+}
+
+/// Whether the dots of `plot` that take a shape are filled in: whether the
+/// first mark that sets `symbol:` also sets a `fill:` other than `none`.
+/// Observable Plot picks its filled shapes for those and its outlined shapes
+/// for the rest, a plot with no mark among them.
+fn symbols_filled(plot: &PlotNode) -> bool {
+    plot.items
+        .iter()
+        .find_map(|item| match item {
+            Component::Mark(mark) if mark.options.contains_key("symbol") => {
+                Some(match mark.options.get("fill") {
+                    Some(ValueOrParamRef::Value(SpecValue::String(fill))) => fill != "none",
+                    Some(ValueOrParamRef::Value(SpecValue::Null)) | None => false,
+                    Some(_) => true,
+                })
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// The symbol legend of `plot`: a row for each name of the symbol scale's
+/// domain, with the shape that name's dots are drawn as.
+///
+/// The domain is the plot's `symbolDomain`, and otherwise `data`, the
+/// different values of its symbol column. The shapes are the plot's
+/// `symbolRange` when each of its entries names one, and otherwise Observable
+/// Plot's own: its filled shapes when the marks are filled and its outlined
+/// ones when they are not ([`Symbol::FILLED`], [`Symbol::OUTLINED`]), each
+/// taken in turn and started again when the names outnumber them. `colours` is
+/// the plot's colour scale when the column that picks the shape picks the
+/// colour too, and gives each row its colour. `None` for a plot with no
+/// domain and no values.
+#[must_use]
+pub fn symbol_legend(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    data: Option<&[String]>,
+    colours: Option<&Scale>,
+) -> Option<LegendSpec> {
+    let written = match literal_attribute(plot, params, "symbolDomain") {
+        Some(SpecValue::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                SpecValue::String(name) => Some(name.clone()),
+                SpecValue::Integer(n) => Some(n.to_string()),
+                SpecValue::Float(f) => Some(f.to_string()),
+                SpecValue::Bool(b) => Some(b.to_string()),
+                _ => None,
+            })
+            .collect::<Option<Vec<String>>>(),
+        _ => None,
+    };
+    let names = written
+        .or_else(|| data.map(<[String]>::to_vec))
+        .filter(|names| !names.is_empty())?;
+    let filled = symbols_filled(plot);
+    let own: &[Symbol] = if filled {
+        &Symbol::FILLED
+    } else {
+        &Symbol::OUTLINED
+    };
+    let written_shapes = match literal_attribute(plot, params, "symbolRange") {
+        Some(SpecValue::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                SpecValue::String(name) => Symbol::from_wire(name),
+                _ => None,
+            })
+            .collect::<Option<Vec<Symbol>>>()
+            .filter(|shapes| !shapes.is_empty()),
+        _ => None,
+    };
+    let shapes = written_shapes.as_deref().unwrap_or(own);
+    Some(LegendSpec::Symbols {
+        entries: names
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let symbol = shapes[i % shapes.len()];
+                SymbolEntry {
+                    colour: colours.and_then(|scale| scale.map_colour(&label)),
+                    symbol,
+                    filled: filled && !symbol.is_lines(),
+                    label,
+                }
+            })
+            .collect(),
+    })
+}
+
+/// The colour scale a plot's own keys describe, with no rows read: its
+/// `colorDomain` on the scale its `colorScale` names, in its `colorScheme` or
+/// `colorRange`. A list of names is a categorical scale in the page's palette,
+/// and two numbers are the ends of a ramp: about a pivot for `diverging`,
+/// along the logarithm for `log`, in steps for `quantize` and `quantile`, and
+/// straight for any other name, as a plot with rows draws them. `None` for a
+/// plot whose `colorDomain` is neither.
+fn declared_colour_scales(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    ink: ChartInk,
+) -> Option<ScaleSet> {
+    let written = ColourOverride::of_plot(plot, params);
+    let scheme = resolve_colour_scheme_name(plot, params).and_then(SequentialScheme::from_wire);
+    let ramp = scheme.unwrap_or_default().stops();
+    let seed = if let Some(categories) = &written.categories {
+        Scale::Colour {
+            categories: categories.clone(),
+            palette: ink.categorical.to_vec(),
+        }
+    } else {
+        let (lo, hi) = written.domain?;
+        if resolve_colour_scale_diverging(plot, params) {
+            diverging_scale(
+                &[lo, hi],
+                resolve_colour_pivot(plot, params),
+                diverging_stops(scheme, &ink),
+            )?
+        } else if resolve_colour_scale_log(plot, params) {
+            Scale::log_sequential(&[lo, hi], ramp)?
+        } else if resolve_colour_scale_quantile(plot, params) {
+            Scale::quantized(
+                lo,
+                hi,
+                &ramp,
+                resolve_colour_steps(plot, params).unwrap_or(DEFAULT_QUANTILE_STEPS),
+            )
+        } else {
+            Scale::Sequential {
+                domain_min: lo,
+                domain_max: hi,
+                stops: ramp,
+            }
+        }
+    };
+    let mut scales = ScaleSet::in_ink(ink);
+    scales.insert(Channel::Fill, seed);
+    apply_colour_override(&mut scales, &written);
+    if resolve_colour_reverse(plot, params) {
+        if let Some(reversed) = scales.get(Channel::Fill).map(Scale::colour_reversed) {
+            scales.insert(Channel::Fill, reversed);
+        }
+    }
+    Some(scales)
+}
+
+/// The colour legend a plot's own keys describe, with no rows read
+/// (`declared_colour_scales`). How a plot that holds no mark shows a colour
+/// scale it sets the domain of.
+#[must_use]
+pub fn declared_colour_legend(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    ink: ChartInk,
+) -> Option<LegendSpec> {
+    LegendSpec::from_scales(&declared_colour_scales(plot, params, ink)?)
+}
+
+/// The legends of `spec` that are drawn where they stand: those of each plot
+/// that holds legends and no mark, and each standalone legend for such a plot
+/// ([`page_legends_with`]), with what each shows read from the plot's own
+/// keys. A legend whose plot sets no domain for its channel shows nothing and
+/// is left out.
+///
+/// A legend's name is its `label:`, and for a colour legend with none the
+/// plot's `colorLabel`. There is no column to name it after.
+#[must_use]
+pub(crate) fn page_legends(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+    mode: Mode,
+) -> Vec<PageLegend> {
+    let placed = page_legends_with(spec, viewport, title_height);
+    if placed.is_empty() {
+        return Vec::new();
+    }
+    let standalone = collect_legend_nodes(spec);
+    let ink = ChartInk::for_mode(mode.is_dark());
+    placed
+        .into_iter()
+        .filter_map(|at| {
+            let plot = plot_at_path(spec, &at.plot_path)?;
+            let node = match standalone.iter().find(|(path, _)| *path == at.path) {
+                Some((_, node)) => *node,
+                None => {
+                    let index: usize = at
+                        .path
+                        .strip_prefix(at.plot_path.as_str())?
+                        .strip_prefix("/plot[")?
+                        .strip_suffix(']')?
+                        .parse()
+                        .ok()?;
+                    match plot.items.get(index)? {
+                        Component::Legend(node) => node,
+                        _ => return None,
+                    }
+                }
+            };
+            let shown = match node.channel {
+                LegendChannel::Color => declared_colour_legend(plot, &spec.params, ink),
+                LegendChannel::Opacity => {
+                    opacity_legend(plot, &spec.params, None, legend_ink(mode))
+                }
+                LegendChannel::Symbol => symbol_legend(plot, &spec.params, None, None),
+            }?;
+            let name = match legend_label_of(node) {
+                AxisTitle::Override(label) => Some(label),
+                AxisTitle::Suppress => None,
+                AxisTitle::Derive if node.channel == LegendChannel::Color => {
+                    match resolve_colour_label(plot) {
+                        AxisTitle::Override(label) => Some(label),
+                        _ => None,
+                    }
+                }
+                AxisTitle::Derive => None,
+            };
+            Some(PageLegend {
+                legend: PlotLegend {
+                    channel: node.channel,
+                    path: Some(at.path),
+                    spec: shown,
+                    name,
+                    options: LegendOptions::of(node),
+                },
+                plot_path: at.plot_path,
+                rect: at.rect,
+            })
+        })
+        .collect()
+}
+
+/// The stroke an outlined shape is drawn with, in points: Observable Plot's
+/// own for a dot.
+const SYMBOL_STROKE: f32 = 1.5;
+
+/// Draw `symbol` centred in `cell`, a swatch's square, in `colour`: filled in
+/// when `filled`, and outlined otherwise.
+///
+/// The shape is the one a dot of that symbol takes
+/// ([`brightfield_render::symbol::symbol_path`]), at a radius that keeps an
+/// outline inside the square. A filled shape is laid down as triangles about
+/// its centre, which every one of the shapes can be seen whole from, so a
+/// star or a cross fills without a hole.
+pub(crate) fn paint_symbol(
+    painter: &egui::Painter,
+    cell: egui::Rect,
+    symbol: Symbol,
+    filled: bool,
+    colour: egui::Color32,
+) {
+    let centre = cell.center();
+    let radius = f64::from(cell.width().min(cell.height())) * 0.375;
+    let mut outlines: Vec<(Vec<egui::Pos2>, bool)> = Vec::new();
+    let at = |p: kurbo::Point| egui::pos2(centre.x + p.x as f32, centre.y + p.y as f32);
+    kurbo::flatten(symbol_path(symbol, radius), 0.05, |el| match el {
+        kurbo::PathEl::MoveTo(p) => outlines.push((vec![at(p)], false)),
+        kurbo::PathEl::LineTo(p) => {
+            if let Some((points, _)) = outlines.last_mut() {
+                points.push(at(p));
+            }
+        }
+        kurbo::PathEl::ClosePath => {
+            if let Some((_, closed)) = outlines.last_mut() {
+                *closed = true;
+            }
+        }
+        kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..) => {}
+    });
+    for (mut points, closed) in outlines {
+        if closed && points.len() > 1 && points.first() == points.last() {
+            points.pop();
+        }
+        if filled && closed && points.len() >= 3 {
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(centre, colour);
+            for point in &points {
+                mesh.colored_vertex(*point, colour);
+            }
+            let count = points.len() as u32;
+            for i in 0..count {
+                mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+            // A hairline round the fill, which the triangles leave unsmoothed.
+            painter.add(egui::Shape::closed_line(
+                points,
+                egui::Stroke::new(0.5, colour),
+            ));
+        } else if closed {
+            painter.add(egui::Shape::closed_line(
+                points,
+                egui::Stroke::new(SYMBOL_STROKE, colour),
+            ));
+        } else {
+            painter.add(egui::Shape::line(
+                points,
+                egui::Stroke::new(SYMBOL_STROKE, colour),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        block_width_of, draw_page_legends, draw_right_legends, right_band_width_of,
+        right_legends_of,
+    };
+    use super::*;
+    use crate::pipeline::{compose_spec_str, Composed};
+    use brightfield_spec::parse::{parse_spec, Format};
+
+    const INK: [f32; 4] = [0.2, 0.4, 0.6, 1.0];
+
+    /// The first plot of `source`, parsed, with the file's params.
+    fn first_plot(source: &str) -> (PlotNode, IndexMap<String, ParamNode>) {
+        let spec = parse_spec(source, Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let plot = brightfield_spec::layout::collect_plot_nodes(&spec)
+            .first()
+            .map(|(_, plot)| (*plot).clone())
+            .expect("a plot");
+        (plot, spec.params)
+    }
+
+    /// A plot with no mark and these attributes.
+    fn bare(attributes: &str) -> (PlotNode, IndexMap<String, ParamNode>) {
+        first_plot(&format!("plot:\n  - legend: opacity\n{attributes}"))
+    }
+
+    fn opacity(attributes: &str, data: Option<(f64, f64)>) -> Option<LegendSpec> {
+        let (plot, params) = bare(attributes);
+        opacity_legend(&plot, &params, data, INK)
+    }
+
+    fn alphas(stops: &[[f32; 4]]) -> Vec<f32> {
+        stops
+            .iter()
+            .map(|stop| {
+                assert_eq!(stop[..3], INK[..3], "the ramp is the ink's colour");
+                stop[3]
+            })
+            .collect()
+    }
+
+    /// An opacity legend is a ramp of the ink over the plot's domain, clear at
+    /// the low end and solid at the high one: the domain the plot writes, and
+    /// the one its rows give when it writes none.
+    #[test]
+    fn an_opacity_legend_is_a_ramp_of_ink_over_the_plots_domain() {
+        let Some(LegendSpec::Sequential { min, max, stops }) =
+            opacity("opacityDomain: [0, 100]\n", None)
+        else {
+            panic!("a written domain draws a ramp");
+        };
+        assert_eq!((min, max), (0.0, 100.0));
+        assert_eq!(alphas(&stops), vec![0.0, 1.0]);
+
+        // The rows give the domain when the plot writes none, and the plot's
+        // own wins when it writes one.
+        assert_eq!(
+            opacity("", Some((0.0, 7.5))),
+            Some(LegendSpec::Sequential {
+                min: 0.0,
+                max: 7.5,
+                stops,
+            })
+        );
+        let Some(LegendSpec::Sequential { min, max, .. }) =
+            opacity("opacityDomain: [0, 100]\n", Some((0.0, 7.5)))
+        else {
+            panic!("a written domain draws a ramp");
+        };
+        assert_eq!((min, max), (0.0, 100.0));
+
+        // Neither a domain nor rows: nothing to show.
+        assert_eq!(opacity("", None), None);
+        // A domain that is no two numbers low first is no domain.
+        assert_eq!(opacity("opacityDomain: [5, 1]\n", None), None);
+    }
+
+    /// The ramp runs between the opacities `opacityRange` writes.
+    #[test]
+    fn an_opacity_legend_runs_between_the_opacities_the_plot_writes() {
+        let Some(LegendSpec::Sequential { stops, .. }) = opacity(
+            "opacityDomain: [0, 100]\nopacityRange: [0.25, 0.75]\n",
+            None,
+        ) else {
+            panic!("a ramp");
+        };
+        assert_eq!(alphas(&stops), vec![0.25, 0.75]);
+    }
+
+    /// `opacityScale: log` labels each power of ten, `quantize` draws steps,
+    /// and a domain a param holds is read as the param stands.
+    #[test]
+    fn an_opacity_legend_follows_the_scale_the_plot_names() {
+        let Some(LegendSpec::Log {
+            min, max, ticks, ..
+        }) = opacity("opacityScale: log\nopacityDomain: [1, 1000]\n", None)
+        else {
+            panic!("a log ramp");
+        };
+        assert_eq!((min, max), (1.0, 1000.0));
+        assert_eq!(ticks, vec![10.0, 100.0]);
+
+        let Some(LegendSpec::Steps { colours, edges }) =
+            opacity("opacityScale: quantize\nopacityDomain: [0, 100]\n", None)
+        else {
+            panic!("steps");
+        };
+        assert_eq!(alphas(&colours), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(edges, vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0]);
+
+        let (plot, params) = first_plot(
+            "params:\n  ends: [0, 50]\nplot:\n  - legend: opacity\nopacityDomain: $ends\n",
+        );
+        let Some(LegendSpec::Sequential { max, .. }) = opacity_legend(&plot, &params, None, INK)
+        else {
+            panic!("a ramp");
+        };
+        assert_eq!(max, 50.0);
+    }
+
+    fn shapes(legend: &Option<LegendSpec>) -> Vec<(&str, Symbol, bool)> {
+        let Some(LegendSpec::Symbols { entries }) = legend else {
+            panic!("no symbol legend: {legend:?}");
+        };
+        entries
+            .iter()
+            .map(|e| (e.label.as_str(), e.symbol, e.filled))
+            .collect()
+    }
+
+    /// A symbol legend gives each name of the domain its shape: the outlined
+    /// shapes in turn for a plot with no filled mark, the filled ones for a
+    /// plot whose marks are filled, and the plot's own when it writes them.
+    #[test]
+    fn a_symbol_legend_gives_each_name_its_shape() {
+        let (plot, params) =
+            first_plot("plot:\n  - legend: symbol\nsymbolDomain: [a, b, c, d, e, f, g, h]\n");
+        let legend = symbol_legend(&plot, &params, None, None);
+        let got = shapes(&legend);
+        let names: Vec<&str> = got.iter().map(|(name, _, _)| *name).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g", "h"]);
+        let drawn: Vec<Symbol> = got.iter().map(|(_, symbol, _)| *symbol).collect();
+        // Seven outlined shapes, then the first again.
+        assert_eq!(drawn[..7], Symbol::OUTLINED);
+        assert_eq!(drawn[7], Symbol::OUTLINED[0]);
+        assert!(got.iter().all(|(_, _, filled)| !filled));
+
+        let marked = |paint: &str| {
+            first_plot(&format!(
+                "data:\n  t: {{ file: t.csv }}\nplot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    {paint}\n    symbol: k\n  - legend: symbol\n"
+            ))
+        };
+        let values = ["p".to_string(), "q".to_string()];
+        let (plot, params) = marked("fill: k");
+        let legend = symbol_legend(&plot, &params, Some(&values), None);
+        assert_eq!(
+            shapes(&legend),
+            vec![
+                ("p", Symbol::FILLED[0], true),
+                ("q", Symbol::FILLED[1], true)
+            ]
+        );
+        let (plot, params) = marked("stroke: k");
+        let legend = symbol_legend(&plot, &params, Some(&values), None);
+        assert_eq!(
+            shapes(&legend),
+            vec![
+                ("p", Symbol::OUTLINED[0], false),
+                ("q", Symbol::OUTLINED[1], false)
+            ]
+        );
+
+        // The plot's own shapes, and a shape made of lines is never filled in.
+        let (plot, params) = first_plot(
+            "data:\n  t: { file: t.csv }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    fill: k\n    symbol: k\n  - legend: symbol\nsymbolRange: [star, plus]\n",
+        );
+        let legend = symbol_legend(&plot, &params, Some(&values), None);
+        assert_eq!(
+            shapes(&legend),
+            vec![("p", Symbol::Star, true), ("q", Symbol::Plus, false)]
+        );
+
+        // No domain and no values: nothing to show.
+        let (plot, params) = first_plot("plot:\n  - legend: symbol\n");
+        assert_eq!(symbol_legend(&plot, &params, None, None), None);
+    }
+
+    /// A row takes the colour its name has on the colour scale handed in, and
+    /// none when there is no such scale.
+    #[test]
+    fn a_symbol_row_wears_its_names_colour() {
+        let (plot, params) = first_plot("plot:\n  - legend: symbol\nsymbolDomain: [a, b]\n");
+        let scale = Scale::Colour {
+            categories: vec!["a".into(), "b".into()],
+            palette: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]],
+        };
+        let Some(LegendSpec::Symbols { entries }) =
+            symbol_legend(&plot, &params, None, Some(&scale))
+        else {
+            panic!("a symbol legend");
+        };
+        assert_eq!(entries[0].colour, Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(entries[1].colour, Some([0.0, 1.0, 0.0, 1.0]));
+        let Some(LegendSpec::Symbols { entries }) = symbol_legend(&plot, &params, None, None)
+        else {
+            panic!("a symbol legend");
+        };
+        assert!(entries.iter().all(|e| e.colour.is_none()));
+    }
+
+    /// A legend's options are read off its node, and a value that is no
+    /// number is read as not written.
+    #[test]
+    fn a_legends_options_are_read_off_its_node() {
+        let spec = parse_spec(
+            "plot:\n  - legend: color\n    columns: 2\n    width: 200\n    height: 30\n    tickSize: 4\n    marginLeft: 5\n    marginRight: 6\n    marginTop: 1\n    marginBottom: 2\n  - legend: opacity\n    columns: many\n    width: -4\n",
+            Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let plot = brightfield_spec::layout::collect_plot_nodes(&spec)[0].1;
+        let options: Vec<LegendOptions> = plot
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Component::Legend(legend) => Some(LegendOptions::of(legend)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            options[0],
+            LegendOptions {
+                columns: Some(2),
+                width: Some(200.0),
+                height: Some(30.0),
+                tick_size: Some(4.0),
+                margin_left: Some(5.0),
+                margin_right: Some(6.0),
+                margin_top: Some(1.0),
+                margin_bottom: Some(2.0),
+            }
+        );
+        assert_eq!(options[1], LegendOptions::default());
+
+        // The box the options ask for: the width and height, centred on the
+        // band's height, less each margin. With none written, the band.
+        let band = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 44.0));
+        assert_eq!(LegendOptions::default().boxed(band), band);
+        assert_eq!(
+            options[0].boxed(band),
+            egui::Rect::from_min_max(egui::pos2(15.0, 28.0), egui::pos2(204.0, 55.0))
+        );
+    }
+
+    /// Mosaic's own page of legends, cut to one of each kind: plots that hold
+    /// a legend and no mark, each setting a domain, with a second legend
+    /// beside each plot and for it.
+    const DOMAINS_ALONE: &str = "\
+params:
+  names: [foo, bar, baz]
+plotDefaults:
+  margin: 0
+  width: 0
+  height: 20
+vconcat:
+- hconcat:
+  - plot:
+    - legend: color
+      label: Swatches
+    name: swatches
+    colorScale: categorical
+    colorDomain: $names
+  - hspace: 35
+  - legend: color
+    for: swatches
+    label: Swatches (External)
+- hconcat:
+  - plot:
+    - legend: symbol
+      label: Shapes
+    name: shapes
+    symbolDomain: $names
+  - hspace: 35
+  - legend: symbol
+    for: shapes
+- hconcat:
+  - plot:
+    - legend: opacity
+      label: Opacity
+    name: opacity
+    opacityDomain: [0, 100]
+  - hspace: 35
+  - legend: opacity
+    for: opacity
+- hconcat:
+  - plot:
+    - legend: color
+    name: ramp
+    colorDomain: [0, 100]
+  - hspace: 35
+  - legend: color
+    for: ramp
+    label: Ramp (External)
+";
+
+    fn frame() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn overlap(a: egui::Rect, b: egui::Rect) -> bool {
+        a.intersect(b).is_positive()
+    }
+
+    /// A plot that holds legends and no mark draws them from the domain it
+    /// sets, with no rows read: the colour legend's names in the page's
+    /// palette or its ramp over the two ends, the symbol legend's shapes, the
+    /// opacity legend's ramp. Each legend, in its plot or beside it, has a box
+    /// of its own that no other overlaps, and is drawn in it.
+    #[test]
+    fn a_plot_with_no_mark_draws_its_legends_from_its_domain() {
+        let composed = compose_spec_str(DOMAINS_ALONE, None).expect("the page composes");
+        assert!(
+            composed.plots.is_empty(),
+            "no chart is placed for a plot with no mark"
+        );
+        let shown: Vec<(LegendChannel, Option<&str>, &str)> = composed
+            .page_legends
+            .iter()
+            .map(|page| {
+                (
+                    page.legend.channel,
+                    page.legend.name.as_deref(),
+                    page.plot_path.as_str(),
+                )
+            })
+            .collect();
+        use LegendChannel::{Color, Opacity, Symbol as Shape};
+        assert_eq!(
+            shown,
+            vec![
+                (Color, Some("Swatches"), "root/vconcat[0]/hconcat[0]"),
+                (
+                    Color,
+                    Some("Swatches (External)"),
+                    "root/vconcat[0]/hconcat[0]"
+                ),
+                (Shape, Some("Shapes"), "root/vconcat[1]/hconcat[0]"),
+                (Shape, None, "root/vconcat[1]/hconcat[0]"),
+                (Opacity, Some("Opacity"), "root/vconcat[2]/hconcat[0]"),
+                (Opacity, None, "root/vconcat[2]/hconcat[0]"),
+                (Color, None, "root/vconcat[3]/hconcat[0]"),
+                (Color, Some("Ramp (External)"), "root/vconcat[3]/hconcat[0]"),
+            ]
+        );
+        let paths: Vec<Option<&str>> = composed
+            .page_legends
+            .iter()
+            .map(|page| page.legend.path.as_deref())
+            .collect();
+        assert_eq!(paths[0], Some("root/vconcat[0]/hconcat[0]/plot[0]"));
+        assert_eq!(paths[1], Some("root/vconcat[0]/hconcat[2]"));
+
+        let palette = ChartInk::for_mode(composed.mode.is_dark()).categorical;
+        let LegendSpec::Categorical { entries } = &composed.page_legends[0].legend.spec else {
+            panic!("a list of names is a list of swatches");
+        };
+        let rows: Vec<(&str, [f32; 4])> = entries
+            .iter()
+            .map(|e| (e.label.as_str(), e.colour))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("foo", palette[0]),
+                ("bar", palette[1]),
+                ("baz", palette[2])
+            ]
+        );
+        assert_eq!(
+            composed.page_legends[2].legend.spec.labels(),
+            ["foo", "bar", "baz"]
+        );
+        assert!(matches!(
+            composed.page_legends[4].legend.spec,
+            LegendSpec::Sequential { min, max, .. } if min == 0.0 && max == 100.0
+        ));
+        assert!(matches!(
+            composed.page_legends[6].legend.spec,
+            LegendSpec::Sequential { min, max, .. } if min == 0.0 && max == 100.0
+        ));
+
+        // The page holds each box, and no two overlap.
+        let boxes: Vec<Rect> = composed.page_legends.iter().map(|page| page.rect).collect();
+        for (i, a) in boxes.iter().enumerate() {
+            assert!(a.width > 0.0 && a.height > 0.0, "box {i} is empty");
+            assert!(
+                a.x + a.width <= f64::from(composed.width)
+                    && a.y + a.height <= f64::from(composed.height),
+                "box {i} is off the page"
+            );
+            for (j, b) in boxes.iter().enumerate().skip(i + 1) {
+                let apart = a.x + a.width <= b.x
+                    || b.x + b.width <= a.x
+                    || a.y + a.height <= b.y
+                    || b.y + b.height <= a.y;
+                assert!(apart, "boxes {i} and {j} overlap: {a:?} {b:?}");
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let _ = ctx.run_ui(frame(), |ui| {
+            drawn = draw_page_legends(ui, egui::Pos2::ZERO, &composed);
+        });
+        assert_eq!(drawn.len(), 8);
+        for (legend, page) in drawn.iter().zip(&composed.page_legends) {
+            assert_eq!(legend.plot, None);
+            assert_eq!(legend.legend, page.legend);
+            assert!(
+                !legend.parts.is_empty(),
+                "{:?} drew nothing",
+                page.legend.name
+            );
+            for part in &legend.parts {
+                let (LegendPart::Entry { rect, .. }
+                | LegendPart::Ramp { rect, .. }
+                | LegendPart::Step { rect, .. }) = part;
+                assert!(
+                    legend.rect.contains_rect(*rect),
+                    "a part lies outside its box"
+                );
+            }
+        }
+        // A list reports a row for each name, and a ramp reports itself.
+        assert_eq!(drawn[0].parts.len(), 3);
+        assert!(matches!(
+            drawn[4].parts[..],
+            [LegendPart::Ramp {
+                horizontal: true,
+                ..
+            }]
+        ));
+    }
+
+    /// A plot of dots that names one column for its colour, another for its
+    /// opacity and the first again for its shape, with a legend for each.
+    fn three_legends(legends: &str) -> (tempfile::TempDir, Composed) {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let mut csv = String::from("k,x,y,w\n");
+        for (i, name) in ["Adelie", "Chinstrap", "Gentoo"].iter().enumerate() {
+            for x in 0..4 {
+                csv.push_str(&format!("{name},{x},{},{}\n", x + i, 10 * (x + i)));
+            }
+        }
+        std::fs::write(dir.path().join("t.csv"), csv).expect("the data writes");
+        let spec = format!(
+            "data:\n  t: {{ file: t.csv }}\nplot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: k\n    opacity: w\n    symbol: k\n{legends}width: 640\nheight: 400\n"
+        );
+        let composed = compose_spec_str(&spec, Some(dir.path())).expect("the plot composes");
+        (dir, composed)
+    }
+
+    /// A plot with a colour, an opacity and a symbol legend draws all three
+    /// in its band, colour first, one under the other: no block overlaps
+    /// another, each is inside the band, and each reports its own rows or
+    /// ramp. The opacity ramp runs over the values the dots are clear and
+    /// solid at, and each shape wears the colour its name has on the plot.
+    #[test]
+    fn the_legends_of_one_band_stand_one_under_the_other() {
+        let (_dir, composed) =
+            three_legends("  - legend: color\n  - legend: opacity\n  - legend: symbol\n");
+        let plot = &composed.plots[0];
+        let legends = right_legends_of(plot);
+        let channels: Vec<LegendChannel> = legends.iter().map(|l| l.channel).collect();
+        assert_eq!(
+            channels,
+            [
+                LegendChannel::Color,
+                LegendChannel::Opacity,
+                LegendChannel::Symbol
+            ]
+        );
+        let names: Vec<Option<&str>> = legends.iter().map(|l| l.name.as_deref()).collect();
+        assert_eq!(names, [Some("k"), Some("w"), Some("k")]);
+        let paths: Vec<Option<&str>> = legends.iter().map(|l| l.path.as_deref()).collect();
+        assert_eq!(
+            paths,
+            [
+                Some("root/plot[1]"),
+                Some("root/plot[2]"),
+                Some("root/plot[3]")
+            ]
+        );
+        assert!(matches!(
+            legends[1].spec,
+            LegendSpec::Sequential { min, max, .. } if min == 0.0 && max == 50.0
+        ));
+        let colour = plot.scales.get(Channel::Fill).expect("a fill scale");
+        let LegendSpec::Symbols { entries } = &legends[2].spec else {
+            panic!("a symbol legend");
+        };
+        assert_eq!(entries.len(), 3);
+        for (entry, shape) in entries.iter().zip(Symbol::FILLED) {
+            assert_eq!(entry.symbol, shape);
+            assert!(entry.filled);
+            assert_eq!(
+                entry.colour,
+                colour.map_colour(&entry.label),
+                "{}",
+                entry.label
+            );
+        }
+
+        let band = plot.legend_right.expect("the plot gave up a band");
+        let band = egui::Rect::from_min_size(
+            egui::pos2(band.x as f32, band.y as f32),
+            egui::vec2(band.width as f32, band.height as f32),
+        );
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let _ = ctx.run_ui(frame(), |ui| {
+            drawn = draw_right_legends(ui, egui::Pos2::ZERO, &composed);
+        });
+        assert_eq!(drawn.len(), 3);
+        for (i, a) in drawn.iter().enumerate() {
+            assert_eq!(a.plot, Some(0));
+            assert!(a.rect.is_positive(), "block {i} is empty");
+            assert!(band.contains_rect(a.rect), "block {i} leaves the band");
+            assert!(!a.parts.is_empty(), "block {i} reports nothing drawn");
+            for b in &drawn[i + 1..] {
+                assert!(!overlap(a.rect, b.rect), "{:?} over {:?}", a.rect, b.rect);
+                assert!(
+                    a.rect.bottom() <= b.rect.top(),
+                    "the blocks are out of order"
+                );
+            }
+        }
+        assert_eq!(drawn[0].parts.len(), 3, "a row for each category");
+        assert!(matches!(
+            drawn[1].parts[..],
+            [LegendPart::Ramp {
+                horizontal: false,
+                ..
+            }]
+        ));
+        assert_eq!(drawn[2].parts.len(), 3, "a row for each shape");
+    }
+
+    /// A band too short for three blocks cuts each at its share and reports
+    /// nothing outside the band.
+    #[test]
+    fn a_short_band_keeps_each_legend_inside_it() {
+        let (_dir, mut composed) =
+            three_legends("  - legend: color\n  - legend: opacity\n  - legend: symbol\n");
+        let band = composed.plots[0]
+            .legend_right
+            .as_mut()
+            .expect("the plot gave up a band");
+        band.height = 60.0;
+        let band = egui::Rect::from_min_size(
+            egui::pos2(band.x as f32, band.y as f32),
+            egui::vec2(band.width as f32, band.height as f32),
+        );
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let _ = ctx.run_ui(frame(), |ui| {
+            drawn = draw_right_legends(ui, egui::Pos2::ZERO, &composed);
+        });
+        assert!(!drawn.is_empty());
+        for (i, a) in drawn.iter().enumerate() {
+            assert!(band.contains_rect(a.rect), "block {i} leaves the band");
+            for part in &a.parts {
+                let (LegendPart::Entry { rect, .. }
+                | LegendPart::Ramp { rect, .. }
+                | LegendPart::Step { rect, .. }) = part;
+                assert!(
+                    band.contains_rect(*rect),
+                    "a part of block {i} leaves the band"
+                );
+            }
+            for b in &drawn[i + 1..] {
+                assert!(!overlap(a.rect, b.rect));
+            }
+        }
+    }
+
+    /// A plot with a colour legend and no other is laid out as it was before
+    /// a band could hold more: the band is as wide as that legend's own, and
+    /// the one block drawn is the block that legend draws at the band's top
+    /// in the band's whole room.
+    #[test]
+    fn a_plot_with_one_colour_legend_keeps_its_band_and_its_block() {
+        let (_dir, composed) = three_legends("  - legend: color\n");
+        let plot = &composed.plots[0];
+        let legends = right_legends_of(plot);
+        assert_eq!(legends.len(), 1);
+        assert_eq!(legends[0].channel, LegendChannel::Color);
+        let own = LegendSpec::of_plot(plot).expect("a colour legend");
+        assert_eq!(legends[0].spec, own);
+        let band = plot.legend_right.expect("the plot gave up a band");
+        let gap = f64::from(meridian_design::spacing::CONTROL_GAP);
+        assert_eq!(
+            band.width + gap,
+            f64::from(right_band_width_of(&own, Some("k"))),
+            "the band is the colour legend's own"
+        );
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let _ = ctx.run_ui(frame(), |ui| {
+            drawn = draw_right_legends(ui, egui::Pos2::ZERO, &composed);
+        });
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(
+            drawn[0].rect.min,
+            egui::pos2(band.x as f32, band.y as f32),
+            "the block starts at the band's corner"
+        );
+        assert_eq!(drawn[0].rect.width(), block_width_of(&own, Some("k")));
+        // Three rows of a swatch under the name: the list is as tall as it
+        // was, and nothing is drawn under it.
+        assert_eq!(drawn[0].parts.len(), 3);
+        assert!(drawn[0].rect.bottom() < band.y as f32 + band.height as f32);
+    }
+
+    /// A legend the file does not put on the plot is not drawn, whatever the
+    /// plot's rows could show: an opacity column with no `legend: opacity`
+    /// gives up no band.
+    #[test]
+    fn a_channel_with_no_legend_declared_draws_none() {
+        let (_dir, composed) = three_legends("");
+        assert!(right_legends_of(&composed.plots[0]).is_empty());
+        assert_eq!(composed.plots[0].legend_right, None);
+        let (_dir, composed) = three_legends("  - legend: opacity\n");
+        let legends = right_legends_of(&composed.plots[0]);
+        assert_eq!(legends.len(), 1);
+        assert_eq!(legends[0].channel, LegendChannel::Opacity);
+        assert!(composed.plots[0].legend_right.is_some());
+    }
+
+    /// `columns:` lays a list out in that many columns: with two, the third
+    /// row of three starts a second column level with the first row.
+    #[test]
+    fn columns_lay_a_list_out_side_by_side() {
+        let (_dir, composed) = three_legends("  - legend: symbol\n    columns: 2\n");
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let _ = ctx.run_ui(frame(), |ui| {
+            drawn = draw_right_legends(ui, egui::Pos2::ZERO, &composed);
+        });
+        let rows: Vec<egui::Rect> = drawn[0]
+            .parts
+            .iter()
+            .map(|part| match part {
+                LegendPart::Entry { rect, .. } => *rect,
+                other => panic!("not a row: {other:?}"),
+            })
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].left(), rows[1].left());
+        assert!(rows[1].top() > rows[0].top());
+        assert!(rows[2].left() > rows[0].left());
+        assert_eq!(rows[2].top(), rows[0].top());
+    }
+}
