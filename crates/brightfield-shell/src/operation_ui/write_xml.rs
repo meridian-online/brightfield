@@ -138,6 +138,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc accepts write-xml request");
         assert!(crate::generated::is_sink_model(&built.model));

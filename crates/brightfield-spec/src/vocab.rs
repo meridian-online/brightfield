@@ -123,7 +123,7 @@ vocab_enum! {
         DotX => ("dotX", Unimplemented),
         DotY => ("dotY", Unimplemented),
         Circle => ("circle", Unimplemented),
-        Hexagon => ("hexagon", Unimplemented),
+        Hexagon => ("hexagon", Implemented),
         // Lines
         Line => ("line", Implemented),
         LineX => ("lineX", Implemented),
@@ -147,16 +147,16 @@ vocab_enum! {
         TextY => ("textY", Unimplemented),
         // Links / vectors / arrows
         Link => ("link", Unimplemented),
-        Vector => ("vector", Unimplemented),
-        VectorX => ("vectorX", Unimplemented),
-        VectorY => ("vectorY", Unimplemented),
-        Spike => ("spike", Unimplemented),
+        Vector => ("vector", Implemented),
+        VectorX => ("vectorX", Implemented),
+        VectorY => ("vectorY", Implemented),
+        Spike => ("spike", Implemented),
         Arrow => ("arrow", Unimplemented),
         // Density / heatmap / contour / raster
         Density => ("density", Implemented),
         DensityX => ("densityX", Implemented),
         DensityY => ("densityY", Implemented),
-        DenseLine => ("denseLine", Unimplemented),
+        DenseLine => ("denseLine", Implemented),
         // heatmap/contour wired end-to-end (density marks,
         // 2026-07-06): both ride the 2D density lowerer's binned grid —
         // heatmap ramps the KDE-smoothed field per cell, contour traces
@@ -167,15 +167,15 @@ vocab_enum! {
         // Binned 2D count heatmap — filled cells coloured (by alpha) per bin
         // count, reusing the 2D density binning. (mark breadth)
         Raster => ("raster", Implemented),
-        RasterTile => ("rasterTile", Unimplemented),
+        RasterTile => ("rasterTile", Implemented),
         // Hex — hexbin (pixel-space cube-round binning, self-aggregating fill)
         // and hexgrid (decorative dataless mesh) wired end-to-end in the
         // hexbin follow-up.
         Hexbin => ("hexbin", Implemented),
         Hexgrid => ("hexgrid", Implemented),
         // Waffle
-        WaffleX => ("waffleX", Unimplemented),
-        WaffleY => ("waffleY", Unimplemented),
+        WaffleX => ("waffleX", Implemented),
+        WaffleY => ("waffleY", Implemented),
         // Regression / error
         RegressionY => ("regressionY", Implemented),
         RegressionX => ("regressionX", Implemented),
@@ -195,20 +195,19 @@ vocab_enum! {
         // GeoLowerer (near-clone of SimpleLowerer + ST_AsGeoJSON on a spatial
         // geometry column) feeds a render-side GeoRenderer that projects each
         // vertex client-side (equirectangular / US-tuned Albers) and draws one
-        // BezPath per feature. Sphere/graticule stay Unimplemented (deferred
-        // globe companions).
+        // BezPath per feature. Sphere and graticule are drawn from the plot's
+        // projection alone.
         Geo => ("geo", Implemented),
-        Sphere => ("sphere", Unimplemented),
-        Graticule => ("graticule", Unimplemented),
-        // Voronoi / delaunay / hull. Voronoi is the always-unimplemented census
-        // stand-in (geo's former role) — genuinely far off, no lowerer/renderer.
-        Voronoi => ("voronoi", Unimplemented),
-        VoronoiMesh => ("voronoiMesh", Unimplemented),
-        DelaunayMesh => ("delaunayMesh", Unimplemented),
-        DelaunayLink => ("delaunayLink", Unimplemented),
-        Hull => ("hull", Unimplemented),
+        Sphere => ("sphere", Implemented),
+        Graticule => ("graticule", Implemented),
+        // Drawn from a triangulation of the mark's points.
+        Voronoi => ("voronoi", Implemented),
+        VoronoiMesh => ("voronoiMesh", Implemented),
+        DelaunayMesh => ("delaunayMesh", Implemented),
+        DelaunayLink => ("delaunayLink", Implemented),
+        Hull => ("hull", Implemented),
         // Image
-        Image => ("image", Unimplemented),
+        Image => ("image", Implemented),
     }
 }
 
@@ -236,7 +235,8 @@ impl MarkKind {
     }
 
     /// Whether this kind draws a summary of its rows (a density, a grid of
-    /// counts, a fitted line) and so nothing that stands for one of them. A
+    /// counts, a fitted line) or reads none (a globe's outline and its lines),
+    /// and so nothing that stands for one of them. A
     /// click or a region has no element of it to pick.
     #[must_use]
     pub fn draws_a_summary(self) -> bool {
@@ -253,6 +253,9 @@ impl MarkKind {
                 | Self::Hexgrid
                 | Self::RegressionX
                 | Self::RegressionY
+                | Self::RasterTile
+                | Self::Sphere
+                | Self::Graticule
         )
     }
 
@@ -266,8 +269,8 @@ impl MarkKind {
     #[must_use]
     pub fn band_channels(self) -> &'static [&'static str] {
         match self {
-            Self::BarY => &["x"],
-            Self::BarX => &["y"],
+            Self::BarY | Self::WaffleY => &["x"],
+            Self::BarX | Self::WaffleX => &["y"],
             Self::Cell => &["x", "y"],
             _ => &[],
         }
@@ -294,8 +297,8 @@ impl MarkKind {
     #[must_use]
     pub fn band_aggregate_axes(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::BarX => Some(("x", "y")),
-            Self::BarY => Some(("y", "x")),
+            Self::BarX | Self::WaffleX => Some(("x", "y")),
+            Self::BarY | Self::WaffleY => Some(("y", "x")),
             _ => None,
         }
     }
@@ -315,8 +318,8 @@ impl MarkKind {
     #[must_use]
     pub fn summary_axes(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::BarY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
-            Self::BarX | Self::LineX | Self::AreaX => &[("x", "y")],
+            Self::BarY | Self::WaffleY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
+            Self::BarX | Self::WaffleX | Self::LineX | Self::AreaX => &[("x", "y")],
             Self::Dot | Self::Text => &[("y", "x"), ("x", "y")],
             _ => &[],
         }
@@ -326,8 +329,10 @@ impl MarkKind {
     /// projection when the plot names one.
     ///
     /// `dot` reads its `x` and `y` as a longitude and a latitude and places each
-    /// point at `Projection::project` of them; `geo` projects every vertex of
-    /// every ring. Those two are the whole list today.
+    /// point at `Projection::project` of them, and so do the vectors, the
+    /// hexagon, the picture and the marks drawn from a triangulation; `geo` projects every
+    /// vertex of every ring; `sphere` and `graticule` are drawn from the
+    /// projection alone.
     ///
     /// **A kind that is NOT here does not silently draw beside them.** A plot
     /// that names a projection has axes in the projection's planar units, and a
@@ -341,7 +346,24 @@ impl MarkKind {
     /// renderer projects what it produces, and not before.
     #[must_use]
     pub fn draws_through_a_projection(self) -> bool {
-        matches!(self, Self::Dot | Self::Geo)
+        matches!(
+            self,
+            Self::Dot
+                | Self::Geo
+                | Self::Hexagon
+                | Self::Image
+                | Self::Vector
+                | Self::VectorX
+                | Self::VectorY
+                | Self::Spike
+                | Self::Voronoi
+                | Self::VoronoiMesh
+                | Self::DelaunayMesh
+                | Self::DelaunayLink
+                | Self::Hull
+                | Self::Sphere
+                | Self::Graticule
+        )
     }
 }
 
@@ -602,7 +624,76 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("rectY", &["inset"]),
     ("cell", &["inset"]),
     ("dot", &["r", "channels"]),
+    ("hexagon", HEXAGON_KEYS),
+    ("vector", VECTOR_KEYS),
+    ("vectorX", VECTOR_KEYS),
+    ("vectorY", VECTOR_KEYS),
+    ("spike", VECTOR_KEYS),
+    ("waffleX", WAFFLE_KEYS),
+    ("waffleY", WAFFLE_KEYS),
+    ("image", IMAGE_KEYS),
+    ("denseLine", DENSE_LINE_KEYS),
+    ("rasterTile", RASTER_TILE_KEYS),
+    ("voronoi", DELAUNAY_KEYS),
+    ("voronoiMesh", DELAUNAY_KEYS),
+    ("delaunayMesh", DELAUNAY_KEYS),
+    ("delaunayLink", DELAUNAY_KEYS),
+    ("hull", DELAUNAY_KEYS),
 ];
+
+/// Read by `brightfield_render::mark::ImageRenderer`. `crossOrigin` is a
+/// browser's rule for reading another site's pictures, and is left out.
+const IMAGE_KEYS: &[&str] = &[
+    "src",
+    "r",
+    "width",
+    "height",
+    "rotate",
+    "preserveAspectRatio",
+    "imageRendering",
+    "frameAnchor",
+];
+
+/// Read by `brightfield_render::mark::HexagonRenderer`.
+const HEXAGON_KEYS: &[&str] = &["r", "rotate", "frameAnchor"];
+
+/// Read by `brightfield_render::mark::VectorRenderer`.
+const VECTOR_KEYS: &[&str] = &["r", "length", "rotate", "shape", "anchor", "frameAnchor"];
+
+/// Read by `brightfield_render::mark::WaffleRenderer`.
+const WAFFLE_KEYS: &[&str] = &["unit", "gap", "multiple", "round", "rx", "ry"];
+
+/// Read by `brightfield_sql::pixel_grid::PixelGridLowerer` and
+/// `brightfield_render::mark::PixelGridRenderer`.
+const DENSE_LINE_KEYS: &[&str] = &[
+    "bandwidth",
+    "z",
+    "normalize",
+    "pixelSize",
+    "pad",
+    "width",
+    "height",
+    "imageRendering",
+];
+
+/// Read as [`DENSE_LINE_KEYS`] are. `dim` says which way a browser fetches
+/// tiles ahead of a pan; the whole grid is one query here, so either way is
+/// drawn already.
+const RASTER_TILE_KEYS: &[&str] = &[
+    "bandwidth",
+    "weight",
+    "origin",
+    "dim",
+    "interpolate",
+    "pixelSize",
+    "pad",
+    "width",
+    "height",
+    "imageRendering",
+];
+
+/// Read by `brightfield_render::mark::DelaunayRenderer`.
+const DELAUNAY_KEYS: &[&str] = &["z", "frameAnchor"];
 
 /// The options that say how a mark is painted, which each drawn mark but `text`
 /// reads: [`crate::layout::MarkStyle`] holds them, and the renderers paint
@@ -657,6 +748,27 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
     CONSUMED_MARK_OPTION_KEYS.contains(&key)
 }
 
+/// Whether a constant `src` is an address and not a column's name, as Plot tells
+/// them apart: a path (`./a.png`, `/a.png`) or one that starts with `blob:`,
+/// `data:`, `file:`, `http:` or `https:`.
+#[must_use]
+pub fn is_picture_address(src: &str) -> bool {
+    if src.trim_start_matches('.').starts_with('/') {
+        return true;
+    }
+    src.split_once(':').is_some_and(|(scheme, _)| {
+        ["blob", "data", "file", "http", "https"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
+}
+
+/// The specialist marks painted as pictures.
+const PICTURES: [&str; 3] = ["image", "denseLine", "rasterTile"];
+
+/// The specialist marks that are one net of lines.
+const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
+
 /// Whether the drawn mark `mark` passes over `key`, one of the keys
 /// [`CONSUMED_MARK_OPTION_KEYS`] or [`PAINT_OPTION_KEYS`] says marks read. The
 /// author of a file that sets one is told it had no effect.
@@ -665,10 +777,15 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         "sort" => !matches!(mark, "barX" | "barY"),
         "text" => mark != "text",
         "type" => !matches!(mark, "regressionX" | "regressionY"),
-        "stroke" => mark == "text",
-        // It draws the count of rows in each cell, whatever `fill` asks for.
-        "fill" => mark == "heatmap",
-        "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "contour"),
+        "stroke" => mark == "text" || PICTURES.contains(&mark),
+        // A mesh is lines, and takes no fill.
+        "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
+        // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
+        "fill" => matches!(mark, "heatmap" | "image"),
+        "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "contour" | "image"),
+        // A picture has no fill or edge of its own.
+        "paintOrder" => PICTURES.contains(&mark),
+        _ if key.starts_with("stroke") => PICTURES.contains(&mark),
         // Each bins the axis it is named for, and the counts make the other.
         "x" => mark == "densityY",
         "y" => mark == "densityX",
@@ -1151,7 +1268,8 @@ mod tests {
         assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
         assert!(mark_option_is_consumed_by("dot", "strokeWidth"));
         assert!(!mark_option_is_consumed_by("text", "strokeWidth"));
-        assert!(!mark_option_is_consumed_by("voronoi", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("voronoi", "strokeWidth"));
+        assert!(!mark_option_is_consumed_by("image", "strokeWidth"));
         assert!(mark_option_is_consumed_by("lineY", "curve"));
         assert!(!mark_option_is_consumed_by("dot", "curve"));
         assert!(!mark_option_is_consumed("strokeWidth"));
@@ -1274,8 +1392,8 @@ mod tests {
     /// Heatmap, Contour, Cell (density marks) plus Hexbin and Hexgrid are
     /// Implemented: hexbin is pixel-space cube-round binning with a
     /// self-aggregating fill, hexgrid the decorative dataless mesh. The
-    /// still-deferred marks stay Unimplemented: cellX/cellY, denseLine, and
-    /// Voronoi (the always-unimplemented swap stand-in — geo was promoted).
+    /// still-deferred marks stay Unimplemented: cellX/cellY, and `rule`, which
+    /// Mosaic's published file format does not have.
     #[test]
     fn density_mark_promotions_and_non_promotions() {
         for promoted in [
@@ -1291,12 +1409,7 @@ mod tests {
                 "{promoted:?} is wired end-to-end — promoted"
             );
         }
-        for staged_out in [
-            MarkKind::CellX,
-            MarkKind::CellY,
-            MarkKind::DenseLine,
-            MarkKind::Voronoi,
-        ] {
+        for staged_out in [MarkKind::CellX, MarkKind::CellY, MarkKind::Rule] {
             assert_eq!(
                 staged_out.status(),
                 ImplStatus::Unimplemented,
@@ -1307,19 +1420,19 @@ mod tests {
 
     /// Geo mark. `MarkKind::Geo` is promoted to
     /// Implemented — it parses with no `ParseWarning::Unimplemented` and renders
-    /// end-to-end. `Voronoi` inherits geo's former role as the always-
-    /// unimplemented census stand-in (genuinely far off; no lowerer/renderer).
+    /// end-to-end. `Rule` is the mark the tests use for one that is not drawn: a
+    /// name this vocabulary knows and Mosaic's published file format does not.
     #[test]
-    fn geo_implemented_voronoi_is_new_standin() {
+    fn geo_is_drawn_and_rule_is_not() {
         assert_eq!(
             MarkKind::Geo.status(),
             ImplStatus::Implemented,
             "geo renders end-to-end — promoted"
         );
         assert_eq!(
-            MarkKind::Voronoi.status(),
+            MarkKind::Rule.status(),
             ImplStatus::Unimplemented,
-            "Voronoi is the new always-unimplemented census stand-in"
+            "rule stands for a mark that is not drawn"
         );
     }
 

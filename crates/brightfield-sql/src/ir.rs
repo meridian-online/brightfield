@@ -700,6 +700,16 @@ pub enum QueryPlan {
         whole: Option<String>,
     },
 
+    /// The rows of `input` added up over a grid of pixel-sized cells, one row
+    /// for each cell that is not empty ([`crate::pixel_grid`]).
+    ///
+    /// It aggregates, so a selection narrows `input`; a range it sets on the
+    /// grid's own columns moves the ends of the grid instead.
+    PixelGrid {
+        input: Box<QueryPlan>,
+        grid: Box<crate::pixel_grid::PixelGrid>,
+    },
+
     /// Each row of a table of shapes, with the grouped rows that match it
     /// attached: `SELECT s.<shape_columns>, a.<values> FROM <shapes> AS s LEFT
     /// JOIN (<input>) AS a ON s.<shapes_key> = a.<key>`.
@@ -833,6 +843,13 @@ impl QueryPlan {
                 input: inner(input),
                 limit,
                 offset,
+            },
+            Self::PixelGrid { input, grid } => Self::PixelGrid {
+                input: inner(input),
+                grid: Box::new(crate::pixel_grid::PixelGrid {
+                    rows: inner(grid.rows),
+                    ..*grid
+                }),
             },
             Self::Sample {
                 input,

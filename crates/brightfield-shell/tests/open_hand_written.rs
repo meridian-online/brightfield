@@ -247,7 +247,11 @@ fn every_standard_shape_opens() {
             .expect("trust fixture");
         let manifest = arc::spec::Manifest::load(dir.path())
             .unwrap_or_else(|e| panic!("Manifest::load failed for '{shape}': {e}"));
-        let expected_steps: Vec<String> = manifest.steps.iter().map(|s| s.name.clone()).collect();
+        let expected_steps: Vec<String> = manifest
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
 
         let mut win = Window::new();
         win.settle();
@@ -482,7 +486,11 @@ fn agent_panels_steps_read_through_arc() {
         .trust(&fixture.dir)
         .expect("trust co2-per-capita fixture");
     let manifest = arc::spec::Manifest::load(&fixture.dir).expect("manifest loads");
-    let expected_steps: Vec<String> = manifest.steps.iter().map(|s| s.name.clone()).collect();
+    let expected_steps: Vec<String> = manifest
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
 
     let mut win = Window::new();
     win.settle();
@@ -949,7 +957,7 @@ fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
         "the manifest must be the one `arc operation record` writes"
     );
     let manifest = arc::spec::Manifest::load(dir.path()).expect("the manifest still loads");
-    let step = manifest.steps.last().expect("a last step");
+    let step = manifest.top_level_steps().last().expect("a last step");
     assert_eq!(step.name, FILTER_STEP);
     let model = step.sql.as_ref().expect("a sql step");
     assert_eq!(
@@ -1252,7 +1260,7 @@ fn a_kept_step_is_laid_out_after_the_authors_steps_and_saved_through_arc() {
     let after = std::fs::read(&manifest_path).expect("the manifest reads");
     assert!(after.len() > before.len() && after.starts_with(&before));
     let manifest = arc::spec::Manifest::load(dir.path()).expect("the manifest still loads");
-    let step = manifest.steps.last().expect("a last step");
+    let step = manifest.top_level_steps().last().expect("a last step");
     assert_eq!(step.name, name);
     assert_eq!(
         std::fs::read_to_string(dir.path().join(step.sql.as_ref().expect("a sql step")))

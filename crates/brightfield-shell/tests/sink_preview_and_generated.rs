@@ -65,6 +65,7 @@ fn answered(path: &str, kind: OutputKind) -> OperationModel {
             path: path.to_string(),
             kind,
         }],
+        connection: None,
     }
 }
 
@@ -159,6 +160,7 @@ fn a_saved_export_previews_from_the_model_arc_writes_for_it() {
         group: None,
         tags: &[],
         secrets: &[],
+        connection: None,
     })
     .expect("arc writes the model")
     .model;
@@ -202,6 +204,7 @@ fn a_saved_export_previews_from_the_model_arc_writes_for_it() {
         group: None,
         tags: &[],
         secrets: &[],
+        connection: None,
     })
     .expect("arc writes write-map model")
     .model;

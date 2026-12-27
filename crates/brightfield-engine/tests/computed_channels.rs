@@ -1315,12 +1315,113 @@ fn a_mark_nothing_draws_is_refused_by_name() {
     let mut session = session(
         "
 plot:
-  - mark: waffleY
+  - mark: rule
     data: { from: t }
     x: { sql: 'v * 2' }
     y: { count: }
 ",
     );
-    let refused = session.execute_mark(0).expect_err("nothing draws a waffle");
-    assert!(refused.to_string().contains("waffleY"), "{refused}");
+    let refused = session.execute_mark(0).expect_err("nothing draws a rule");
+    assert!(refused.to_string().contains("rule"), "{refused}");
+}
+
+/// A grid of pixels over an expression is cut over the expression's values, and
+/// a brush along it moves the ends of the grid, as one along a column does.
+#[test]
+fn a_brush_over_an_expression_moves_the_ends_of_a_pixel_grid() {
+    for mark in ["denseLine", "rasterTile"] {
+        for x in ["v", "{ sql: 'v * 10' }"] {
+            let yaml = format!(
+                "
+params:
+  sel: {{ select: intersect }}
+hconcat:
+  - plot:
+      - mark: dot
+        data: {{ from: t }}
+        x: {x}
+        y: v
+      - select: intervalX
+        as: $sel
+  - plot:
+      - mark: {mark}
+        data: {{ from: t, filterBy: $sel }}
+        x: {x}
+        y: {{ sql: 'v + 1' }}
+"
+            );
+            let spec = parse_spec(&format!("{ROWS}{yaml}"), Format::Yaml)
+                .unwrap()
+                .spec;
+            let swept = build_brushable_bindings(&spec)[0]
+                .channels
+                .x
+                .clone()
+                .expect("the axis can be brushed");
+            let mut session = session(&yaml);
+            let ends = |session: &mut Session| {
+                let cells = session.execute_mark(1).expect("the grid is read");
+                ["x0", "x1", "y0", "y1"].map(|end| numbers(&cells, &format!("__bf_grid_{end}"))[0])
+            };
+            let scale = if x == "v" { 1.0 } else { 10.0 };
+            assert_eq!(
+                ends(&mut session),
+                [scale, 6.0 * scale, 2.0, 7.0],
+                "{mark} over {x}"
+            );
+            let clause = Predicate::Interval {
+                column: swept.clause(str::to_string),
+                lo: ScalarValue::Float(2.5 * scale),
+                hi: ScalarValue::Float(4.5 * scale),
+                meta: None,
+            };
+            session.propagate_selection("sel", plot("root/hconcat[0]"), clause);
+            assert_eq!(
+                ends(&mut session),
+                [2.5 * scale, 4.5 * scale, 2.0, 7.0],
+                "{mark} over {x}, brushed"
+            );
+        }
+    }
+}
+
+/// A picture's address and size are worked out for each row, and beside a value
+/// of a group they are what the rows are grouped by.
+#[test]
+fn a_pictures_address_and_size_are_calculated() {
+    let mut session = session(
+        "
+plot:
+  - mark: image
+    data: { from: t }
+    x: v
+    y: v
+    src: { sql: \"'./' || kind || '.png'\" }
+    width: { sql: 'v * 2' }
+  - mark: image
+    data: { from: t }
+    x: { avg: v }
+    y: 1
+    src: kind
+    width: { sql: 'length(kind) * 9' }
+  - mark: image
+    data: { from: t }
+    x: { avg: v }
+    src: ./one.png
+",
+    );
+    let each = session.execute_mark(0).expect("a picture a row");
+    assert_eq!(
+        texts(&each, "__bf_ch_src"),
+        ["./a.png", "./a.png", "./b.png", "./b.png", "./c.png", "./c.png"]
+    );
+    assert_eq!(
+        numbers(&each, "__bf_ch_width"),
+        [2.0, 4.0, 6.0, 8.0, 10.0, 12.0]
+    );
+    let grouped = session.execute_mark(1).expect("a picture a kind");
+    assert_eq!(texts(&grouped, "kind"), ["a", "b", "c"]);
+    assert_eq!(numbers(&grouped, "__bf_ch_width"), [9.0, 9.0, 9.0]);
+    let one = session.execute_mark(2).expect("one picture");
+    assert_eq!(rows(&one), 1);
 }

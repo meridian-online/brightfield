@@ -881,8 +881,8 @@ impl OneStepProtocol {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        if manifest.steps.len() == 1 {
-            let load = &manifest.steps[0];
+        if manifest.top_level_steps().len() == 1 {
+            let load = &manifest.top_level_steps()[0];
             let same_load = data_file_of_load(load, dir)
                 .as_deref()
                 .is_some_and(same_file)
@@ -905,7 +905,11 @@ impl OneStepProtocol {
             }
             return Ok(SaveWrites::Both);
         }
-        let Some(load) = manifest.steps.first().filter(|_| manifest.steps.len() > 1) else {
+        let Some(load) = manifest
+            .top_level_steps()
+            .first()
+            .filter(|_| manifest.top_level_steps().len() > 1)
+        else {
             return Ok(SaveWrites::Both);
         };
         match data_file_of_load(load, dir) {
@@ -990,7 +994,7 @@ pub fn data_file_named_by(text: &str, dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let manifest = brightfield_protocol::parse_manifest_str(text).ok()?;
-    let [step] = manifest.steps.as_slice() else {
+    let [step] = manifest.top_level_steps() else {
         return None;
     };
     data_file_of_load(step, dir)
@@ -1430,13 +1434,19 @@ mod tests {
         let manifest = brightfield_protocol::parse_manifest_str(&text)
             .expect("the spec this module writes has to load through arc's own gate");
         assert_eq!(manifest.name, "readings");
-        assert_eq!(manifest.steps.len(), 1);
-        assert_eq!(manifest.steps[0].sql.as_deref(), Some(MODEL_PATH));
+        assert_eq!(manifest.top_level_steps().len(), 1);
         assert_eq!(
-            manifest.steps[0].depends_on,
+            manifest.top_level_steps()[0].sql.as_deref(),
+            Some(MODEL_PATH)
+        );
+        assert_eq!(
+            manifest.top_level_steps()[0].depends_on,
             vec!["./readings.csv".to_string()]
         );
-        assert_eq!(manifest.steps[0].produces, vec!["readings".to_string()]);
+        assert_eq!(
+            manifest.top_level_steps()[0].produces,
+            vec!["readings".to_string()]
+        );
     }
 
     /// The file `depends_on:` names and the file the model reads are the SAME

@@ -670,6 +670,8 @@ pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
         | MarkKind::DensityY
         | MarkKind::Heatmap
         | MarkKind::Contour
+        | MarkKind::DenseLine
+        | MarkKind::RasterTile
         | MarkKind::Hexgrid => false,
         MarkKind::Hexbin | MarkKind::Raster | MarkKind::Geo => channel == "fill",
         _ => true,

@@ -818,6 +818,8 @@ fn kind_carries_colour_scale(kind: MarkKind) -> bool {
             | MarkKind::Cell
             | MarkKind::Hexbin
             | MarkKind::Contour
+            | MarkKind::DenseLine
+            | MarkKind::RasterTile
     )
 }
 

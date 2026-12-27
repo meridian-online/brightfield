@@ -164,6 +164,8 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         // shapes' and the aggregates', never a row-level column an extent
         // could name.
         QueryPlan::AttachShapes { .. } => Pushdown::Decline,
+        // A cell is a whole number, not a value of the column.
+        QueryPlan::PixelGrid { .. } => Pushdown::Decline,
         // Inline rows carried on a mark (e.g. frame-anchored annotation labels)
         // are literal mark data, never filtered by a plot navigation viewport.
         QueryPlan::InlineRows { .. } | QueryPlan::Singleton { .. } => Pushdown::Decline,
@@ -193,6 +195,27 @@ fn computes(plan: &QueryPlan, column: &str) -> bool {
             columns.iter().any(|expr| group_key_provides(expr, column)) || computes(input, column)
         }
         QueryPlan::Filter { input, .. } => computes(input, column),
+        _ => false,
+    }
+}
+
+/// Whether `plan` is a pixel grid already cut to the range `filter` names. Where
+/// the plot writes an axis's ends the grid is lowered over the navigated range
+/// in their place, so it holds no rows from outside the view although the pass
+/// adds nothing to it.
+fn grid_spans(plan: &QueryPlan, filter: &AxisFilter) -> bool {
+    match plan {
+        QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::Projection { input, .. }
+        | QueryPlan::Filter { input, .. } => grid_spans(input, filter),
+        QueryPlan::PixelGrid { grid, .. } => {
+            let ends = Some((filter.min.to_string(), filter.max.to_string()));
+            let column = quoted_name(&filter.column);
+            [&grid.x, &grid.y].into_iter().any(|axis| {
+                (axis.column == column || axis.column == filter.column) && axis.ends == ends
+            })
+        }
         _ => false,
     }
 }
@@ -322,6 +345,7 @@ impl NavigationFilterPass {
         self.filters
             .iter()
             .filter(|f| axis_pushdown(plan, &f.column) == Pushdown::Decline)
+            .filter(|f| !grid_spans(plan, f))
             .map(|f| f.column.clone())
             .collect()
     }

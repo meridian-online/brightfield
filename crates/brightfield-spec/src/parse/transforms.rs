@@ -630,7 +630,8 @@ pub(super) fn is_drawn_unasked(mark_name: &str, key: &str, val: &serde_yaml::Val
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
 /// readout actually reads, for keys whose consumption depends on value shape
-/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, and `channels` on `dot`).
+/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels` on `dot`, and
+/// `shape` on the vector marks).
 /// Shapes the pipeline drops still emit `ParseWarning::UnconsumedMarkOption`.
 pub(super) fn consumed_option_shape_is_readable(
     mark_name: &str,
@@ -723,6 +724,32 @@ pub(super) fn consumed_option_shape_is_readable(
         }
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        // The two shapes Plot has names for; a shape written as code is not drawn.
+        ("vector" | "vectorX" | "vectorY" | "spike", "shape") => {
+            matches!(val.as_str(), Some("arrow" | "spike"))
+        }
+        // One value for the whole mark, where a calculation has one for each row.
+        // A picture's own width and height are its rows'.
+        (
+            _,
+            "anchor"
+            | "bandwidth"
+            | "dim"
+            | "gap"
+            | "imageRendering"
+            | "interpolate"
+            | "multiple"
+            | "normalize"
+            | "origin"
+            | "pad"
+            | "pixelSize"
+            | "preserveAspectRatio"
+            | "round"
+            | "rx"
+            | "ry"
+            | "unit",
+        )
+        | ("denseLine" | "rasterTile", "width" | "height") => !names_a_transform(val),
         // A hexbin is coloured by a summary of each hexagon's rows, and not by
         // one colour or by a column that splits them.
         ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),

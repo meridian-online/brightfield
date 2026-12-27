@@ -482,8 +482,8 @@ Marks that draw no count: `area`, `areaY`, `areaX`, `barY`, `barX`, `cell`,
 `cellX`, `cellY`, `line`, `lineX`, `lineY`, `rect`, `rectX`, `rectY`,
 `rule`, `ruleX`, `ruleY`, `tickX`, `tickY`, `text`, `textX`, `textY`,
 `link`, `vector`, `vectorX`, `vectorY`, `arrow`, `density`, `densityX`,
-`densityY`, `denseLine`, `heatmap`, `contour`, `raster`, `hexbin`,
-`hexgrid`, `waffleX`, `waffleY`, `regressionY`, `regressionX`,
+`densityY`, `denseLine`, `heatmap`, `contour`, `raster`, `rasterTile`,
+`hexbin`, `hexgrid`, `hexagon`, `spike`, `waffleX`, `waffleY`, `regressionY`, `regressionX`,
 `errorbarX`, `errorbarY`, `frame`, `axisX`, `axisY`, `axisFx`, `axisFy`,
 `gridX`, `gridY`, `gridFx`, `gridFy`, `geo`, `sphere`, `graticule`,
 `voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink`, `hull`,
@@ -639,9 +639,9 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 4
 
-## DEV-0026 — settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target
+## DEV-0026 — settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href, target and crossOrigin
 
-**Mosaic behaviour.** Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link.
+**Mosaic behaviour.** Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link. `crossOrigin`, on an `image`, says how the browser asks another site for a picture.
 
 
 **Brightfield behaviour.** They are kept in the file and change nothing drawn. A note names each one a file sets, once.
@@ -655,7 +655,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Mosaic behaviour.** `style` puts CSS on the whole plot and `imageFilter` a CSS filter on a mark. `shapeRendering` and `imageRendering` are hints to the browser about smoothing edges and enlarged pictures.
 
 
-**Brightfield behaviour.** They are kept in the file and change nothing drawn. A note names each one a file sets, once.
+**Brightfield behaviour.** They are kept in the file and change nothing drawn. A note names each one a file sets, once. `imageRendering` is drawn on the three marks that are pictures read or made a pixel at a time: `image`, `denseLine` and `rasterTile`.
 
 
 **Rationale.** CSS needs a browser's style engine, and the hints are about a browser's rasteriser. Brightfield draws with neither. What charts set through `style` most, a font size, has an option of its own on a text mark.
@@ -672,7 +672,22 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Rationale.** A chart that uses whichever faces a machine has does not look the same on two machines, and its labels do not take the same room.
 
 
-## DEV-0029 — transforms — a bin with `interval: number` or `interval: date` written
+## DEV-0029 — specialist marks — `image`, `vector`, `denseLine`, `sphere` and `graticule`
+
+**Mosaic behaviour.** `image` hands each address to the browser, which reads any site and any size, and `crossOrigin` says how it asks another site. `vector` takes a `shape` that is a word (`arrow`, `spike`) or an object with a drawing function of its own. `denseLine` leaves the order of two points of one line in one column of cells to the database. A plot that holds `graticule` draws those lines and labels none of them.
+
+
+**Brightfield behaviour.** Pictures are read off the window's thread and a chart draws before they land. One picture may be 10 MB, 40 million pixels and 30 seconds, and a chart's together 2,000 addresses, 200 MB, 200 million pixels and 60 seconds. PNG, JPEG, WebP, SVG and the first frame of a GIF are drawn. A path is read from the chart's folder and nowhere above it, and a Protocol nobody has trusted asks nothing of the web. A picture that is not drawn is counted in a note. `crossOrigin` is one of the settings for a web page (DEV-0026).
+
+`vector` draws the two named shapes; another `shape` is named as not used. `denseLine` orders two points of one line in one column by their exact position, so a chart draws the same each time. A `graticule` mark replaces the grid Brightfield draws behind a map by itself, and its lines are labelled at the frame's edges as that grid's are.
+
+
+**Rationale.** A chart's file and the addresses in its data are often somebody else's, and a desktop app has none of a browser's rules between a page and the machine it runs on, so each read is bounded and none is made for work nobody has trusted. A drawing function is JavaScript, which a chart file cannot hold.
+
+
+**Conformance layers suppressed:** 3
+
+## DEV-0030 — transforms — a bin with `interval: number` or `interval: date` written
 
 **Mosaic behaviour.** Mosaic documents `number` as numeric binning, even over dates, and `date` as a unit of time picked from the data's extent. Its code passes either word to DuckDB as the unit of time itself, which DuckDB refuses, so the mark does not draw.
 
@@ -683,7 +698,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Rationale.** The documentation says what an author who writes either word wants, and there is no picture of Mosaic's to match.
 
 
-## DEV-0030 — transforms — sketches (`hllSketch`, `cpcSketch`, `kllSketch` and those that read them) in the Mac App Store edition
+## DEV-0031 — transforms — sketches (`hllSketch`, `cpcSketch`, `kllSketch` and those that read them) in the Mac App Store edition
 
 **Mosaic behaviour.** Mosaic writes the functions of DuckDB's `datasketches` extension, and leaves loading it to the author.
 

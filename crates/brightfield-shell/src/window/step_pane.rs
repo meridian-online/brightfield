@@ -1302,7 +1302,7 @@ fn canonical_dir_key(path: &Path) -> PathBuf {
 fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, String)> {
     let manifest_text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
     let manifest: arc::spec::Manifest = serde_yaml::from_str(&manifest_text).ok()?;
-    let entry = manifest.steps.iter().find(|s| s.name == step)?;
+    let entry = manifest.top_level_steps().iter().find(|s| s.name == step)?;
     let rel = entry
         .sql
         .as_deref()
@@ -1416,7 +1416,8 @@ impl MeridianApp {
         let Some(dir) = self.step_protocol_dir() else {
             return true;
         };
-        arc::spec::Manifest::load(&dir).is_ok_and(|m| m.steps.iter().all(|s| s.name != step))
+        arc::spec::Manifest::load(&dir)
+            .is_ok_and(|m| m.top_level_steps().iter().all(|s| s.name != step))
     }
 
     /// Drop buffers and side-state for steps absent from both the Protocol
@@ -1686,7 +1687,62 @@ impl MeridianApp {
         }
     }
 
-    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
+    /// Whether `step` is a kept step, not yet saved, that holds no SQL: one
+    /// that runs an operator or a command.
+    fn is_kept_without_sql(&self, step: &str) -> bool {
+        self.charts
+            .doc
+            .typed_steps()
+            .iter()
+            .any(|t| t.name == step && t.holds_no_sql())
+    }
+
+    /// What the pane draws for `step` when it is a kept operator step, from
+    /// the step the window holds: its name and operator, its description, its
+    /// `with:` values in their order, and what it reads and writes. `None` for
+    /// a saved step, whose values arc describes.
+    fn kept_operator_summary(&self, step: &str) -> Option<KeptOperatorSummary> {
+        let typed = self
+            .charts
+            .doc
+            .typed_steps()
+            .iter()
+            .find(|t| t.name == step)?;
+        let operator = typed.operator.as_ref()?;
+        let mut lines = Vec::new();
+        if let Some(with) = operator.with.as_object() {
+            for (key, value) in with {
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                lines.push(format!("{key}: {value}"));
+            }
+        }
+        let names = |assets: &[crate::typed_sql::TypedAsset]| {
+            assets
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !operator.reads.is_empty() {
+            lines.push(format!("Reads: {}", names(&operator.reads)));
+        }
+        if !operator.produces.is_empty() {
+            lines.push(format!("Writes: {}", names(&operator.produces)));
+        }
+        Some(KeptOperatorSummary {
+            title: format!("{step} \u{b7} {}", operator.op_ref),
+            description: operator
+                .description
+                .clone()
+                .filter(|d| !d.trim().is_empty()),
+            lines,
+        })
+    }
+
+    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`. A
+    /// kept operator or command step is given no buffer.
     pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
         if !self.step_pane.buffers.contains_key(step) {
             let writable = self.step_writable(step);
@@ -1697,6 +1753,13 @@ impl MeridianApp {
                 .iter()
                 .find(|t| t.name == step)
             {
+                // A kept operator or command step holds no SQL, so it is given no
+                // buffer a Save could record as a SQL step under its name
+                // (`a_kept_command_step_opens_as_its_summary_with_no_sql_to_edit`,
+                // `a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+                if typed.holds_no_sql() {
+                    return None;
+                }
                 Some(StepSqlBuffer {
                     saved: typed.statement.clone(),
                     current: typed.statement.clone(),
@@ -2436,7 +2499,8 @@ impl MeridianApp {
         let is_sql_editable = matches!(
             seam_kind,
             Some(SeamKind::Sql { .. } | SeamKind::Check { .. } | SeamKind::Measure { .. })
-        ) || self.protocol.doc.model.is_typed(step);
+        ) || (self.protocol.doc.model.is_typed(step)
+            && !self.is_kept_without_sql(step));
         let is_op = matches!(seam_kind, Some(SeamKind::Op { .. }));
         let is_check = matches!(seam_kind, Some(SeamKind::Check { .. }));
         let is_measure = matches!(seam_kind, Some(SeamKind::Measure { .. }));
@@ -2638,6 +2702,36 @@ impl MeridianApp {
                         .color(to_color32(sem.text.muted)),
                 );
             }
+        } else if let Some(kept) = self.kept_operator_summary(step) {
+            // A kept operator step is in no file yet, so arc has nothing to
+            // describe: the pane draws what the window holds of it
+            // (`a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+            egui::ScrollArea::vertical()
+                .id_salt(("step-kept-op", step))
+                .auto_shrink([false, false])
+                .show(&mut top_ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&kept.title)
+                            .font(ui_font())
+                            .color(to_color32(sem.text.primary)),
+                    );
+                    if let Some(description) = &kept.description {
+                        ui.add_space(spacing::SPACE_2);
+                        ui.label(
+                            egui::RichText::new(description)
+                                .font(ui_font())
+                                .color(to_color32(sem.text.secondary)),
+                        );
+                    }
+                    ui.add_space(spacing::SPACE_2);
+                    for line in &kept.lines {
+                        ui.label(
+                            egui::RichText::new(line)
+                                .font(mono_font())
+                                .color(to_color32(sem.text.muted)),
+                        );
+                    }
+                });
         } else if is_op {
             egui::ScrollArea::vertical()
                 .id_salt(("step-op-values", step))
@@ -3158,6 +3252,16 @@ fn status_lead_text(
         StepPreviewStatus::NeedsTrust => "Needs trusting".to_owned(),
         StepPreviewStatus::Unreadable(_) => "Unreadable".to_owned(),
     }
+}
+
+/// A kept operator step as the pane draws it.
+struct KeptOperatorSummary {
+    /// The step's name and its operator reference.
+    title: String,
+    /// The step's description, when it has one.
+    description: Option<String>,
+    /// A line for each `with:` value, then what the step reads and writes.
+    lines: Vec<String>,
 }
 
 #[cfg(test)]

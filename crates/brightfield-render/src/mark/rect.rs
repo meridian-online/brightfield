@@ -288,31 +288,39 @@ impl MarkRenderer for RectRenderer {
         if scales.navigated() {
             return;
         }
-        // A ranged axis has x1/x2 (or y1/y2) columns but no bare x/y column, so
-        // `infer_scales` never builds Channel::X/Y — which axes and grid key off.
-        // Synthesise one shared Channel::X (Y) Linear scale spanning both edges,
-        // so both endpoints map through the SAME scale (not their own X1/X2).
-        //
-        // KNOWN LIMITATION:
-        //   * A sibling's BAND axis is left as it is, so this rect's extent does
-        //     not widen it.
-        //   * A rect with `x1` and `x2` over times and no `x` gets a plain Linear
-        //     scale over raw microseconds, so its axis shows integers. A bin
-        //     over dates binds `x` too, and has a time axis.
-        if let (Some(x1c), Some(x2c)) = (channel_map.get(Channel::X1), channel_map.get(Channel::X2))
-        {
-            if let (Some(x1), Some(x2)) = (column_as_f64(batch, x1c), column_as_f64(batch, x2c)) {
-                if let Some((min, max)) = columns_extent(&[&x1, &x2]) {
-                    merge_cell_extent(scales, Channel::X, min, max, x_range);
-                }
+        merge_ends(scales, batch, channel_map, x_range, y_range);
+    }
+}
+
+/// Widen the plot's x and y scales over a mark's `x1..x2` and `y1..y2`.
+///
+/// An axis written as two ends has no bare `x` or `y` column, so `infer_scales`
+/// builds no `Channel::X` or `Channel::Y` for the axes and the grid to read. One
+/// linear scale is made here over both ends, so that both are placed by it.
+///
+/// Two limits come from `merge_cell_extent`. An axis another mark has already
+/// made one of categories is left as it is, so an interval past its ends is cut
+/// off. And ends that are times, on a plot where nothing else has made the axis
+/// one of time, are drawn on a linear axis of microseconds. A bin over dates
+/// binds the bare channel too, and has a time axis.
+pub(super) fn merge_ends(
+    scales: &mut ScaleSet,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+) {
+    if let (Some(x1c), Some(x2c)) = (channel_map.get(Channel::X1), channel_map.get(Channel::X2)) {
+        if let (Some(x1), Some(x2)) = (column_as_f64(batch, x1c), column_as_f64(batch, x2c)) {
+            if let Some((min, max)) = columns_extent(&[&x1, &x2]) {
+                merge_cell_extent(scales, Channel::X, min, max, x_range);
             }
         }
-        if let (Some(y1c), Some(y2c)) = (channel_map.get(Channel::Y1), channel_map.get(Channel::Y2))
-        {
-            if let (Some(y1), Some(y2)) = (column_as_f64(batch, y1c), column_as_f64(batch, y2c)) {
-                if let Some((min, max)) = columns_extent(&[&y1, &y2]) {
-                    merge_cell_extent(scales, Channel::Y, min, max, y_range);
-                }
+    }
+    if let (Some(y1c), Some(y2c)) = (channel_map.get(Channel::Y1), channel_map.get(Channel::Y2)) {
+        if let (Some(y1), Some(y2)) = (column_as_f64(batch, y1c), column_as_f64(batch, y2c)) {
+            if let Some((min, max)) = columns_extent(&[&y1, &y2]) {
+                merge_cell_extent(scales, Channel::Y, min, max, y_range);
             }
         }
     }

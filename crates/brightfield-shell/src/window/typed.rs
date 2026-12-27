@@ -40,7 +40,7 @@ fn reads_table(answer: &TypedAnswer, name: &str) -> bool {
 pub const NOT_KEPT_READS_REMOVED: &str = "This statement was not kept";
 
 /// The sentence a statement not kept says when it reads what the removed steps `removed` make.
-fn reads_removed_sentence(removed: &[String]) -> String {
+pub(super) fn reads_removed_sentence(removed: &[String]) -> String {
     let (makes, is, them) = if removed.len() == 1 {
         ("makes", "is", "it")
     } else {
@@ -590,6 +590,7 @@ impl MeridianApp {
                 patch: None,
                 operator: None,
                 join_config: None,
+                command: None,
                 extensions: Vec::new(),
                 destination: None,
             });
@@ -721,6 +722,7 @@ impl MeridianApp {
                 patch,
                 operator: None,
                 join_config,
+                command: None,
                 extensions,
                 destination,
             });
@@ -829,6 +831,7 @@ impl MeridianApp {
                 patch: None,
                 operator: Some(operator),
                 join_config: None,
+                command: None,
                 extensions: Vec::new(),
                 destination: None,
             });
@@ -939,7 +942,9 @@ impl MeridianApp {
             .typed_steps()
             .iter()
             .filter(|s| only.is_none_or(|name| s.name == name))
-            .filter(|s| s.rows.is_none() && s.check.is_none() && s.operator.is_none())
+            .filter(|s| {
+                s.rows.is_none() && s.check.is_none() && s.operator.is_none() && s.command.is_none()
+            })
         {
             let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
                 continue;

@@ -255,7 +255,7 @@ fn reports_the_shipped_protocols_that_draw_no_lineage() {
             println!(
                 "draws no lineage: {}: {} step(s) -> {} node(s), {} edge(s)",
                 rel(&root, path),
-                manifest.steps.len(),
+                manifest.top_level_steps().len(),
                 graph.nodes.len(),
                 graph.edges.len()
             );

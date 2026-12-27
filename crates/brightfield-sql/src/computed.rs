@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 
+use brightfield_spec::analysis::ChannelField;
 use brightfield_spec::ast::{
     DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
@@ -26,7 +27,7 @@ use brightfield_spec::transform::{
     bin_high_column, computed_column, draws_bin_span, takes_aggregate, BinOptions, ChannelExpr,
     ComputedChannel, TransformCall, TransformKind, TransformName,
 };
-use brightfield_spec::vocab::is_colour_literal;
+use brightfield_spec::vocab::{is_colour_literal, is_picture_address};
 
 use indexmap::IndexMap;
 
@@ -69,6 +70,9 @@ const FIELD_CHANNELS: &[&str] = &[
     "rotate",
     "length",
     "weight",
+    "src",
+    "width",
+    "height",
 ];
 
 /// Lower `mark` when any of its channels is computed, or `None` when each is a
@@ -117,6 +121,16 @@ fn sql_of(key: &str, channel: &ComputedChannel) -> Result<String, EmitError> {
         .ok_or_else(|| EmitError::UnsupportedMark {
             kind: format!("a bin on `{key}`"),
         })
+}
+
+/// What a selection along `channel` names in its clause: the column, or the
+/// expression in the parentheses [`ChannelField::clause`] writes round it.
+fn swept_as(channel: &ComputedChannel) -> Option<String> {
+    let field = match &channel.expr {
+        ChannelExpr::Column(name) => ChannelField::Column(name.clone()),
+        expr => ChannelField::Expression(expr.to_sql()?),
+    };
+    Some(field.clause(quoted_name))
 }
 
 fn row_by_row(
@@ -256,12 +270,22 @@ fn row_by_row(
         scales: ctx.scales,
         domains: ctx.domains.clone(),
         stack_offset: ctx.stack_offset,
+        axis_ends: ctx.axis_ends,
         facets: ctx.facets.clone(),
         geometry_keys: &geometry_keys,
         dates: &dates,
         zoned: &zoned,
     };
-    let plan = lowerer.lower(&rewritten, &ctx)?;
+    let mut plan = lowerer.lower(&rewritten, &ctx)?;
+    if let QueryPlan::PixelGrid { grid, .. } = &mut plan {
+        for (key, channel) in computed {
+            match *key {
+                "x" => grid.x.calculated = swept_as(channel),
+                "y" => grid.y.calculated = swept_as(channel),
+                _ => {}
+            }
+        }
+    }
     Ok(give_source(plan, &relation))
 }
 
@@ -637,9 +661,13 @@ fn ranked(mark: &Mark, ctx: &LowerCtx<'_>, plan: &QueryPlan) -> Option<QueryPlan
 fn names_a_column(key: &str, value: &str) -> bool {
     match key {
         "fill" | "stroke" => !is_colour_literal(value),
+        "src" => !is_picture_address(value),
         // A size or an opacity written as text is still a number, and `2px` a width.
         _ if key.to_ascii_lowercase().ends_with("opacity")
-            || matches!(key, "r" | "size" | "strokeWidth" | "rotate" | "length") =>
+            || matches!(
+                key,
+                "r" | "size" | "strokeWidth" | "rotate" | "length" | "width" | "height"
+            ) =>
         {
             let number = value.trim().trim_end_matches('%').trim_end_matches("px");
             number.trim().parse::<f64>().is_err()
