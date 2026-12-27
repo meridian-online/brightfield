@@ -526,6 +526,7 @@ impl MeridianApp {
             let wake = ctx.cloned().map(Arc::new);
             let spawned = std::thread::Builder::new()
                 .name("panel-tile-open".to_string())
+                .stack_size(super::open::WORKER_STACK_BYTES)
                 .spawn(move || {
                     struct Wake(Option<Arc<egui::Context>>);
                     impl Drop for Wake {

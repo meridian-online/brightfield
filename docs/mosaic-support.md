@@ -43,7 +43,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | `grid-colours` | 9 | 17 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
 | `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
-| `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
+| `hexagons` | 3 | 22 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
 | `legends` | 3 | 14 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
@@ -92,7 +92,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | line-multi-series | 10 | 0 |
 | linear-regression | 1 | 0 |
 | linear-regression-10m | 5 | 0 |
-| mark-types | 18 | no interaction |
+| mark-types | 17 | no interaction |
 | moving-average | 6 | 1 |
 | normalize | 6 | 0 |
 | nyc-taxi-rides | 6 | 0 |

@@ -290,6 +290,12 @@ fn capture_window(
     // The shelf band is authoring chrome: a picture of the dashboard derives
     // from the spec alone, so the capture draws none.
     app.set_shelf_band_drawn(false);
+    // Keep captures hermetic against the host machine's Reduce motion setting
+    // and pin the Protocol canvas flow-dot clock to `t = 0.0` so scripted vs
+    // unscripted baseline guards compare identical dot positions; tests
+    // exercising reduced motion or time evolution override these in `prepare`.
+    app.set_reduce_motion_override(Some(false));
+    app.set_canvas_motion_time(Some(0.0));
     prepare(&mut app);
 
     let ctx = egui::Context::default();

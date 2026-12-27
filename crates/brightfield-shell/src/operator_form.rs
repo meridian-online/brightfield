@@ -452,6 +452,9 @@ pub struct MakingOperator {
     /// Non-secret metadata for saved single credentials in `CredentialsVault`
     /// (refreshed before draw; never holds Keychain values).
     pub secret_candidates: Vec<operator_ui::SecretCandidate>,
+    /// Non-secret metadata for saved grouped credential sets in `CredentialsVault`
+    /// (refreshed before draw; never holds Keychain values).
+    pub group_candidates: Vec<operator_ui::GroupCandidate>,
     /// Existing explicit bindings for the open Protocol (`env_var -> (entry_id, label)`).
     pub protocol_bindings: BTreeMap<String, (String, String)>,
     /// Pending explicit secret bindings chosen in this form, keyed by `with:`
@@ -472,6 +475,8 @@ pub struct MakingOperator {
     pub number_buffers: BTreeMap<String, String>,
     /// Ordered key-value rows for string-map fields, keyed by path.
     pub map_rows: BTreeMap<String, Vec<(String, String)>>,
+    /// Persistent per-row UI buffer for `headers_env` widgets.
+    pub headers_env_rows: Option<Vec<operator_ui::web_creds::HeaderEnvRow>>,
     /// Client-side parse errors (invalid YAML, non-mapping YAML, invalid number,
     /// duplicate/empty map keys), keyed by `"with.<path>"`.
     pub parse_errors: BTreeMap<String, String>,
@@ -543,6 +548,7 @@ impl MakingOperator {
             columns: init.columns,
             assets: init.assets,
             secret_candidates: Vec::new(),
+            group_candidates: Vec::new(),
             protocol_bindings: BTreeMap::new(),
             secret_picks: BTreeMap::new(),
             picker_action: None,
@@ -551,6 +557,7 @@ impl MakingOperator {
             yaml_buffers: BTreeMap::new(),
             number_buffers: BTreeMap::new(),
             map_rows: BTreeMap::new(),
+            headers_env_rows: None,
             parse_errors: BTreeMap::new(),
             check: Err("not validated yet".to_string()),
             optional_expanded: false,
@@ -594,12 +601,85 @@ impl MakingOperator {
         making
     }
 
+    /// Update any `follow` target and auto-derived `draft.step_name` from the
+    /// slot's `name_rule` when the analyst has not edited or locked the name.
+    fn refresh_derived_names(&mut self) {
+        self.apply_follow();
+        if !self.step_name_locked() && !self.step_name_edited {
+            if let Some(slot) = self.slot {
+                let proposed = (slot.name_rule)(&self.draft);
+                if !proposed.is_empty() {
+                    self.draft.step_name =
+                        operator_ui::unique_step_name(&proposed, &self.existing_step_names);
+                }
+            }
+        }
+    }
+
     /// Set the top-level field `key` to the destination `path` the Destination
-    /// modal gave, and check the form again.
+    /// modal gave, refresh derived names, and check the form again.
     pub fn take_destination(&mut self, key: &str, path: &str) {
         self.draft
             .with
             .insert(key.to_string(), serde_json::Value::String(path.to_string()));
+        self.refresh_derived_names();
+        self.event = OperatorFormEvent::Changed;
+        self.revalidate();
+    }
+
+    /// Apply a remote destination chosen in the Destination modal: writes
+    /// `chosen.path` into `key`, wires `with.credential` and staged
+    /// `secret_picks` when `chosen.credential` names a saved credential group,
+    /// clears stale credentials when "No saved credentials" is chosen or the
+    /// scheme changes incompatibly, refreshes derived names, and revalidates.
+    /// Reads vault metadata without reading Keychain values
+    /// (`take_remote_destination_clears_stale_credentials_and_refreshes_step_name`).
+    pub fn take_remote_destination(
+        &mut self,
+        key: &str,
+        chosen: &crate::destination_picker::ChosenDestination,
+        vault: &crate::secrets::CredentialsVault,
+    ) {
+        self.draft.with.insert(
+            key.to_string(),
+            serde_json::Value::String(chosen.path.clone()),
+        );
+        let remote_service = crate::destination_picker::RemoteService::of_address(&chosen.path);
+        if let (Some(entry_id), Some(service)) = (chosen.credential.as_deref(), remote_service) {
+            if let Some(entry) = vault.entry(entry_id) {
+                if let crate::secrets::CredentialKind::Group { template, slots } = &entry.kind {
+                    let group = operator_ui::GroupCandidate {
+                        id: entry.id.clone(),
+                        label: entry.label.clone(),
+                        template: *template,
+                        slots: slots.keys().cloned().collect(),
+                    };
+                    operator_ui::web_creds::apply_store_credential_group(
+                        &mut self.draft,
+                        &mut self.secret_picks,
+                        service.credential_kind(),
+                        &group,
+                    );
+                }
+            }
+        } else {
+            let allow_http = self.draft.op_name == "opendal_fetch";
+            let scheme_kind =
+                operator_ui::web_creds::scheme_to_credential_type(&chosen.path, allow_http);
+            let existing_kind = self
+                .draft
+                .with
+                .get("credential")
+                .and_then(|c| c.get("type"))
+                .and_then(serde_json::Value::as_str);
+            let mismatch = existing_kind.is_some() && existing_kind != scheme_kind;
+            if remote_service.is_some() || mismatch {
+                self.draft.with.remove("credential");
+                self.secret_picks
+                    .retain(|k, _| !k.starts_with("credential.env."));
+            }
+        }
+        self.refresh_derived_names();
         self.event = OperatorFormEvent::Changed;
         self.revalidate();
     }
@@ -805,6 +885,21 @@ impl MakingOperator {
                 crate::secrets::CredentialKind::Group { .. } => None,
             })
             .collect();
+        self.group_candidates = vault
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                crate::secrets::CredentialKind::Group { template, slots } => {
+                    Some(operator_ui::GroupCandidate {
+                        id: entry.id.clone(),
+                        label: entry.label.clone(),
+                        template: *template,
+                        slots: slots.keys().cloned().collect(),
+                    })
+                }
+                crate::secrets::CredentialKind::Single { .. } => None,
+            })
+            .collect();
         self.protocol_bindings.clear();
         if let Some(dir) = protocol_dir {
             if let Some(bindings) = vault.bindings_for_protocol(dir) {
@@ -822,9 +917,29 @@ impl MakingOperator {
                 }
             }
         }
-        // Drop any pending pick referencing a credential that was deleted.
-        self.secret_picks
-            .retain(|_, pick| self.secret_candidates.iter().any(|c| c.id == pick.entry_id));
+        // Drop any pending pick referencing a credential or slot that was deleted,
+        // including per-row buffered `headers_env` picks
+        // (`sync_vault_prunes_deleted_credentials_from_headers_env_rows`).
+        let pick_still_valid = |pick: &crate::secrets_picker::SecretPick| match pick.slot.as_deref()
+        {
+            None => self.secret_candidates.iter().any(|c| c.id == pick.entry_id),
+            Some(slot) => self
+                .group_candidates
+                .iter()
+                .any(|g| g.id == pick.entry_id && g.slots.iter().any(|s| s == slot)),
+        };
+        self.secret_picks.retain(|_, pick| pick_still_valid(pick));
+        if let Some(rows) = &mut self.headers_env_rows {
+            for row in rows {
+                if row
+                    .pending_pick
+                    .as_ref()
+                    .is_some_and(|p| !pick_still_valid(p))
+                {
+                    row.pending_pick = None;
+                }
+            }
+        }
     }
 
     /// Title drawn at the top of the form: catalogue title when present,
@@ -891,6 +1006,47 @@ impl MakingOperator {
             .map(|res| res.faults.as_slice())
             .unwrap_or_default();
         collect_faults_for_path(path, &self.parse_errors, check_faults)
+    }
+
+    /// Validation and parse faults at or nested under `path`
+    /// (`with.<path>`, `with.<path>.*`, or `with.<path>[*]`), preserving each
+    /// fault's path for bespoke nested widgets (`headers_env`, `credential`,
+    /// `auth`).
+    #[must_use]
+    pub fn faults_under_path(&self, path: &str) -> Vec<(Option<String>, String)> {
+        let with_path = format!("with.{path}");
+        let dot_prefix = format!("{with_path}.");
+        let arr_prefix = format!("{with_path}[");
+        let bare_dot = format!("{path}.");
+        let bare_arr = format!("{path}[");
+        let matches = |fp: &str| {
+            fp == with_path
+                || fp == path
+                || fp.starts_with(&dot_prefix)
+                || fp.starts_with(&arr_prefix)
+                || fp.starts_with(&bare_dot)
+                || fp.starts_with(&bare_arr)
+        };
+        let mut out = Vec::new();
+        for (fp, err) in &self.parse_errors {
+            if matches(fp) {
+                out.push((Some(fp.clone()), err.clone()));
+            }
+        }
+        if let Ok(res) = &self.check {
+            for fault in &res.faults {
+                if let Some(fp) = fault.path.as_deref() {
+                    if matches(fp)
+                        && !out
+                            .iter()
+                            .any(|(p, m)| p.as_deref() == Some(fp) && m == &fault.message)
+                    {
+                        out.push((Some(fp.to_string()), fault.message.clone()));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Top-level / cross-field faults not matched by a rendered field path,
@@ -1053,16 +1209,13 @@ impl MakingOperator {
             let trimmed = self.draft.description.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         };
+        let referenced = operator_ui::web_creds::referenced_env_vars(&self.draft.with);
         let secret_picks: BTreeMap<String, crate::secrets_picker::SecretPick> = self
             .secret_picks
             .iter()
-            .filter(|(field_key, pick)| {
-                self.draft
-                    .with
-                    .get(field_key.as_str())
-                    .and_then(serde_json::Value::as_str)
-                    == Some(pick.env_var.as_str())
-                    && crate::secrets::is_valid_env_var_name(&pick.env_var)
+            .filter(|(_, pick)| {
+                crate::secrets::is_valid_env_var_name(&pick.env_var)
+                    && referenced.contains(&pick.env_var)
             })
             .map(|(field_key, pick)| (field_key.clone(), pick.clone()))
             .collect();
@@ -1453,16 +1606,7 @@ pub fn draw_operator_form(
     }
 
     if changed {
-        making.apply_follow();
-        if !making.step_name_locked() && !making.step_name_edited {
-            if let Some(slot) = making.slot {
-                let proposed = (slot.name_rule)(&making.draft);
-                if !proposed.is_empty() {
-                    making.draft.step_name =
-                        operator_ui::unique_step_name(&proposed, &making.existing_step_names);
-                }
-            }
-        }
+        making.refresh_derived_names();
         making.revalidate();
     }
 
@@ -1590,20 +1734,26 @@ fn draw_top_level_field(
 
     if let Some(hook) = making.slot.and_then(|s| s.field_widget) {
         let fault = making.faults_for_path(&field.key).into_iter().next();
+        let nested_faults = making.faults_under_path(&field.key);
         let mut cx = OperatorFieldCx {
             draft: &mut making.draft,
             schema: &field.schema,
             required: field.required,
             fault: fault.as_deref(),
+            nested_faults,
             protocol_dir: making.protocol_dir.as_deref(),
             tables: &making.tables,
             columns: &making.columns,
             assets: &making.assets,
             secret_candidates: &making.secret_candidates,
+            group_candidates: &making.group_candidates,
             protocol_bindings: &making.protocol_bindings,
             secret_picks: &mut making.secret_picks,
             picker_action: &mut making.picker_action,
             destination_ask: &mut making.destination_ask,
+            multiline_ids: &mut making.multiline_ids,
+            headers_env_rows: &mut making.headers_env_rows,
+            parse_errors: &mut making.parse_errors,
             refused: None,
             changed: false,
             mode: style.mode,

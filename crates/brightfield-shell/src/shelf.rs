@@ -176,7 +176,6 @@ pub use list_ui::{
     TabsDrawn, MARK_QUERY_PLACEHOLDER, NOTHING_SET, NOW_TAG, QUERY_PLACEHOLDER,
 };
 use list_ui::{warning_ink, MARKER_RADIUS, WARNING_BOX};
-pub(crate) use settings::mark_option_is_the_files;
 pub use settings::{
     auto_pivot, diverging_strip, end_number, end_text, format_preset, format_specifier,
     opacity_number, own_colour_range, pivot_number, pivot_text, row_default, row_key, scheme_strip,
@@ -187,6 +186,9 @@ pub use settings::{
     LEGEND_STEPS, LOG_CANNOT, MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW,
     RANGE_ROW, REVERSE_ROW, SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW,
     TICKS_ROW, TIME_SCALE, TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
+};
+pub(crate) use settings::{
+    coloured_marks_of, drawn_colour_range, mark_option_is_the_files, mark_reads_colour_data,
 };
 
 /// What a channel with no column reads.
