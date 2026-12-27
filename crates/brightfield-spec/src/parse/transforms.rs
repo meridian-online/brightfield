@@ -671,19 +671,8 @@ pub(super) fn consumed_option_shape_is_readable(
             _ => SpecValue::Array(Vec::new()),
         };
         // These draw bins or a fit, whose rows have no such column.
-        let summarises = matches!(
-            mark_name,
-            "regressionX"
-                | "regressionY"
-                | "density"
-                | "densityX"
-                | "densityY"
-                | "contour"
-                | "heatmap"
-                | "raster"
-                | "hexbin"
-                | "hexgrid"
-        );
+        let summarises =
+            crate::vocab::MarkKind::from_wire(mark_name).is_some_and(|kind| kind.draws_a_summary());
         let takes_a_column = matches!(
             key,
             "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"

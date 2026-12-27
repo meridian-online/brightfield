@@ -352,8 +352,9 @@ fn resolve_option_value<'a>(
 
 /// Apply `opacity:` from a resolved `SpecValue`: a finite number or numeric
 /// string sets a constant multiplier in `[0, 1]`; any other string binds a
-/// numeric data column.
-fn apply_opacity_option(cm: &mut ChannelMap, v: &SpecValue) {
+/// numeric data column, but on a mark that draws a summary, which has no row of
+/// the file's to read it from.
+fn apply_opacity_option(cm: &mut ChannelMap, kind: MarkKind, v: &SpecValue) {
     if let Some(op) = spec_number(v) {
         cm.set_opacity(op);
     } else if let SpecValue::String(s) = v {
@@ -363,7 +364,9 @@ fn apply_opacity_option(cm: &mut ChannelMap, v: &SpecValue) {
                 return;
             }
         }
-        cm.set_opacity_column(s.clone());
+        if !kind.draws_a_summary() {
+            cm.set_opacity_column(s.clone());
+        }
     }
 }
 
@@ -1100,7 +1103,7 @@ impl ChannelMap {
         // `opacity:` as a constant in `[0, 1]` (number or numeric string) or a
         // numeric data column.
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
-            apply_opacity_option(&mut cm, v);
+            apply_opacity_option(&mut cm, mark.kind, v);
         }
         cm.style = MarkStyle::of(mark, &IndexMap::new());
         if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
@@ -1337,7 +1340,7 @@ impl ChannelMap {
         }
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("opacity") {
             if let Some(v) = resolve_option_value(opt, params) {
-                apply_opacity_option(&mut cm, v);
+                apply_opacity_option(&mut cm, mark.kind, v);
             }
         }
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("r") {
@@ -1481,6 +1484,32 @@ mod tests {
         assert_eq!(cm.get(Channel::Y), None);
         assert!(cm.has(Channel::X));
         assert!(!cm.has(Channel::Y));
+    }
+
+    /// A mark that draws a summary has no row of the file's to read an opacity or
+    /// a width from, so a column named there is left out, as the parser says it
+    /// is. A plain number is kept.
+    #[test]
+    fn a_summary_mark_reads_no_opacity_or_width_from_a_column() {
+        const OPTIONS: [&str; 4] = ["opacity", "fillOpacity", "strokeOpacity", "strokeWidth"];
+        for kind in MarkKind::all().iter().filter(|kind| kind.draws_a_summary()) {
+            let named = OPTIONS.map(|option| (option, "x"));
+            let cm = ChannelMap::from_mark(&mark_of(*kind, &named));
+            assert_eq!(cm.opacity_column(), None, "{}", kind.wire_name());
+            assert_eq!(cm.style().columns().count(), 0, "{}", kind.wire_name());
+
+            let plain = OPTIONS.map(|option| (option, "0.5"));
+            let cm = ChannelMap::from_mark(&mark_of(*kind, &plain));
+            assert_eq!(cm.opacity(), Some(0.5), "{}", kind.wire_name());
+            let half = Some(NumberOrColumn::Number(0.5));
+            assert_eq!(cm.style().fill_opacity, half, "{}", kind.wire_name());
+            assert_eq!(cm.style().stroke_opacity, half, "{}", kind.wire_name());
+            assert_eq!(cm.style().stroke_width, half, "{}", kind.wire_name());
+        }
+        let dot = mark_of(MarkKind::Dot, &OPTIONS.map(|option| (option, "x")));
+        let cm = ChannelMap::from_mark(&dot);
+        assert_eq!(cm.opacity_column(), Some("x"));
+        assert_eq!(cm.style().columns().count(), 3);
     }
 
     fn mark_of(kind: MarkKind, channels: &[(&str, &str)]) -> Mark {

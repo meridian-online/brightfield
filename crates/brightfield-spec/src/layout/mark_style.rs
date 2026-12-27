@@ -187,7 +187,14 @@ impl MarkStyle {
             SpecValue::String(word) => Some(word.trim().to_ascii_lowercase()),
             _ => None,
         };
-        let either = |key: &str| value(key).and_then(NumberOrColumn::read);
+        // A mark that draws bins or a fit has no row of the file's to read a
+        // column from.
+        let summary = mark.kind.draws_a_summary();
+        let either = |key: &str| {
+            value(key)
+                .and_then(NumberOrColumn::read)
+                .filter(|read| !summary || read.column().is_none())
+        };
         let plain = |key: &str| value(key).and_then(number);
         // One end's marker is its own when the mark writes it, `none` included.
         let marker = |key: &str| {

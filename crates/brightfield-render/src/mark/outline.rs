@@ -6,6 +6,7 @@ use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::layout::Insets;
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::{
@@ -215,6 +216,10 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
 
     fn zero_baseline_channel(&self) -> Option<Channel> {
         self.mark.zero_baseline_channel()
+    }
+
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        self.mark.reach(batch, channel_map)
     }
 
     fn augment_scales(

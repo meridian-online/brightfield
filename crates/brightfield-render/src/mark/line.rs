@@ -66,6 +66,7 @@ pub(super) fn line_series(
             nums.as_ref().and_then(|v| v[i]),
             strs.as_ref().and_then(|v| v[i].as_deref()),
         )
+        .filter(|place| place.is_finite())
     };
 
     // A row with no place on an axis is left out of its line.

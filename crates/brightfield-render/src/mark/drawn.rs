@@ -97,7 +97,10 @@ pub fn elements(
 /// pick measures to. A mark that places a row by one axis alone has the plot's
 /// own middle on the other, so a pick along the placed axis still finds it.
 /// A point is where the scales put the row, whatever `dx` and `dy` move the
-/// mark by, as Mosaic's nearest interactors measure it.
+/// mark by, as Mosaic's nearest interactors measure it. A label placed by
+/// `frameAnchor` or at a written number is measured to the middle of what is
+/// printed instead, `dx` and `dy` included
+/// (`frame_anchored_text_row_points_use_placed_label_positions`).
 #[must_use]
 pub fn row_points(
     batch: &RecordBatch,
@@ -768,6 +771,34 @@ mod tests {
         // The thin points are rows 1 and 2. The thick ones are 3, 4 and 0.
         assert_eq!(stretches, [(1, 1.0), (0, 20.0)]);
         assert_eq!(drawn, again);
+    }
+
+    /// A value that is not a number has no place on an axis, so its row is left out
+    /// of the line and the rest are joined as if it were not there.
+    #[test]
+    fn a_line_leaves_out_a_row_whose_place_is_not_a_number() {
+        let outlines = |rows: &[(f64, f64)]| {
+            let xs: Vec<_> = rows.iter().map(|(x, _)| Some(*x)).collect();
+            let ys: Vec<_> = rows.iter().map(|(_, y)| Some(*y)).collect();
+            let (found, drawn, again) = paths(
+                MarkKind::LineY,
+                vec![("x", numbers(&xs)), ("y", numbers(&ys))],
+                &[(Channel::X, "x"), (Channel::Y, "y")],
+                MarkStyle::default(),
+            );
+            assert_eq!(drawn, again);
+            found.into_iter().map(|e| e.outline).collect::<Vec<_>>()
+        };
+        // Out of order, and enough of them that sorting is more than a few swaps.
+        let kept: Vec<(f64, f64)> = (0..40)
+            .map(|i| (f64::from(i * 17 % 40), f64::from(i * 7 % 11)))
+            .collect();
+        let mut with_gaps = kept.clone();
+        for at in [30, 19, 8, 3] {
+            with_gaps.insert(at, (f64::NAN, 5.0));
+        }
+        with_gaps.insert(12, (6.5, f64::NAN));
+        assert_eq!(outlines(&with_gaps), outlines(&kept));
     }
 
     /// `dx` and `dy` move what is drawn, so they move what a click lands on.

@@ -1,12 +1,13 @@
 //! Which drawn elements a pointer or a rectangle picks, by their shape in the
 //! plot's pixels.
 //!
-//! An element is one thing a mark draws: a dot, a bar, a whole line. It carries
-//! the row of the mark's batch it stands for, which for a line or an area is the
-//! first row of its series. A caller lists a mark's elements in drawing order,
-//! and these functions ask three questions of the list: what is under a point
-//! ([`at`]), what a rectangle touches ([`touching`]), and which row lies nearest
-//! a pointer ([`nearest`]).
+//! An element is one thing a mark draws: a dot, a bar, a line. It carries the row
+//! of the mark's batch it stands for, which for an area or a line of one look is
+//! the first row of its series. A line that changes its colour, opacity or width
+//! along the way is one element for each look, carrying the first row drawn in
+//! it. A caller lists a mark's elements in drawing order, and these functions ask
+//! three questions of the list: what is under a point ([`at`]), what a rectangle
+//! touches ([`touching`]), and which row lies nearest a pointer ([`nearest`]).
 
 pub use brightfield_spec::analysis::Along;
 use kurbo::{Affine, BezPath, Circle, Line, ParamCurveNearest, PathSeg, Point, Rect, Shape, Vec2};
