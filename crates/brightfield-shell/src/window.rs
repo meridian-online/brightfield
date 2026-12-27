@@ -735,6 +735,9 @@ pub struct MeridianApp {
     /// The open-time check of the secrets the Protocol this window holds needs and that are
     /// unsupplied: what the canvas banner names beside missing packs ([`secret_gate`]).
     open_secrets: secret_gate::OpenSecrets,
+    /// The cached runnable-secrets check of the model pane's Protocol: what greys Run in the
+    /// model window when a runnable step reads a secret, supplied or not ([`secret_gate`]).
+    model_run_secrets: secret_gate::ModelRunSecrets,
     /// Heap-allocated Downloaded assets state (list/inspect/action jobs and sheet transfers).
     assets_manager: Option<Box<downloaded_assets_state::AssetsManager>>,
     /// Local credential metadata index and Keychain store (in-memory in headless tests; production
@@ -1441,6 +1444,7 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
+        self.model_run_secrets.cancel();
         // Cancel every in-flight open-protocol worker, repeatedly interrupting
         // any active DuckDB query or panel reload (since DuckDB clears its
         // interrupted flag at statement boundaries), and join them all to
@@ -1870,6 +1874,7 @@ impl MeridianApp {
             missing_packs: None,
             secret_runs: Vec::new(),
             open_secrets: secret_gate::OpenSecrets::default(),
+            model_run_secrets: secret_gate::ModelRunSecrets::default(),
             assets_manager: None,
             credentials_vault: credentials_state::default_headless_vault(),
             credentials_load_error: None,
@@ -2540,6 +2545,7 @@ impl MeridianApp {
         }
         self.drop_destination();
         self.refresh_credentials_protocol_context();
+        self.reset_model_run_secrets();
         if matches!(self.overlay, Some(Overlay::ReferenceJoinConfirm(_))) {
             self.overlay = None;
         }

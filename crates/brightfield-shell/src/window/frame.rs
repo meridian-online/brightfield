@@ -288,9 +288,11 @@ impl MeridianApp {
         self.poll_reference_joins(&ctx);
         self.check_assets_on_open(&ctx);
         // The secrets the Protocol it holds needs and nothing supplies, read in-process for the
-        // canvas banner, and any held run waiting on its secrets check or sheet.
+        // canvas banner, any held run waiting on its secrets check or sheet, and the cached
+        // runnable-secrets check for the model pane's Run availability.
         self.check_secrets_on_open();
         self.poll_secret_runs(&ctx);
+        self.check_model_run_secrets(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // Live SQL editor preview replies for `StepPane`.

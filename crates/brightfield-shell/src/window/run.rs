@@ -975,6 +975,7 @@ impl MeridianApp {
     /// Note how a run of the Protocol folder `dir` ended, whichever document the window holds:
     /// with a record, which clears the folder's unrecorded failure, or without one, which is it.
     pub(super) fn note_run_landed(&mut self, dir: &Path, recorded: bool) {
+        self.invalidate_model_run_secrets();
         if recorded {
             self.unrecorded_failures.remove(dir);
         } else {
