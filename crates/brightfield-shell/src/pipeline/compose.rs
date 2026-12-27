@@ -1283,7 +1283,8 @@ pub(super) fn compose_from_results(
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
                 .and_then(|node| {
-                    if colour_override_applies(&plot_marks) {
+                    let coloured = crate::shelf::coloured_marks_of(node, Some(&plot_marks));
+                    if colour_override_applies(&coloured) {
                         Some(ColourOverride::of_plot(node, &spec.params))
                     } else if colour_categories_apply(&plot_marks) {
                         Some(ColourOverride::of_plot(node, &spec.params).categorical_only())
