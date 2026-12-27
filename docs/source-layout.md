@@ -145,11 +145,13 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
 | `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
 | `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
+| `outline.rs` | `Outline`, `RampedStroke`, `augment_stroke_ramp`, and whether a mark that is usually filled wears its fill or an outline. |
 | `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
 | `raster.rs` | `RasterRenderer` (`raster` binned 2D heatmap) and `bin_step` recovery. |
 | `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |
 | `regression.rs` | `RegressionRenderer` (`regressionY` and `regressionX`) and confidence-band drawing. |
 | `rule.rs` | `RuleAxis` and `RuleRenderer` (`ruleX` and `ruleY`). |
+| `series.rs` | `split_into_series`, `series_column`, `curve_of`, `LineShape`, and `LinePainter`: which rows make one line or area, and a line whose look changes along it. |
 | `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
 
 `crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its four child modules under `crates/brightfield-render/src/scale/` hold:
@@ -192,7 +194,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 
 ## The spec crate's layout and parse modules
 
-`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its eight child modules under `crates/brightfield-spec/src/layout/` hold:
+`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its ten child modules under `crates/brightfield-spec/src/layout/` hold:
 
 | Module | Holds |
 | --- | --- |
@@ -201,9 +203,11 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `facet.rs` | `FACET_OPTION_KEYS`, `MarkFacets`, `mark_kind_splits`, `plot_can_split`, `plot_is_split`, and `resolve_mark_facets`: which columns a mark is split into small multiples by. |
 | `filter.rs` | `MARK_FILTER_KEY`, `MARK_FILTER_COLUMN`, `MarkFilter`, `mark_kind_filters`, `mark_is_aggregating`, and `resolve_mark_filter`: a mark's own `filter:` column or SQL expression option. |
 | `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `chart_label`, `chart_label_at`, `chart_prefix`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
+| `mark_style.rs` | `MarkStyle`, `NumberOrColumn`, `LineCap`, `LineJoin`, `BlendMode`, `Series`, and `paint_option_reads`: the opacity, stroke, dash, offset, curve and marker options every mark shares. |
 | `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, and `below_legends*`. |
 | `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
 | `scale.rs` | `PlotAxis`, `ScaleType`, `PlotScales`, `StackOffset`, `STACK_OFFSET_KEY`, `resolve_plot_stack_offset`, `plot_scale_key`, `ScaleReading`, `PlotScaleReadings`, `read_plot_scales_in`, and `resolve_plot_scales*`. |
+| `shape_words.rs` | `Curve`, `Marker`, and `Symbol`: the words a file names a curve, a marker or a dot's symbol by. |
 
 `crates/brightfield-spec/src/parse.rs` holds `LIFT_SURFACE_FIELDS`, `Format`, `ParseOutput`, `parse_spec`, `parse_spec_path`, `refuse_unframed_plots`, `REGIONS_KEY`, `REGIONS_OFF`, `is_regions_off`, `written_value_text`, value-lifting and version/JSON conversion helpers, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::parse`, and entry-point and lifting tests. Its four child modules under `crates/brightfield-spec/src/parse/` hold:
 

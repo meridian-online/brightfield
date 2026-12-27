@@ -271,6 +271,7 @@ mod operator_reader_slots;
 mod operator_step_edit;
 mod operator_step_save;
 mod operator_web_and_storage_slots;
+mod option_probe;
 mod organise_joins;
 mod overlay_wiring;
 mod own_files_listed;
