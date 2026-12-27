@@ -1063,9 +1063,11 @@ fn inputs_from(
 /// When `spec_path` is `arcform.yaml`, reads `dir` directly so file and parent
 /// directory permissions are observed verbatim. When `spec_path` carries
 /// another filename (such as a standalone fixture like `degrade.yaml`), writes
-/// a scratch `arcform.yaml` pointing each SQL file at its absolute path under
-/// `dir`, then restores the manifest-relative paths in warnings and unread
-/// messages.
+/// a scratch `arcform.yaml` pointing pipeline steps' SQL files at their
+/// absolute paths under `dir` and copying in-folder hook SQL files to the same
+/// relative path under the scratch folder ([`crate::unknown_operator::stage_hook_sql`]),
+/// because arc refuses a hook SQL path outside the folder it reads, then
+/// restores the manifest-relative paths in warnings and unread messages.
 fn read_protocol_from_path(
     spec_path: &str,
     text: &str,

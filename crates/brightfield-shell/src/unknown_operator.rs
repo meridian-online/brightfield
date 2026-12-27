@@ -15,7 +15,9 @@
 //! so the spine draws only what its `depends_on:` and `produces:` declare.
 //!
 //! [`read_protocol`] hands arc a copy of the manifest in a scratch folder, as arc reads a Protocol
-//! from a folder, with each SQL file named by its path in the Protocol's own folder.
+//! from a folder, with pipeline steps' SQL files named by their path in the Protocol's own folder
+//! and in-folder hook SQL files copied to the same relative path under the scratch folder
+//! ([`stage_hook_sql`]), because arc refuses a hook SQL path outside the folder it reads.
 
 use std::path::Path;
 
@@ -510,20 +512,23 @@ mod tests {
         assert_eq!(hook.creates, vec!["seen".to_string()]);
 
         // A hook file inside the folder that cannot be read is warned of, as arc does.
-        use std::os::unix::fs::PermissionsExt;
-        let init = dir.path().join("sql/init.sql");
-        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = read_protocol(dir.path(), &options);
-        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let unreadable = unreadable.expect("an unreadable hook file is warned of");
-        assert!(
-            unreadable
-                .warnings
-                .iter()
-                .any(|w| w.contains("sql/init.sql")),
-            "{:?}",
-            unreadable.warnings
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let init = dir.path().join("sql/init.sql");
+            std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = read_protocol(dir.path(), &options);
+            std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let unreadable = unreadable.expect("an unreadable hook file is warned of");
+            assert!(
+                unreadable
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("sql/init.sql")),
+                "{:?}",
+                unreadable.warnings
+            );
+        }
 
         // A hook whose file leaves the folder is still refused.
         std::fs::write(
