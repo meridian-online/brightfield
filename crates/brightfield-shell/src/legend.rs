@@ -665,7 +665,8 @@ pub fn right_band_width() -> f32 {
 
 /// The widest band a plot gives up at its right when a legend's title widens
 /// the block past [`block_width`], in logical points: the gap between the plot
-/// and the block plus [`MAX_BLOCK_WIDTH`].
+/// and the block plus [`MAX_BLOCK_WIDTH`]. A legend that writes its own
+/// `width:` is not held to it (`right_block_width`).
 #[must_use]
 pub fn max_right_band_width() -> f32 {
     spacing::CONTROL_GAP + MAX_BLOCK_WIDTH
@@ -673,7 +674,9 @@ pub fn max_right_band_width() -> f32 {
 
 /// What a plot gives up at its right for `legend`, drawn there under `name`, in
 /// logical points: the gap between the plot and the block, and the block's own
-/// width ([`block_width_of`]).
+/// width ([`block_width_of`]). This is the band of a legend that writes no
+/// `width:`, `tickSize:` or side margin; one that does takes the gap and
+/// `right_block_width`, which is what the composition carves.
 #[must_use]
 pub fn right_band_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
     spacing::CONTROL_GAP + block_width_of(legend, name)
@@ -686,8 +689,8 @@ pub fn right_band_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
 /// of its column's height, so a legend stands beside the plot it is for and
 /// nothing else on the page moves to make room for it. That is what keeps a
 /// generated dashboard's legend beside its hero rather than past the column of
-/// tiles. `width` is what the plot gives up, the gap included: the legend's own
-/// [`right_band_width_of`]. In a box less than twice `width` wide the band takes
+/// tiles. `width` is what the plot gives up, the gap included: the gap and the
+/// legend's own `right_block_width`. In a box less than twice `width` wide the band takes
 /// half the box and the plot the other half, so both stay inside it; the
 /// block's painter cuts the legend at the band's edge.
 #[must_use]
@@ -787,7 +790,7 @@ pub(crate) struct RightBand {
 }
 
 /// The plots whose legend is drawn at their right, each with the band it takes
-/// ([`right_band_width_of`]): the plots the file puts a legend on, whose scales
+/// (the gap and `right_block_width`): the plots the file puts a legend on, whose scales
 /// call for one, and whose legend the file does not put under them. The
 /// composition carves a band that wide out of each of these plots
 /// ([`carve_right`]) and draws them again if what it guessed is not this.
@@ -983,9 +986,11 @@ pub fn right_blocks(composed: &Composed) -> Vec<(usize, LegendSpec, Rect)> {
 /// drawn and not reported.
 ///
 /// A legend's own `width:`, `height:` and margins give it a box in its share
-/// ([`LegendOptions::at_right`]), a `height:` lets its ramp or steps run that
-/// box's height, and a `tickSize:` draws a tick from the ramp or steps to each
-/// value (`a_legend_at_a_plots_right_reads_its_own_size_ticks_and_margins`).
+/// ([`LegendOptions::at_right`]) and a `height:` lets its ramp or steps run
+/// that box's height
+/// (`a_legend_at_a_plots_right_reads_its_own_size_ticks_and_margins`). A
+/// `tickSize:` draws a tick from the ramp or steps to each value
+/// (`a_tick_runs_from_a_ramp_at_a_plots_right_to_each_value`).
 ///
 /// The ink is the page's ([`Composed::mode`]) rather than the chrome's, because
 /// the band is part of the page: the block is drawn on the page's background,

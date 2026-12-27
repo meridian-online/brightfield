@@ -546,7 +546,7 @@ pub(super) fn compose_from_results(
     // with nothing on colour draws no legend and gives up no room, and a
     // standalone legend with no `for:` falls to the one plot whose scales call
     // for it. The band is as wide as the legend it holds
-    // ([`crate::legend::right_band_width_of`]): a list of categories takes at
+    // ([`crate::legend::right_legend_bands`]): a list of categories takes at
     // least the default block width, a number legend the width of its values,
     // and either widens up to [`crate::legend::MAX_BLOCK_WIDTH`] for a wider
     // title, which is also known once the scales are, so the first guess from
