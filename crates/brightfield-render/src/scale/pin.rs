@@ -186,15 +186,21 @@ pub struct PinnedDomains {
     pub y_written: bool,
     /// The colour scale's pin, once captured.
     pub colour: Option<ColourPin>,
+    /// The names a categorical colour scale listed when it was captured, in
+    /// its own order, with the channel that carried it: the fill, or the
+    /// stroke of a plot with no colour scale on its fill. See
+    /// [`apply_colour_pin`].
+    pub colour_names: Option<(Channel, Vec<String>)>,
 }
 
 /// A colour scale's pinned domain: the two ends of a ramp, a diverging scale's
 /// or a stepped one's, and a diverging scale's pivot, held from the plot's first
 /// draw under `colorDomain: Fixed`, so a value keeps its colour while a filter
-/// on another tile moves the rows. A categorical colour has no ends, and is not
-/// pinned here. Only the fill is pinned: a number column bound to `stroke`
-/// builds no ramp under the stroke channel (every ramp is built under the fill),
-/// so there is no stroke scale with ends to hold.
+/// on another tile moves the rows. A categorical colour has no ends: its names
+/// are held beside this pin ([`PinnedDomains::colour_names`]), from the fill or
+/// the stroke. Of the ends only the fill's are pinned: a number column bound to
+/// `stroke` builds no ramp under the stroke channel (every ramp is built under
+/// the fill), so there is no stroke scale with ends to hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColourPin {
     /// The low end.
@@ -300,9 +306,34 @@ impl ColourPin {
     }
 }
 
-/// Re-domain `scales`' fill onto the colour pin, in place. A fill of another
+/// Re-domain `scales`' colour onto the colour pin, in place. A fill of another
 /// kind from the pin, or no pin, is left as inference made it.
+///
+/// Pinned names go onto a categorical scale of the channel they were pinned
+/// from, the fill or the stroke: the scale lists the pinned names first, in
+/// their pinned order, so each keeps its colour and its row in a legend while
+/// a filter takes its rows away, and a name the rows hold now that was not
+/// pinned follows them
+/// (`pinned_names_keep_their_order_and_colours_on_the_fill_and_on_the_stroke`).
 pub fn apply_colour_pin(scales: &mut ScaleSet, pins: &PinnedDomains) {
+    if let Some((channel, names)) = &pins.colour_names {
+        if let Some(Scale::Colour {
+            categories,
+            palette,
+        }) = scales.get(*channel)
+        {
+            let later = categories.iter().filter(|c| !names.contains(c));
+            let categories = names.iter().chain(later).cloned().collect();
+            let palette = palette.clone();
+            scales.insert(
+                *channel,
+                Scale::Colour {
+                    categories,
+                    palette,
+                },
+            );
+        }
+    }
     let Some(pin) = &pins.colour else { return };
     let Some(scale) = scales.get(Channel::Fill) else {
         return;
@@ -318,7 +349,7 @@ impl PinnedDomains {
     /// [`apply_pinned_domains`], which reads the positional pins, is a no-op on it.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.x.is_none() && self.y.is_none() && self.colour.is_none()
+        self.x.is_none() && self.y.is_none() && self.colour.is_none() && self.colour_names.is_none()
     }
 
     /// These pins with each axis the file wrote two numbers for pinned to those
@@ -364,8 +395,21 @@ impl PinnedDomains {
             }
             *slot = scales.get(channel).and_then(PinnedDomain::of);
         }
-        if request.colour && self.colour.is_none() {
+        if request.colour && self.colour.is_none() && self.colour_names.is_none() {
             self.colour = scales.get(Channel::Fill).and_then(ColourPin::of);
+            // A colour of names has no ends. It is on the fill, or on the
+            // stroke of a plot with nothing filled, as a line's is.
+            if self.colour.is_none() {
+                self.colour_names =
+                    [Channel::Fill, Channel::Stroke]
+                        .into_iter()
+                        .find_map(|channel| match scales.get(channel) {
+                            Some(Scale::Colour { categories, .. }) if !categories.is_empty() => {
+                                Some((channel, categories.clone()))
+                            }
+                            _ => None,
+                        });
+            }
         }
     }
 }
@@ -1441,5 +1485,103 @@ mod tests {
         let two = vec![own[0], own[2]];
         assert!(!is_own_diverging_range(&two));
         assert_eq!(diverging_fill_after(two.clone(), dark), two);
+    }
+
+    /// The names of a categorical colour are pinned from the fill, and from
+    /// the stroke where nothing is filled, and a later scale over fewer rows
+    /// lists them all again in the pinned order, so each keeps its colour. A
+    /// name that was not pinned follows the pinned ones.
+    #[test]
+    fn pinned_names_keep_their_order_and_colours_on_the_fill_and_on_the_stroke() {
+        let palette = vec![
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [0.5, 0.5, 0.5, 1.0],
+        ];
+        let names = |list: &[&str]| Scale::Colour {
+            categories: list.iter().map(|n| (*n).to_string()).collect(),
+            palette: palette.clone(),
+        };
+        let fixed = FixedDomains {
+            x: false,
+            y: false,
+            colour: true,
+        };
+        for channel in [Channel::Fill, Channel::Stroke] {
+            let mut first = ScaleSet::new();
+            first.insert(channel, names(&["a", "b", "c"]));
+            let mut pins = PinnedDomains::default();
+            pins.capture(&first, fixed);
+            assert_eq!(
+                pins.colour_names,
+                Some((channel, vec!["a".into(), "b".into(), "c".into()])),
+                "{channel:?}"
+            );
+            assert!(!pins.is_empty());
+
+            // A filter leaves `c` and brings a new `z`.
+            let mut later = ScaleSet::new();
+            later.insert(channel, names(&["c", "z"]));
+            // A second capture changes nothing: the first composition's stand.
+            pins.capture(&later, fixed);
+            apply_colour_pin(&mut later, &pins);
+            let scale = later.get(channel).expect("the scale");
+            let listed: Vec<String> = scale
+                .colour_entries()
+                .into_iter()
+                .map(|(name, _)| name.into_owned())
+                .collect();
+            assert_eq!(listed, ["a", "b", "c", "z"], "{channel:?}");
+            assert_eq!(scale.map_colour("c"), Some(palette[2]), "{channel:?}");
+            assert_eq!(scale.map_colour("a"), Some(palette[0]), "{channel:?}");
+        }
+    }
+
+    /// Names pinned from the fill leave a categorical stroke over another
+    /// column as its rows give it, and a number column on the stroke pins
+    /// nothing.
+    #[test]
+    fn a_names_pin_holds_one_channel_and_a_number_on_the_stroke_pins_nothing() {
+        let names = |list: &[&str]| Scale::Colour {
+            categories: list.iter().map(|n| (*n).to_string()).collect(),
+            palette: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]],
+        };
+        let fixed = FixedDomains {
+            x: false,
+            y: false,
+            colour: true,
+        };
+        let mut first = ScaleSet::new();
+        first.insert(Channel::Fill, names(&["a", "b"]));
+        first.insert(Channel::Stroke, names(&["p", "q"]));
+        let mut pins = PinnedDomains::default();
+        pins.capture(&first, fixed);
+        let mut later = ScaleSet::new();
+        later.insert(Channel::Fill, names(&["b"]));
+        later.insert(Channel::Stroke, names(&["q"]));
+        apply_colour_pin(&mut later, &pins);
+        assert!(matches!(
+            later.get(Channel::Fill),
+            Some(Scale::Colour { categories, .. }) if categories == &["a".to_string(), "b".to_string()]
+        ));
+        assert!(matches!(
+            later.get(Channel::Stroke),
+            Some(Scale::Colour { categories, .. }) if categories == &["q".to_string()]
+        ));
+
+        let mut stroked = ScaleSet::new();
+        stroked.insert(
+            Channel::Stroke,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 0.0,
+                range_end: 1.0,
+            },
+        );
+        let mut pins = PinnedDomains::default();
+        pins.capture(&stroked, fixed);
+        assert!(pins.is_empty());
     }
 }

@@ -1537,7 +1537,7 @@ pub fn written_ends_held(
     }
 }
 
-/// `pins` with every axis the reader has navigated dropped. The colour pin stays:
+/// `pins` with every axis the reader has navigated dropped. The colour pins stay:
 /// navigation moves positions, not colours.
 ///
 /// The view extent is already on the scale by the time a pin would be applied
@@ -1553,6 +1553,7 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
         x_written: extent.x.is_none() && pins.x_written,
         y_written: extent.y.is_none() && pins.y_written,
         colour: pins.colour.clone(),
+        colour_names: pins.colour_names.clone(),
     }
 }
 

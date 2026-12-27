@@ -478,28 +478,30 @@ deviations:
       whatever data the marks then hold, and later filtering leaves it where it
       is, whether the colour paints numbers or names.
     brightfield_behaviour: |
-      `colorDomain: Fixed` is read as a pin on a colour that paints numbers. The
-      pin holds the two ends of a ramp, a diverging scale or a stepped one, and a
-      diverging scale's pivot, from the scales the plot's first composition drew
-      against, so a plot whose first render is already filtered pins the
-      filtered ends, as Mosaic does. The pin keeps the scale's own colours and
-      kind, and a fresh scale of another kind (the colour moved from a ramp to
-      names, or from a ramp to a diverging scale) stands as inferred.
+      `colorDomain: Fixed` pins a colour that paints numbers and one that
+      paints names. For numbers the pin holds the two ends of a ramp, a
+      diverging scale or a stepped one, and a diverging scale's pivot. For names
+      it holds the list of names and their order, on whichever of fill and
+      stroke carries the colour scale. Both are taken from the scales the
+      plot's first composition drew against, so a plot whose first render is
+      already filtered pins the filtered ends or names, as Mosaic does. The pin
+      keeps the scale's own colours and kind, and a fresh scale of another kind
+      (the colour moved from a ramp to names, or from a ramp to a diverging
+      scale) stands as inferred. A name the first composition did not hold is
+      listed after the pinned names when rows bring it.
 
-      Two cases are NOT pinned, and a spec using one gets a colour inferred from
-      the rows it is currently drawing: `Fixed` on a colour that paints
-      category names, and a number column on `stroke`, which builds no ramp
-      here. Where the shelf's domain row sets `fixed`, the edit rebuilds the
-      dashboard and the rebuild drops any committed selection, so the pin is
-      taken from the unfiltered rows.
+      One case is NOT pinned, and a spec using it gets a colour inferred from
+      the rows it is currently drawing: a number column on `stroke`, which
+      builds no ramp here. Where the shelf's domain row sets `fixed`, the edit
+      rebuilds the dashboard and the rebuild drops any committed selection, so
+      the pin is taken from the unfiltered rows.
     rationale: |
       A colour is pinned so that a value keeps its colour while another tile
-      sweeps the rows, which lets a reader compare the subset with the whole.
-      The capture moment is copied from Mosaic for the reason DEV-0005 gives
-      for the positional pins. A categorical colour already keeps a name's
-      colour by the name's slot in the palette, so the unread case changes
-      which names a legend lists under a filter rather than any colour, and it
-      is left for a change of its own.
+      sweeps the rows, which lets a reader compare the subset with the whole,
+      and so that a legend that filters its own plot goes on listing the names
+      it has not chosen. The capture moment is copied from Mosaic for the
+      reason DEV-0005 gives for the positional pins. A number on `stroke` is
+      left for a change of its own.
     affected_specs: []
     conformance_layers_suppressed: [3]
   - id: DEV-0019
