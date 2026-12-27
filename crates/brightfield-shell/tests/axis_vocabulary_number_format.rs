@@ -86,7 +86,7 @@ fn glyph_of(c: char) -> u32 {
 /// glyph decoded back to its character. The axis titles are a different size
 /// and the y title is rotated, so neither is in this list.
 fn label_runs(composed: &Composed) -> Vec<(f64, f64, String)> {
-    let by_glyph: Vec<(u32, char)> = "0123456789.,%+-kMG"
+    let by_glyph: Vec<(u32, char)> = "0123456789.,%+-e\u{2212}kMG"
         .chars()
         .map(|c| (glyph_of(c), c))
         .collect();
@@ -338,4 +338,68 @@ fn a_format_the_reader_cannot_parse_is_named_and_the_axis_draws_its_default_text
         strs(&["2.0k", "1.5k", "1.0k", "0.5k", "0.0k"])
     );
     assert_eq!(said(&mixed).len(), 1, "{:?}", said(&mixed));
+}
+
+/// **A generated histogram over a decimal-number column spanning -12 to 14
+/// prints plain `-10` and `10` ticks rather than `-1e+1` and `1e+1`.**
+///
+/// FineType assigns `representation.numeric.decimal_number` the specifier `,`.
+/// Written directly as `xTickFormat: ","`, d3-scale infers precision 1 in `g`
+/// notation over `[-12, 14]` and paints `−1e+1` and `1e+1`. The generated tile
+/// must write `,~f` so both Brightfield and Mosaic paint plain numbers.
+#[test]
+fn a_decimal_number_histogram_across_zero_paints_plain_ten_ticks() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("axis_vocabulary_number_format")
+        .join("decimal_utc_offset");
+    let config = dir.join("config");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &config);
+
+    let csv = dir.join("offsets.csv");
+    std::fs::write(
+        &csv,
+        "utc_offset\n-12\n-10\n-5\n-3.5\n0\n1\n5.5\n9.5\n10\n14\n",
+    )
+    .expect("write csv");
+
+    let mut record = brightfield_shell::column_record::SourceRecord::default();
+    record.fields.insert(
+        "utc_offset".to_string(),
+        brightfield_shell::column_record::FieldRecord {
+            label: Some("representation.numeric.decimal_number".to_string()),
+            nominated: true,
+            ..brightfield_shell::column_record::FieldRecord::default()
+        },
+    );
+    let package = brightfield_shell::column_record::flat_record_path(&csv).expect("record path");
+    brightfield_shell::column_record::write_record(
+        &package,
+        brightfield_shell::data_file::SOURCE,
+        &record,
+    )
+    .expect("write record");
+
+    let options = brightfield_shell::data_file::OpenOptions {
+        type_source: None,
+        ..brightfield_shell::data_file::OpenOptions::default()
+    };
+    let (opened, _) = brightfield_shell::data_file::open_traced(&csv.to_string_lossy(), &options)
+        .expect("open offsets csv");
+    let yaml = opened.dashboard.to_spec();
+    assert!(
+        yaml.contains("xTickFormat: \",~f\""),
+        "generated tile should write `,~f` rather than `,`:\n{yaml}"
+    );
+
+    let labels = painted_x(&opened.composed);
+    assert!(
+        labels.iter().any(|l| l == "\u{2212}10") && labels.iter().any(|l| l == "10"),
+        "expected plain −10 and 10 ticks, got {labels:?}"
+    );
+    assert!(
+        labels.iter().all(|l| !l.contains('e')),
+        "decimal-number axis must not paint scientific notation, got {labels:?}"
+    );
 }

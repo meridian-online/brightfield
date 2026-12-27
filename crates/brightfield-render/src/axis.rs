@@ -2254,6 +2254,40 @@ mod tests {
                 "100"
             ]
         );
+        let utc_symlog = Scale::Symlog {
+            domain_min: -12.0,
+            domain_max: 14.0,
+            range_start: 40.0,
+            range_end: 600.0,
+        };
+        for spec in [
+            None,
+            Some(",~f"),
+            Some(",d"),
+            Some("d"),
+            Some("~f"),
+            Some("~s"),
+        ] {
+            assert_eq!(
+                labels_under(&utc_symlog, spec),
+                ["\u{2212}10", "\u{2212}1", "0", "1", "10"],
+                "symlog over [-12, 14] with {spec:?}"
+            );
+        }
+        for spec in [
+            None,
+            Some(",~f"),
+            Some(",d"),
+            Some("d"),
+            Some("~f"),
+            Some("~s"),
+        ] {
+            assert_eq!(
+                labels_under(&linear(-12.0, 14.0), spec),
+                ["\u{2212}10", "\u{2212}5", "0", "5", "10"],
+                "linear over [-12, 14] with {spec:?}"
+            );
+        }
     }
 
     /// A band axis prints its categories and a time axis its seconds, whatever

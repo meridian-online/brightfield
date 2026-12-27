@@ -461,6 +461,26 @@ mod tests {
     }
 
     #[test]
+    fn grouped_preserves_sub_micro_and_fine_decimals_and_matches_recorded_comma() {
+        let prefer = Prefer {
+            number_format: Some(",".into()),
+            date_format: None,
+        };
+        let offer = offer_for(&facts("DOUBLE", "0.12345678"), &prefer).unwrap();
+        assert_eq!(
+            offer.choices.len(),
+            1 + NUMBER_FORMATS.len(),
+            "recorded `,` must match grouped rather than adding a duplicate `your own` row"
+        );
+        assert!(offer.choices[1].current);
+        assert_eq!(offer.choices[1].words, "0.12345678 · grouped");
+        assert_eq!(
+            print(FormatKind::Number, ",", "0.0000001").as_deref(),
+            Some("1e-7")
+        );
+    }
+
+    #[test]
     fn format_kind_accepts_only_valid_specifiers_of_its_kind() {
         for valid in [",", ",f", ",.2f", "~s", "%", "$,f", "$,.2f", "d"] {
             assert!(
