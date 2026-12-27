@@ -51,7 +51,8 @@ fn store() -> &'static Mutex<HashMap<String, Cached>> {
 
 /// Whether `statements` is a reading DuckDB answered for: one statement it read at
 /// least. A reading made without it, because its command line could not be started,
-/// is kept only for [`FALLBACK_TTL`], so a later call asks again once it expires.
+/// is kept for [`FALLBACK_TTL`] (`a_reading_is_kept_by_its_text`), so a later call
+/// asks again once it expires.
 fn duckdb_answered(statements: &[StatementReading]) -> bool {
     statements.iter().any(|s| s.read_by == "duckdb")
 }
