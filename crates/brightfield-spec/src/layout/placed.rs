@@ -4,8 +4,8 @@
 use crate::ast::{Component, Input, PlotNode, Spec};
 
 use super::{
-    compute_layout, compute_layout_with, is_legend_host, plot_above_legend, LayoutNode, Rect,
-    PLOT_TITLE_BAND,
+    compute_layout, compute_layout_with, is_legend_host, plot_above_legend, LayoutNode,
+    LegendHosts, Rect, PLOT_TITLE_BAND,
 };
 
 // ---------------------------------------------------------------------------
@@ -472,9 +472,10 @@ pub fn below_legends_with(
     title_height: &dyn Fn(&str, f64) -> f64,
 ) -> Vec<BelowLegend> {
     let placed = placed_legends_with(spec, viewport, title_height);
+    let hosts = LegendHosts::of(spec);
     let mut out = Vec::new();
     if let Some(root) = &spec.root {
-        collect_below_legends(root, "root", &placed, &mut out);
+        collect_below_legends(root, "root", &placed, &hosts, &mut out);
     }
     out
 }
@@ -483,18 +484,19 @@ fn collect_below_legends(
     component: &Component,
     path: &str,
     placed: &[PlacedLegend],
+    hosts: &LegendHosts<'_>,
     out: &mut Vec<BelowLegend>,
 ) {
     match component {
         Component::HConcat(concat) => {
             for (i, item) in concat.items.iter().enumerate() {
-                collect_below_legends(item, &format!("{path}/hconcat[{i}]"), placed, out);
+                collect_below_legends(item, &format!("{path}/hconcat[{i}]"), placed, hosts, out);
             }
         }
         Component::VConcat(concat) => {
             for (i, item) in concat.items.iter().enumerate() {
                 let item_path = format!("{path}/vconcat[{i}]");
-                match plot_above_legend(concat, i) {
+                match plot_above_legend(concat, i, hosts) {
                     Some(plot) => {
                         if let Some(legend) = placed.iter().find(|p| p.path == item_path) {
                             out.push(BelowLegend {
@@ -504,7 +506,7 @@ fn collect_below_legends(
                             });
                         }
                     }
-                    None => collect_below_legends(item, &item_path, placed, out),
+                    None => collect_below_legends(item, &item_path, placed, hosts, out),
                 }
             }
         }
@@ -838,6 +840,100 @@ hconcat:
         );
         let plots = placed_plots(&parsed.spec, Rect::zero());
         assert_eq!(plots[0].rect, Rect::new(0.0, 0.0, w, h + 30.0));
+    }
+
+    /// A legend for a plot that holds no mark takes its own box wherever the
+    /// two stand: in another concat than its plot, where a `width:` sizes it,
+    /// and after its plot in a `vconcat`, where it is given no band under the
+    /// plot and keeps the `width:` and `height:` it writes.
+    #[test]
+    fn a_legend_for_a_plot_of_legends_is_sized_wherever_it_stands() {
+        use super::super::{PAGE_LEGEND_HEIGHT, PAGE_LEGEND_WIDTH};
+        let (w, h) = (PAGE_LEGEND_WIDTH, PAGE_LEGEND_HEIGHT);
+        let boxes = |source: &str| -> Vec<(String, String, Rect)> {
+            let parsed = parse_spec(source, Format::Yaml).expect("parse");
+            page_legends_with(&parsed.spec, Rect::zero(), &|_, _| PLOT_TITLE_BAND)
+                .into_iter()
+                .map(|l| (l.path, l.plot_path, l.rect))
+                .collect()
+        };
+        let row = |path: &str, plot: &str, rect: Rect| (path.to_string(), plot.to_string(), rect);
+
+        // The plots in one column and their legends in the next.
+        let apart = "hconcat:\n  - vconcat:\n    - plot:\n      - legend: color\n      name: a\n      colorDomain: [0, 100]\n    - plot:\n      - legend: color\n      name: b\n      colorDomain: [0, 10]\n  - vconcat:\n    - legend: color\n      for: a\n    - legend: color\n      for: b\n      width: 300\n";
+        assert_eq!(
+            boxes(apart),
+            vec![
+                row(
+                    "root/hconcat[0]/vconcat[0]/plot[0]",
+                    "root/hconcat[0]/vconcat[0]",
+                    Rect::new(0.0, 0.0, w, h)
+                ),
+                row(
+                    "root/hconcat[0]/vconcat[1]/plot[0]",
+                    "root/hconcat[0]/vconcat[1]",
+                    Rect::new(0.0, h, w, h)
+                ),
+                row(
+                    "root/hconcat[1]/vconcat[0]",
+                    "root/hconcat[0]/vconcat[0]",
+                    Rect::new(w, 0.0, w, h)
+                ),
+                row(
+                    "root/hconcat[1]/vconcat[1]",
+                    "root/hconcat[0]/vconcat[1]",
+                    Rect::new(w, h, 300.0, h)
+                ),
+            ]
+        );
+
+        // A colour legend under its plot in one column.
+        let under = "vconcat:\n  - plot:\n    - legend: color\n    name: host\n    colorDomain: [0, 100]\n  - legend: color\n    for: host\n    width: 600\n    height: 80\n";
+        assert_eq!(
+            boxes(under),
+            vec![
+                row(
+                    "root/vconcat[0]/plot[0]",
+                    "root/vconcat[0]",
+                    Rect::new(0.0, 0.0, w, h)
+                ),
+                row(
+                    "root/vconcat[1]",
+                    "root/vconcat[0]",
+                    Rect::new(0.0, h, 600.0, 80.0)
+                ),
+            ]
+        );
+        let parsed = parse_spec(under, Format::Yaml).expect("parse");
+        assert_eq!(below_legends(&parsed.spec, Rect::zero()), Vec::new());
+    }
+
+    /// A colour legend under a plot that has a mark keeps the band under it,
+    /// as wide as the plot, whatever `width:` and `height:` it writes, and a
+    /// legend for it in another concat keeps a standalone legend's box.
+    #[test]
+    fn a_legend_for_a_plot_with_a_mark_keeps_its_band_and_its_box() {
+        use super::super::{BELOW_LEGEND_HEIGHT, DEFAULT_LEGEND_HEIGHT, DEFAULT_LEGEND_WIDTH};
+        let parsed = parse_spec(
+            "data:\n  t:\n    - { x: 1, y: 2 }\nhconcat:\n  - vconcat:\n    - plot:\n      - { mark: dot, data: { from: t }, x: x, y: y, fill: x }\n      name: p\n      width: 300\n      height: 200\n    - legend: color\n      for: p\n      width: 600\n      height: 80\n  - vconcat:\n    - legend: color\n      for: p\n      width: 600\n",
+            Format::Yaml,
+        )
+        .expect("parse");
+        assert_eq!(
+            page_legends_with(&parsed.spec, Rect::zero(), &|_, _| PLOT_TITLE_BAND),
+            Vec::new()
+        );
+        let below = below_legends(&parsed.spec, Rect::zero());
+        assert_eq!(below.len(), 1);
+        assert_eq!(
+            below[0].rect,
+            Rect::new(0.0, 200.0, 300.0, BELOW_LEGEND_HEIGHT)
+        );
+        let placed = placed_legends(&parsed.spec, Rect::zero());
+        assert_eq!(
+            placed[1].rect,
+            Rect::new(300.0, 0.0, DEFAULT_LEGEND_WIDTH, DEFAULT_LEGEND_HEIGHT)
+        );
     }
 
     /// A plot with a mark keeps the size it had, its legends are not listed as

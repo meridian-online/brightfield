@@ -2858,7 +2858,9 @@ fn collect_legends<'a>(component: &'a Component, path: &str, out: &mut Vec<Found
 /// (`resolve_legends`): an explicit `for: <name>` must match the `name`
 /// attribute of a plot that draws a column on the legend's channel (last-wins
 /// on a duplicate name, matching the resolver); an absent `for:` falls back to
-/// the file's sole such plot; a non-literal `for:` (a param) never binds.
+/// the file's sole such plot, and with no such plot reads the file's sole plot
+/// that has marks, which binds nothing; a non-literal `for:` (a param) never
+/// binds.
 ///
 /// The `as:` target is any selection: one `params:` declares, whatever its
 /// resolution, or a name it does not declare. A target declared as a plain
@@ -2937,6 +2939,17 @@ pub fn build_legend_bindings(spec: &Spec, warnings: &mut Vec<ParseWarning>) -> V
                     });
                     match (drawn.next(), drawn.next()) {
                         (Some((path, plot, column)), None) => (Some((path, plot)), Some(column)),
+                        // No plot draws the channel. The window gives such a
+                        // legend to the file's one plot whose scales call for
+                        // it, so the one plot with marks is the plot it reads,
+                        // and is told that a click selects nothing.
+                        (None, _) => {
+                            let mut marked = plots.iter().filter(|(_, plot)| has_marks(plot));
+                            match (marked.next(), marked.next()) {
+                                (Some((path, plot)), None) => (Some((path.as_str(), *plot)), None),
+                                _ => (None, None),
+                            }
+                        }
                         _ => (None, None),
                     }
                 }
@@ -5628,6 +5641,34 @@ hconcat:
         assert!(analysis.legend_bindings.is_empty());
         assert_eq!(missing(&analysis), vec!["color".to_string()]);
 
+        // The same with the legend apart and no `for:`: it reads the file's
+        // one plot with marks. Beside a second plot with marks it could mean
+        // either, and says nothing.
+        let apart = |second: &str| {
+            format!(
+                r#"
+hconcat:
+  - plot:
+    - mark: rectY
+      data: {{ from: t }}
+      x: {{ bin: x }}
+      y: {{ count: }}
+      fill: {{ max: grp }}
+{second}  - legend: color
+    as: $sel
+"#
+            )
+        };
+        let out = parse_spec(&apart(""), Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert_eq!(missing(&analysis), vec!["color".to_string()]);
+        let two = apart("  - plot:\n    - mark: frame\n");
+        let out = parse_spec(&two, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+
         // No marks at all: nothing bound, nothing said.
         let markless = r#"
 params:
@@ -5651,6 +5692,60 @@ hconcat:
         let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
         assert!(analysis.legend_bindings.is_empty());
         assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+    }
+
+    /// A legend spares nothing, so its column is checked against a mark of its
+    /// own plot too: a mark there that filters by the legend's selection and
+    /// reads a source without the column refuses the file, and the file opens
+    /// once that source has the column.
+    #[test]
+    fn a_legends_column_is_checked_against_a_mark_of_its_own_plot() {
+        let file = |second_source: &str| {
+            format!(
+                r#"
+params:
+  sel: {{ select: crossfilter }}
+data:
+  a:
+    - {{ x: 1, y: 10, grp: p }}
+    - {{ x: 2, y: 20, grp: q }}
+  b:
+{second_source}
+plot:
+  - mark: dot
+    data: {{ from: a }}
+    x: x
+    y: y
+    fill: grp
+  - mark: dot
+    data: {{ from: b, filterBy: $sel }}
+    x: x
+    y: y
+  - legend: color
+    as: $sel
+"#
+            )
+        };
+        let without = file("    - { x: 1, y: 10 }\n    - { x: 2, y: 20 }");
+        let out = parse_spec(&without, Format::Yaml).expect("parses");
+        match analyse_spec(&out.spec).expect_err("the second mark cannot filter by grp") {
+            ParseError::CrossfilterColumnUnprojected {
+                mark,
+                column,
+                alternatives,
+                ..
+            } => {
+                assert_eq!(mark, "root/plot[1]/mark[dot]");
+                assert_eq!(column, "grp");
+                assert_eq!(alternatives, vec!["x".to_string(), "y".to_string()]);
+            }
+            other => panic!("expected CrossfilterColumnUnprojected, got {other:?}"),
+        }
+        let with = file("    - { x: 1, y: 10, grp: p }\n    - { x: 2, y: 20, grp: q }");
+        let out = parse_spec(&with, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("the file opens");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(analysis.legend_bindings[0].column, "grp");
     }
 
     /// The backwards-wiring trap, pinned: the legend's `as:` is a

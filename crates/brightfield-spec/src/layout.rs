@@ -310,6 +310,7 @@ pub fn compute_layout_with(
     viewport: Rect,
     title_height: &dyn Fn(&str, f64) -> f64,
 ) -> LayoutTree {
+    let hosts = LegendHosts::of(spec);
     spec.root.as_ref().map(|root| {
         layout_component(
             root,
@@ -317,6 +318,7 @@ pub fn compute_layout_with(
             viewport.y,
             Avail::from_viewport(viewport),
             title_height,
+            &hosts,
         )
     })
 }
@@ -330,16 +332,20 @@ fn layout_component(
     y: f64,
     avail: Avail,
     title_height: &dyn Fn(&str, f64) -> f64,
+    hosts: &LegendHosts<'_>,
 ) -> LayoutNode {
     match component {
-        Component::Plot(plot) => layout_plot(plot, x, y, avail, title_height),
-        Component::HConcat(concat) => layout_hconcat(concat, x, y, avail, title_height),
-        Component::VConcat(concat) => layout_vconcat(concat, x, y, avail, title_height),
+        Component::Plot(plot) => layout_plot(plot, x, y, avail, title_height, hosts),
+        Component::HConcat(concat) => layout_hconcat(concat, x, y, avail, title_height, hosts),
+        Component::VConcat(concat) => layout_vconcat(concat, x, y, avail, title_height, hosts),
         Component::HSpace(space) => layout_hspace(space, x, y),
         Component::VSpace(space) => layout_vspace(space, x, y),
-        Component::Legend(_) => LayoutNode::Legend {
-            rect: Rect::new(x, y, DEFAULT_LEGEND_WIDTH, DEFAULT_LEGEND_HEIGHT),
-        },
+        Component::Legend(legend) => {
+            let (w, h) = hosts.box_of(legend);
+            LayoutNode::Legend {
+                rect: Rect::new(x, y, w, h),
+            }
+        }
         Component::Input(input) => LayoutNode::Input {
             rect: Rect::new(x, y, input_widget_width(input), input_widget_height(input)),
         },
@@ -368,7 +374,11 @@ fn layout_component(
 /// A measurement pass rather than a second layout pass: measuring by laying the
 /// subtree out unconstrained and reading its rect would double the recursion at
 /// every level of a concat tree.
-fn intrinsic_size(component: &Component, title_height: &dyn Fn(&str, f64) -> f64) -> (f64, f64) {
+fn intrinsic_size(
+    component: &Component,
+    title_height: &dyn Fn(&str, f64) -> f64,
+    hosts: &LegendHosts<'_>,
+) -> (f64, f64) {
     match component {
         Component::Plot(plot) => {
             legend_host_size(plot).unwrap_or_else(|| (plot_width(plot), plot_height(plot)))
@@ -377,11 +387,7 @@ fn intrinsic_size(component: &Component, title_height: &dyn Fn(&str, f64) -> f64
             let (w, h) = concat
                 .items
                 .iter()
-                .enumerate()
-                .map(|(i, item)| {
-                    legend_beside_host(concat, i)
-                        .unwrap_or_else(|| intrinsic_size(item, title_height))
-                })
+                .map(|item| intrinsic_size(item, title_height, hosts))
                 .fold((0.0_f64, 0.0_f64), |(w, h), (cw, ch)| (w + cw, h.max(ch)));
             let title_h = concat
                 .title
@@ -394,12 +400,11 @@ fn intrinsic_size(component: &Component, title_height: &dyn Fn(&str, f64) -> f64
                 .items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| match plot_above_legend(concat, i) {
+                .map(|(i, item)| match plot_above_legend(concat, i, hosts) {
                     // A legend under its plot is as wide as that plot, so it adds
                     // no width of its own to the column.
                     Some(_) => (0.0, BELOW_LEGEND_HEIGHT),
-                    None => legend_beside_host(concat, i)
-                        .unwrap_or_else(|| intrinsic_size(item, title_height)),
+                    None => intrinsic_size(item, title_height, hosts),
                 })
                 .fold((0.0_f64, 0.0_f64), |(w, h), (cw, ch)| (w.max(cw), h + ch));
             let title_h = concat
@@ -416,7 +421,7 @@ fn intrinsic_size(component: &Component, title_height: &dyn Fn(&str, f64) -> f64
             0.0,
             resolve_space_value(&space.value, DEFAULT_BASE_FONT_SIZE),
         ),
-        Component::Legend(_) => (DEFAULT_LEGEND_WIDTH, DEFAULT_LEGEND_HEIGHT),
+        Component::Legend(legend) => hosts.box_of(legend),
         Component::Input(input) => (input_widget_width(input), input_widget_height(input)),
         Component::Mark(_) => (DEFAULT_PLOT_WIDTH, DEFAULT_PLOT_HEIGHT),
         Component::Interactor(_) => (0.0, 0.0),
@@ -637,6 +642,7 @@ fn layout_plot(
     y: f64,
     avail: Avail,
     title_height: &dyn Fn(&str, f64) -> f64,
+    hosts: &LegendHosts<'_>,
 ) -> LayoutNode {
     if let Some((w, h)) = legend_host_size(plot) {
         // The legends stand one under the other, each in its own box; an item
@@ -661,6 +667,7 @@ fn layout_plot(
                         height: Some(0.0),
                     },
                     title_height,
+                    hosts,
                 ),
             })
             .collect();
@@ -681,7 +688,7 @@ fn layout_plot(
     let children: Vec<LayoutNode> = plot
         .items
         .iter()
-        .map(|item| layout_component(item, x, y, inner, title_height))
+        .map(|item| layout_component(item, x, y, inner, title_height, hosts))
         .collect();
     LayoutNode::Plot {
         rect: Rect::new(x, y, w, h),
@@ -695,15 +702,16 @@ fn layout_hconcat(
     y: f64,
     avail: Avail,
     title_height: &dyn Fn(&str, f64) -> f64,
+    hosts: &LegendHosts<'_>,
 ) -> LayoutNode {
     let measured: Vec<(f64, bool)> = concat
         .items
         .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let width = legend_beside_host(concat, i)
-                .map_or_else(|| intrinsic_size(item, title_height).0, |(w, _)| w);
-            (width, component_flexes(item))
+        .map(|item| {
+            (
+                intrinsic_size(item, title_height, hosts).0,
+                component_flexes(item),
+            )
         })
         .collect();
     let concat_w = avail
@@ -721,24 +729,20 @@ fn layout_hconcat(
     let mut cursor_x = x;
     let mut max_height: f64 = 0.0;
 
-    for (i, (item, share)) in concat.items.iter().zip(shares).enumerate() {
-        let child = match legend_beside_host(concat, i) {
-            Some((w, h)) => LayoutNode::Legend {
-                rect: Rect::new(cursor_x, child_y, w, h),
+    for (item, share) in concat.items.iter().zip(shares) {
+        let child = layout_component(
+            item,
+            cursor_x,
+            child_y,
+            Avail {
+                width: share,
+                height: component_flexes(item)
+                    .then_some(child_avail_height)
+                    .flatten(),
             },
-            None => layout_component(
-                item,
-                cursor_x,
-                child_y,
-                Avail {
-                    width: share,
-                    height: component_flexes(item)
-                        .then_some(child_avail_height)
-                        .flatten(),
-                },
-                title_height,
-            ),
-        };
+            title_height,
+            hosts,
+        );
         let r = child.rect();
         cursor_x += r.width;
         max_height = max_height.max(r.height);
@@ -801,30 +805,57 @@ fn legend_host_size(plot: &PlotNode) -> Option<(f64, f64)> {
     })
 }
 
-/// The box of the legend at `index` of `concat` when its `for:` names a plot
-/// of the same concat that holds legends and no mark: such a plot has no band
-/// at its right or under it for the legend to be drawn in, so the legend is
-/// drawn where it stands and takes [`page_legend_size`]. `None` for any other
-/// item, which keeps the size it had.
-fn legend_beside_host(concat: &ConcatNode, index: usize) -> Option<(f64, f64)> {
-    let Component::Legend(legend) = concat.items.get(index)? else {
-        return None;
-    };
-    let Some(ValueOrParamRef::Value(SpecValue::String(named))) = legend.options.get("for") else {
-        return None;
-    };
-    concat
-        .items
-        .iter()
-        .any(|item| {
-            matches!(
-                item,
-                Component::Plot(plot)
-                    if is_legend_host(plot)
-                        && matches!(plot.attributes.get("name"), Some(SpecValue::String(n)) if n == named)
-            )
-        })
-        .then(|| page_legend_size(legend))
+/// The names that a legend's `for:` resolves to a plot that holds legends and
+/// no mark ([`is_legend_host`]), wherever in the file the plot and the legend
+/// stand. A name two plots answer to means the later of them, as it does for
+/// [`page_legends_with`], which lists the legends this sizes.
+pub(crate) struct LegendHosts<'a> {
+    names: Vec<&'a str>,
+}
+
+impl<'a> LegendHosts<'a> {
+    /// The hosts of `spec`.
+    pub(crate) fn of(spec: &'a Spec) -> Self {
+        let plots = collect_plot_nodes(spec);
+        let name_of = |plot: &'a PlotNode| match plot.attributes.get("name") {
+            Some(SpecValue::String(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        let names = plots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, plot))| {
+                let name = name_of(plot)?;
+                let last = !plots[i + 1..]
+                    .iter()
+                    .any(|(_, later)| name_of(later) == Some(name));
+                (last && is_legend_host(plot)).then_some(name)
+            })
+            .collect();
+        Self { names }
+    }
+
+    /// Whether `legend` is `for:` a plot that holds legends and no mark. Such
+    /// a plot has no band at its right or under it for the legend to be drawn
+    /// in, so the legend is drawn where it stands.
+    pub(crate) fn hosts(&self, legend: &LegendNode) -> bool {
+        matches!(
+            legend.options.get("for"),
+            Some(ValueOrParamRef::Value(SpecValue::String(named)))
+                if self.names.contains(&named.as_str())
+        )
+    }
+
+    /// The box a legend that stands by itself in the layout takes:
+    /// [`page_legend_size`] for one that is drawn where it stands, and
+    /// [`DEFAULT_LEGEND_WIDTH`] by [`DEFAULT_LEGEND_HEIGHT`] for any other.
+    fn box_of(&self, legend: &LegendNode) -> (f64, f64) {
+        if self.hosts(legend) {
+            page_legend_size(legend)
+        } else {
+            (DEFAULT_LEGEND_WIDTH, DEFAULT_LEGEND_HEIGHT)
+        }
+    }
 }
 
 /// The plot a colour legend sits under in a `vconcat`: the index of the nearest
@@ -835,11 +866,13 @@ fn legend_beside_host(concat: &ConcatNode, index: usize) -> Option<(f64, f64)> {
 /// not beside in this `vconcat`, one that names none, one whose `for:` is a
 /// `$param`, one that is not a colour legend, and one that comes before the plot
 /// it names are all not under a plot, and keep the standalone legend's own rect.
-fn plot_above_legend(concat: &ConcatNode, index: usize) -> Option<usize> {
+/// So does one whose plot holds legends and no mark (`hosts`): that plot draws
+/// no data area for a band to sit under, and the legend takes its own box.
+fn plot_above_legend(concat: &ConcatNode, index: usize, hosts: &LegendHosts<'_>) -> Option<usize> {
     let Component::Legend(legend) = concat.items.get(index)? else {
         return None;
     };
-    if legend.channel != LegendChannel::Color {
+    if legend.channel != LegendChannel::Color || hosts.hosts(legend) {
         return None;
     }
     let Some(ValueOrParamRef::Value(SpecValue::String(named))) = legend.options.get("for") else {
@@ -860,20 +893,18 @@ fn layout_vconcat(
     y: f64,
     avail: Avail,
     title_height: &dyn Fn(&str, f64) -> f64,
+    hosts: &LegendHosts<'_>,
 ) -> LayoutNode {
     let under: Vec<Option<usize>> = (0..concat.items.len())
-        .map(|i| plot_above_legend(concat, i))
+        .map(|i| plot_above_legend(concat, i, hosts))
         .collect();
     let intrinsic: Vec<(f64, f64)> = concat
         .items
         .iter()
         .zip(&under)
-        .enumerate()
-        .map(|(i, (item, under))| match under {
+        .map(|(item, under)| match under {
             Some(_) => (0.0, BELOW_LEGEND_HEIGHT),
-            None => {
-                legend_beside_host(concat, i).unwrap_or_else(|| intrinsic_size(item, title_height))
-            }
+            None => intrinsic_size(item, title_height, hosts),
         })
         .collect();
     let concat_w = avail
@@ -897,8 +928,7 @@ fn layout_vconcat(
     let mut cursor_y = y + title_h;
     let mut max_width: f64 = 0.0;
 
-    for (i, ((item, share), under)) in concat.items.iter().zip(shares).zip(under).enumerate() {
-        let beside_host = legend_beside_host(concat, i);
+    for ((item, share), under) in concat.items.iter().zip(shares).zip(under) {
         let child = match under {
             // The band under a plot: as wide as the plot above it, and
             // [`BELOW_LEGEND_HEIGHT`] high whatever the column is offered.
@@ -910,12 +940,6 @@ fn layout_vconcat(
                     BELOW_LEGEND_HEIGHT,
                 ),
             },
-            None if beside_host.is_some() => {
-                let (w, h) = beside_host.unwrap_or_default();
-                LayoutNode::Legend {
-                    rect: Rect::new(x, cursor_y, w, h),
-                }
-            }
             None => layout_component(
                 item,
                 x,
@@ -925,6 +949,7 @@ fn layout_vconcat(
                     height: share,
                 },
                 title_height,
+                hosts,
             ),
         };
         let r = child.rect();
