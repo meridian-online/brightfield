@@ -45,8 +45,9 @@
 //!
 //! The names of the steps left out are kept with the mark that the run is a
 //! preview ([`crate::run::mark_preview_without`]), so the window still takes the
-//! record on and shows them as not run. A Protocol that writes no file is
-//! previewed in its own folder as it stands.
+//! record on and shows them as not run. A Protocol that writes no file, has no
+//! step left to Run and connects to no database is previewed in its own folder
+//! as it stands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -146,10 +147,16 @@ const ARC_REFUSES_A_DOWNLOAD: &str = "this run may not download packs";
 /// not installed is a preview that was not run ([`NOT_PREVIEWED_ONLY_RUN`]), so an open
 /// carries on over the tables the last run made. The preflight names the steps that lack a
 /// pack by what the Protocol's own manifest would run, and the stand-in may run more: a step
-/// run without its writing is new to arc, and so is each step after it. Nothing has run when
-/// arc refuses, since it does so before the first step.
+/// run without its writing is new to arc, and so is each step after it.
+///
+/// arc refuses such a run before its first step and leaves no record of it, so a run that
+/// has a record is told as it is: one whose nested Protocol (`run_protocol`) was refused a
+/// download part-way through ran the steps before it, and its failure is arc's to say.
 fn past_a_missing_pack(dir: &Path, finished: Finished) -> Finished {
-    if finished.succeeded || !finished.log.contains(ARC_REFUSES_A_DOWNLOAD) {
+    if finished.succeeded
+        || finished.record.is_some()
+        || !finished.log.contains(ARC_REFUSES_A_DOWNLOAD)
+    {
         return finished;
     }
     held(dir, &finished.log, NOT_PREVIEWED_ONLY_RUN)
@@ -159,8 +166,9 @@ fn past_a_missing_pack(dir: &Path, finished: Finished) -> Finished {
 /// the nested Protocol counts as sending.
 const NESTED_DEPTH: usize = 8;
 
-/// Whether the step `step` of the Protocol in `dir` sends rows to a service when it runs:
-/// its operator is one of [`SENDS_ROWS`], or it runs a nested Protocol (`run_protocol`) with
+/// Whether a step of the Protocol in `dir` whose operator is `op` sends rows to a service
+/// when it runs: `op` is one of [`SENDS_ROWS`], or it runs the nested Protocol `protocol`
+/// names (`run_protocol`) with
 /// such a step in it, at any depth. A nested Protocol that is not a folder beside this one,
 /// or cannot be read, counts as sending
 /// (`a_step_that_runs_a_protocol_that_sends_rows_is_left_to_run`).
@@ -2266,6 +2274,10 @@ mod tests {
         let other = past_a_missing_pack(dir.path(), finished(false, "Catalog Error: no table"));
         assert_eq!(other.log, "Catalog Error: no table");
         assert!(past_a_missing_pack(dir.path(), finished(true, refused)).succeeded);
+        // A run with a record ran steps before a nested Protocol was refused.
+        let mut ran = finished(false, refused);
+        ran.record = Some(dir.path().join("run.json"));
+        assert_eq!(past_a_missing_pack(dir.path(), ran).log, refused);
     }
 
     #[test]
