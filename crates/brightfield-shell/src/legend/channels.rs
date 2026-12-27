@@ -1450,6 +1450,104 @@ vconcat:
         assert_eq!(ramp_of(&block).size(), ramp_of(&plain_block).size());
     }
 
+    /// The horizontal lines and the texts the legends at the plots' right
+    /// paint: each line as its two ends, left first, and each text as where
+    /// it starts and what it says.
+    fn painted_at_right(composed: &Composed) -> (Vec<[egui::Pos2; 2]>, Vec<(egui::Pos2, String)>) {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(frame(), |ui| {
+            draw_right_legends(ui, egui::Pos2::ZERO, composed);
+        });
+        let mut lines = Vec::new();
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::Shape::LineSegment { points, .. } if points[0].y == points[1].y => {
+                    let mut ends = *points;
+                    ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+                    lines.push(ends);
+                }
+                egui::Shape::Text(text) => texts.push((text.pos, text.galley.text().to_string())),
+                _ => {}
+            }
+        }
+        (lines, texts)
+    }
+
+    /// A legend at a plot's right that writes a `tickSize:` draws a tick that
+    /// long from its ramp to each value it names, and starts the value that
+    /// far and a gap from the ramp. One that writes none draws no tick and
+    /// keeps its values a label's gap from the ramp. A stepped legend draws a
+    /// tick from its steps to each value it names, and runs a `height:` it
+    /// writes.
+    #[test]
+    fn a_tick_runs_from_a_ramp_at_a_plots_right_to_each_value() {
+        use meridian_design::spacing;
+        let (_dir, plain) = three_legends("  - legend: opacity\n");
+        let (_, block) = band_and_block(&plain);
+        let ramp = ramp_of(&block);
+        let (lines, texts) = painted_at_right(&plain);
+        assert!(lines.is_empty(), "a legend with no tickSize drew a tick");
+        let values: Vec<&(egui::Pos2, String)> =
+            texts.iter().filter(|(_, text)| text != "w").collect();
+        assert_eq!(values.len(), 2, "{texts:?}");
+        for (at, _) in &values {
+            assert_eq!(at.x, ramp.right() + spacing::ICON_LABEL_GAP);
+        }
+
+        let (_dir, ticked) = three_legends("  - legend: opacity\n    tickSize: 12\n");
+        let (_, block) = band_and_block(&ticked);
+        let ramp = ramp_of(&block);
+        let (lines, texts) = painted_at_right(&ticked);
+        assert_eq!(lines.len(), 2, "a tick for each end: {lines:?}");
+        for [from, to] in &lines {
+            assert_eq!(from.x, ramp.right());
+            assert_eq!(to.x, ramp.right() + 12.0);
+            assert!(from.y >= ramp.top() && from.y <= ramp.bottom());
+        }
+        let values: Vec<&(egui::Pos2, String)> =
+            texts.iter().filter(|(_, text)| text != "w").collect();
+        assert_eq!(values.len(), 2, "{texts:?}");
+        for (at, _) in &values {
+            assert_eq!(at.x, ramp.right() + 12.0 + spacing::SPACE_1);
+        }
+
+        // Steps: a tick to each value named, and a stack taller than the
+        // default ramp under a height that allows it.
+        let stepped = |options: &str| {
+            let (dir, composed) = three_legends(&format!(
+                "  - legend: opacity\n{options}opacityScale: quantize\n"
+            ));
+            let (_, block) = band_and_block(&composed);
+            let steps: Vec<egui::Rect> = block
+                .parts
+                .iter()
+                .map(|part| match part {
+                    LegendPart::Step { rect, .. } => *rect,
+                    other => panic!("not a step: {other:?}"),
+                })
+                .collect();
+            let (lines, texts) = painted_at_right(&composed);
+            drop(dir);
+            (steps, lines, texts)
+        };
+        let (steps, lines, _) = stepped("");
+        assert_eq!(steps.len(), 5);
+        assert!(lines.is_empty(), "steps with no tickSize drew a tick");
+        let plain_height: f32 = steps.iter().map(|step| step.height()).sum();
+        let (steps, lines, texts) = stepped("    tickSize: 8\n    height: 260\n");
+        assert_eq!(steps.len(), 5);
+        let height: f32 = steps.iter().map(|step| step.height()).sum();
+        assert!(height > plain_height, "{height} is not over {plain_height}");
+        let edge = steps[0].right();
+        let values = texts.iter().filter(|(_, text)| text != "w").count();
+        assert!(values >= 2, "{texts:?}");
+        assert_eq!(lines.len(), values, "a tick for each value named");
+        for [from, to] in &lines {
+            assert_eq!((from.x, to.x), (edge, edge + 8.0));
+        }
+    }
+
     /// A legend the file does not put on the plot is not drawn, whatever the
     /// plot's rows could show: an opacity column with no `legend: opacity`
     /// gives up no band.
