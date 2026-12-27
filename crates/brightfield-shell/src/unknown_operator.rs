@@ -17,7 +17,7 @@
 //! [`read_protocol`] hands arc a copy of the manifest in a scratch folder, as arc reads a Protocol
 //! from a folder, with pipeline steps' SQL files named by their path in the Protocol's own folder
 //! and in-folder hook SQL files copied to the same relative path under the scratch folder
-//! ([`stage_hook_sql`]), because arc refuses a hook SQL path outside the folder it reads.
+//! (`stage_hook_sql`), because arc refuses a hook SQL path outside the folder it reads.
 
 use std::path::Path;
 

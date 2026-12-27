@@ -23,59 +23,85 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use arc::spec::{StatementForm, StatementReading};
 
 /// How many SQL texts' readings are kept before the store starts again.
 const KEPT: usize = 512;
 
+/// How long a refusal or a reading made without DuckDB is kept, matching arc's
+/// own lifetime for a DuckDB it could not start: long enough that redrawing the
+/// window does not spawn a failing process per frame, short enough to recover
+/// once DuckDB answers.
+const FALLBACK_TTL: Duration = Duration::from_secs(30);
+
 type Readings = Arc<[StatementReading]>;
 
+struct Cached {
+    reading: Option<Readings>,
+    expires_at: Option<Instant>,
+}
+
 /// The readings kept, by the SQL text each is of.
-fn store() -> &'static Mutex<HashMap<String, Readings>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Readings>>> = OnceLock::new();
+fn store() -> &'static Mutex<HashMap<String, Cached>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Cached>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Whether `statements` is a reading DuckDB answered for: one statement it read at
 /// least. A reading made without it, because its command line could not be started,
-/// is not kept, so the next call asks again.
+/// is kept only for [`FALLBACK_TTL`], so a later call asks again once it expires.
 fn duckdb_answered(statements: &[StatementReading]) -> bool {
     statements.iter().any(|s| s.read_by == "duckdb")
 }
 
-fn keep(sql: &str, reading: Readings) {
+fn keep(sql: &str, reading: Option<Readings>, expires_at: Option<Instant>) {
     let mut kept = store()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if kept.len() >= KEPT && !kept.contains_key(sql) {
         kept.clear();
     }
-    kept.insert(sql.to_string(), reading);
+    kept.insert(
+        sql.to_string(),
+        Cached {
+            reading,
+            expires_at,
+        },
+    );
 }
 
 /// arc's reading of each statement of `sql` as DuckDB SQL, or `None` when arc
-/// refuses to read it. A reading DuckDB answered for is kept, and a later call with
-/// the same text is answered from the store; a refusal, or a reading made without
-/// DuckDB, is asked for again (`a_reading_is_kept_by_its_text`).
+/// refuses to read it. A reading DuckDB answered for is kept indefinitely; a
+/// refusal, or a reading made without DuckDB, is kept for `FALLBACK_TTL` (30
+/// seconds) so redraws do not spawn DuckDB per frame and is asked for again once
+/// that expires (`a_reading_is_kept_by_its_text`).
 #[must_use]
 pub fn statements(sql: &str) -> Option<Readings> {
-    if let Some(kept) = store()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(sql)
     {
-        return Some(kept.clone());
+        let kept = store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = kept.get(sql) {
+            if entry.expires_at.is_none_or(|at| at > Instant::now()) {
+                return entry.reading.clone();
+            }
+        }
     }
     // Read outside the lock: a reading may wait on the DuckDB command line.
     let options = arc::spec::ReadOptions {
         duckdb: crate::run::reading_duckdb(),
     };
-    let reading = Readings::from(arc::spec::read_sql_statements(sql, "duckdb", &options).ok()?);
-    if duckdb_answered(&reading) {
-        keep(sql, reading.clone());
-    }
-    Some(reading)
+    let reading = arc::spec::read_sql_statements(sql, "duckdb", &options)
+        .ok()
+        .map(Readings::from);
+    let expires_at = match &reading {
+        Some(statements) if duckdb_answered(statements) => None,
+        _ => Some(Instant::now() + FALLBACK_TTL),
+    };
+    keep(sql, reading.clone(), expires_at);
+    reading
 }
 
 /// Keep `statements`, arc's reading of a Protocol step whose SQL is `sql`, so a
@@ -84,7 +110,7 @@ pub fn statements(sql: &str) -> Option<Readings> {
 /// [`statements`] keeps its own.
 pub fn remember(sql: &str, statements: &[StatementReading]) {
     if duckdb_answered(statements) {
-        keep(sql, Readings::from(statements));
+        keep(sql, Some(Readings::from(statements)), None);
     }
 }
 
@@ -486,13 +512,30 @@ mod tests {
         let first = statements(sql).expect("arc reads it");
         let again = statements(sql).expect("arc reads it");
         assert!(Arc::ptr_eq(&first, &again));
+        assert!(
+            store()
+                .lock()
+                .unwrap()
+                .get(sql)
+                .is_some_and(|entry| entry.expires_at.is_none()),
+            "DuckDB-answered readings stay without expiry"
+        );
 
-        // A text DuckDB did not answer for is not kept in the store, so a later
-        // call asks arc again.
+        // A text DuckDB did not answer for is kept with a short expiry so
+        // redraws hit the store, and asked for again once that expiry passes.
         let unread = "COPY kept_by_text TO 'unended";
         let reading = statements(unread).expect("arc returns an unread entry");
         assert!(reading.iter().all(|s| s.read_by != "duckdb"));
-        assert!(store().lock().unwrap().get(unread).is_none());
+        let cached_again = statements(unread).expect("cached fallback answers within TTL");
+        assert!(Arc::ptr_eq(&reading, &cached_again));
+        {
+            let mut guard = store().lock().unwrap();
+            let entry = guard.get_mut(unread).expect("fallback entry stored");
+            assert!(entry.expires_at.is_some());
+            entry.expires_at = Some(Instant::now() - Duration::from_secs(1));
+        }
+        let refreshed = statements(unread).expect("expired fallback asks arc again");
+        assert!(!Arc::ptr_eq(&reading, &refreshed));
     }
 
     #[test]
