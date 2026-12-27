@@ -2953,6 +2953,7 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
             | MarkKind::VectorX
             | MarkKind::VectorY
             | MarkKind::Spike
+            | MarkKind::Image
             | MarkKind::Voronoi
             | MarkKind::DelaunayLink
     )
@@ -5824,6 +5825,35 @@ hconcat:
     }
 
     // --- highlight consumer bindings ---
+
+    /// Each specialist mark that draws a shape for each row takes a highlight
+    /// with no other mark beside it. A mesh or a hull is one shape for many
+    /// rows, and takes none.
+    #[test]
+    fn a_specialist_mark_of_one_shape_a_row_takes_a_highlight() {
+        let subscribes = |mark: &str| {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, src: c }}\n  \
+                 - {{ select: toggleX, as: $picked }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            let subscribed = analysis
+                .selection_subscribers
+                .get("picked")
+                .is_some_and(|subs| !subs.is_empty());
+            assert_eq!(subscribed, analysis.highlight_bindings.len() == 1, "{mark}");
+            subscribed
+        };
+        for mark in ["image", "vector", "spike", "hexagon", "waffleY", "voronoi"] {
+            assert!(subscribes(mark), "{mark}");
+        }
+        for mark in ["hull", "voronoiMesh", "delaunayMesh"] {
+            assert!(!subscribes(mark), "{mark}");
+        }
+    }
 
     /// a `highlight, by: $sel, opacity:` builds one binding carrying the
     /// parent-plot identity, the consumed selection, and the resolved style; and

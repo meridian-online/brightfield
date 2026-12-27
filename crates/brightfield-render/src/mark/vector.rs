@@ -57,8 +57,8 @@ impl VectorShape {
 }
 
 /// How many pixels long one unit of a `length` column is: the middle value is
-/// [`LENGTH`] long, and the unit is shortened when the greatest would pass
-/// [`LONGEST`]. This is Observable Plot's default length scale. `None` for a
+/// `LENGTH` long, and the unit is shortened when the greatest would pass
+/// `LONGEST`. This is Observable Plot's default length scale. `None` for a
 /// column with no number in it.
 #[must_use]
 pub fn length_unit(values: &[Option<f64>]) -> Option<f64> {
