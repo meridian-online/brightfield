@@ -965,6 +965,19 @@ pub fn resolve_pinned_scales_and_rows_past(
     (scales, rows_past)
 }
 
+/// The field that says what `channel`'s axis is made of: `col`, or for a pixel
+/// grid, whose rows are cells, the axis's end that each of them carries.
+fn axis_field<'a>(
+    schema: &'a arrow::datatypes::Schema,
+    channel: Channel,
+    col: &str,
+) -> Option<&'a arrow::datatypes::Field> {
+    schema
+        .field_with_name(col)
+        .ok()
+        .or_else(|| crate::mark::grid_end_field(schema, channel))
+}
+
 /// When an empty batch (e.g. a raster emptied by explicit `xDomain` /
 /// `yDomain`, or a plot with `Fixed` domains panned past its rows) inferred no
 /// positional scale on a pinned axis, seed the positional scale from the pin so
@@ -1000,16 +1013,8 @@ fn seed_written_empty_scales(
                     continue;
                 }
                 let numeric_column = match entry.channel_map.get(channel) {
-                    // A pixel grid's rows are cells, which carry the axis's two
-                    // ends in place of the column.
-                    Some(col) => {
-                        let schema = entry.batch.schema();
-                        schema
-                            .field_with_name(col)
-                            .ok()
-                            .or_else(|| crate::mark::grid_end_field(&schema, channel))
-                            .is_some_and(|f| f.data_type().is_numeric())
-                    }
+                    Some(col) => axis_field(&entry.batch.schema(), channel, col)
+                        .is_some_and(|f| f.data_type().is_numeric()),
                     None => entry.channel_map.literal(channel).is_some(),
                 };
                 if !numeric_column {
@@ -1034,7 +1039,7 @@ fn seed_written_empty_scales(
             }
             PinnedDomain::Time(lo, hi) => {
                 let temporal_column = entry.channel_map.get(channel).is_some_and(|col| {
-                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                    axis_field(&entry.batch.schema(), channel, col).is_some_and(|f| {
                         matches!(
                             f.data_type(),
                             arrow::datatypes::DataType::Timestamp(_, _)
@@ -5514,6 +5519,39 @@ mod tests {
                 .any(|&v| (f32::from_bits(v) - 300.0).abs() < 1e-3),
             "frame-anchored text clip must extend to full chart width 300.0"
         );
+    }
+
+    /// A pixel grid with no cells carries its axis's ends in place of the
+    /// column, and keeps an axis of dates by them.
+    #[test]
+    fn an_empty_pixel_grid_keeps_its_pinned_axis_of_dates() {
+        let seeded = |end: DataType| {
+            let schema = Arc::new(Schema::new(vec![Field::new("__bf_grid_x0", end, true)]));
+            let empty = RecordBatch::new_empty(schema);
+            let mut cm = ChannelMap::new();
+            cm.insert(Channel::X, "day".to_string());
+            let renderer = crate::mark::RasterRenderer::default();
+            let entry = ChartData {
+                batch: &empty,
+                channel_map: &cm,
+                renderer: &renderer,
+                layout: ChartLayout::new(300.0, 200.0),
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            };
+            let pins = PinnedDomains {
+                x: Some(PinnedDomain::Time(0, 86_400_000_000)),
+                x_written: true,
+                ..PinnedDomains::default()
+            };
+            let mut scales = ScaleSet::new();
+            seed_written_empty_scales(&mut scales, &[&entry], &pins);
+            matches!(scales.get(Channel::X), Some(Scale::Time { .. }))
+        };
+        assert!(seeded(DataType::Date32));
+        assert!(!seeded(DataType::Float64), "numbers are no axis of dates");
     }
 
     #[test]

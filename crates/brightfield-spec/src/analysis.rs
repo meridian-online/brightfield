@@ -3018,6 +3018,33 @@ pub fn stacked_rows(
     stacked_bar(mark).or_else(|| stacked_area(mark, params))
 }
 
+/// Whether `mark` writes either end of its `value` channel (`x` or `y`).
+fn writes_an_end(mark: &Mark, value: &str) -> bool {
+    ["1", "2"]
+        .iter()
+        .any(|end| mark.options.contains_key(&format!("{value}{end}")))
+}
+
+/// The channel (`x` or `y`) along which `mark` stacks its rows: that of
+/// [`stacked_rows`], or of a waffle with no categories, whose rows are one
+/// stack. A bar with none draws nothing.
+#[must_use]
+pub fn stacked_axis(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<&'static str> {
+    if let Some(stacked) = stacked_rows(mark, params) {
+        return Some(stacked.value_key);
+    }
+    let (value, band) = match mark.kind {
+        MarkKind::WaffleY => ("y", "x"),
+        MarkKind::WaffleX => ("x", "y"),
+        _ => return None,
+    };
+    let one_stack = !mark.options.contains_key(band) && !writes_an_end(mark, value);
+    (one_stack && plain_column(mark, value).is_some()).then_some(value)
+}
+
 /// The columns of an `areaY` or `areaX` that a column splits into series, which
 /// stack one on another, or `None` for any other mark.
 ///
@@ -3066,10 +3093,7 @@ pub fn stacked_area(
 #[must_use]
 pub fn stacked_bar(mark: &Mark) -> Option<StackedRows> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    let writes_an_end = ["1", "2"]
-        .iter()
-        .any(|end| mark.options.contains_key(&format!("{value_key}{end}")));
-    if writes_an_end {
+    if writes_an_end(mark, value_key) {
         return None;
     }
     Some(StackedRows {

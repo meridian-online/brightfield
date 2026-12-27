@@ -168,15 +168,18 @@ impl MarkRenderer for WaffleRenderer {
         let mut ink = Ink::of(batch, channel_map, scales, highlight, &DEFAULTS);
         let picture = ink.begin_picture(scene, waffles.reach());
         let selected = selected_counts(batch);
+        let lit = selected
+            .is_some()
+            .then(|| Ink::of(batch, channel_map, scales, None, &DEFAULTS).within_picture());
         for (row, bar) in waffles.bars.iter().enumerate() {
             let Some(WaffleBar { edge, from, to }) = *bar else {
                 continue;
             };
             let outline = |from: f64, to: f64| waffles.outline(edge, from, to);
-            if selected.is_none() {
+            let Some(lit) = &lit else {
                 outline(from, to).draw(scene, &ink, row, &look, 1.0);
                 continue;
-            }
+            };
             // Part of each group is selected: the whole is drawn faint, and the
             // selected cells over it.
             let faint = if highlight.is_some() {
@@ -186,8 +189,7 @@ impl MarkRenderer for WaffleRenderer {
             };
             outline(from, to).draw(scene, &ink, row, &look, faint);
             if let Some(share) = selected_fraction_of(selected.as_ref(), row, to - from) {
-                let lit = Ink::of(batch, channel_map, scales, None, &DEFAULTS);
-                outline(from, from + (to - from) * share).draw(scene, &lit, row, &look, 1.0);
+                outline(from, from + (to - from) * share).draw(scene, lit, row, &look, 1.0);
             }
         }
         Paint::end_picture(scene, picture);

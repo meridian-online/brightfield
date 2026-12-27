@@ -80,8 +80,11 @@ struct State {
     pixels: u64,
     /// What each picture took of those two.
     took: HashMap<String, (u64, u64)>,
-    /// The pictures left out because the others had filled the chart's limits.
-    no_room: HashSet<String>,
+    /// The pictures left out because the others had filled the chart's limits,
+    /// each with what `cleared` stood at when it was.
+    no_room: HashMap<String, u64>,
+    /// Raised each time pictures no longer drawn are let go of.
+    cleared: u64,
     /// Raised by each picture that lands, read or not.
     revision: u64,
     wake: Option<Wake>,
@@ -138,7 +141,7 @@ impl PictureStore {
         let near = state.asked.len() + more > MOST_PICTURES
             || state.bytes > CHART_BYTES / 2
             || state.pixels > CHART_PIXELS / 2;
-        let short = wanted.iter().any(|s| state.no_room.contains(s));
+        let short = wanted.iter().any(|s| state.no_room.contains_key(s));
         if !(short || (near && more > 0)) {
             return;
         }
@@ -149,13 +152,21 @@ impl PictureStore {
             .filter(|s| !keep.contains(s) && !state.pending.contains_key(*s))
             .cloned()
             .collect();
-        if others.is_empty() {
-            return;
+        if !others.is_empty() {
+            state.cleared += 1;
         }
         for src in others {
             state.forget(&src);
         }
-        for src in std::mem::take(&mut state.no_room) {
+        // One whose reader has yet to land it waits for that, or the reader
+        // would land its refusal over the second try.
+        let retry: Vec<String> = state
+            .no_room
+            .iter()
+            .filter(|(src, at)| **at < state.cleared && !state.pending.contains_key(*src))
+            .map(|(src, _)| src.clone())
+            .collect();
+        for src in retry {
             state.forget(&src);
         }
     }
@@ -283,6 +294,11 @@ impl State {
         }
     }
 
+    /// Note that `src` is left out for want of room.
+    fn refuse(&mut self, src: &str) {
+        self.no_room.insert(src.to_string(), self.cleared);
+    }
+
     /// Record what reading `src` came to, unless it was given up on.
     fn land(&mut self, src: &str, picture: Option<Picture>) {
         if self.pending.remove(src).is_some() {
@@ -365,7 +381,7 @@ fn spend_bytes(store: &Weak<Shared>, src: &str, more: u64) -> bool {
         state.took.entry(src.to_string()).or_default().0 += more;
         let room = state.bytes <= CHART_BYTES;
         if !room {
-            state.no_room.insert(src.to_string());
+            state.refuse(src);
         }
         room
     })
@@ -384,7 +400,7 @@ fn spend_pixels(store: &Weak<Shared>, src: &str, more: u64) -> bool {
             state.pixels += more;
             state.took.entry(src.to_string()).or_default().1 += more;
         } else {
-            state.no_room.insert(src.to_string());
+            state.refuse(src);
         }
         room
     })
@@ -777,11 +793,37 @@ mod tests {
         assert!(store.snapshot().0.get(&late[0]).is_some());
         // With nothing else to let go of, it is not asked for over and over.
         let revision = store.snapshot().1;
-        store.0.state().no_room.insert(late[0].clone());
+        store.0.state().refuse(&late[0]);
         store.let_go_of_others(&late);
         store.request(&late);
         store.wait();
         assert_eq!(store.snapshot().1, revision);
+    }
+
+    /// A picture refused for want of room whose reader has not landed it yet is
+    /// left to land, and is asked for again after that, though the room was made
+    /// before.
+    #[test]
+    fn a_refused_picture_still_being_read_is_asked_for_again_once_it_lands() {
+        let store = PictureStore::new(None, false);
+        let wanted = ["late.png".to_string()];
+        {
+            let mut state = store.0.state();
+            state.asked.extend(["old.png".into(), "late.png".into()]);
+            state
+                .pending
+                .insert("late.png".into(), Instant::now() + REQUEST_TIME);
+            state.refuse("late.png");
+        }
+        store.let_go_of_others(&wanted);
+        {
+            let mut state = store.0.state();
+            assert!(!state.asked.contains("old.png"), "room was made");
+            assert!(state.asked.contains("late.png"), "its reader has it");
+            state.land("late.png", None);
+        }
+        store.let_go_of_others(&wanted);
+        assert!(!store.0.state().asked.contains("late.png"));
     }
 
     #[test]

@@ -249,6 +249,13 @@ impl Paint {
         picture
     }
 
+    /// This paint for use inside a picture already begun, which does the
+    /// blending.
+    pub(crate) fn within_picture(mut self) -> Self {
+        self.blend = None;
+        self
+    }
+
     /// Start one of several pictures a mark draws, each blended with what is
     /// under it. `bounds` covers it. End it with [`Paint::end_picture`].
     pub(crate) fn begin_layer(&self, scene: &mut Scene, bounds: Rect) -> Picture {

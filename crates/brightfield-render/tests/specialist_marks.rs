@@ -536,3 +536,44 @@ fn a_waffle_with_no_categories_has_room_for_its_total() {
         assert_eq!(y.domain_max(), Some(end), "{mark}");
     }
 }
+
+/// A waffle blends with what is under it once, and the cells a selection lights
+/// are part of that one picture.
+#[test]
+fn a_waffles_lit_cells_are_blended_with_the_rest_of_it() {
+    let column = |values: Vec<f64>| Arc::new(Float64Array::from(values)) as ArrayRef;
+    let clips = |blend: &str, selected: bool| {
+        let mut columns = vec![
+            ("k", Arc::new(StringArray::from(vec!["a", "b"])) as ArrayRef),
+            ("n", column(vec![30.0, 55.0])),
+        ];
+        if selected {
+            columns.push(("__bf_selected_count", column(vec![10.0, 20.0])));
+        }
+        let batch = RecordBatch::try_from_iter(columns).expect("the rows");
+        let spec =
+            format!("plot:\n  - {{ mark: waffleY, data: {{ from: t }}, x: k, y: n{blend} }}\n");
+        let spec = parse_spec(&spec, Format::Yaml).expect("parses").spec;
+        let Some(Component::Plot(plot)) = &spec.root else {
+            panic!("a plot");
+        };
+        let Component::Mark(node) = &plot.items[0] else {
+            panic!("a mark");
+        };
+        let map = ChannelMap::from_mark(node);
+        let registry = default_renderers();
+        let renderer = find_renderer(&registry, MarkKind::WaffleY).expect("drawn");
+        let scales = infer_scales(&batch, &map, (0.0, 200.0), (160.0, 0.0));
+        let mut scene = Scene::new();
+        renderer.render(&mut scene, &batch, &map, &scales, None);
+        scene.encoding().n_clips
+    };
+    assert!(
+        clips("", true) > clips("", false),
+        "the lit cells are drawn"
+    );
+    for selected in [false, true] {
+        let blended = clips(", mixBlendMode: multiply", selected);
+        assert_eq!(blended, clips("", selected) + 2, "selected: {selected}");
+    }
+}

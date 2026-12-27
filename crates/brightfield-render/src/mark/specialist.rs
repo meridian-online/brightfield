@@ -552,6 +552,12 @@ impl<'a> Ink<'a> {
         self.paint.begin_picture(scene, bounds)
     }
 
+    /// This ink for use inside a picture already begun, which does the blending.
+    pub(super) fn within_picture(mut self) -> Self {
+        self.paint = self.paint.within_picture();
+        self
+    }
+
     /// Paint `path` in the ink of `row`, its fill and its outline.
     pub(super) fn paint(&self, scene: &mut Scene, path: &BezPath, at: Affine, row: usize) {
         if path.elements().is_empty() {
