@@ -2495,6 +2495,7 @@ impl<'a> EngineRows<'a> {
         let (send, landed) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("grid-read-ahead".to_owned())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 let page = reader
                     .query(&sql)
@@ -3302,7 +3303,7 @@ impl PreviewReads {
         let detached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_detached = std::sync::Arc::clone(&detached);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("grid-preview", move || {
             let mut on_status = |msg: &str| {
                 let _ = send.send(PreviewWorkerMsg::Status(msg.to_owned()));
                 wake.request_repaint();

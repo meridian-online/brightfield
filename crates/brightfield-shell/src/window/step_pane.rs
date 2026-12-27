@@ -348,6 +348,7 @@ impl StepPreviewWorker {
         self.replies = rx;
         let handle = std::thread::Builder::new()
             .name("step-pane-preview".to_owned())
+            .stack_size(super::WORKER_STACK_BYTES)
             .spawn(move || preview_worker_loop(slot, tx, wake, has_warm))
             .ok();
         self.thread = handle;
@@ -1029,6 +1030,7 @@ impl RecogniseWorker {
             let wake = ctx.clone();
             let _ = std::thread::Builder::new()
                 .name("step-sql-recognise".to_owned())
+                .stack_size(super::WORKER_STACK_BYTES)
                 .spawn(move || {
                     while let Ok((step_id, stmt)) = req_rx.recv() {
                         let badge = match crate::operation::recognise(&stmt) {

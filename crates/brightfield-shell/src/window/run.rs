@@ -542,7 +542,7 @@ impl MeridianApp {
     /// source is held in the grid.
     pub(super) fn runs_through_model_pane(&self) -> bool {
         self.protocol.doc.model.source().is_none()
-            && self.model.as_ref().is_some_and(ModelDoc::shown)
+            && self.model.as_deref().is_some_and(ModelDoc::shown)
     }
 
     /// **Run the Protocol this window holds** — the `run-protocol` verb, and

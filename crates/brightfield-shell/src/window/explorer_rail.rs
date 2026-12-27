@@ -411,7 +411,7 @@ impl MeridianApp {
     /// would have nothing to list.
     pub(super) fn tab_seen_now(&self) -> TabSeen {
         let grid = !self.graph_on_canvas()
-            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(super::ModelDoc::shown)
             && (self.canvas_holds.view() == Some(NodeView::Grid)
                 || self.model_behind_grid()
                 || self.split_partner().is_some());
