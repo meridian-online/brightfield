@@ -1032,26 +1032,31 @@ fn a_press_on_a_chart_that_pans_is_a_click_or_a_pan() {
     assert_eq!(part(&win), Some(Part::Marks));
 }
 
-/// Adding a literal target line (`ruleY`) to aggregated bars over more than
-/// 104,600 rows leaves the session unsampled and prints no false sampling note.
+/// Adding a literal target line (`ruleY`) to aggregated bars over more rows
+/// than `MEASURED_INKED_MAX` leaves the session unsampled and prints no false
+/// sampling note.
 #[test]
 fn target_line_over_large_aggregated_bars_stays_unsampled() {
+    use brightfield_render::sample_policy::MEASURED_INKED_MAX;
     use brightfield_shell::pipeline::LiveDashboard;
-    let spec = "\
+    let rows = MEASURED_INKED_MAX + 5_000;
+    let spec = format!(
+        "\
 data:
-  big: \"SELECT CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'b' WHEN 2 THEN 'c' ELSE 'd' END AS grp, (i % 10)::DOUBLE AS val FROM range(110000) t(i)\"
+  big: \"SELECT CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'b' WHEN 2 THEN 'c' ELSE 'd' END AS grp, (i % 10)::DOUBLE AS val FROM range({rows}) t(i)\"
 plot:
   - mark: barY
-    data: { from: big }
+    data: {{ from: big }}
     x: grp
-    y: { avg: val }
+    y: {{ avg: val }}
   - mark: ruleY
-    data: { from: big }
+    data: {{ from: big }}
     y: 5
 width: 640
 height: 400
-";
-    let mut live = LiveDashboard::load_str_unsampled(spec, None)
+"
+    );
+    let mut live = LiveDashboard::load_str_unsampled(&spec, None)
         .expect("large aggregated bars + target line load")
         .sampled();
     assert_eq!(
