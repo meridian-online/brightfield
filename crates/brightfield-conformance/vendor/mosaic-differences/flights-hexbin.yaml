@@ -36,7 +36,7 @@
 - layer: 3
   at: plot 2, color scale
   mosaic: log 1 to 2217
-  brightfield: linear 0 to 3030
+  brightfield: linear 1 to 3030
   cause: scale-options
 - layer: 4
   at: plot 1, interactor 1, brush, plot 2 mark 1 (hexbin), x

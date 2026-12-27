@@ -43,6 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brightfield_protocol::sql_assets::{file_writes, mentions, rebuilds, string_literals};
 use serde_yaml::Value;
@@ -77,7 +78,21 @@ const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
 /// [`NOT_PREVIEWED`].
 #[must_use]
 pub fn run(dir: &Path, runner: &Runner) -> Finished {
-    run_in(dir, runner, false)
+    run_in(dir, runner, false, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
+}
+
+/// [`run`], returning `None` if `cancelled` is raised before or while the
+/// preview runs (killing and reaping any in-flight `arc` subprocess).
+pub(crate) fn run_unless_cancelled(
+    dir: &Path,
+    runner: &Runner,
+    cancelled: &AtomicBool,
+) -> Option<Finished> {
+    run_in(dir, runner, false, Some(cancelled))
 }
 
 /// [`run`] for a scratch copy of a Protocol, `dir`: a file written inside the
@@ -85,13 +100,28 @@ pub fn run(dir: &Path, runner: &Runner) -> Finished {
 /// that would land outside the copy is left out, and so is any lake.
 #[must_use]
 pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
-    run_in(dir, runner, true)
+    run_in(dir, runner, true, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
 }
 
-fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+fn run_in(
+    dir: &Path,
+    runner: &Runner,
+    a_copy: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Option<Finished> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     // A refused run ends at once, unrun, saying why, whoever has the turn.
     if crate::trust::refuses_run(dir) {
-        return Run::begin(runner, dir, || {}).wait();
+        return match cancelled {
+            Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag),
+            None => Some(Run::begin(runner, dir, || {}).wait()),
+        };
     }
     // Held from before arc's record is read, which cannot be done while another
     // process runs the Protocol
@@ -99,38 +129,74 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // put right below, so a run in another Brightfield process neither meets
     // that write nor reads the record before it
     // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
-    let lock = crate::run_lock::wait(dir);
+    let lock = match cancelled {
+        Some(flag) => crate::run_lock::wait_unless_cancelled(dir, flag)?,
+        None => crate::run_lock::wait(dir),
+    };
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     let without = match Without::of(dir, a_copy) {
         Ok(Some(without)) => without,
         Ok(None) => {
             // The run takes its own turn, and would wait for this one.
             drop(lock);
-            let finished = Run::begin(runner, dir, || {}).wait();
+            let finished = match cancelled {
+                Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag)?,
+                None => Run::begin(runner, dir, || {}).wait(),
+            };
             crate::run::mark_preview(dir, &finished);
-            return finished;
+            return Some(finished);
         }
-        Err(err) => return held(dir, err.message(), err.writes_a_file()),
+        Err(err) => return Some(held(dir, err.message(), err.writes_a_file())),
     };
     let before = match crate::own_files::step_records(&without.db) {
         Ok(before) => before,
-        Err(why) => return held(dir, &why, without.writes_a_file),
+        Err(why) => return Some(held(dir, &why, without.writes_a_file)),
     };
     // Asked again, since trust may have been taken back during the wait: the
     // stand-in is at a path no trust record names.
     if crate::trust::refuses_run(dir) {
         drop(lock);
-        return Run::begin(runner, dir, || {}).wait();
+        return match cancelled {
+            Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag),
+            None => Some(Run::begin(runner, dir, || {}).wait()),
+        };
     }
     let stand_in = match StandIn::make(dir, &without) {
         Ok(stand_in) => stand_in,
-        Err(why) => return held(dir, &why, without.writes_a_file),
+        Err(why) => return Some(held(dir, &why, without.writes_a_file)),
     };
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
-    crate::protocol_panels::wait_for_db_reads(dir);
+    if let Some(flag) = cancelled {
+        if !crate::protocol_panels::wait_for_db_reads_unless_cancelled(dir, flag) {
+            return None;
+        }
+    } else {
+        crate::protocol_panels::wait_for_db_reads(dir);
+    }
     let _hold = crate::run::hold_for(dir);
     let _values = crate::run_params::lend(dir, stand_in.folder());
-    let mut finished = Run::finish_under(&lock, runner, stand_in.folder());
+    let Some(mut finished) = (match cancelled {
+        Some(flag) => Run::run_to_end_unless_cancelled(runner, stand_in.folder(), false, flag),
+        None => Some(Run::finish_under(&lock, runner, stand_in.folder())),
+    }) else {
+        // The killed `arc` child may have committed one or more upstream steps
+        // to `without.db` before stopping; invalidate any affected left-out
+        // downstream steps while `lock` is still held so the next Run does not
+        // skip them and leave stale outputs on disk.
+        let stopped = Finished {
+            record: None,
+            log: String::new(),
+            succeeded: false,
+        };
+        if let Ok(names) = without.to_run_again(dir, &stopped, &before) {
+            let _ = crate::own_files::forget_steps(&without.db, &names);
+        }
+        drop(lock);
+        return None;
+    };
     if let Err(e) = stand_in.bring_back(dir) {
         eprintln!(
             "could not keep what a preview made in {}: {e}",
@@ -152,7 +218,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         finished.log = format!("Brightfield could not finish the preview: {e}");
     }
     drop(lock);
-    finished
+    Some(finished)
 }
 
 /// The steps the run `finished` has a record of and did not skip; `None` when it
@@ -287,18 +353,189 @@ fn name_of(step: &Value) -> &str {
     step.get("name").and_then(Value::as_str).unwrap_or_default()
 }
 
+/// A destination a left-out step would write to.
+struct WrittenTarget {
+    path: String,
+    is_dir: bool,
+}
+
 /// Whether the literal `read` names the written `file`: the same path, a file
 /// inside it when it is a folder, or a glob it may match.
+#[cfg(test)]
 fn names(read: &str, file: &str) -> bool {
+    names_target(read, file, file.ends_with('/'))
+}
+
+/// Whether the literal `read` names the written target `file` (which writes a
+/// directory when `is_dir` is true): the same path, a path inside it, or a glob
+/// that matches it (or, for a directory target, any strict prefix of the glob's
+/// segments matching the directory).
+fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
     let (read, file) = (plain(read), plain(file));
     let folder = file.trim_end_matches('/');
     read == file
-        || read
-            .strip_prefix(folder)
-            .is_some_and(|rest| rest.starts_with('/'))
-        || read
-            .find(['*', '?', '['])
-            .is_some_and(|glob| !read[..glob].is_empty() && file.starts_with(&read[..glob]))
+        || (!folder.is_empty()
+            && (read == folder
+                || read
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'))))
+        || glob_matches_path(read, folder, is_dir)
+}
+
+/// Whether the glob `pattern` matches `path`, segment by segment, supporting
+/// `*`, `?`, `[...]` classes, and `**` across folders. When `is_dir` is true,
+/// a trailing `/` on `pattern` is trimmed and any strict leading prefix of
+/// `pattern` matching `path` also counts (so `out/*/*.parquet`, `*/*.parquet`,
+/// and `**/*.parquet` match an exported directory `out/2025` or `exports`).
+///
+/// Bare `*` or `**` literals (common in SQL such as `replace(x, '*', '')`) are
+/// not treated as file globs, and relative globs do not match absolute paths
+/// or remote URLs.
+fn glob_matches_path(pattern: &str, path: &str, is_dir: bool) -> bool {
+    if path.is_empty()
+        || !pattern.contains(['*', '?', '['])
+        || pattern.bytes().all(|b| b == b'*')
+        || pattern.starts_with('/') != path.starts_with('/')
+        || pattern.contains("://") != path.contains("://")
+    {
+        return false;
+    }
+    let pattern = if is_dir {
+        pattern.trim_end_matches('/')
+    } else {
+        pattern
+    };
+    let pattern_parts: Vec<&str> = pattern.split('/').collect();
+    let path_parts: Vec<&str> = path.split('/').collect();
+    if crate::share_protocol::glob_parts_match(&pattern_parts, &path_parts) {
+        return true;
+    }
+    is_dir
+        && (1..pattern_parts.len()).any(|prefix_len| {
+            crate::share_protocol::glob_parts_match(&pattern_parts[..prefix_len], &path_parts)
+        })
+}
+
+/// Candidate path and glob tokens from a shell `command:` string: unquoted and
+/// quoted words split on whitespace and shell operators, right-hand sides of
+/// `KEY=value` / `--flag=value` assignments, and tokens inside quoted nested
+/// scripts (such as `sh -c 'wc b.csv'` or `python3 -c "open('b.csv', 'r')"`).
+fn command_words(command: &str, out: &mut Vec<String>) {
+    command_words_depth(command, 0, out);
+}
+
+fn command_words_depth(command: &str, depth: usize, out: &mut Vec<String>) {
+    const MAX_DEPTH: usize = 2;
+    let mut chars = command.chars().peekable();
+    let mut word = String::new();
+    let mut quoted_segments: Vec<String> = Vec::new();
+    let mut in_word = false;
+
+    let flush = |word: &mut String,
+                 quoted_segments: &mut Vec<String>,
+                 in_word: &mut bool,
+                 out: &mut Vec<String>| {
+        if !*in_word {
+            return;
+        }
+        *in_word = false;
+        let full = std::mem::take(word);
+        if !full.is_empty() {
+            if let Some((lhs, rhs)) = full.split_once('=') {
+                if !lhs.is_empty() && !lhs.contains('/') && !rhs.is_empty() {
+                    out.push(rhs.to_string());
+                }
+            }
+            out.push(full.clone());
+        }
+        for seg in quoted_segments.drain(..) {
+            if !seg.is_empty() && seg != full {
+                if let Some((lhs, rhs)) = seg.split_once('=') {
+                    if !lhs.is_empty() && !lhs.contains('/') && !rhs.is_empty() {
+                        out.push(rhs.to_string());
+                    }
+                }
+                out.push(seg.clone());
+            }
+            if depth < MAX_DEPTH
+                && seg.chars().any(|c| {
+                    c.is_ascii_whitespace()
+                        || matches!(
+                            c,
+                            '\'' | '"' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`'
+                        )
+                })
+            {
+                command_words_depth(&seg, depth + 1, out);
+            }
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            // Shell comment at the start of a word runs to end of line.
+            '#' if !in_word => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            c if c.is_ascii_whitespace()
+                || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`') =>
+            {
+                flush(&mut word, &mut quoted_segments, &mut in_word, out);
+            }
+            '\'' => {
+                in_word = true;
+                let mut seg = String::new();
+                for next in chars.by_ref() {
+                    if next == '\'' {
+                        break;
+                    }
+                    seg.push(next);
+                }
+                word.push_str(&seg);
+                quoted_segments.push(seg);
+            }
+            '"' => {
+                in_word = true;
+                let mut seg = String::new();
+                while let Some(next) = chars.next() {
+                    if next == '"' {
+                        break;
+                    }
+                    if next == '\\' {
+                        if let Some(&escaped) = chars.peek() {
+                            if matches!(escaped, '"' | '\\' | '$' | '`' | '\n') {
+                                chars.next();
+                                if escaped != '\n' {
+                                    seg.push(escaped);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    seg.push(next);
+                }
+                word.push_str(&seg);
+                quoted_segments.push(seg);
+            }
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    if escaped != '\n' {
+                        in_word = true;
+                        word.push(escaped);
+                    }
+                }
+            }
+            _ => {
+                in_word = true;
+                word.push(ch);
+            }
+        }
+    }
+    flush(&mut word, &mut quoted_segments, &mut in_word, out);
 }
 
 /// The schemes of a store that keeps folders, where a listing's `from` names a
@@ -311,7 +548,7 @@ const FOLDER_SCHEMES: [&str; 4] = ["ftp", "sftp", "webhdfs", "swebhdfs"];
 /// is the start of that address in a bucket, or a folder above it on a server
 /// that keeps folders
 /// (`a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy`).
-fn lists_above(step: &Value, files: &[String]) -> bool {
+fn lists_above(step: &Value, files: &[WrittenTarget]) -> bool {
     let lists = step
         .get("op")
         .and_then(Value::as_str)
@@ -326,11 +563,12 @@ fn lists_above(step: &Value, files: &[String]) -> bool {
     };
     let from = from.unwrap_or_default();
     if !FOLDER_SCHEMES.contains(&scheme) {
-        return files.iter().any(|to| to.starts_with(from));
+        return files.iter().any(|to| to.path.starts_with(from));
     }
     let folder = from.trim_end_matches('/');
     files.iter().any(|to| {
-        to.strip_prefix(folder)
+        to.path
+            .strip_prefix(folder)
             .is_some_and(|rest| rest.starts_with('/'))
     })
 }
@@ -358,33 +596,62 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 /// runnable secrets or when any transient, database-read, stand-in, or check
 /// error occurs (failing closed).
 pub(crate) fn preview_manifest_needs_secrets(runner: &Runner, dir: &Path) -> Option<bool> {
-    let _lock = crate::run_lock::wait(dir);
+    preview_manifest_needs_secrets_inner(runner, dir, None).unwrap_or(Some(true))
+}
+
+/// [`preview_manifest_needs_secrets`], returning `None` if `cancelled` is
+/// raised before acquiring the run lock or while `arc secrets check` runs.
+pub(crate) fn preview_manifest_needs_secrets_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: &AtomicBool,
+) -> Option<Option<bool>> {
+    preview_manifest_needs_secrets_inner(runner, dir, Some(cancelled))
+}
+
+fn preview_manifest_needs_secrets_inner(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: Option<&AtomicBool>,
+) -> Option<Option<bool>> {
+    let _lock = match cancelled {
+        Some(flag) => crate::run_lock::wait_unless_cancelled(dir, flag)?,
+        None => crate::run_lock::wait(dir),
+    };
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     let without = match Without::of(dir, false) {
         Ok(Some(without)) => without,
-        Ok(None) => return None,
+        Ok(None) => return Some(None),
         // A deterministic structural refusal means `preview_writes::run`
         // returns `NOT_PREVIEWED` without spawning `arc`.
-        Err(WithoutErr::Structural { .. }) => return Some(false),
+        Err(WithoutErr::Structural { .. }) => return Some(Some(false)),
         // Any transient or database-read error fails closed.
-        Err(WithoutErr::Transient { .. }) => return Some(true),
+        Err(WithoutErr::Transient { .. }) => return Some(Some(true)),
     };
     let Ok(remaining) = arc::spec::Manifest::from_yaml_str(&without.manifest) else {
-        return Some(true);
+        return Some(Some(true));
     };
     let Ok(declared) = arc::spec::required_secrets(&remaining) else {
-        return Some(true);
+        return Some(Some(true));
     };
     if declared.is_empty() {
-        return Some(false);
+        return Some(Some(false));
     }
     let Ok(stand_in) = StandIn::make(dir, &without) else {
-        return Some(true);
+        return Some(Some(true));
     };
     let _values = crate::run_params::lend(dir, stand_in.folder());
-    Some(
-        crate::secret_check::check_runnable(runner, stand_in.folder())
-            .map_or(true, |report| !report.secrets.is_empty()),
-    )
+    let report = match cancelled {
+        Some(flag) => {
+            crate::secret_check::check_runnable_unless_cancelled(runner, stand_in.folder(), flag)?
+        }
+        None => crate::secret_check::check_runnable(runner, stand_in.folder()),
+    };
+    Some(Some(
+        report.map_or(true, |report| !report.secrets.is_empty()),
+    ))
 }
 
 /// Strip remote file-writing steps, server connections, server-reaching steps
@@ -606,16 +873,29 @@ impl Without {
             let op = step.get("op").and_then(Value::as_str);
             if let Some(keys) = op.and_then(published_by) {
                 let with = step.get("with");
-                let to: Vec<&str> = keys
+                let to: Vec<(&str, &str)> = keys
                     .iter()
-                    .filter_map(|key| with?.get(key)?.as_str())
+                    .filter_map(|key| Some((*key, with?.get(key)?.as_str()?)))
                     .collect();
                 let elsewhere = op.is_some_and(writes_elsewhere);
-                if a_copy && !elsewhere && to.iter().all(|to| stays(to)) {
+                if a_copy && !elsewhere && to.iter().all(|(_, to)| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
-                unwritten.extend(to.into_iter().map(str::to_string));
+                let op_str = op.unwrap_or_default();
+                unwritten.extend(to.into_iter().map(|(key, path)| {
+                    let is_dir = path.ends_with('/')
+                        || (op_name(op_str) == "lake_descriptor" && key == "all")
+                        || (op_name(op_str) == "parquet_export"
+                            && key == "dest"
+                            && with
+                                .and_then(|w| w.get("partition_by"))
+                                .is_some_and(|v| !v.is_null()));
+                    WrittenTarget {
+                        path: path.to_string(),
+                        is_dir,
+                    }
+                }));
                 return Ok(false);
             }
             let Some(rel) = step.get("sql").and_then(Value::as_str) else {
@@ -643,7 +923,12 @@ impl Without {
                 return Ok(true);
             }
             writes_a_file = true;
-            unwritten.extend(found.writes.iter().filter_map(|w| w.to.clone()));
+            unwritten.extend(found.writes.iter().filter_map(|w| {
+                Some(WrittenTarget {
+                    path: w.to.clone()?,
+                    is_dir: w.is_dir,
+                })
+            }));
             if !found.makes_more {
                 return Ok(false);
             }
@@ -707,9 +992,15 @@ impl Without {
         }
 
         // An address cannot be looked for, so it counts as not there.
-        let (written, unwritten): (Vec<String>, Vec<String>) = unwritten
+        let (written, unwritten): (Vec<WrittenTarget>, Vec<WrittenTarget>) = unwritten
             .into_iter()
-            .partition(|to| !to.contains("://") && dir.join(plain(to)).exists());
+            .map(|mut target| {
+                if !target.path.contains("://") && dir.join(plain(&target.path)).is_dir() {
+                    target.is_dir = true;
+                }
+                target
+            })
+            .partition(|to| !to.path.contains("://") && dir.join(plain(&to.path)).exists());
         let db = arc::spec::protocol_db_path(dir).map_err(|e| WithoutErr::Transient {
             why: e.to_string(),
             writes_a_file,
@@ -726,16 +1017,21 @@ impl Without {
                 |(_, text)| text.clone(),
             )
         };
-        let reads_one_of = |step: &Value, files: &[String]| {
+        let reads_one_of = |step: &Value, files: &[WrittenTarget]| {
             let mut read = string_literals(&sql_of(step));
             for key in ["with", "depends_on"] {
                 if let Some(value) = step.get(key) {
                     strings(value, &mut read);
                 }
             }
-            read.iter()
-                .any(|read| files.iter().any(|to| names(read, to)))
-                || lists_above(step, files)
+            if let Some(command) = step.get("command").and_then(Value::as_str) {
+                command_words(command, &mut read);
+            }
+            read.iter().any(|read| {
+                files
+                    .iter()
+                    .any(|to| names_target(read, &to.path, to.is_dir))
+            }) || lists_above(step, files)
         };
         let waits = |step: &Value| reads_one_of(step, &unwritten);
         let mut unmade = BTreeSet::new();
@@ -783,7 +1079,7 @@ impl Without {
         }
 
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-            let reading = |files: &[String]| -> BTreeSet<String> {
+            let reading = |files: &[WrittenTarget]| -> BTreeSet<String> {
                 steps
                     .iter()
                     .filter(|step| reads_one_of(step, files))
@@ -1370,7 +1666,8 @@ mod tests {
     fn a_step_that_depends_on_the_file_or_changes_its_table_is_left_out() {
         let dir = protocol(
             "steps:\n  - name: a\n    sql: models/a.sql\n  - name: b\n    sql: models/b.sql\n  \
-             - name: count\n    command: wc b.csv\n    depends_on: [b.csv]\n  - name: back\n    \
+             - name: count\n    command: wc b.csv\n  - name: dep\n    command: echo ok\n    \
+             depends_on: [b.csv]\n  - name: other\n    command: wc ab.csv\n  - name: back\n    \
              sql: models/back.sql\n  - name: more\n    sql: models/more.sql\n",
             &[
                 ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
@@ -1387,7 +1684,67 @@ mod tests {
             .expect("it writes files");
         assert_eq!(
             without.left_out,
-            BTreeSet::from(["b", "back", "count", "more"].map(String::from))
+            BTreeSet::from(["b", "back", "count", "dep", "more"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn a_step_reading_a_leading_wildcard_glob_over_an_unwritten_export_is_left_out() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: export\n    \
+             sql: models/export.sql\n  - name: glob_read\n    sql: models/glob_read.sql\n  \
+             - name: clean\n    sql: models/clean.sql\n",
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 'a1' AS s;"),
+                ("export.sql", "COPY a TO 'big.csv';"),
+                (
+                    "glob_read.sql",
+                    "CREATE OR REPLACE TABLE all_csv AS FROM read_csv('*.csv');",
+                ),
+                (
+                    "clean.sql",
+                    "CREATE OR REPLACE TABLE clean AS SELECT regexp_replace(s, '[^0-9]', '') \
+                     AS digits, replace(s, '*', '') AS plain FROM a;",
+                ),
+            ],
+        );
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["export", "glob_read"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn a_command_hook_or_step_reading_an_unwritten_export_is_left_out() {
+        let dir = protocol(
+            "hooks:\n  on_init:\n    name: init_ok\n    command: echo ok\n  on_success:\n    \
+             name: check_csv\n    command: wc b.csv\nsteps:\n  - name: b\n    sql: models/b.sql\n  \
+             - name: redir\n    command: wc <b.csv\n  - name: flag\n    \
+             command: python3 check.py --input=b.csv\n  - name: nested\n    \
+             command: sh -c 'wc b.csv'\n  - name: py\n    \
+             command: python3 -c \"open('b.csv', 'r')\"\n  - name: glob_cmd\n    \
+             command: wc *.csv\n  - name: comment_only\n    \
+             command: |\n      # does not touch b.csv\n      echo ok\n  - name: awk_star\n    \
+             command: awk '{print $1 * 2}' other.txt\n  - name: regex_cmd\n    \
+             command: grep '[^0-9]' other.txt\n  - name: suffix_diff\n    \
+             command: wc b.csv.bak\n",
+            &[("b.sql", "COPY (SELECT 1 AS n) TO 'b.csv';")],
+        );
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert!(
+            !without.manifest.contains("on_success"),
+            "{}",
+            without.manifest
+        );
+        assert!(without.manifest.contains("on_init"), "{}", without.manifest);
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["b", "flag", "glob_cmd", "nested", "py", "redir"].map(String::from))
         );
     }
 
@@ -1671,6 +2028,67 @@ mod tests {
     }
 
     #[test]
+    fn a_glob_reading_an_unwritten_directory_export_is_left_out() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: partitioned\n    \
+             sql: models/partitioned.sql\n  - name: dump\n    sql: models/dump.sql\n  \
+             - name: read_sub\n    sql: models/read_sub.sql\n  - name: read_deep\n    \
+             sql: models/read_deep.sql\n  - name: read_dump_star\n    \
+             sql: models/read_dump_star.sql\n  - name: read_dump_deep\n    \
+             sql: models/read_dump_deep.sql\n  - name: unrelated\n    \
+             sql: models/unrelated.sql\n",
+            &[
+                (
+                    "a.sql",
+                    "CREATE OR REPLACE TABLE a AS SELECT 'north' AS region;",
+                ),
+                (
+                    "partitioned.sql",
+                    "COPY a TO 'out/2025' (FORMAT PARQUET, PARTITION_BY (region));",
+                ),
+                ("dump.sql", "EXPORT DATABASE 'exports' (FORMAT PARQUET);"),
+                (
+                    "read_sub.sql",
+                    "CREATE OR REPLACE TABLE r1 AS FROM read_parquet('out/*/*.parquet');",
+                ),
+                (
+                    "read_deep.sql",
+                    "CREATE OR REPLACE TABLE r2 AS FROM read_parquet('out/**/*.parquet');",
+                ),
+                (
+                    "read_dump_star.sql",
+                    "CREATE OR REPLACE TABLE r3 AS FROM read_parquet('*/*.parquet');",
+                ),
+                (
+                    "read_dump_deep.sql",
+                    "CREATE OR REPLACE TABLE r4 AS FROM read_parquet('**/*.parquet');",
+                ),
+                (
+                    "unrelated.sql",
+                    "CREATE OR REPLACE TABLE u AS FROM read_parquet('other/*/*.parquet');",
+                ),
+            ],
+        );
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(
+                [
+                    "dump",
+                    "partitioned",
+                    "read_deep",
+                    "read_dump_deep",
+                    "read_dump_star",
+                    "read_sub",
+                ]
+                .map(String::from)
+            )
+        );
+    }
+
+    #[test]
     fn a_literal_names_the_file_the_folder_or_a_glob_over_it() {
         for (read, file, expected) in [
             ("ducklake:./l.ducklake", "l.ducklake", true),
@@ -1679,9 +2097,125 @@ mod tests {
             ("out/parts/x.parquet", "out/parts", true),
             ("out/partsy", "out/parts", false),
             ("out/*.csv", "./out/a.csv", true),
+            ("out/*.csv", "out/a.parquet", false),
+            ("**/*.csv", "out/a.parquet", false),
             ("in/*.csv", "out/a.csv", false),
+            ("*.csv", "big.csv", true),
+            ("*.csv", "out/big.csv", false),
+            ("**/*.csv", "big.csv", true),
+            ("**/*.csv", "out/big.csv", true),
+            ("**/*.csv", "/tmp/big.csv", false),
+            ("**/*.csv", "s3://bucket/big.csv", false),
+            ("big?.csv", "big1.csv", true),
+            ("[^0-9]", "big.csv", false),
+            ("*", "big.csv", false),
+            ("**", "big.csv", false),
+            ("out/*/*.parquet", "out/2025/", true),
+            ("out/**/*.parquet", "out/2025/", true),
+            ("out/*/", "out/2025/", true),
+            ("*/*.parquet", "exports/", true),
+            ("**/*.parquet", "exports/", true),
+            ("*/", "exports/", true),
+            ("in/*/*.parquet", "out/2025/", false),
+            ("[^0-9]", "exports/", false),
         ] {
             assert_eq!(names(read, file), expected, "{read} {file}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_stand_in_preview_after_an_upstream_step_commits_forgets_left_out_exports() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = protocol(
+            "steps:\n  - name: build_t\n    sql: models/build_t.sql\n  \
+             - name: export_t\n    sql: models/export_t.sql\n",
+            &[
+                ("build_t.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS n;"),
+                ("export_t.sql", "COPY (SELECT * FROM t) TO 'out.csv';"),
+            ],
+        );
+        let db = arc::spec::protocol_db_path(dir.path()).unwrap();
+        if let Some(folder) = db.parent() {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        {
+            let conn = duckdb::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE _arcform_state (step_name VARCHAR, sql_hash VARCHAR, status VARCHAR, \
+                 last_run_at TIMESTAMP);
+                 INSERT INTO _arcform_state VALUES
+                   ('build_t', 'old-hash', 'success', TIMESTAMP '2026-01-01 00:00:00'),
+                   ('export_t', 'export-hash', 'success', TIMESTAMP '2026-01-01 00:00:00');",
+            )
+            .unwrap();
+        }
+
+        // Fake runner that simulates step 1 (`build_t`) committing to the
+        // Protocol's DuckDB database and then stalling before exiting, at
+        // which point cancellation kills it.
+        let gate = tempfile::tempdir().unwrap();
+        let committed = gate.path().join("committed");
+        let started = gate.path().join("started");
+        let script = gate.path().join("fake-arc");
+        // Mutate `_arcform_state` from the test thread once the fake runner
+        // signals it has started so this unit test needs no external CLI binary.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\nexec sleep 60\n",
+                started.display(),
+                committed.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_cancelled = std::sync::Arc::clone(&cancelled);
+        let worker_dir = dir.path().to_path_buf();
+        let runner = Runner::at(&script);
+        let worker = std::thread::spawn(move || {
+            run_unless_cancelled(&worker_dir, &runner, &worker_cancelled)
+        });
+
+        let wait_start = std::time::Instant::now();
+        while !started.is_file() {
+            assert!(
+                wait_start.elapsed() < std::time::Duration::from_secs(10),
+                "fake-arc never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Simulate step 1 committing a newer `last_run_at` to `_arcform_state`
+        // before cancellation kills the child.
+        {
+            let conn = duckdb::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "UPDATE _arcform_state SET last_run_at = TIMESTAMP '2026-01-02 00:00:00' \
+                 WHERE step_name = 'build_t';",
+            )
+            .unwrap();
+        }
+        std::fs::write(&committed, "done").unwrap();
+        cancelled.store(true, Ordering::Release);
+
+        let result = worker.join().expect("worker joined cleanly");
+        assert!(result.is_none(), "cancelled preview must return None");
+
+        let conn = duckdb::Connection::open(&db).unwrap();
+        let hash: String = conn
+            .query_row(
+                "SELECT sql_hash FROM _arcform_state WHERE step_name = 'export_t'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            hash, "left out of a preview",
+            "left-out export step must be forgotten in _arcform_state when a cancelled stand-in \
+             preview already committed an upstream step"
+        );
     }
 }

@@ -13,7 +13,6 @@ use brightfield_spec::ast::{PlotNode, SpecValue};
 /// call an unchanged 620 news on the frame after the first write.
 fn set_declared_dimension(plot: &mut PlotNode, key: &str, points: f64) -> bool {
     let current = match plot.attributes.get(key) {
-        #[allow(clippy::cast_precision_loss)]
         Some(SpecValue::Integer(n)) => Some(*n as f64),
         Some(SpecValue::Float(f)) => Some(*f),
         _ => None,

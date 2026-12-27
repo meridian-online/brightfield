@@ -421,6 +421,16 @@ pub const KEYS_SHEET_TITLE: &str = "Keys";
 /// is also the name of the area egui keeps its rect in.
 const PALETTE_ID: &str = "bf-overlay-palette";
 
+/// Remove this frame's [`egui::Event::Text`] events when opening a picker (or
+/// statement card) in the same frame it will be drawn, so the keystroke that
+/// opened it (such as Space, `?`, or Space activating a focused button) does
+/// not land in its query line.
+fn drop_frame_text(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    });
+}
+
 impl MeridianApp {
     // -----------------------------------------------------------------------
     // The overlay slot
@@ -429,7 +439,8 @@ impl MeridianApp {
     /// Open the palette of what the canvas holds: the model's over the model
     /// pane, the Protocol's over the graph, the chart's otherwise. The key and
     /// the menu both open it here.
-    pub(super) fn open_palette_for_canvas(&mut self, graph_on_canvas: bool) {
+    pub(super) fn open_palette_for_canvas(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        drop_frame_text(ctx);
         if self.model.as_ref().is_some_and(ModelDoc::shown) {
             self.open_model_palette();
         } else if graph_on_canvas {
@@ -437,6 +448,13 @@ impl MeridianApp {
         } else {
             self.open_chart_palette();
         }
+    }
+
+    /// Open the Keys reference sheet, dropping any text events the opening
+    /// keystroke generated in this frame.
+    pub(super) fn open_help(&mut self, ctx: &egui::Context) {
+        drop_frame_text(ctx);
+        self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
     }
 
     /// **What stands over the window, as the menus read it**: a sheet that
@@ -525,7 +543,8 @@ impl MeridianApp {
 
     /// Open quick open over every table and view of the Protocol, in the
     /// outline's order: each by its DuckDB name, with the step that makes it.
-    pub(super) fn open_quick_open(&mut self) {
+    pub(super) fn open_quick_open(&mut self, ctx: &egui::Context) {
+        drop_frame_text(ctx);
         let model = &self.protocol.doc.model;
         let mut targets: Vec<JumpTarget> = model
             .tables()
@@ -1406,6 +1425,18 @@ impl MeridianApp {
             Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
+    }
+
+    /// The query line of the open picker (palette, help sheet or quick open),
+    /// or `None` when no picker is open: a test hook.
+    #[must_use]
+    pub fn open_picker_query(&self) -> Option<&str> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Palette(picker)) => Some(picker.query()),
+            Some(Overlay::Help(picker)) => Some(picker.query()),
+            Some(Overlay::QuickOpen(picker)) => Some(picker.query()),
+            _ => None,
+        }
     }
 
     /// The longnames the **open palette** is listing, in the order it lists

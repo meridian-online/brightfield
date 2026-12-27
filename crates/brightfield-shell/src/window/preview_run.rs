@@ -420,6 +420,7 @@ impl MeridianApp {
             .is_some_and(|source| source.dir == job.dir);
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
+            self.say_possible_copies();
         }
         if holds_folder {
             if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {

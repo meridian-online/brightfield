@@ -602,7 +602,6 @@ impl<'a> Profiler<'a> {
                 let mut edges = [0.0f64; profile::DISPLAY_BINS + 1];
                 let span = hi - lo;
                 for (i, edge) in edges.iter_mut().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
                     let frac = i as f64 / profile::DISPLAY_BINS as f64;
                     *edge = scale.inverse(lo + span * frac);
                 }
@@ -1512,7 +1511,6 @@ fn read_follow_up(
                     values.push((key, count));
                 }
                 FollowUpResult::Numeric(Distribution::Bins(bins)) => {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let at = key.max(0.0) as usize;
                     if let Some(bin) = bins.get_mut(at) {
                         *bin = bin.saturating_add(count);
@@ -1523,7 +1521,6 @@ fn read_follow_up(
                     exact_distinct,
                 } => {
                     if key >= 0.0 {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let at = key as usize;
                         if let Some(bin) = distribution.bins.get_mut(at) {
                             *bin = bin.saturating_add(count);
@@ -1540,7 +1537,6 @@ fn read_follow_up(
                     exact_distinct,
                 } => {
                     if key >= 0.0 {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let at = key as usize;
                         if let Some(tv) = top_values.get_mut(at) {
                             tv.count = tv.count.saturating_add(count);

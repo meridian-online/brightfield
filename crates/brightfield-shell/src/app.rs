@@ -328,6 +328,8 @@ pub(crate) struct ChartStash {
     generated_text_saved: bool,
     protocol_tables: Vec<String>,
     layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+    generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
+    generated_title_units: std::collections::BTreeMap<String, String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
     explorer_filter: crate::explorer_filter::ExplorerFilterState,
@@ -926,6 +928,11 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// Original generated scales and title units captured before an in-place preference update
+    /// clears `scale` or changes `title_unit`, so a still-live scaled histogram keeps its bin
+    /// tooltip unit and recognises its original generated axis title if the column is swapped.
+    generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
+    generated_title_units: std::collections::BTreeMap<String, String>,
     /// [`Self::column_facts`] measured over the rows the grid's `where` keeps,
     /// with the condition they were measured under and the profiles they were
     /// measured from: the last answer the window's worker read, kept while a
@@ -1087,6 +1094,8 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            generated_scales: std::collections::BTreeMap::new(),
+            generated_title_units: std::collections::BTreeMap::new(),
             grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
@@ -1208,6 +1217,8 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            generated_scales: std::collections::BTreeMap::new(),
+            generated_title_units: std::collections::BTreeMap::new(),
             grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
@@ -1284,6 +1295,8 @@ impl ChartDoc {
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
+        self.generated_scales.clear();
+        self.generated_title_units.clear();
         self.grid_rows_facts = None;
         self.selected_tile = None;
         self.selected_untiled = None;
@@ -1434,6 +1447,8 @@ impl ChartDoc {
             generated_text_saved: std::mem::take(&mut self.generated_text_saved),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             layer_profiles: std::mem::take(&mut self.layer_profiles),
+            generated_scales: std::mem::take(&mut self.generated_scales),
+            generated_title_units: std::mem::take(&mut self.generated_title_units),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
             explorer_filter: std::mem::take(&mut self.explorer_filter),
@@ -1462,6 +1477,8 @@ impl ChartDoc {
     /// Text the editor saved into the chart's generated file meanwhile is its
     /// unsaved work, in place of any version it was stepped back to.
     pub(crate) fn unstash(&mut self, stash: ChartStash) {
+        let draft_scales = std::mem::take(&mut self.generated_scales);
+        let draft_title_units = std::mem::take(&mut self.generated_title_units);
         let text_saved = self.text_saved_behind_draft();
         self.open(stash.composed);
         self.live = stash.live;
@@ -1472,6 +1489,14 @@ impl ChartDoc {
         self.generated_text_saved = stash.generated_text_saved;
         self.protocol_tables = stash.protocol_tables;
         self.layer_profiles = stash.layer_profiles;
+        self.generated_scales = stash.generated_scales;
+        for (col, scale) in draft_scales {
+            self.generated_scales.entry(col).or_insert(scale);
+        }
+        self.generated_title_units = stash.generated_title_units;
+        for (col, unit) in draft_title_units {
+            self.generated_title_units.entry(col).or_insert(unit);
+        }
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
         self.explorer_filter = stash.explorer_filter;
@@ -2044,6 +2069,54 @@ impl ChartDoc {
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
         self.grid_rows_facts = None;
+    }
+
+    /// Original generated scale of `column` prior to an in-place preference update, if any.
+    #[must_use]
+    pub(crate) fn generated_scale(&self, column: &str) -> Option<crate::representation::Scale> {
+        self.generated_scales.get(column).copied()
+    }
+
+    /// Original generated title unit of `column` prior to an in-place preference update, if any.
+    #[must_use]
+    pub(crate) fn generated_title_unit(&self, column: &str) -> Option<&str> {
+        self.generated_title_units.get(column).map(String::as_str)
+    }
+
+    /// Refresh the grid header band, filtered header band (if active), and tile columns after
+    /// `column`'s recorded display preference changed in place.
+    pub fn update_column_representation(
+        &mut self,
+        columns: &[ColumnFacts],
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        if let Some(prev) = self.column_facts.get(column) {
+            if let Some(scale) = prev.representation.scale {
+                self.generated_scales
+                    .entry(column.to_string())
+                    .or_insert(scale);
+            }
+            if let Some(unit) = &prev.representation.title_unit {
+                self.generated_title_units
+                    .entry(column.to_string())
+                    .or_insert_with(|| unit.clone());
+            }
+        }
+        let prev_rows = self
+            .grid_rows_facts
+            .as_ref()
+            .map(|(cond, _, profiles)| (cond.clone(), std::sync::Arc::clone(profiles)));
+        self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
+        self.grid_rows_facts = prev_rows.map(|(cond, profiles)| {
+            let narrowed = std::rc::Rc::new(self.column_facts.narrowed(&profiles));
+            (cond, narrowed, profiles)
+        });
+        for facts in &mut self.tile_columns {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
     }
 
     /// **What the grid's header band describes**: [`Self::column_facts`]
