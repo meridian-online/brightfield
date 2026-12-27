@@ -2355,18 +2355,22 @@ impl ChartDoc {
             };
             let diverging = edit::plot_at_path(before, &path.0).is_some_and(|plot| {
                 brightfield_spec::layout::resolve_colour_scale_diverging(plot, &before.params)
+                    && brightfield_render::scene::colour_diverging_applies(
+                        &crate::shelf::coloured_marks_of(plot, None),
+                    )
             });
             if let (true, Some(rdbu)) = (diverging, rdbu) {
                 let mut spec = before.clone();
                 let edits = crate::shelf_edit::put_diverging_scheme(&mut spec, path, rdbu)?;
                 return Ok((!edits.is_empty()).then_some((spec, edits)));
             }
-            // On any other scale over colours of the analyst's own, a
+            // On any non-diverging scale over a rendered `colorRange` (including
+            // a leftover diverging pair on a mark that ignores diverging), a
             // scheme chosen, or `⌫`, takes the colours out: they are drawn in
             // place of any scheme.
-            let own_colours = edit::plot_at_path(before, &path.0)
-                .is_some_and(|plot| crate::shelf::own_colour_range(before, plot).is_some());
-            if !diverging && own_colours {
+            let custom_range = edit::plot_at_path(before, &path.0)
+                .is_some_and(|plot| crate::shelf::drawn_colour_range(before, plot).is_some());
+            if !diverging && custom_range {
                 let scheme = match &edit.value {
                     SettingValue::Word(word) => {
                         match brightfield_render::scale::SequentialScheme::from_wire(word) {
@@ -2612,10 +2616,17 @@ impl ChartDoc {
             .and_then(|node| {
                 let channels = ShelfChannels::of_plot(node)?;
                 let (x, y) = self.rule_formats(plot, layer, node, &channels);
-                let settings =
-                    crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
-                        .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
-                        .with_rule_formats(x.as_deref(), y.as_deref());
+                let marks = crate::shelf::coloured_marks_of(node, None);
+                let settings = crate::shelf::ChannelSettings::of_plot_marked(
+                    spec,
+                    node,
+                    &path.0,
+                    &channels,
+                    &brightfield_render::scale::ScaleSet::new(),
+                    &marks,
+                )
+                .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
+                .with_rule_formats(x.as_deref(), y.as_deref());
                 settings
                     .rows(channel)
                     .iter()

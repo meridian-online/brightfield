@@ -385,8 +385,13 @@ pub(super) fn colour_follows(
         // The plot's colour keys set a stroke's scale as they set a fill's.
         let target =
             plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+        let diverging =
+            brightfield_spec::layout::resolve_colour_scale_diverging(target, &spec.params)
+                && brightfield_render::scene::colour_diverging_applies(
+                    &crate::shelf::coloured_marks_of(target, None),
+                );
         rest.extend(super::scale_leaves_column(
-            spec, plot, target, column, table,
+            spec, plot, target, column, table, diverging,
         ));
     }
     for (i, group) in named {
