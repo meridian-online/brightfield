@@ -41,8 +41,13 @@ use crate::storage_browser::{
     StorageLister, StorageRequest,
 };
 
-/// The modal's title.
+/// The modal's title when picking a write destination.
 pub const TITLE: &str = "Choose where to write";
+/// The modal's title when picking a remote source (e.g. `opendal_fetch`, `opendal_list`).
+pub const SOURCE_TITLE: &str = "Choose a remote source";
+/// Calm note shown when browsing is invoked on a file-server or HTTP address.
+pub const DIRECT_URI_ONLY: &str =
+    "Browse lists S3, Cloudflare R2, Google Cloud Storage, and Azure Blob. Type FTP, SFTP, WebHDFS, or HTTP addresses directly.";
 /// The button that opens the system's panel, and a field's that opens the modal.
 pub const BROWSE: &str = "Browse\u{2026}";
 /// A field's button that opens the modal on its Remote layer.
@@ -127,6 +132,16 @@ pub struct DestinationAsk {
     pub directory: bool,
     /// What the step may write.
     pub options: DestinationOptions,
+    /// Whether only the Remote layer is offered (for remote-only operators).
+    pub remote_only: bool,
+    /// Whether `ftp://`, `sftp://`, `webhdfs://`, `swebhdfs://`, and `http(s)://`
+    /// addresses are accepted directly on the Remote layer.
+    pub allow_file_servers: bool,
+    /// Whether picking an existing folder or prefix may leave `name` empty
+    /// (for `opendal_list.from`), without seeding a default subfolder name.
+    pub pick_existing_folder: bool,
+    /// Optional modal title override (defaults to [`TITLE`]).
+    pub title: Option<&'static str>,
 }
 
 /// What the explorer chose.
@@ -351,6 +366,44 @@ fn as_folder(text: &str) -> String {
     }
 }
 
+/// Whether `address` starts with a file-server or WebHDFS scheme (`ftp`, `sftp`,
+/// `webhdfs`, `swebhdfs`).
+#[must_use]
+pub fn is_file_server_address(address: &str) -> bool {
+    address.trim().split_once("://").is_some_and(|(scheme, _)| {
+        matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "ftp" | "sftp" | "webhdfs" | "swebhdfs"
+        )
+    })
+}
+
+/// Whether `address` starts with `http://` or `https://`.
+#[must_use]
+pub fn is_http_address(address: &str) -> bool {
+    address
+        .trim()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https"))
+}
+
+/// Whether `address` uses a remote scheme accepted directly without OpenDAL bucket
+/// listing (file servers and HTTP/HTTPS).
+fn is_direct_remote_address(address: &str) -> bool {
+    is_file_server_address(address) || is_http_address(address)
+}
+
+/// Normalise scheme casing for a file-server or HTTP address while leaving the rest
+/// verbatim.
+fn plain_direct_scheme(address: &str) -> String {
+    match address.trim().split_once("://") {
+        Some((scheme, rest)) if is_direct_remote_address(address) => {
+            format!("{}://{rest}", scheme.to_ascii_lowercase())
+        }
+        _ => address.trim().to_string(),
+    }
+}
+
 /// **The address a remote step writes to**: `address` alone when it names a file,
 /// and otherwise `name` in the folder `address` names.
 ///
@@ -363,12 +416,71 @@ pub fn compose_remote(
     name: &str,
     directory: bool,
 ) -> Result<String, &'static str> {
-    let address = with_scheme(service, address);
+    compose_remote_with(service, address, name, directory, false, false)
+}
+
+/// Configurable version of [`compose_remote`] supporting file-server / HTTP schemes
+/// (`allow_file_servers`) and picking an existing folder or prefix without a required
+/// subfolder name (`pick_existing_folder`).
+///
+/// # Errors
+///
+/// What is still to be filled in.
+pub fn compose_remote_with(
+    service: RemoteService,
+    address: &str,
+    name: &str,
+    directory: bool,
+    allow_file_servers: bool,
+    pick_existing_folder: bool,
+) -> Result<String, &'static str> {
+    let trimmed = address.trim();
+    if allow_file_servers && is_direct_remote_address(trimmed) {
+        let addr = plain_direct_scheme(trimmed);
+        if !names_a_bucket(&addr) {
+            return Err("Enter a host.");
+        }
+        if pick_existing_folder {
+            let name = name.trim().trim_matches('/');
+            return Ok(if name.is_empty() {
+                as_folder(&addr)
+            } else {
+                as_folder(&format!("{}{name}", as_folder(&addr)))
+            });
+        }
+        if !directory && names_a_file(&addr) {
+            return Ok(addr);
+        }
+        let name = name.trim().trim_matches('/');
+        if name.is_empty() {
+            return Err(if directory {
+                "Name the folder to write."
+            } else {
+                "Name the file to write."
+            });
+        }
+        let whole = format!("{}{name}", as_folder(&addr));
+        return Ok(if directory { as_folder(&whole) } else { whole });
+    }
+
+    let address = with_scheme(service, trimmed);
     if RemoteService::of_address(&address).is_none() {
-        return Err("Enter an address that starts with s3://, r2://, gcs:// or az://.");
+        return Err(if allow_file_servers {
+            "Enter an address that starts with s3://, r2://, gcs://, az://, ftp://, sftp://, webhdfs://, or https://."
+        } else {
+            "Enter an address that starts with s3://, r2://, gcs:// or az://."
+        });
     }
     if !names_a_bucket(&address) {
         return Err("Enter a bucket.");
+    }
+    if pick_existing_folder {
+        let name = name.trim().trim_matches('/');
+        return Ok(if name.is_empty() {
+            as_folder(&address)
+        } else {
+            as_folder(&format!("{}{name}", as_folder(&address)))
+        });
     }
     if !directory && names_a_file(&address) {
         return Ok(address);
@@ -583,9 +695,10 @@ struct Remote {
 
 impl Remote {
     /// Go to another store: its addresses, credentials and folders are not this
-    /// one's.
+    /// one's. Also switches a direct file-server or HTTP address back to
+    /// `service`'s scheme when the analyst clicks that store's tab.
     fn turn_to(&mut self, service: RemoteService) {
-        if service == self.service {
+        if service == self.service && RemoteService::of_address(&self.address) == Some(service) {
             return;
         }
         self.service = service;
@@ -713,6 +826,10 @@ fn said_of(failure: &StorageFailure, signed_in: bool) -> (String, String) {
 #[derive(Debug)]
 pub struct DestinationModal {
     options: DestinationOptions,
+    allow_local: bool,
+    allow_file_servers: bool,
+    pick_existing_folder: bool,
+    title: &'static str,
     table_slug: String,
     directory: bool,
     layer: StorageLayer,
@@ -735,6 +852,10 @@ impl DestinationModal {
         let directory = directory && options.allow_directory;
         Self {
             options,
+            allow_local: true,
+            allow_file_servers: false,
+            pick_existing_folder: false,
+            title: TITLE,
             table_slug: table_slug.to_string(),
             directory,
             layer: StorageLayer::Local,
@@ -754,6 +875,37 @@ impl DestinationModal {
         }
     }
 
+    /// Configure this modal for a remote-only operator step: hides the Local tab,
+    /// opens directly on [`StorageLayer::Remote`], optionally accepts file-server
+    /// / HTTP addresses directly, and optionally allows selecting an existing
+    /// folder or prefix without requiring a subfolder name.
+    #[must_use]
+    pub fn remote_only(
+        mut self,
+        allow_file_servers: bool,
+        pick_existing_folder: bool,
+        title: Option<&'static str>,
+    ) -> Self {
+        self.options.allow_remote = true;
+        self.allow_local = false;
+        self.allow_file_servers = allow_file_servers;
+        self.pick_existing_folder = pick_existing_folder;
+        if let Some(t) = title {
+            self.title = t;
+        }
+        self.layer = StorageLayer::Remote;
+        if pick_existing_folder {
+            self.remote.name.clear();
+        }
+        self
+    }
+
+    /// The modal's title.
+    #[must_use]
+    pub const fn title(&self) -> &'static str {
+        self.title
+    }
+
     /// The modal opened again on a destination already chosen, with `credential` the
     /// saved set it was chosen with.
     #[must_use]
@@ -762,31 +914,58 @@ impl DestinationModal {
         if let Some(service) = RemoteService::of_address(path) {
             self.remote.service = service;
             self.remote.credential = credential;
-            // A folder's address, for a step that writes one file, names no file yet.
-            let names_output = self.directory || !path.ends_with('/');
-            let whole = path.trim_end_matches('/');
-            match whole.rsplit_once('/') {
-                Some((folder, name)) if names_output && !folder.ends_with('/') => {
-                    self.remote.address = as_folder(folder);
-                    self.remote.name = if self.directory {
-                        as_folder(name)
-                    } else {
-                        name.to_string()
-                    };
+            if self.pick_existing_folder {
+                self.remote.address = as_folder(path);
+                self.remote.name.clear();
+            } else {
+                // A folder's address, for a step that writes one file, names no file yet.
+                let names_output = self.directory || !path.ends_with('/');
+                let whole = path.trim_end_matches('/');
+                match whole.rsplit_once('/') {
+                    Some((folder, name)) if names_output && !folder.ends_with('/') => {
+                        self.remote.address = as_folder(folder);
+                        self.remote.name = if self.directory {
+                            as_folder(name)
+                        } else {
+                            name.to_string()
+                        };
+                    }
+                    _ => self.remote.address = as_folder(path),
                 }
-                _ => self.remote.address = as_folder(path),
             }
-        } else if !path.is_empty() {
+        } else if self.allow_file_servers && is_direct_remote_address(path) {
+            self.remote.credential = None;
+            if self.pick_existing_folder {
+                self.remote.address = as_folder(path);
+                self.remote.name.clear();
+            } else {
+                let names_output = self.directory || !path.ends_with('/');
+                let whole = path.trim_end_matches('/');
+                match whole.rsplit_once('/') {
+                    Some((folder, name)) if names_output && !folder.ends_with('/') => {
+                        self.remote.address = as_folder(folder);
+                        self.remote.name = if self.directory {
+                            as_folder(name)
+                        } else {
+                            name.to_string()
+                        };
+                    }
+                    _ => self.remote.address = path.to_string(),
+                }
+            }
+        } else if !path.is_empty() && self.allow_local {
             self.local = path.to_string();
         }
         self.show_layer(layer);
         self
     }
 
-    /// Turn to `layer`, when the step can write there.
+    /// Turn to `layer`, when the step allows that layer.
     pub fn show_layer(&mut self, layer: StorageLayer) {
-        if layer == StorageLayer::Local || self.options.allow_remote {
-            self.layer = layer;
+        match layer {
+            StorageLayer::Local if self.allow_local => self.layer = StorageLayer::Local,
+            StorageLayer::Remote if self.options.allow_remote => self.layer = StorageLayer::Remote,
+            _ => {}
         }
     }
 
@@ -845,8 +1024,21 @@ impl DestinationModal {
 
     /// List the folder the address names.
     pub fn browse_remote(&mut self, vault: &CredentialsVault, ctx: &egui::Context) {
+        if self.allow_file_servers && is_direct_remote_address(&self.remote.address) {
+            self.remote.forget_listing();
+            self.remote.failure = Some((DIRECT_URI_ONLY.to_string(), String::new()));
+            return;
+        }
         self.remote.keep_fitting_credential(vault);
         let uri = listed_folder(self.remote.service, &self.remote.address);
+        if RemoteService::of_address(&uri).is_none() {
+            self.remote.forget_listing();
+            self.remote.failure = Some((
+                "Enter an address that starts with s3://, r2://, gcs:// or az://.".to_string(),
+                String::new(),
+            ));
+            return;
+        }
         if !names_a_bucket(&uri) {
             self.remote.forget_listing();
             self.remote.failure = Some(("Enter a bucket to browse.".to_string(), String::new()));
@@ -875,11 +1067,15 @@ impl DestinationModal {
     }
 
     /// What Enter does with the keyboard where it is: the address lists its folder
-    /// until it names a file.
+    /// until it names a file (or uses a file-server / HTTP scheme that is typed directly).
     #[must_use]
     pub fn enter_hint(&self, ctx: &egui::Context) -> &'static str {
         let on_address = ctx.memory(|memory| memory.has_focus(remote_address_id()));
-        if self.layer == StorageLayer::Remote && on_address && !self.names_whole_file() {
+        if self.layer == StorageLayer::Remote
+            && on_address
+            && !self.names_whole_file()
+            && !(self.allow_file_servers && is_direct_remote_address(&self.remote.address))
+        {
             "browse"
         } else {
             "continue"
@@ -961,14 +1157,21 @@ impl DestinationModal {
             }
             StorageLayer::Remote => {
                 let remote = &self.remote;
+                let direct = self.allow_file_servers && is_direct_remote_address(&remote.address);
                 Ok(ChosenDestination {
-                    path: compose_remote(
+                    path: compose_remote_with(
                         remote.service,
                         &remote.address,
                         &remote.name,
                         self.directory,
+                        self.allow_file_servers,
+                        self.pick_existing_folder,
                     )?,
-                    credential: remote.credential.clone(),
+                    credential: if direct {
+                        None
+                    } else {
+                        remote.credential.clone()
+                    },
                 })
             }
         }
@@ -984,7 +1187,7 @@ impl DestinationModal {
         self.poll();
         self.remote.keep_fitting_credential(vault);
         let mut effect = DestinationEffect::None;
-        if self.options.allow_remote {
+        if self.allow_local && self.options.allow_remote {
             ui.horizontal(|ui| {
                 for (layer, words) in [
                     (StorageLayer::Local, "Local"),
@@ -1059,17 +1262,24 @@ impl DestinationModal {
         vault: &CredentialsVault,
         effect: &mut DestinationEffect,
     ) -> bool {
+        let is_direct = self.allow_file_servers && is_direct_remote_address(&self.remote.address);
         ui.horizontal_wrapped(|ui| {
             for service in RemoteService::ALL {
                 if ui
-                    .selectable_label(self.remote.service == service, service.label())
+                    .selectable_label(
+                        !is_direct && self.remote.service == service,
+                        service.label(),
+                    )
                     .clicked()
                 {
                     self.remote.turn_to(service);
                 }
             }
         });
-        if self.remote.service == RemoteService::Azure
+        let is_direct = self.allow_file_servers && is_direct_remote_address(&self.remote.address);
+        if !self.allow_file_servers
+            && !is_direct
+            && self.remote.service == RemoteService::Azure
             && crate::edition::current() == Edition::Managed
         {
             note(
@@ -1078,37 +1288,46 @@ impl DestinationModal {
             );
         }
 
-        ui.add_space(spacing::SPACE_4);
-        note(ui, "Credentials");
-        ui.horizontal_wrapped(|ui| {
-            let none = self.remote.credential.is_none();
-            if !self.remote.service.needs_credential()
-                && ui.selectable_label(none, NO_SAVED).clicked()
-            {
-                self.remote.pick_credential(None);
-            }
-            for (id, label) in self.remote.service.credentials(vault) {
-                let held = self.remote.credential.as_deref() == Some(id.as_str());
-                if ui.selectable_label(held, label).clicked() {
-                    self.remote.pick_credential(Some(id));
+        if !is_direct {
+            ui.add_space(spacing::SPACE_4);
+            note(ui, "Credentials");
+            ui.horizontal_wrapped(|ui| {
+                let none = self.remote.credential.is_none();
+                if !self.remote.service.needs_credential()
+                    && ui.selectable_label(none, NO_SAVED).clicked()
+                {
+                    self.remote.pick_credential(None);
                 }
-            }
-            if button(
-                ui,
-                Button::new(ADD_CREDENTIALS).weight(Weight::Quiet).dense(),
-            )
-            .clicked
-            {
-                *effect = DestinationEffect::AddCredentials;
-            }
-        });
+                for (id, label) in self.remote.service.credentials(vault) {
+                    let held = self.remote.credential.as_deref() == Some(id.as_str());
+                    if ui.selectable_label(held, label).clicked() {
+                        self.remote.pick_credential(Some(id));
+                    }
+                }
+                if button(
+                    ui,
+                    Button::new(ADD_CREDENTIALS).weight(Weight::Quiet).dense(),
+                )
+                .clicked
+                {
+                    *effect = DestinationEffect::AddCredentials;
+                }
+            });
 
-        if self.remote.credential.is_none() && !self.remote.service.needs_credential() {
-            note(ui, NO_SAVED_NOTE);
+            if self.remote.credential.is_none() && !self.remote.service.needs_credential() {
+                note(ui, NO_SAVED_NOTE);
+            }
         }
 
         ui.add_space(spacing::SPACE_4);
-        note(ui, "Bucket and folder");
+        note(
+            ui,
+            if self.allow_file_servers {
+                "Bucket, folder, or server address"
+            } else {
+                "Bucket and folder"
+            },
+        );
         let mut address = self.remote.address.clone();
         let typed = text_field(ui, remote_address_id(), &mut address);
         self.focus_once(&typed);
@@ -1116,29 +1335,43 @@ impl DestinationModal {
             self.set_address(&address);
         }
         ui.add_space(spacing::SPACE_2);
-        let list = button(ui, Button::new(LIST)).clicked;
+        let is_direct = self.allow_file_servers && is_direct_remote_address(&self.remote.address);
+        let list = !is_direct && button(ui, Button::new(LIST)).clicked;
         let whole = self.names_whole_file();
         let mut enter = entered(ui, &typed);
-        if list || (enter && !whole) {
+        if list || (enter && !whole && !is_direct) {
             self.browse_remote(vault, ui.ctx());
             if enter {
                 typed.request_focus();
             }
             enter = false;
         }
-        self.listing_ui(ui, vault);
+        if is_direct {
+            note(ui, DIRECT_URI_ONLY);
+        } else {
+            self.listing_ui(ui, vault);
+        }
 
         ui.add_space(spacing::SPACE_4);
         if !self.names_whole_file() {
-            note(ui, "Name");
+            note(
+                ui,
+                if self.pick_existing_folder {
+                    "Subfolder or prefix (optional)"
+                } else {
+                    "Name"
+                },
+            );
             let typed = text_field(ui, remote_name_id(), &mut self.remote.name);
-            enter = entered(ui, &typed);
+            enter |= entered(ui, &typed);
         }
-        if let Ok(address) = compose_remote(
+        if let Ok(address) = compose_remote_with(
             self.remote.service,
             &self.remote.address,
             &self.remote.name,
             self.directory,
+            self.allow_file_servers,
+            self.pick_existing_folder,
         ) {
             ui.label(egui::RichText::new(address).font(mono_font()));
         }
@@ -1323,6 +1556,10 @@ pub fn field(
             layer,
             directory,
             options,
+            remote_only: false,
+            allow_file_servers: false,
+            pick_existing_folder: false,
+            title: None,
         })
     };
     ui.horizontal_wrapped(|ui| {
@@ -1427,6 +1664,62 @@ pub fn operator_field(
     }
     let written = cx.draft.with.get(key).and_then(serde_json::Value::as_str);
     cx.refused = refusal(written.unwrap_or_default(), options, cx.protocol_dir);
+    if let Some(fault) = cx.fault {
+        let critical = critical_ink(ui);
+        ui.label(egui::RichText::new(fault).font(ui_font()).color(critical));
+    }
+    true
+}
+
+/// Remote URI field for an operator slot (`opendal_put.to`, `opendal_fetch.from`,
+/// `opendal_list.from`), pairing direct URI typing with **Browse remote…** on the
+/// shared Destination modal's Remote layer (no local-only refusal).
+pub fn operator_remote_field(
+    key: &str,
+    cx: &mut OperatorFieldCx<'_>,
+    ui: &mut egui::Ui,
+    directory: bool,
+    pick_existing_folder: bool,
+    title: Option<&'static str>,
+) -> bool {
+    let mut text = cx
+        .draft
+        .with
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    note(ui, key);
+    let id = crate::operator_form::field_id(key);
+    if text_field(ui, id, &mut text).changed() {
+        if text.trim().is_empty() {
+            cx.draft.with.remove(key);
+        } else {
+            cx.draft.with.insert(key.to_string(), text.into());
+        }
+        cx.changed = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if button(ui, Button::new(BROWSE_REMOTE).dense()).clicked {
+            *cx.destination_ask = Some((
+                key.to_string(),
+                DestinationAsk {
+                    layer: StorageLayer::Remote,
+                    directory,
+                    options: DestinationOptions {
+                        default_ext: "",
+                        allow_directory: directory,
+                        allow_remote: true,
+                        inside_only: false,
+                    },
+                    remote_only: true,
+                    allow_file_servers: true,
+                    pick_existing_folder,
+                    title,
+                },
+            ));
+        }
+    });
     if let Some(fault) = cx.fault {
         let critical = critical_ink(ui);
         ui.label(egui::RichText::new(fault).font(ui_font()).color(critical));
