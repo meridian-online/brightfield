@@ -87,6 +87,7 @@ mod dashboard_layout_bounds;
 mod dashboard_names_charts;
 mod data_file;
 mod declared_brush;
+mod declared_legend;
 mod declared_margins;
 mod declared_nearest;
 mod declared_pan_zoom;

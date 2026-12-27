@@ -396,6 +396,14 @@ pub struct Composed {
     /// [`crate::legend::draw_page_legends`], with what it shows read from the
     /// plot's own keys. Empty on a generated dashboard.
     pub page_legends: Vec<crate::legend::PageLegend>,
+    /// **The legends that publish**: each legend of the file that names a
+    /// selection, with what that selection held of the legend's column when
+    /// this page was composed. The legends are drawn from it (the rows not
+    /// chosen dimmed, the brushed range on the ramp) and a click or a drag on
+    /// one is resolved against it, so what is drawn and what a pointer does
+    /// read one record. Empty for a page composed with no session behind it,
+    /// where nothing can be published.
+    pub legend_acts: Vec<crate::legend::LegendAct>,
     /// **The mode this picture's ink was resolved in.** The colours in
     /// [`Self::scene`] — the chart surface, the grid, the axes, the marks, the
     /// legend — came from this mode's tokens, and the scene is a finished
@@ -583,6 +591,7 @@ impl Composed {
             run_state: None,
             mark_faults: Vec::new(),
             page_legends: Vec::new(),
+            legend_acts: Vec::new(),
             mode: Mode::Light,
             rows: None,
             timings: ComposeTimings::default(),

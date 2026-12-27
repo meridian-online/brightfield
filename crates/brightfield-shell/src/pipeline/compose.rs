@@ -1878,6 +1878,8 @@ pub(super) fn compose_from_results(
         run_state: None,
         mark_faults,
         page_legends,
+        // Attached by a live dashboard, which holds the selections.
+        legend_acts: Vec::new(),
         mode,
         // Attached by the caller with `with_row_count`, at the call site
         // that still holds the `Session` a count is read from —

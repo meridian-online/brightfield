@@ -459,7 +459,7 @@ fn a_string_domain_fixes_the_order_and_a_range_gives_the_colours_in_that_order()
     };
     let listed: Vec<(&str, [f32; 4])> = entries
         .iter()
-        .map(|LegendEntry { label, colour }| (label.as_str(), *colour))
+        .map(|LegendEntry { label, colour, .. }| (label.as_str(), *colour))
         .collect();
     assert_eq!(
         listed,

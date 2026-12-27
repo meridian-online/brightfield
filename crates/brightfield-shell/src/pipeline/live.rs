@@ -1194,6 +1194,7 @@ impl LiveDashboard {
             self.regions
                 .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
         }
+        composed.legend_acts = self.legend_acts();
         composed.bare = Some(composed.scene.clone());
         self.ink_overlays(&mut composed);
         composed.timings.duckdb_query_ms = duckdb_query_ms;
@@ -2315,6 +2316,20 @@ impl LiveDashboard {
     /// The rectangles [`Self::keep_region`] kept.
     pub(crate) fn regions_drawn(&self) -> &[RegionDrawn] {
         &self.regions_drawn
+    }
+
+    /// Each legend of the file that names a selection, with what that
+    /// selection holds of the legend's column now: the clause a click on the
+    /// legend adds to or takes from ([`Self::standing_clause`]).
+    #[must_use]
+    pub fn legend_acts(&self) -> Vec<crate::legend::LegendAct> {
+        brightfield_spec::analysis::build_legend_bindings(&self.spec, &mut Vec::new())
+            .into_iter()
+            .map(|binding| {
+                let standing = self.standing_clause(&binding.selection, &binding.contributor);
+                crate::legend::LegendAct::new(binding, standing)
+            })
+            .collect()
     }
 
     /// The clause a click adds to or takes from: `contributor`'s own, or under

@@ -374,6 +374,11 @@ struct Pan {
 /// The chart pane. See the module docs for what this one type replaces.
 pub struct ChartItem {
     drag: Option<Drag>,
+    /// The press on a legend in progress, until the button comes up.
+    legend_press: Option<LegendPress>,
+    /// Whether the primary button was down on the last frame the legends
+    /// were read on: the edge detector of a press on a legend.
+    legend_was_down: bool,
     /// The axis part a press landed on, until the button comes up. The press
     /// is the canvas's no longer (no brush starts from it), and the click is
     /// asked of the window on the release, if the pointer is still on the part.
@@ -628,6 +633,8 @@ impl ChartItem {
             drag: None,
             axis_press: None,
             was_down: false,
+            legend_press: None,
+            legend_was_down: false,
             pan: None,
             was_secondary_down: false,
             was_scrolling: false,
@@ -718,6 +725,87 @@ impl ChartItem {
             reset = reset.at(ToolbarLocation::Hidden);
         }
         vec![entry, keep, reset]
+    }
+
+    /// A click or a drag on a legend that names a selection: the press is
+    /// latched on the button's way down over a row or a ramp
+    /// (`legend_target`), and what it publishes is resolved on the way up
+    /// (`resolve_legend_press`). Until then a drag along a ramp is drawn as
+    /// the span it covers, and nothing is published.
+    ///
+    /// Read from the context and not through an `egui::Response`, as the
+    /// canvas's gestures are, so it runs with no device behind the document.
+    /// `shown` is what the pane shows of the page, and a pointer off it, or on
+    /// a layer drawn over the chart, presses nothing.
+    ///
+    /// Returns whether the caller should ask for another frame.
+    fn drive_legends(
+        &mut self,
+        doc: &mut ChartDoc,
+        ui: &egui::Ui,
+        shown: egui::Rect,
+        mode: Mode,
+        textured: bool,
+    ) -> bool {
+        let ctx = ui.ctx();
+        let (at, down, adding) = ctx.input(|i| {
+            (
+                i.pointer.hover_pos(),
+                i.pointer.primary_down(),
+                i.modifiers.shift || i.modifiers.command,
+            )
+        });
+        let covered = at.is_some_and(|p| {
+            ctx.layer_id_at(p)
+                .is_some_and(|layer| layer.order > ui.layer_id().order)
+        });
+        let over = at
+            .filter(|p| shown.contains(*p) && !covered)
+            .and_then(|p| legend_target(doc, p).map(|(drawn, target)| (p, drawn, target)));
+        if down && !self.legend_was_down {
+            self.legend_press = over.map(|(p, drawn, target)| LegendPress {
+                legend: drawn.legend.path.clone(),
+                plot_path: drawn.plot_path.clone(),
+                target,
+                start: p,
+                current: p,
+            });
+        }
+        if let (Some(press), Some(p)) = (self.legend_press.as_mut(), at) {
+            press.current = p;
+        }
+        if over.is_some() && self.drag.is_none() && self.pan.is_none() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let released = !down && self.legend_was_down;
+        self.legend_was_down = down;
+        let mut repaint = false;
+        if released {
+            if let Some(press) = self.legend_press.take() {
+                if let Some(interaction) = resolve_legend_press(doc, &press, adding) {
+                    doc.apply_interaction(interaction);
+                    repaint = true;
+                }
+            }
+        }
+        // The span a drag along a ramp covers so far, in the ink of a brush.
+        if let Some(press) = &self.legend_press {
+            let ramp = press
+                .drawn(&doc.legends_drawn)
+                .and_then(legend::DrawnLegend::ramp)
+                .filter(|ramp| press.target == LegendTarget::Ramp && press.swept(ramp));
+            if let (Some(ramp), true) = (ramp, textured) {
+                let span = legend::ramp_span(
+                    ramp.rect,
+                    ramp.horizontal,
+                    legend::ramp_fraction(ramp.rect, ramp.horizontal, press.start),
+                    legend::ramp_fraction(ramp.rect, ramp.horizontal, press.current),
+                );
+                legend::paint_span(&ui.painter().with_clip_rect(shown), span, mode);
+            }
+            repaint = true;
+        }
+        repaint
     }
 
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
@@ -2166,6 +2254,103 @@ fn module_of(doc: &ChartDoc) -> Option<ChartModule> {
     ))
 }
 
+/// The part of a legend a press landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegendTarget {
+    /// The row at this index of a list.
+    Entry(usize),
+    /// The ramp.
+    Ramp,
+}
+
+/// A press on a legend, from the button going down to its coming up.
+#[derive(Clone, Debug)]
+struct LegendPress {
+    /// The component path of the legend pressed.
+    legend: Option<String>,
+    /// The component path of its plot.
+    plot_path: String,
+    /// The part the press landed on.
+    target: LegendTarget,
+    /// Where the button went down, in window space.
+    start: egui::Pos2,
+    /// The pointer now.
+    current: egui::Pos2,
+}
+
+impl LegendPress {
+    /// The legend this press is on, among those drawn.
+    fn drawn<'a>(&self, drawn: &'a [legend::DrawnLegend]) -> Option<&'a legend::DrawnLegend> {
+        drawn
+            .iter()
+            .find(|d| d.legend.path == self.legend && d.plot_path == self.plot_path)
+    }
+
+    /// Whether the hand has travelled past a click's slop along `ramp`.
+    fn swept(&self, ramp: &legend::RampDrawn) -> bool {
+        let travel = self.current - self.start;
+        let along = if ramp.horizontal { travel.x } else { travel.y };
+        along.abs() > legend::CLICK_SLOP
+    }
+}
+
+/// The legend among `doc`'s drawn legends, and the part of it, that a press
+/// at `at` acts on: a row that names a value or a ramp a brush reads, of a
+/// legend that names a selection. `None` over a legend that publishes
+/// nothing, over a stepped legend, over a row that stands for several
+/// categories, and over the room between a legend's rows. The pointer's
+/// cursor and the press read this one answer.
+fn legend_target(doc: &ChartDoc, at: egui::Pos2) -> Option<(&legend::DrawnLegend, LegendTarget)> {
+    doc.legends_drawn.iter().find_map(|drawn| {
+        legend::act_of(&doc.composed, &drawn.legend, &drawn.plot_path)?;
+        drawn.parts.iter().find_map(|part| match part {
+            legend::LegendPart::Entry { index, rect }
+                if rect.contains(at) && drawn.legend.spec.name_at(*index).is_some() =>
+            {
+                Some((drawn, LegendTarget::Entry(*index)))
+            }
+            legend::LegendPart::Ramp { rect, .. }
+                if rect.contains(at) && drawn.ramp().is_some() =>
+            {
+                Some((drawn, LegendTarget::Ramp))
+            }
+            _ => None,
+        })
+    })
+}
+
+/// What letting go of `press` publishes, read against the legends as this
+/// frame drew them and the clause their selection held when the page was
+/// composed. `adding` is whether Shift or Command is held.
+///
+/// On a row, a release still on that row within a click's slop is a click on
+/// its name ([`legend::entry_click`]). On a ramp, a release past the slop
+/// along the ramp is a brush between the two ends ([`legend::ramp_brush`]),
+/// and one within it is a click ([`legend::ramp_click`]).
+fn resolve_legend_press(doc: &ChartDoc, press: &LegendPress, adding: bool) -> Option<Interaction> {
+    let drawn = press.drawn(&doc.legends_drawn)?;
+    let act = legend::act_of(&doc.composed, &drawn.legend, &drawn.plot_path)?;
+    match press.target {
+        LegendTarget::Entry(index) => {
+            let still = (press.current - press.start).length() <= legend::CLICK_SLOP
+                && drawn.parts.iter().any(|part| {
+                    matches!(part, legend::LegendPart::Entry { index: i, rect }
+                        if *i == index && rect.contains(press.current))
+                });
+            let name = drawn.legend.spec.name_at(index).filter(|_| still)?;
+            legend::entry_click(act, name, adding)
+        }
+        LegendTarget::Ramp => {
+            let ramp = drawn.ramp()?;
+            if press.swept(&ramp) {
+                legend::ramp_brush(act, &ramp, press.start, press.current)
+            } else {
+                legend::ramp_click(act, &ramp, press.start)
+            }
+        }
+    }
+}
+
 /// What the gesture machine leaves for the overlay to draw with.
 struct GestureFrame {
     /// Whether the pointer is over the raster.
@@ -2431,6 +2616,7 @@ impl Item<ChartDoc> for ChartItem {
             doc.raster_rect = None;
             doc.gesture_ink = None;
             doc.region_ink.clear();
+            doc.legends_drawn.clear();
             // **The hero pane's own clip.** A page laid out wider than the
             // hero pane (`ChartDoc::hero_pane`) reaches past the pane's right
             // edge into the grid pane beside it. The clip is narrowed to the
@@ -2662,10 +2848,18 @@ impl Item<ChartDoc> for ChartItem {
                 egui::vec2(band.width as f32, band.height as f32),
             ))
         });
-        if let (Some(raster), true) = (doc.raster_rect, textured) {
-            rights = legend::draw_right_legends(ui, raster.min, &doc.composed);
+        // A window with no device behind it paints no raster, and no legend
+        // beside one. Its legends are still laid out, into a `Ui` that paints
+        // nothing, so what a pointer does on a legend is the same with a
+        // device and without one.
+        let unseen = (!textured)
+            .then(|| ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).invisible()));
+        let mut pages: Vec<legend::DrawnLegend> = Vec::new();
+        if let Some(raster) = doc.raster_rect {
+            let into = unseen.as_ref().unwrap_or(ui);
+            rights = legend::draw_right_legends(into, raster.min, &doc.composed);
             // The legends of plots that hold no mark, each in its own box.
-            legend::draw_page_legends(ui, raster.min, &doc.composed);
+            pages = legend::draw_page_legends(into, raster.min, &doc.composed);
         }
 
         // **The legend under its plot**, when the file puts it there. The layout
@@ -2679,9 +2873,26 @@ impl Item<ChartDoc> for ChartItem {
             if overhang > 0.0 {
                 ui.allocate_exact_size(egui::vec2(raster.width(), overhang), egui::Sense::hover());
             }
-            if textured {
-                belows = legend::draw_below_legends(ui, raster.min, &doc.composed, mode);
-            }
+            let into = unseen.as_ref().unwrap_or(ui);
+            belows = legend::draw_below_legends(into, raster.min, &doc.composed, mode);
+        }
+
+        // **A click or a drag on a legend that names a selection.** The
+        // legends are recorded as this frame drew them, each cut at what the
+        // pane shows of it, and the pointer is read against that record, so a
+        // row the pane hides takes no click.
+        let shown = doc
+            .hero_pane
+            .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
+        doc.legends_drawn = rights
+            .iter()
+            .chain(&pages)
+            .chain(&belows)
+            .cloned()
+            .map(|drawn| drawn.within(shown))
+            .collect();
+        if self.drive_legends(doc, ui, shown, mode, textured) {
+            cx.request_repaint();
         }
 
         // **The ring round the hero's legend while colour's list is open**, in
@@ -4143,6 +4354,13 @@ fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
         }
     } + 0.0;
     format!("{whole}e{}", -digits).parse().unwrap_or(v)
+}
+
+/// [`snap_to_pixel`] to the nearest digit: `v` cut to the digits a pixel
+/// spanning `pixel` (in `v`'s units) can tell apart. How a value read off a
+/// legend's ramp is cut.
+pub(crate) fn snap_to_nearest_pixel(v: f64, pixel: f64) -> f64 {
+    snap_to_pixel(v, pixel, Toward::Nearest)
 }
 
 // ---------------------------------------------------------------------------

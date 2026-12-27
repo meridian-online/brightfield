@@ -57,8 +57,13 @@ use meridian_egui::Mode;
 use crate::pipeline::{Composed, PlotHandle};
 use crate::text_ink;
 
+mod act;
 mod channels;
 
+pub use act::{
+    dimmed, entry_click, ramp_brush, ramp_click, ramp_fraction, ramp_span, value_text, LegendAct,
+    LegendHeld, RampDrawn, RampScale, CLICK_SLOP, UNCHOSEN_OPACITY,
+};
 pub(crate) use channels::{could_govern, page_legends};
 pub use channels::{
     declared_colour_legend, legend_ink, opacity_legend, symbol_legend, DrawnLegend, LegendOptions,
@@ -140,6 +145,9 @@ pub struct LegendEntry {
     /// The mark colour, straight-alpha RGBA — the palette value itself, so
     /// the swatch cannot drift from the raster.
     pub colour: [f32; 4],
+    /// Whether the row stands for several categories, as the "Other" row
+    /// does. Such a row names no one value, so a click on it chooses nothing.
+    pub several: bool,
 }
 
 impl LegendSpec {
@@ -159,14 +167,25 @@ impl LegendSpec {
                 // Harbour's hues the rest share one "Other" row, and a palette
                 // the plot writes cycles with a row for every category
                 // (`a_legend_folds_the_categories_past_the_seventh_into_other`).
-                entries: colour
-                    .colour_entries()
-                    .into_iter()
-                    .map(|(label, colour)| LegendEntry {
-                        label: label.into_owned(),
-                        colour,
-                    })
-                    .collect(),
+                entries: {
+                    let rows = colour.colour_entries();
+                    // A scale that lists fewer rows than it has categories
+                    // has folded the rest into its last row.
+                    let folded = match colour {
+                        Scale::Colour { categories, .. } if rows.len() < categories.len() => {
+                            Some(rows.len() - 1)
+                        }
+                        _ => None,
+                    };
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(i, (label, colour))| LegendEntry {
+                            label: label.into_owned(),
+                            colour,
+                            several: folded == Some(i),
+                        })
+                        .collect()
+                },
             }),
             Scale::Sequential {
                 domain_min,
@@ -219,6 +238,22 @@ impl LegendSpec {
             Self::from_scales(&plot.scales)
         } else {
             None
+        }
+    }
+
+    /// The name a click on row `index` of a list chooses: the row's label, as
+    /// the scale spells it. `None` for a row that stands for several
+    /// categories, which names no one value, and for a legend that is no
+    /// list.
+    #[must_use]
+    pub fn name_at(&self, index: usize) -> Option<&str> {
+        match self {
+            Self::Categorical { entries } => entries
+                .get(index)
+                .filter(|entry| !entry.several)
+                .map(|entry| entry.label.as_str()),
+            Self::Symbols { entries } => entries.get(index).map(|entry| entry.label.as_str()),
+            _ => None,
         }
     }
 
@@ -1042,6 +1077,7 @@ pub fn draw_right_legends(
                     legend: &legend.spec,
                     name: legend.name.as_deref(),
                     options: &legend.options,
+                    held: act_of(composed, &legend, &plot.path).and_then(|act| act.held.as_ref()),
                 },
                 mode,
                 &mut parts,
@@ -1138,6 +1174,7 @@ pub fn draw_below_legends(
                 legend: &legend.spec,
                 name: legend.name.as_deref(),
                 options: &legend.options,
+                held: act_of(composed, &legend, &plot.path).and_then(|act| act.held.as_ref()),
             },
             mode,
             &mut parts,
@@ -1197,6 +1234,8 @@ pub fn draw_page_legends(
                     legend: &page.legend.spec,
                     name: page.legend.name.as_deref(),
                     options: &page.legend.options,
+                    held: act_of(composed, &page.legend, &page.plot_path)
+                        .and_then(|act| act.held.as_ref()),
                 },
                 composed.mode,
                 &mut parts,
@@ -1218,6 +1257,93 @@ struct BlockLegend<'a> {
     legend: &'a LegendSpec,
     name: Option<&'a str>,
     options: &'a LegendOptions,
+    /// What the legend's selection holds of its column: the names chosen,
+    /// whose rows stay whole while the rest dim, or the range brushed, which
+    /// is drawn on the ramp. `None` for a legend that publishes nothing and
+    /// for one whose selection holds nothing.
+    held: Option<&'a LegendHeld>,
+}
+
+/// The legend that publishes as `legend` of the plot at `plot_path`, among
+/// those `composed` was composed with: the one bound at the legend's own path
+/// to that plot, on the legend's channel.
+#[must_use]
+pub fn act_of<'a>(
+    composed: &'a Composed,
+    legend: &PlotLegend,
+    plot_path: &str,
+) -> Option<&'a LegendAct> {
+    let path = legend.path.as_deref()?;
+    composed.legend_acts.iter().find(|act| {
+        act.binding.legend_path.0 == path
+            && act.binding.plot_path.0 == plot_path
+            && act.binding.channel == legend.channel
+    })
+}
+
+/// The range a legend's selection holds, drawn on the ramp among `parts` in
+/// the ink a brush on a plot is drawn in. Nothing is drawn for a legend with
+/// no ramp or no range held.
+fn paint_held_span(
+    painter: &egui::Painter,
+    parts: &[LegendPart],
+    legend: &LegendSpec,
+    held: Option<&LegendHeld>,
+    mode: Mode,
+) {
+    let Some(LegendHeld::Span(lo, hi)) = held else {
+        return;
+    };
+    let Some(ramp) = ramp_among(parts, legend) else {
+        return;
+    };
+    paint_span(painter, ramp.span_rect(*lo, *hi), mode);
+}
+
+/// The ramp among a legend's `parts`, with the scale `legend` gives it.
+fn ramp_among(parts: &[LegendPart], legend: &LegendSpec) -> Option<RampDrawn> {
+    let scale = RampScale::of(legend)?;
+    parts.iter().find_map(|part| match part {
+        LegendPart::Ramp { rect, horizontal } => Some(RampDrawn {
+            rect: *rect,
+            horizontal: *horizontal,
+            scale,
+        }),
+        _ => None,
+    })
+}
+
+/// A brushed span of a ramp, in the ink of a brush on a plot.
+pub fn paint_span(painter: &egui::Painter, span: egui::Rect, mode: Mode) {
+    let tokens = match mode {
+        Mode::Light => &meridian_design::chrome::OVERLAY_LIGHT,
+        Mode::Dark => &meridian_design::chrome::OVERLAY_DARK,
+    };
+    painter.rect_filled(span, 0.0, crate::design::to_color32(tokens.brush_fill));
+    painter.rect_stroke(
+        span,
+        0.0,
+        egui::Stroke::new(1.0, crate::design::to_color32(tokens.brush_border)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+impl DrawnLegend {
+    /// The legend's ramp as it was drawn, when it has one a brush reads.
+    #[must_use]
+    pub fn ramp(&self) -> Option<RampDrawn> {
+        ramp_among(&self.parts, &self.legend.spec)
+    }
+
+    /// This legend with its block and its parts cut at `clip`, without the
+    /// parts the clip cuts away whole, so a part a pane hides takes no
+    /// pointer.
+    #[must_use]
+    pub fn within(mut self, clip: egui::Rect) -> Self {
+        self.rect = self.rect.intersect(clip);
+        self.parts = parts_within(self.parts, clip);
+        self
+    }
 }
 
 /// One row of a list of swatches or shapes: its label, its ink, and its shape
@@ -1226,17 +1352,29 @@ struct ListRow<'a> {
     label: &'a str,
     ink: egui::Color32,
     symbol: Option<(brightfield_render::symbol::Symbol, bool)>,
+    /// Whether the row is drawn dimmed: its legend's selection holds names,
+    /// and not this one.
+    dim: bool,
 }
 
 impl ListRow<'_> {
+    /// `ink` as this row wears it: at [`UNCHOSEN_OPACITY`] on a dimmed row.
+    fn faded(&self, ink: egui::Color32) -> egui::Color32 {
+        if self.dim {
+            ink.gamma_multiply(UNCHOSEN_OPACITY)
+        } else {
+            ink
+        }
+    }
+
     /// Draw the row's swatch or shape in `cell`, a swatch's square.
     fn paint(&self, painter: &egui::Painter, cell: egui::Rect) {
         match self.symbol {
             None => {
-                painter.rect_filled(cell, 0.0, self.ink);
+                painter.rect_filled(cell, 0.0, self.faded(self.ink));
             }
             Some((symbol, filled)) => {
-                channels::paint_symbol(painter, cell, symbol, filled, self.ink)
+                channels::paint_symbol(painter, cell, symbol, filled, self.faded(self.ink))
             }
         }
     }
@@ -1244,23 +1382,34 @@ impl ListRow<'_> {
 
 /// The rows of a legend that is a list: a categorical colour legend's swatches
 /// or a symbol legend's shapes. A shape with no colour of its own wears `ink`.
-/// Empty for a legend that is a ramp or steps.
-fn list_rows(legend: &LegendSpec, ink: egui::Color32) -> Vec<ListRow<'_>> {
+/// Empty for a legend that is a ramp or steps. A row whose name `held` does
+/// not hold is dimmed while it holds names ([`dimmed`]).
+fn list_rows<'a>(
+    legend: &'a LegendSpec,
+    ink: egui::Color32,
+    held: Option<&LegendHeld>,
+) -> Vec<ListRow<'a>> {
+    let dim = dimmed(&legend.labels(), held);
+    let dim = |i: usize| dim.get(i).copied().unwrap_or(false);
     match legend {
         LegendSpec::Categorical { entries } => entries
             .iter()
-            .map(|entry| ListRow {
+            .enumerate()
+            .map(|(i, entry)| ListRow {
                 label: &entry.label,
                 ink: chart_ink(entry.colour),
                 symbol: None,
+                dim: dim(i),
             })
             .collect(),
         LegendSpec::Symbols { entries } => entries
             .iter()
-            .map(|entry| ListRow {
+            .enumerate()
+            .map(|(i, entry)| ListRow {
                 label: &entry.label,
                 ink: entry.colour.map_or(ink, chart_ink),
                 symbol: Some((entry.symbol, entry.filled)),
+                dim: dim(i),
             })
             .collect(),
         _ => Vec::new(),
@@ -1323,6 +1472,7 @@ pub fn draw_below_block(
             legend,
             name,
             options: &LegendOptions::default(),
+            held: None,
         },
         mode,
         &mut Vec::new(),
@@ -1363,6 +1513,7 @@ fn below_block(
         legend,
         name,
         options,
+        held,
     } = *block;
     let whole = band;
     let band = options.boxed(band);
@@ -1394,7 +1545,7 @@ fn below_block(
     };
     match legend {
         LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
-            let rows = list_rows(legend, ink);
+            let rows = list_rows(legend, ink, held);
             let centre = band.center().y;
             let mut x = name_at(painter, band.left(), centre);
             let swatch = control::ICON_XS;
@@ -1417,6 +1568,7 @@ fn below_block(
                         egui::vec2(swatch, swatch),
                     );
                     row.paint(painter, rect);
+                    let ink = row.faded(ink);
                     let galley = text_ink::fit(painter, row.label, font.clone(), label_room, ink);
                     let label_x = rect.right() + spacing::ICON_LABEL_GAP;
                     let label_right = label_x + galley.size().x;
@@ -1443,6 +1595,7 @@ fn below_block(
                         egui::vec2(swatch, swatch),
                     );
                     row.paint(painter, rect);
+                    let ink = row.faded(ink);
                     let galley = painter.layout_no_wrap(row.label.to_owned(), font.clone(), ink);
                     let label_x = rect.right() + spacing::ICON_LABEL_GAP;
                     painter.galley(
@@ -1506,6 +1659,7 @@ fn below_block(
             below_steps(painter, &at, colours, edges, &font, &name_at, ink, parts);
         }
     }
+    paint_held_span(painter, parts, legend, held, mode);
     whole
 }
 
@@ -1779,6 +1933,7 @@ fn draw_block(
         legend,
         name,
         options,
+        held,
     } = *block;
     let sem = semantic(mode.is_dark());
     let ink = crate::design::to_color32(sem.text.secondary);
@@ -1809,7 +1964,7 @@ fn draw_block(
     }
     match legend {
         LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
-            let rows = list_rows(legend, ink);
+            let rows = list_rows(legend, ink, held);
             let columns = options.columns.filter(|columns| *columns > 1);
             if let Some(columns) = columns {
                 let per_column = rows.len().div_ceil(columns).max(1);
@@ -1829,6 +1984,7 @@ fn draw_block(
                         egui::vec2(swatch, swatch),
                     );
                     entry.paint(painter, rect);
+                    let ink = entry.faded(ink);
                     let galley = text_ink::fit(painter, entry.label, font.clone(), label_room, ink);
                     let label = egui::pos2(
                         rect.right() + spacing::ICON_LABEL_GAP,
@@ -1848,6 +2004,7 @@ fn draw_block(
             } else {
                 let mut top = origin.y;
                 for (i, entry) in rows.iter().enumerate() {
+                    let ink = entry.faded(ink);
                     let galley =
                         painter.layout(entry.label.to_owned(), font.clone(), ink, label_room);
                     let label_height = galley.size().y;
@@ -1967,6 +2124,7 @@ fn draw_block(
             ));
         }
     }
+    paint_held_span(painter, parts, legend, held, mode);
     // Categories past the room's foot are clipped, so the rect stops there,
     // and never above the block's own top.
     egui::Rect::from_min_max(
@@ -2458,6 +2616,7 @@ mod tests {
                 legend,
                 name,
                 options: &LegendOptions::default(),
+                held: None,
             },
             mode,
             &mut Vec::new(),
@@ -3063,6 +3222,7 @@ mod tests {
                 .map(|i| crate::legend::LegendEntry {
                     label: format!("category {i}"),
                     colour: [0.1, 0.2, 0.3, 1.0],
+                    several: false,
                 })
                 .collect(),
         };
@@ -3099,28 +3259,146 @@ mod tests {
     /// Wrapped categorical legend entries advance by their laid-out height so
     /// multi-line labels never overlap the previous or next entry, and each
     /// swatch aligns beside its own label's first line.
+    /// The rects one drawing of a legend painted, each with its fill, and the
+    /// parts it listed.
+    type Painted = (Vec<(egui::Rect, egui::Color32)>, Vec<LegendPart>);
+
+    /// The swatches and the ramp `block` paints at a plot's right and under a
+    /// plot, in that order.
+    fn painted_rects(block: &BlockLegend<'_>) -> [Painted; 2] {
+        let ctx = egui::Context::default();
+        crate::design::install_fonts(&ctx);
+        let raw = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let rects = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r) => Some((r.rect, r.fill)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut right = Vec::new();
+        let out = ctx.run_ui(raw(), |ui| {
+            draw_block(
+                ui.painter(),
+                egui::pos2(10.0, 10.0),
+                MAX_BLOCK_WIDTH,
+                400.0,
+                block,
+                Mode::Light,
+                &mut right,
+            );
+        });
+        let at_right = rects(&out);
+        let mut below = Vec::new();
+        let out = ctx.run_ui(raw(), |ui| {
+            below_block(
+                ui.painter(),
+                egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(380.0, 60.0)),
+                block,
+                Mode::Light,
+                &mut below,
+            );
+        });
+        [(at_right, right), (rects(&out), below)]
+    }
+
+    /// While a legend's selection holds names, the rows it does not hold are
+    /// painted at a fifth of their ink, at a plot's right and under a plot,
+    /// and with nothing held each row is painted whole.
+    #[test]
+    fn the_rows_a_selection_does_not_hold_are_painted_dimmed() {
+        let spec = LegendSpec::Categorical {
+            entries: ["a", "b", "c"]
+                .into_iter()
+                .map(|label| LegendEntry {
+                    label: label.into(),
+                    colour: [0.2, 0.4, 0.6, 1.0],
+                    several: false,
+                })
+                .collect(),
+        };
+        let options = LegendOptions::default();
+        let held = LegendHeld::Names(vec![brightfield_sql::ir::ScalarValue::Text("b".into())]);
+        let block = |held| BlockLegend {
+            legend: &spec,
+            name: None,
+            options: &options,
+            held,
+        };
+        for (rects, _) in painted_rects(&block(Some(&held))) {
+            let alphas: Vec<u8> = rects.iter().map(|(_, fill)| fill.a()).collect();
+            assert_eq!(alphas, [51, 255, 51]);
+        }
+        for (rects, _) in painted_rects(&block(None)) {
+            assert!(rects.iter().all(|(_, fill)| fill.a() == 255), "{rects:?}");
+            assert_eq!(rects.len(), 3);
+        }
+    }
+
+    /// The range a legend's selection holds is painted over that part of its
+    /// ramp, at a plot's right and under a plot, and nothing is painted over
+    /// a ramp whose selection holds none.
+    #[test]
+    fn a_held_range_is_painted_over_its_part_of_the_ramp() {
+        let spec = LegendSpec::Sequential {
+            min: 0.0,
+            max: 100.0,
+            stops: vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+        };
+        let options = LegendOptions::default();
+        let held = LegendHeld::Span(25.0, 75.0);
+        let block = |held| BlockLegend {
+            legend: &spec,
+            name: None,
+            options: &options,
+            held,
+        };
+        let plain = painted_rects(&block(None));
+        for (i, (rects, parts)) in painted_rects(&block(Some(&held))).into_iter().enumerate() {
+            let ramp = ramp_among(&parts, &spec).expect("a ramp");
+            let span = ramp.span_rect(25.0, 75.0);
+            assert!(span.is_positive() && ramp.rect.contains_rect(span));
+            // The span's fill and its outline, over the ramp's strips.
+            assert_eq!(rects.len(), plain[i].0.len() + 2);
+            assert_eq!(rects.last().map(|(rect, _)| *rect), Some(span));
+        }
+    }
+
     #[test]
     fn wrapped_categorical_legend_entries_do_not_overlap() {
         let entries = vec![
             LegendEntry {
                 label: "Shallow (under 70 km)".into(),
                 colour: [0.1, 0.4, 0.7, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "Intermediate (70 to 300 km)".into(),
                 colour: [0.8, 0.6, 0.1, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "Deep (300 km and below)".into(),
                 colour: [0.2, 0.7, 0.5, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "Short".into(),
                 colour: [0.7, 0.2, 0.3, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "2007 Great Recession recovery".into(),
                 colour: [0.4, 0.3, 0.7, 1.0],
+                several: false,
             },
         ];
         let spec = LegendSpec::Categorical {

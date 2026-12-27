@@ -1,0 +1,423 @@
+//! A click or a drag on a legend that names a selection with `as:`: what it
+//! publishes, what the legend's own plot and a second view then draw, which
+//! rows of the legend dim, and what takes it all away again.
+
+use crate::support::picks::{On, Stage, PLAIN, SHIFT};
+use brightfield_shell::legend::{LegendPart, LegendSpec};
+use brightfield_spec::vocab::LegendChannel;
+
+const DATA: &str = "data:\n  t:\n  \
+    - { kind: a, year: 2024, n: 4, v: 10 }\n  \
+    - { kind: a, year: 2025, n: 6, v: 30 }\n  \
+    - { kind: b, year: 2024, n: 8, v: 50 }\n  \
+    - { kind: b, year: 2025, n: 2, v: 70 }\n  \
+    - { kind: c, year: 2024, n: 5, v: 90 }\n";
+
+/// A plot holding `left`'s items and `keys`, beside dots over the same rows
+/// that `$pick` filters. The dots' mark comes last.
+fn beside(params: &str, left: &str, keys: &str) -> String {
+    format!(
+        "{params}{DATA}hconcat:\n- width: 420\n  height: 300\n{keys}  plot:\n{left}\
+         - width: 300\n  height: 300\n  plot:\n  \
+         - {{ mark: dot, data: {{ from: t, filterBy: $pick }}, x: year, y: n }}\n"
+    )
+}
+
+/// The colour each row of legend `legend` wears, in order.
+fn swatches(stage: &Stage, legend: usize) -> Vec<[f32; 4]> {
+    match &stage.legends()[legend].legend.spec {
+        LegendSpec::Categorical { entries } => entries.iter().map(|e| e.colour).collect(),
+        other => panic!("a list of names, not {other:?}"),
+    }
+}
+
+/// The two ends of the one range `held` holds on `column`.
+fn ends(held: &[String], column: &str) -> (f64, f64) {
+    let [clause] = held else {
+        panic!("one clause, not {held:?}");
+    };
+    let after = |sign: &str| {
+        let from = clause
+            .find(&format!("\"{column}\" {sign} "))
+            .unwrap_or_else(|| panic!("a range on {column}: {clause}"));
+        let rest = &clause[from + column.len() + sign.len() + 4..];
+        let end = rest.find([' ', ')']).unwrap_or(rest.len());
+        rest[..end].parse::<f64>().expect("a number")
+    };
+    (after(">="), after("<="))
+}
+
+/// The plot's own mark is filtered by its own legend, on the fill and on the
+/// stroke. Under `colorDomain: Fixed` the legend goes on listing each name of
+/// the first composition, in the same order and colours, with those not chosen
+/// dimmed, and Shift adds a second.
+#[test]
+fn a_plot_filtered_by_its_own_legend_keeps_the_names_it_has_not_chosen() {
+    let filled = "  - { mark: dot, data: { from: t, filterBy: $pick }, x: year, y: n, fill: kind, r: 6 }\n  \
+                    - { legend: color, as: $pick }\n";
+    let stroked =
+        "  - { mark: line, data: { from: t, filterBy: $pick }, x: year, y: n, stroke: kind }\n  \
+                     - { legend: color, as: $pick }\n";
+    for (case, left) in [("fill", filled), ("stroke", stroked)] {
+        let mut stage = Stage::open(&beside(
+            "params:\n  pick: { select: crossfilter }\n",
+            left,
+            "  colorDomain: Fixed\n",
+        ));
+        let (own, dots) = (0, 1);
+        assert_eq!(stage.legends().len(), 1, "{case}");
+        assert_eq!(stage.legend_labels(0), ["a", "b", "c"], "{case}");
+        assert_eq!(stage.legend_dimmed(0), [false, false, false], "{case}");
+        let colours = swatches(&stage, 0);
+        assert_eq!((stage.rows(own), stage.rows(dots)), (5, 5), "{case}");
+
+        let a = stage.legend_entry(0, "a");
+        stage.click(a, PLAIN);
+        assert_eq!(stage.held("pick"), ["\"kind\" = 'a'"], "{case}");
+        // A legend spares nothing, so its own plot follows it.
+        assert_eq!((stage.rows(own), stage.rows(dots)), (2, 2), "{case}");
+        assert_eq!(stage.legend_labels(0), ["a", "b", "c"], "{case}");
+        assert_eq!(swatches(&stage, 0), colours, "{case}");
+        assert_eq!(stage.legend_dimmed(0), [false, true, true], "{case}");
+
+        let c = stage.legend_entry(0, "c");
+        stage.click(c, SHIFT);
+        assert_eq!(
+            stage.held("pick"),
+            ["(\"kind\" = 'a' OR \"kind\" = 'c')"],
+            "{case}"
+        );
+        assert_eq!((stage.rows(own), stage.rows(dots)), (3, 3), "{case}");
+        assert_eq!(stage.legend_labels(0), ["a", "b", "c"], "{case}");
+        assert_eq!(stage.legend_dimmed(0), [false, true, false], "{case}");
+
+        // Shift on a chosen name takes it away, and a click on the one name
+        // left clears.
+        let a = stage.legend_entry(0, "a");
+        stage.click(a, SHIFT);
+        assert_eq!(stage.held("pick"), ["\"kind\" = 'c'"], "{case}");
+        let c = stage.legend_entry(0, "c");
+        stage.click(c, PLAIN);
+        assert!(stage.held("pick").is_empty(), "{case}");
+        assert_eq!((stage.rows(own), stage.rows(dots)), (5, 5), "{case}");
+        assert_eq!(stage.legend_labels(0), ["a", "b", "c"], "{case}");
+        assert_eq!(swatches(&stage, 0), colours, "{case}");
+        assert_eq!(stage.legend_dimmed(0), [false, false, false], "{case}");
+    }
+}
+
+/// With neither `Fixed` nor a list, the legend lists the names now drawn, so
+/// a plot filtered by its own legend is left with the one it chose.
+#[test]
+fn with_no_colour_domain_the_legend_lists_the_names_now_drawn() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: dot, data: { from: t, filterBy: $pick }, x: year, y: n, fill: kind, r: 6 }\n  \
+           - { legend: color, as: $pick }\n",
+        "",
+    ));
+    assert_eq!(stage.legend_labels(0), ["a", "b", "c"]);
+    let b = stage.legend_entry(0, "b");
+    stage.click(b, PLAIN);
+    assert_eq!(stage.held("pick"), ["\"kind\" = 'b'"]);
+    assert_eq!(stage.rows(1), 2);
+    assert_eq!(stage.legend_labels(0), ["b"]);
+    let b = stage.legend_entry(0, "b");
+    stage.click(b, PLAIN);
+    assert!(stage.held("pick").is_empty());
+    assert_eq!(stage.rows(1), 5);
+    assert_eq!(stage.legend_labels(0), ["a", "b", "c"]);
+}
+
+/// A legend in a plot's own list over a list of names the file writes, as the
+/// published weather example has it, on a selection that keeps one clause and
+/// on one the file never declares. The list stands while the plot is filtered,
+/// and whatever clears the clause undims the rows.
+#[test]
+fn a_legend_in_a_plot_publishes_to_a_single_and_to_an_undeclared_selection() {
+    for params in [
+        "params:\n  pick: { select: single }\n  domain: [c, b, a]\n",
+        "params:\n  domain: [c, b, a]\n",
+    ] {
+        let mut stage = Stage::open(&beside(
+            params,
+            "  - { mark: dot, data: { from: t, filterBy: $pick }, x: year, y: n, fill: kind, r: 6 }\n  \
+               - { legend: color, as: $pick, columns: 1 }\n",
+            "  colorDomain: $domain\n",
+        ));
+        assert_eq!(stage.legend_labels(0), ["c", "b", "a"], "{params}");
+        let b = stage.legend_entry(0, "b");
+        stage.click(b, PLAIN);
+        assert_eq!(stage.held("pick"), ["\"kind\" = 'b'"], "{params}");
+        assert_eq!((stage.rows(0), stage.rows(1)), (2, 2), "{params}");
+        assert_eq!(stage.legend_labels(0), ["c", "b", "a"], "{params}");
+        assert_eq!(stage.legend_dimmed(0), [true, false, true], "{params}");
+
+        // Cleared from elsewhere, as Escape clears it.
+        stage.app.chart_doc_mut().clear_selection();
+        stage.frame(Vec::new());
+        assert!(stage.held("pick").is_empty(), "{params}");
+        assert_eq!((stage.rows(0), stage.rows(1)), (5, 5), "{params}");
+        assert_eq!(stage.legend_dimmed(0), [false, false, false], "{params}");
+    }
+}
+
+/// The shipped example: a legend that stands alone and names its plot by
+/// `for:`. The plot it reads does not filter by the selection and stays
+/// whole; the plot beside it follows the legend.
+#[test]
+fn a_legend_that_stands_alone_filters_the_view_that_reads_its_selection() {
+    let mut stage = Stage::open(include_str!("../../../examples/legend-select.yaml"));
+    let (scatter, detail) = (0, 1);
+    assert_eq!((stage.rows(scatter), stage.rows(detail)), (10, 10));
+    assert_eq!(stage.legend_labels(0), ["adelie", "chinstrap", "gentoo"]);
+
+    let gentoo = stage.legend_entry(0, "gentoo");
+    stage.click(gentoo, PLAIN);
+    assert_eq!(stage.held("sel"), ["\"species\" = 'gentoo'"]);
+    assert_eq!((stage.rows(scatter), stage.rows(detail)), (10, 4));
+    assert_eq!(stage.legend_dimmed(0), [true, true, false]);
+
+    let adelie = stage.legend_entry(0, "adelie");
+    stage.click(adelie, PLAIN);
+    assert_eq!(stage.held("sel"), ["\"species\" = 'adelie'"]);
+    assert_eq!(stage.rows(detail), 3);
+
+    stage.click(adelie, PLAIN);
+    assert!(stage.held("sel").is_empty());
+    assert_eq!((stage.rows(scatter), stage.rows(detail)), (10, 10));
+    assert_eq!(stage.legend_dimmed(0), [false, false, false]);
+}
+
+/// A click on a legend's name, or between its rows, is a click on no row: it
+/// publishes nothing and clears nothing.
+#[test]
+fn a_click_on_a_legends_empty_area_publishes_and_clears_nothing() {
+    let mut stage = Stage::open(include_str!("../../../examples/legend-select.yaml"));
+    let empty = |stage: &Stage| {
+        let drawn = &stage.legends()[0];
+        let at = drawn.rect.min + egui::vec2(2.0, 2.0);
+        let on_a_part = drawn.parts.iter().any(|part| match part {
+            LegendPart::Entry { rect, .. }
+            | LegendPart::Ramp { rect, .. }
+            | LegendPart::Step { rect, .. } => rect.contains(at),
+        });
+        assert!(drawn.rect.contains(at) && !on_a_part, "the name's row");
+        at
+    };
+    let at = empty(&stage);
+    stage.click(at, PLAIN);
+    assert!(stage.held("sel").is_empty());
+    assert_eq!(stage.rows(1), 10);
+
+    let gentoo = stage.legend_entry(0, "gentoo");
+    stage.click(gentoo, PLAIN);
+    assert_eq!(stage.rows(1), 4);
+    let at = empty(&stage);
+    stage.click(at, PLAIN);
+    assert_eq!(stage.held("sel"), ["\"species\" = 'gentoo'"]);
+    assert_eq!(stage.rows(1), 4);
+    // A press on a row that lets go off it is no click either.
+    let adelie = stage.legend_entry(0, "adelie");
+    stage.drag(adelie, at);
+    assert_eq!(stage.held("sel"), ["\"species\" = 'gentoo'"]);
+}
+
+/// A drag along an opacity legend's ramp publishes the range between the
+/// values under its two ends, and a click on the ramp off that range clears
+/// it.
+#[test]
+fn a_drag_along_an_opacity_ramp_publishes_a_range_and_a_click_off_it_clears() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: dot, data: { from: t }, x: year, y: n, opacity: v, r: 6 }\n  \
+           - { legend: opacity, as: $pick }\n",
+        "",
+    ));
+    let dots = 1;
+    assert_eq!(stage.legends().len(), 1);
+    assert_eq!(stage.legends()[0].legend.channel, LegendChannel::Opacity);
+    assert_eq!(stage.rows(dots), 5);
+
+    // The ramp runs from 0, where a mark is clear, to 90, so a fifth and four
+    // fifths of the way along are 18 and 72.
+    let (from, to) = (stage.legend_ramp(0, 0.2), stage.legend_ramp(0, 0.8));
+    stage.drag(from, to);
+    let (lo, hi) = ends(&stage.held("pick"), "v");
+    assert!(
+        (lo - 18.0).abs() < 2.0 && (hi - 72.0).abs() < 2.0,
+        "{lo} {hi}"
+    );
+    assert_eq!(stage.rows(dots), 3, "30, 50 and 70");
+    assert_eq!(stage.rows(0), 5, "the plot's own mark reads no selection");
+
+    // A click on the range leaves it.
+    let inside = stage.legend_ramp(0, 0.5);
+    stage.click(inside, PLAIN);
+    assert_eq!(stage.held("pick").len(), 1);
+    assert_eq!(stage.rows(dots), 3);
+
+    // A second drag replaces it, whichever way the hand goes.
+    let (from, to) = (stage.legend_ramp(0, 1.0), stage.legend_ramp(0, 0.6));
+    stage.drag(from, to);
+    let (lo, hi) = ends(&stage.held("pick"), "v");
+    assert!(
+        (lo - 54.0).abs() < 2.0 && (hi - 90.0).abs() < 0.01,
+        "{lo} {hi}"
+    );
+    assert_eq!(stage.rows(dots), 2, "70 and 90");
+
+    let outside = stage.legend_ramp(0, 0.1);
+    stage.click(outside, PLAIN);
+    assert!(stage.held("pick").is_empty());
+    assert_eq!(stage.rows(dots), 5);
+}
+
+/// A click on a row of a symbol legend chooses its name. A column of numbers
+/// is matched by the label its row wears.
+#[test]
+fn a_click_on_a_symbol_legends_row_chooses_its_name() {
+    for (column, row, clause, kept) in [
+        ("kind", "b", "\"kind\" = 'b'", 2),
+        ("year", "2024", "\"year\" = '2024'", 3),
+    ] {
+        let mut stage = Stage::open(&beside(
+            "",
+            &format!(
+                "  - {{ mark: dot, data: {{ from: t }}, x: v, y: n, symbol: {column}, r: 6 }}\n  \
+                   - {{ legend: symbol, as: $pick }}\n"
+            ),
+            "",
+        ));
+        assert_eq!(stage.legends()[0].legend.channel, LegendChannel::Symbol);
+        assert_eq!(stage.rows(1), 5, "{column}");
+        let at = stage.legend_entry(0, row);
+        stage.click(at, PLAIN);
+        assert_eq!(stage.held("pick"), [clause], "{column}");
+        assert_eq!(stage.rows(1), kept, "{column}");
+        let dim: Vec<bool> = stage
+            .legend_labels(0)
+            .iter()
+            .map(|label| label != row)
+            .collect();
+        assert_eq!(stage.legend_dimmed(0), dim, "{column}");
+        // The page may have moved under a banner since, so the row is found
+        // again.
+        let at = stage.legend_entry(0, row);
+        stage.click(at, PLAIN);
+        assert!(stage.held("pick").is_empty(), "{column}");
+        assert_eq!(stage.rows(1), 5, "{column}");
+    }
+}
+
+/// A stepped legend takes neither a click nor a brush.
+#[test]
+fn a_stepped_legend_publishes_nothing() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: dot, data: { from: t }, x: year, y: n, fill: v, r: 6 }\n  \
+           - { legend: color, as: $pick }\n",
+        "  colorScale: quantize\n",
+    ));
+    assert!(matches!(
+        stage.legends()[0].legend.spec,
+        LegendSpec::Steps { .. }
+    ));
+    let (low, high) = (stage.legend_step(0, 0), stage.legend_step(0, 3));
+    stage.click(low, PLAIN);
+    assert!(stage.held("pick").is_empty());
+    stage.drag(low, high);
+    assert!(stage.held("pick").is_empty());
+    assert_eq!(stage.rows(1), 5);
+}
+
+/// A plot with no marks that sets a domain shows it in a legend, and the
+/// legend publishes on the name `value`, in the plot and standing alone: a
+/// click on a list of names, and a drag along a ramp.
+#[test]
+fn a_legend_of_a_plot_with_no_marks_publishes_on_value() {
+    let mut stage = Stage::open(
+        "params:\n  pick: { select: single }\n  span: { select: intersect }\n  \
+         domain: [foo, bar, baz]\n\
+         data:\n  t:\n  \
+         - { value: foo, size: 10 }\n  \
+         - { value: bar, size: 40 }\n  \
+         - { value: foo, size: 60 }\n  \
+         - { value: baz, size: 90 }\n  \
+         u:\n  \
+         - { value: 10 }\n  \
+         - { value: 40 }\n  \
+         - { value: 60 }\n  \
+         - { value: 90 }\n\
+         plotDefaults:\n  margin: 0\n  width: 0\n  height: 20\n\
+         vconcat:\n\
+         - hconcat:\n  \
+           - plot:\n    - { legend: color, as: $pick }\n    name: names\n    colorDomain: $domain\n  \
+           - legend: color\n    for: names\n    as: $pick\n\
+         - hconcat:\n  \
+           - plot:\n    - { legend: opacity, as: $span }\n    opacityDomain: [0, 100]\n\
+         - plot:\n  \
+           - { mark: dot, data: { from: t, filterBy: $pick }, x: size, y: size }\n  \
+           width: 200\n  height: 100\n\
+         - plot:\n  \
+           - { mark: dot, data: { from: u, filterBy: $span }, x: value, y: value }\n  \
+           width: 200\n  height: 100\n",
+    );
+    let (by_name, by_span) = (0, 1);
+    assert_eq!((stage.rows(by_name), stage.rows(by_span)), (4, 4));
+    let channels: Vec<LegendChannel> = stage.legends().iter().map(|l| l.legend.channel).collect();
+    assert_eq!(
+        channels,
+        [
+            LegendChannel::Color,
+            LegendChannel::Color,
+            LegendChannel::Opacity
+        ]
+    );
+    for legend in [0, 1] {
+        let foo = stage.legend_entry(legend, "foo");
+        stage.click(foo, PLAIN);
+        assert_eq!(stage.held("pick"), ["\"value\" = 'foo'"], "legend {legend}");
+        assert_eq!(stage.rows(by_name), 2, "legend {legend}");
+        assert_eq!(stage.legend_dimmed(legend), [false, true, true]);
+        stage.click(foo, PLAIN);
+        assert!(stage.held("pick").is_empty(), "legend {legend}");
+        assert_eq!(stage.rows(by_name), 4, "legend {legend}");
+    }
+
+    let (from, to) = (stage.legend_ramp(2, 0.25), stage.legend_ramp(2, 0.75));
+    stage.drag(from, to);
+    let (lo, hi) = ends(&stage.held("span"), "value");
+    assert!(
+        (lo - 25.0).abs() < 1.0 && (hi - 75.0).abs() < 1.0,
+        "{lo} {hi}"
+    );
+    assert_eq!(stage.rows(by_span), 2, "40 and 60");
+    let outside = stage.legend_ramp(2, 0.9);
+    stage.click(outside, PLAIN);
+    assert!(stage.held("span").is_empty());
+    assert_eq!(stage.rows(by_span), 4);
+}
+
+/// A legend is drawn off its plot's own box, so a click on one of its rows is
+/// no click on the plot: what the plot's own click interactor holds, which a
+/// click on no mark would clear, is left as it was.
+#[test]
+fn a_click_on_a_legend_is_not_a_click_on_its_plot() {
+    let mut stage = Stage::open(&beside(
+        "params:\n  mine: { select: single }\n",
+        "  - { mark: dot, data: { from: t }, x: year, y: n, fill: kind, r: 8 }\n  \
+           - { select: toggleColor, as: $mine }\n  \
+           - { legend: color, as: $pick }\n",
+        "",
+    ));
+    let dot = stage.at(0, On::Number(2024.0), On::Number(8.0));
+    stage.click(dot, PLAIN);
+    assert_eq!(stage.held("mine"), ["\"kind\" = 'b'"]);
+
+    let a = stage.legend_entry(0, "a");
+    stage.click(a, PLAIN);
+    assert_eq!(stage.held("pick"), ["\"kind\" = 'a'"]);
+    assert_eq!(stage.held("mine"), ["\"kind\" = 'b'"]);
+    assert_eq!(stage.rows(1), 2);
+}

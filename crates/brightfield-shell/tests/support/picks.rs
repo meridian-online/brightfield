@@ -8,6 +8,7 @@ use brightfield_engine::RecordBatch;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::design::Mode;
+use brightfield_shell::legend::{act_of, dimmed, DrawnLegend, LegendPart};
 use brightfield_shell::pipeline::live_spec;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -174,6 +175,87 @@ impl Stage {
             .iter()
             .map(RecordBatch::num_rows)
             .sum()
+    }
+
+    /// The legends the chart pane drew on the last frame, in the order it drew
+    /// them: those at a plot's right, those that stand by themselves, then
+    /// those under a plot.
+    pub fn legends(&self) -> &[DrawnLegend] {
+        &self.app.chart_doc().legends_drawn
+    }
+
+    /// The labels of the rows legend `legend` lists, in order.
+    pub fn legend_labels(&self, legend: usize) -> Vec<String> {
+        let spec = &self.legends()[legend].legend.spec;
+        spec.labels().into_iter().map(str::to_string).collect()
+    }
+
+    /// Which rows of legend `legend` the page draws dimmed, in order: what the
+    /// drawing reads, the clause the page was composed with.
+    pub fn legend_dimmed(&self, legend: usize) -> Vec<bool> {
+        let drawn = &self.legends()[legend];
+        let composed = &self.app.chart_doc().composed;
+        let held = act_of(composed, &drawn.legend, &drawn.plot_path).and_then(|a| a.held.as_ref());
+        dimmed(&drawn.legend.spec.labels(), held)
+    }
+
+    /// The middle of the row labelled `label` of legend `legend`, on the
+    /// screen.
+    pub fn legend_entry(&self, legend: usize, label: &str) -> egui::Pos2 {
+        let drawn = &self.legends()[legend];
+        let at = drawn
+            .legend
+            .spec
+            .labels()
+            .iter()
+            .position(|l| *l == label)
+            .unwrap_or_else(|| panic!("no row {label}"));
+        drawn
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                LegendPart::Entry { index, rect } if *index == at => Some(rect.center()),
+                _ => None,
+            })
+            .expect("the row is drawn")
+    }
+
+    /// The point `fraction` of the way along the ramp of legend `legend` from
+    /// its low end, on the screen.
+    pub fn legend_ramp(&self, legend: usize, fraction: f32) -> egui::Pos2 {
+        self.legends()[legend]
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                LegendPart::Ramp {
+                    rect,
+                    horizontal: true,
+                } => Some(egui::pos2(
+                    rect.left() + fraction * rect.width(),
+                    rect.center().y,
+                )),
+                LegendPart::Ramp {
+                    rect,
+                    horizontal: false,
+                } => Some(egui::pos2(
+                    rect.center().x,
+                    rect.bottom() - fraction * rect.height(),
+                )),
+                _ => None,
+            })
+            .expect("the legend draws a ramp")
+    }
+
+    /// The middle of step `step` of legend `legend`, counted from the lowest.
+    pub fn legend_step(&self, legend: usize, step: usize) -> egui::Pos2 {
+        self.legends()[legend]
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                LegendPart::Step { index, rect } if *index == step => Some(rect.center()),
+                _ => None,
+            })
+            .expect("the step is drawn")
     }
 
     fn coordinator(&mut self) -> &mut Coordinator {
