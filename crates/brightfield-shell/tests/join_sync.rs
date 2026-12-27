@@ -227,7 +227,7 @@ fn materialise_exact_join_records_arc_join_tables_and_updates_ossie() {
 
     let manifest = arc::spec::Manifest::load(tmp.path()).expect("load manifest");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == "world_cities_joined_countries")
         .expect("join step recorded in arcform.yaml");
@@ -298,7 +298,11 @@ fn materialise_with_symmetric_normalise_emits_both_clean_steps_and_excludes_help
     assert_eq!(res.step_name, "world_cities_joined_countries");
 
     let manifest = arc::spec::Manifest::load(tmp.path()).expect("load manifest");
-    let step_names: Vec<&str> = manifest.steps.iter().map(|s| s.name.as_str()).collect();
+    let step_names: Vec<&str> = manifest
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     let pos_l = step_names
         .iter()
         .position(|&s| s == "world_cities_clean_keys")
@@ -316,9 +320,12 @@ fn materialise_with_symmetric_normalise_emits_both_clean_steps_and_excludes_help
         "clean steps precede join: {step_names:?}"
     );
 
-    let join_sql_path = tmp
-        .path()
-        .join(manifest.steps[pos_j].sql.as_deref().expect("join sql path"));
+    let join_sql_path = tmp.path().join(
+        manifest.top_level_steps()[pos_j]
+            .sql
+            .as_deref()
+            .expect("join sql path"),
+    );
     let join_sql = std::fs::read_to_string(&join_sql_path).expect("read join sql");
     assert!(
         join_sql.starts_with(BRIGHTFIELD_JOIN_HEADER),
@@ -421,19 +428,19 @@ fn in_place_rewrite_preserves_step_and_guards_schema_breaking_edits() {
     let model = model_after_inner.expect("updated model");
     let manifest = arc::spec::Manifest::load(tmp.path()).expect("manifest");
     let join_idx = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .position(|s| s.name == "world_cities_joined_countries")
         .expect("join step kept");
     let filter_idx = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .position(|s| s.name == "european_cities")
         .expect("downstream filter kept");
     assert!(join_idx < filter_idx, "in-place rewrite keeps step order");
     let join_sql = std::fs::read_to_string(
         tmp.path()
-            .join(manifest.steps[join_idx].sql.as_deref().unwrap()),
+            .join(manifest.top_level_steps()[join_idx].sql.as_deref().unwrap()),
     )
     .expect("read rewritten sql");
     assert!(join_sql.starts_with(BRIGHTFIELD_JOIN_HEADER));
@@ -472,7 +479,11 @@ fn in_place_rewrite_preserves_step_and_guards_schema_breaking_edits() {
     assert!(clean_res.left_clean_step.is_some());
     assert!(clean_res.right_clean_step.is_some());
     let manifest = arc::spec::Manifest::load(tmp.path()).expect("manifest");
-    let names: Vec<&str> = manifest.steps.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<&str> = manifest
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     let pos_l = names
         .iter()
         .position(|&s| Some(s) == clean_res.left_clean_step.as_deref())
@@ -553,7 +564,7 @@ fn undo_all_key_fixes_removes_unshared_clean_steps() {
     let manifest_before = arc::spec::Manifest::load(tmp.path()).expect("manifest before");
     let left_file = tmp.path().join(
         manifest_before
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == left_clean)
             .unwrap()
@@ -563,7 +574,7 @@ fn undo_all_key_fixes_removes_unshared_clean_steps() {
     );
     let right_file = tmp.path().join(
         manifest_before
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == right_clean)
             .unwrap()
@@ -591,11 +602,17 @@ fn undo_all_key_fixes_removes_unshared_clean_steps() {
 
     let manifest_after = arc::spec::Manifest::load(tmp.path()).expect("manifest after");
     assert!(
-        !manifest_after.steps.iter().any(|s| s.name == left_clean),
+        !manifest_after
+            .top_level_steps()
+            .iter()
+            .any(|s| s.name == left_clean),
         "left clean step removed from manifest"
     );
     assert!(
-        !manifest_after.steps.iter().any(|s| s.name == right_clean),
+        !manifest_after
+            .top_level_steps()
+            .iter()
+            .any(|s| s.name == right_clean),
         "right clean step removed from manifest"
     );
     assert!(!left_file.exists(), "left clean SQL file deleted");
@@ -750,11 +767,17 @@ fn drop_model_join_plan_and_removal_guards_downstream_and_prunes_unshared_clean_
 
     let manifest = arc::spec::Manifest::load(tmp.path()).expect("manifest");
     assert!(!manifest
-        .steps
+        .top_level_steps()
         .iter()
         .any(|s| s.name == "world_cities_joined_countries"));
-    assert!(!manifest.steps.iter().any(|s| s.name == left_clean));
-    assert!(!manifest.steps.iter().any(|s| s.name == right_clean));
+    assert!(!manifest
+        .top_level_steps()
+        .iter()
+        .any(|s| s.name == left_clean));
+    assert!(!manifest
+        .top_level_steps()
+        .iter()
+        .any(|s| s.name == right_clean));
 }
 
 #[test]
@@ -840,7 +863,7 @@ fn header_from_recorded_step_unwraps_tier1_join_over_clean_step() {
     let step_sql = std::fs::read_to_string(
         tmp.path().join(
             manifest
-                .steps
+                .top_level_steps()
                 .iter()
                 .find(|s| s.name == res.step_name)
                 .unwrap()
@@ -1010,7 +1033,7 @@ fn record_grid_join_with_cleaning_warns_without_failing_when_model_yaml_is_corru
 
     let manifest = arc::spec::Manifest::load(tmp.path()).expect("manifest");
     assert!(manifest
-        .steps
+        .top_level_steps()
         .iter()
         .any(|s| s.name == "world_cities_joined_countries"));
 }
@@ -1043,7 +1066,7 @@ fn rewrite_restores_reused_clean_step_sql_when_join_rewrite_fails() {
 
     let manifest_before = arc::spec::Manifest::load(tmp.path()).expect("manifest before");
     let clean_sql_rel = manifest_before
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == left_clean_name)
         .and_then(|s| s.sql.as_deref())

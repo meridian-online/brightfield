@@ -1084,7 +1084,7 @@ impl MeridianApp {
         // A kept statement's name was fixed when it was kept, and it may be
         // recorded after this view, so the view's steps do not take it.
         let mut taken: std::collections::BTreeSet<String> = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .map(|s| s.name.clone())
             .chain(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()))

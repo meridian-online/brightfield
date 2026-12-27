@@ -374,6 +374,8 @@ pub enum StatementKind {
     SetVariable,
     /// `SET <option> = <value>` (such as `SET geometry_always_xy = true`).
     SetOption,
+    /// `SELECT ...` (a read-only query, such as a working-column guard before `COPY ... TO`).
+    Select,
     /// Any other statement, `COPY <table> FROM` among them.
     Other,
 }
@@ -396,6 +398,8 @@ pub fn statement_kinds(sql: &str) -> Vec<StatementKind> {
                 StatementKind::SetVariable
             } else if is(0, "set") {
                 StatementKind::SetOption
+            } else if is(0, "select") {
+                StatementKind::Select
             } else {
                 copy_to(&span.words).map_or(StatementKind::Other, StatementKind::CopyTo)
             }
@@ -743,7 +747,7 @@ mod tests {
 
     #[test]
     fn a_copy_out_is_read_with_where_it_writes() {
-        use StatementKind::{CopyTo, Load, Other, SetOption, SetVariable};
+        use StatementKind::{CopyTo, Load, Other, Select, SetOption, SetVariable};
         let to = |path: &str| CopyTo(Some(path.to_string()));
         for (sql, kinds) in [
             ("COPY orders TO 'out.csv' (HEADER);", vec![to("out.csv")]),
@@ -767,7 +771,12 @@ mod tests {
             ),
             ("COPY (SELECT $1) TO 'k'", vec![to("k")]),
             ("COPY (SELECT $q$) TO 'no'$q$) TO 'k'", vec![to("k")]),
-            ("COPY t FROM 'in.csv'; SELECT 'x TO y'", vec![Other, Other]),
+            (
+                "LOAD webbed;\nSELECT CASE WHEN count(*) > 0 THEN error('clash') END FROM duckdb_columns();\n\
+                 COPY (SELECT 1) TO 'exports/books.xml';",
+                vec![Load, Select, to("exports/books.xml")],
+            ),
+            ("COPY t FROM 'in.csv'; SELECT 'x TO y'", vec![Other, Select]),
         ] {
             assert_eq!(statement_kinds(sql), kinds, "{sql}");
         }

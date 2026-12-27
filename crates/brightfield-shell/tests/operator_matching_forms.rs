@@ -829,10 +829,11 @@ fn saved_splink_form(root: &Path) -> (PathBuf, Window) {
 fn splink_is_found_filled_kept_and_saved() {
     let (_held, root) = isolate("splink");
     let (folder, _win) = saved_splink_form(&root);
-    let loaded = arc::spec::Manifest::load(&folder).expect("arc loads what Save wrote");
+    arc::spec::Manifest::load(&folder).expect("arc loads what Save wrote");
+    let saved = std::fs::read_to_string(folder.join(arc::spec::MANIFEST_FILENAME)).unwrap();
     assert!(
-        loaded.steps.iter().any(|step| step.name == "score_pairs"),
-        "the saved manifest holds the step"
+        saved.contains("name: score_pairs"),
+        "the saved manifest holds the step:\n{saved}"
     );
 }
 

@@ -1143,7 +1143,7 @@ mod tests {
                     let inputs = load_protocol_str(text, &models)
                         .unwrap_or_else(|e| panic!("{}: {e}", start.id));
                     let reasons = manifest
-                        .steps
+                        .top_level_steps()
                         .iter()
                         .map(|step| (step.name.clone(), step.description.clone()))
                         .collect();
@@ -1229,7 +1229,7 @@ mod tests {
         )
         .expect("parses");
         let described: BTreeMap<&str, &str> = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .map(|step| {
                 let reason = step

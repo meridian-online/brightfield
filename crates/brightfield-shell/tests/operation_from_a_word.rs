@@ -31,7 +31,7 @@ fn step_file_bytes(win: &OpWindow, step: &str) -> Vec<u8> {
     let manifest =
         brightfield_protocol::parse_manifest_str(&manifest_text).expect("the manifest parses");
     let found = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == step)
         .unwrap_or_else(|| panic!("no step {step} in the manifest"));

@@ -3259,7 +3259,7 @@ mod tests {
         let manifest = arc::spec::Manifest::load(&p.dir).expect("Manifest::load round-trip");
         for name in ["load_orders", "silver_orders", "failed_orders"] {
             let step = manifest
-                .steps
+                .top_level_steps()
                 .iter()
                 .find(|s| s.name == name)
                 .unwrap_or_else(|| panic!("expected step {name} in manifest"));

@@ -125,9 +125,9 @@ impl Window {
     fn manifest_steps(&self) -> Vec<String> {
         brightfield_protocol::parse_manifest_str(&self.manifest())
             .expect("the manifest parses")
-            .steps
-            .into_iter()
-            .map(|s| s.name)
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.clone())
             .collect()
     }
 
@@ -136,7 +136,7 @@ impl Window {
         let manifest = brightfield_protocol::parse_manifest_str(&self.manifest())
             .expect("the manifest parses");
         let step = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("no step {name} in the manifest"));
