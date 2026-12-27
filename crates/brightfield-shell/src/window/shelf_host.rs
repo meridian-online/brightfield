@@ -248,10 +248,14 @@ pub(super) fn carve_shelf_band(
     } else {
         resolved_secondary.as_slice()
     };
+    let is_countries_join = !is_held_layer
+        && is_countries_join_table(active_table.as_deref(), charts.shelf.held_label.as_deref());
     let facts = charts.doc.column_facts();
-    let col_marks = crate::column_mark::ColumnMarkIndex::from_profiles(
+    let col_marks = layer_column_marks(
         layer_profiles,
-        is_held_layer.then_some(facts.as_ref()),
+        is_held_layer,
+        is_countries_join,
+        facts.as_ref(),
         charts.doc.catalogue(),
     );
     band.set_column_marks(col_marks);
@@ -740,12 +744,7 @@ impl MeridianApp {
     /// reads the held table, or the join of it to the countries a map draws,
     /// which keeps every column.
     fn holds_held_columns(&self, table: Option<&str>) -> bool {
-        let joined = |held: &str| {
-            table.is_some_and(|t| t.eq_ignore_ascii_case(&crate::boundaries::join_step(held)))
-        };
-        self.reads_held_table(table)
-            || joined(crate::data_file::SOURCE)
-            || self.held_label().is_some_and(joined)
+        self.reads_held_table(table) || is_countries_join_table(table, self.held_label())
     }
 
     /// The name the hero plot's marks read the table `label` by, or `None` where
@@ -1204,10 +1203,17 @@ impl MeridianApp {
                             list_cols,
                         );
                     }
+                    let active_table = hero_shelf_layers(&self.charts.doc)
+                        .get(layer)
+                        .and_then(|l| l.table.clone());
+                    let is_countries_join = !is_held
+                        && is_countries_join_table(active_table.as_deref(), self.held_label());
                     let facts = self.charts.doc.column_facts();
-                    let col_marks = crate::column_mark::ColumnMarkIndex::from_profiles(
+                    let col_marks = layer_column_marks(
                         &table_profiles,
-                        is_held.then_some(facts.as_ref()),
+                        is_held,
+                        is_countries_join,
+                        facts.as_ref(),
                         self.charts.doc.catalogue(),
                     );
                     self.protocol
@@ -1954,6 +1960,39 @@ impl MeridianApp {
     }
 }
 
+/// Whether `table` names the countries join step (`<held>_countries` or
+/// `opened_countries`), which carries every column of the held table alongside
+/// boundary columns added by the join.
+fn is_countries_join_table(table: Option<&str>, held_label: Option<&str>) -> bool {
+    let joined = |held: &str| {
+        table.is_some_and(|t| t.eq_ignore_ascii_case(&crate::boundaries::join_step(held)))
+    };
+    joined(crate::data_file::SOURCE) || held_label.is_some_and(joined)
+}
+
+/// Build the shared [`crate::column_mark::ColumnMarkIndex`] for a shelf layer's
+/// band and column picker: held layers receive full document facts, countries
+/// join layers enrich matching held columns without injecting absent columns or
+/// altering join-added columns, and unrelated tables resolve from their own
+/// profiles.
+fn layer_column_marks(
+    profiles: &[brightfield_engine::ColumnProfile],
+    is_held_layer: bool,
+    is_countries_join: bool,
+    facts: &crate::column_header::ColumnBandFacts,
+    catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
+) -> crate::column_mark::ColumnMarkIndex {
+    if is_held_layer {
+        crate::column_mark::ColumnMarkIndex::from_profiles(profiles, Some(facts), catalogue)
+    } else if is_countries_join {
+        crate::column_mark::ColumnMarkIndex::from_profiles_matching_facts(
+            profiles, facts, catalogue,
+        )
+    } else {
+        crate::column_mark::ColumnMarkIndex::from_profiles(profiles, None, catalogue)
+    }
+}
+
 /// Draw the Add layer modal body: instructions, a bounded scrollable list of
 /// Protocol tables, and the confirm button. Double-clicking a row or clicking
 /// Add layer confirms immediately.
@@ -1994,4 +2033,122 @@ fn add_layer_body(ui: &mut egui::Ui, sheet: &mut AddLayerSheet) -> bool {
         confirmed = true;
     }
     confirmed
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
+    use meridian_design::semantic::ColumnKind;
+
+    use super::*;
+    use crate::column_header::ColumnBandFacts;
+    use crate::one_step::facts_of_column;
+
+    fn stub_profile(name: &str, ty: &str, semantic: SemanticType) -> ColumnProfile {
+        ColumnProfile {
+            name: name.to_owned(),
+            type_name: ty.to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 4,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic,
+            top: None,
+            moments: None,
+            temporal: None,
+            top_values: Vec::new(),
+            example: None,
+        }
+    }
+
+    #[test]
+    fn countries_join_layer_marks_preserve_held_finetype_labels_and_isolate_join_columns() {
+        assert!(is_countries_join_table(
+            Some("sales_countries"),
+            Some("sales")
+        ));
+        assert!(is_countries_join_table(
+            Some("opened_countries"),
+            Some("sales")
+        ));
+        assert!(!is_countries_join_table(Some("benchmarks"), Some("sales")));
+
+        let facts = ColumnBandFacts::new(&[
+            facts_of_column(&stub_profile(
+                "country",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "geography.location.country".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&stub_profile(
+                "recorded_on",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "datetime.date.iso".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&stub_profile(
+                "held_only_dropped",
+                "DOUBLE",
+                SemanticType::Unlabelled,
+            )),
+        ]);
+
+        // Unlabelled live-session profiles for `<held>_countries` (no FineType labels)
+        // plus a join-added `geom` and `iso_a3` column.
+        let join_profiles = vec![
+            stub_profile("country", "VARCHAR", SemanticType::NotAsked),
+            stub_profile("recorded_on", "VARCHAR", SemanticType::NotAsked),
+            stub_profile("iso_a3", "VARCHAR", SemanticType::NotAsked),
+            stub_profile("geom", "GEOMETRY", SemanticType::NotAsked),
+        ];
+
+        let join_marks = layer_column_marks(&join_profiles, false, true, &facts, None);
+        assert_eq!(
+            join_marks.get("country").expect("country").kind,
+            Some(ColumnKind::Place),
+            "held country column on countries join keeps Place kind"
+        );
+        assert_eq!(
+            join_marks.get("country").expect("country").glyph.name(),
+            "map-pin"
+        );
+        assert_eq!(
+            join_marks.get("recorded_on").expect("recorded_on").kind,
+            Some(ColumnKind::DateTime),
+            "held date VARCHAR column on countries join keeps DateTime kind"
+        );
+        assert_eq!(
+            join_marks.get("iso_a3").expect("iso_a3").kind,
+            Some(ColumnKind::Words),
+            "join-added VARCHAR column resolves from storage without borrowing held facts"
+        );
+        assert_eq!(
+            join_marks.get("geom").expect("geom").kind,
+            None,
+            "join-added unlabelled GEOMETRY column resolves from storage as neutral"
+        );
+        assert!(
+            join_marks.get("held_only_dropped").is_none(),
+            "held columns absent from join profiles are not injected"
+        );
+
+        // Unrelated table with a same-named `country` column must not borrow held facts.
+        let other_marks = layer_column_marks(&join_profiles, false, false, &facts, None);
+        assert_eq!(
+            other_marks.get("country").expect("country").kind,
+            Some(ColumnKind::Words)
+        );
+        assert_eq!(
+            other_marks.get("recorded_on").expect("recorded_on").kind,
+            Some(ColumnKind::Words)
+        );
+    }
 }

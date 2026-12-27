@@ -871,6 +871,36 @@ impl ColumnMarkIndex {
         index
     }
 
+    /// Build an index from a derived/joined table's `profiles` (such as a
+    /// choropleth's `<held>_countries` join), applying semantic metadata from
+    /// `facts` to columns present in `profiles` whose storage kind matches,
+    /// without injecting held-table columns absent from `profiles` or altering
+    /// join-added columns.
+    #[must_use]
+    pub fn from_profiles_matching_facts(
+        profiles: &[ColumnProfile],
+        facts: &ColumnBandFacts,
+        catalogue: Option<&SchemaCatalogue>,
+    ) -> Self {
+        let pair = coordinate_pair(profiles);
+        let mut index = Self::new();
+        for (i, profile) in profiles.iter().enumerate() {
+            let profile_storage_kind = kind_for_storage(Some(&profile.type_name));
+            let fact = facts
+                .get(&profile.name)
+                .filter(|f| kind_for_storage(Some(&f.storage)) == profile_storage_kind);
+            let coord = pair.is_some_and(|(lon, lat, _)| lon == i || lat == i);
+            index.insert(ColumnMark::from_profile(
+                profile,
+                fact,
+                catalogue,
+                coord,
+                profile.name.clone(),
+            ));
+        }
+        index
+    }
+
     /// Look up `column` ASCII-case-insensitively.
     #[must_use]
     pub fn get(&self, column: &str) -> Option<&ColumnMark> {
