@@ -10,7 +10,7 @@ use super::keys::consume_token;
 use super::shelf_host::{page_axis_settings, page_shelf_channels_for_layer, HERO_PLOT};
 use super::MeridianApp;
 use crate::app::{PartRequest, CHART};
-use crate::change_pane::{Asked, ChangePane};
+use crate::change_pane::{Asked, ChangePane, Landing};
 use crate::design::Mode;
 use crate::outcomes::{every_outcome, outcomes, Change, Facts, Part};
 
@@ -234,10 +234,11 @@ impl MeridianApp {
     /// would be written to the wrong chart: the keep is waited for and the list
     /// read again. Asking for that same keep again is not a second one.
     fn list_is_current(&mut self, name: &str) -> bool {
-        if !self.charts.doc.shelf_keep_loading() {
+        if !self.charts.doc.has_shelf_keep_in_flight() {
             return true;
         }
-        if self.charts.change.as_ref().and_then(ChangePane::landing) == Some(name) {
+        let again = self.landing(name);
+        if self.charts.change.as_ref().and_then(ChangePane::landing) == Some(&again) {
             return false;
         }
         self.charts.doc.settle_shelf_keep();
@@ -286,6 +287,15 @@ impl MeridianApp {
             .and_then(|(live, _)| doc.opening_placements_for(live.spec()));
         let page = (dir, placements);
         change.make_pictures(charts, page, mode, &self.charts.change_worker, ctx);
+    }
+
+    /// `name` kept on the shelf's layer, as the page begun last loads it.
+    fn landing(&self, name: &str) -> Landing {
+        Landing {
+            name: name.to_string(),
+            layer: self.charts.shelf.active_layer,
+            load: self.charts.doc.shelf_pages_begun(),
+        }
     }
 
     fn answer_change(&mut self, asked: Asked) {
@@ -362,9 +372,10 @@ impl MeridianApp {
             .doc
             .keep_change(HERO_PLOT, layer, name, &label, to, &table)
         {
+            let landing = self.landing(name);
             if let Some(change) = self.charts.change.as_mut() {
                 change.kept();
-                change.lands(name);
+                change.lands(landing);
             }
             self.rebind_shelf();
             return;
@@ -449,11 +460,34 @@ mod tests {
 
         app.charts.doc.set_shelf_pages_on_a_worker(true);
         app.answer_change(Asked::Keep("turn".to_string()));
-        assert!(app.charts.doc.shelf_keep_loading());
+        assert!(app.charts.doc.has_shelf_keep_in_flight());
         app.answer_change(Asked::Keep("turn".to_string()));
-        assert!(app.charts.doc.shelf_keep_loading(), "still the one keep");
+        assert!(
+            app.charts.doc.has_shelf_keep_in_flight(),
+            "still the one keep"
+        );
         app.answer_change(Asked::Keep("sort-smallest".to_string()));
         app.charts.doc.settle_shelf_keep();
         assert_eq!(bars(&app), (turned, Some(band.to_string())));
+
+        // The same choice made later is another one, while a keep the shelf
+        // asked for loads.
+        app.answer_change(Asked::Keep("turn".to_string()));
+        app.charts.doc.settle_shelf_keep();
+        assert_eq!(bars(&app).0, was);
+        assert!(app.read_outcomes());
+        let shelf = app.change_section().and_then(|c| c.outcome("see-through"));
+        let shelf = shelf
+            .and_then(|o| o.change())
+            .expect("it is offered")
+            .clone();
+        let kept = app
+            .charts
+            .doc
+            .keep_change(HERO_PLOT, 0, "shelf", "shelf", &shelf, &[]);
+        assert!(kept && app.charts.doc.has_shelf_keep_in_flight());
+        app.answer_change(Asked::Keep("turn".to_string()));
+        app.charts.doc.settle_shelf_keep();
+        assert_eq!(bars(&app).0, turned, "it is not taken for a repeat");
     }
 }

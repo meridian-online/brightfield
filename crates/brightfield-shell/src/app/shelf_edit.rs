@@ -1388,12 +1388,6 @@ impl ChartDoc {
         self.shelf_keep_landed
     }
 
-    /// Whether a page is loading whose keep was asked for, so the chart kept
-    /// is about to change.
-    pub(crate) fn shelf_keep_loading(&self) -> bool {
-        self.shelf_load.as_ref().is_some_and(|l| l.keep.is_some())
-    }
-
     /// Wait for a shelf page whose keep was asked for, and keep it: what Save
     /// and undo need before they read the edits kept.
     pub fn settle_shelf_keep(&mut self) {

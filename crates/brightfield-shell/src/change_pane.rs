@@ -141,9 +141,9 @@ pub struct ChangePane {
     pointer_was: Option<egui::Pos2>,
     pointed_at: Option<String>,
     asked: Vec<Asked>,
-    /// What was kept last, by the name it is drawn under: while its page loads,
-    /// asking for it again is the same ask.
-    landing: Option<String>,
+    /// What was kept last: while its page loads, asking for it again is the
+    /// same ask.
+    landing: Option<Landing>,
     drawn: ChangeDrawn,
 }
 
@@ -157,6 +157,18 @@ pub fn search_id() -> egui::Id {
 #[must_use]
 pub fn field_id() -> egui::Id {
     egui::Id::new("change-section-field")
+}
+
+/// One keep of the section's, told from any other of the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Landing {
+    /// The outcome, and what was typed for it.
+    pub name: String,
+    /// The layer it was kept on.
+    pub layer: usize,
+    /// How many pages the shelf had begun loading once it was asked for, which
+    /// a later keep, from here or from the shelf, moves on.
+    pub load: usize,
 }
 
 impl ChangePane {
@@ -386,15 +398,15 @@ impl ChangePane {
         }
     }
 
-    /// Note that `name` was kept, and its page may still be loading.
-    pub fn lands(&mut self, name: &str) {
-        self.landing = Some(name.to_string());
+    /// Note what was kept, whose page may still be loading.
+    pub fn lands(&mut self, landing: Landing) {
+        self.landing = Some(landing);
     }
 
     /// What was kept last.
     #[must_use]
-    pub fn landing(&self) -> Option<&str> {
-        self.landing.as_deref()
+    pub const fn landing(&self) -> Option<&Landing> {
+        self.landing.as_ref()
     }
 
     /// The value typed was kept: the field closes and the list has the keys.
