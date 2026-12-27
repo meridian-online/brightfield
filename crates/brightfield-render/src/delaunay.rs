@@ -287,7 +287,11 @@ impl<'a> Voronoi<'a> {
         }
         for (i, &h1) in d.hull.iter().enumerate() {
             let h0 = d.hull[(i + d.hull.len() - 1) % d.hull.len()];
-            let from = self.centres[d.inedges[h1] / 3];
+            // Points `Delaunay::new` could not move off one line have a hull
+            // and no triangles, so no cell to start from.
+            let Some(&from) = self.centres.get(d.inedges[h1] / 3) else {
+                continue;
+            };
             if let Some(to) = self.project(from, self.rays[h0][1]) {
                 segment(from, to);
             }

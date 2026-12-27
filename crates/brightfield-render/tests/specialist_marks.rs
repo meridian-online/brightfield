@@ -149,6 +149,21 @@ fn voronoi_and_delaunay_meshes_and_hulls_are_the_ones_plot_draws() {
     }
 }
 
+/// Points on one line are moved a little off it to give them cells. Where that
+/// moves each of them alike, or by less than a number can hold, they stay on it,
+/// and there is no cell to draw or to pick.
+#[test]
+fn points_that_stay_on_one_line_draw_no_cells() {
+    use std::f64::consts::TAU;
+    for row in [[40.000_004, 40.000_008, 40.000_012], [0.0, TAU, 2.0 * TAU]] {
+        let delaunay = Delaunay::new(row.map(|x| (x, 100.0)).to_vec());
+        let voronoi = Voronoi::new(&delaunay, Rect::new(0.0, 0.0, 200.0, 200.0));
+        assert!(voronoi.mesh().elements().is_empty(), "{row:?}");
+        assert!((0..3).all(|i| voronoi.cell(i).is_none()), "{row:?}");
+        assert!(!delaunay.mesh().elements().is_empty(), "the line: {row:?}");
+    }
+}
+
 #[test]
 fn no_points_draw_no_diagram() {
     let delaunay = Delaunay::new(Vec::new());
