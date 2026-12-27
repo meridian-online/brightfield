@@ -981,7 +981,8 @@ pub fn recorded_request(model: &str) -> Option<crate::operation::StepRequest> {
 
 /// Whether `model` is a step that writes a file, a folder or a remote address
 /// and makes no table: one `COPY ... TO`, after any `LOAD`, `SET VARIABLE`,
-/// and `SET <option>` statements.
+/// `SET <option>`, and read-only `SELECT` guard statements (such as `write-xml`'s
+/// working-column guard).
 #[must_use]
 pub fn is_sink_model(model: &str) -> bool {
     use brightfield_engine::extensions::{statement_kinds, StatementKind};
@@ -999,7 +1000,10 @@ pub fn is_sink_model(model: &str) -> bool {
             && before.iter().all(|kind| {
                 matches!(
                     kind,
-                    StatementKind::Load | StatementKind::SetVariable | StatementKind::SetOption
+                    StatementKind::Load
+                        | StatementKind::SetVariable
+                        | StatementKind::SetOption
+                        | StatementKind::Select
                 )
             })
     })
