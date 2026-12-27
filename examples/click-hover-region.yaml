@@ -1,0 +1,72 @@
+# Clicks, hovers and regions: three ways to choose rows from the marks a plot
+# draws, each filtering the plots beside it.
+#
+#   cargo run -p brightfield-shell -- examples/click-hover-region.yaml
+#
+# - Click a bar to keep its region. Hold Shift or Command to add another or take
+#   one away. Click the only one chosen, or empty space, to clear.
+# - Rest the pointer on the line to pick the nearest month.
+# - Drag a rectangle over the dots to keep the shops it touches. Drag the
+#   rectangle to move it, and click off it to clear.
+#
+# (Interaction is live-window only; a headless PNG shows the resting page.)
+params:
+  region: { select: crossfilter }
+  shops: { select: crossfilter }
+  month: { select: intersect }
+data:
+  sales:
+    - { region: North, shop: Ash, month: 1, sales: 12, visits: 40 }
+    - { region: North, shop: Ash, month: 2, sales: 18, visits: 52 }
+    - { region: North, shop: Birch, month: 1, sales: 9, visits: 31 }
+    - { region: North, shop: Birch, month: 2, sales: 14, visits: 45 }
+    - { region: South, shop: Cedar, month: 1, sales: 21, visits: 70 }
+    - { region: South, shop: Cedar, month: 2, sales: 26, visits: 81 }
+    - { region: South, shop: Elm, month: 1, sales: 7, visits: 25 }
+    - { region: South, shop: Elm, month: 3, sales: 11, visits: 38 }
+    - { region: East, shop: Fir, month: 2, sales: 16, visits: 58 }
+    - { region: East, shop: Fir, month: 3, sales: 19, visits: 66 }
+  months:
+    - { month: 1, target: 50 }
+    - { month: 2, target: 70 }
+    - { month: 3, target: 35 }
+vconcat:
+  - hconcat:
+      - plot:
+          - mark: barX
+            data: { from: sales, filterBy: $shops }
+            x: { sum: sales }
+            y: region
+          - select: toggleY
+            as: $region
+        width: 340
+        height: 260
+      - plot:
+          - mark: lineY
+            data: { from: months }
+            x: month
+            y: target
+          - select: nearestX
+            as: $month
+        width: 340
+        height: 260
+  - hconcat:
+      - plot:
+          - mark: dot
+            data: { from: sales, filterBy: $region }
+            x: visits
+            y: sales
+            z: shop
+            r: 5
+          - select: region
+            channels: [z]
+            as: $shops
+        width: 340
+        height: 260
+      - plot:
+          - mark: barX
+            data: { from: sales, filterBy: $month }
+            x: { sum: sales }
+            y: shop
+        width: 340
+        height: 260

@@ -1224,8 +1224,8 @@ fn a_percentage_is_a_percentage_of_what_the_mark_drew() {
 /// categories on y, so the click that picks one is a `PointY`.
 fn click_on_band(plot: &PlotHandle, value: &str) -> Interaction {
     let gesture = plot
-        .gesture
-        .as_ref()
+        .gestures
+        .first()
         .unwrap_or_else(|| panic!("the module at {} declares no gesture", plot.path));
     assert_eq!(
         gesture.kind,

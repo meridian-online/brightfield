@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::{parse_spec, Format};
-use brightfield_sql::emit::{emit_all_queries, emit_query_keyed, plan_for_mark, plan_returns_rows};
+use brightfield_sql::binding::ParamValues;
+use brightfield_sql::emit::{
+    emit_all_queries, emit_query, emit_query_keyed, plan_for_mark, plan_returns_rows,
+};
 use brightfield_sql::ir::{Predicate, QueryPlan, ScalarValue};
 use brightfield_sql::lower::{grid_operands, SourceFacts};
 use brightfield_sql::pixel_grid::{GridCells, PixelGrid};
@@ -151,6 +154,31 @@ fn a_raster_tile_counts_the_cells_mosaic_does() {
         "rasterTile",
         &format!("{at}, interpolate: linear"),
     );
+}
+
+/// An `origin` that is a parameter follows the value the parameter has now, and
+/// not the one the file starts it at.
+#[test]
+fn a_raster_tiles_origin_follows_its_parameter() {
+    let cells = |origin: &str, params: &ParamValues| {
+        let text = format!(
+            "params:\n  at: [0, 0]\ndata:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\n\
+             plot:\n- {{ mark: rasterTile, data: {{ from: t }}, x: x, y: y, width: 20, \
+             height: 12, origin: {origin} }}\n"
+        );
+        let spec = parse_spec(&text, Format::Yaml)
+            .expect("the chart parses")
+            .spec;
+        let query = emit_query(&spec, 0, Some(params), None).expect("the mark lowers");
+        read(&table(), &query.sql, false)
+    };
+    let at = |x: f64, y: f64| {
+        let pair = SpecValue::Array(vec![SpecValue::Float(x), SpecValue::Float(y)]);
+        ParamValues::from_iter([("at".to_string(), pair)])
+    };
+    let moved = cells("$at", &at(0.7, -3.3));
+    assert_eq!(moved, cells("[0.7, -3.3]", &at(0.0, 0.0)));
+    assert_ne!(moved, cells("$at", &at(0.0, 0.0)));
 }
 
 /// A range brushed on the grid's own columns moves its ends and leaves the

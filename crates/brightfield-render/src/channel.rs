@@ -236,6 +236,9 @@ pub struct BarStack {
     pub band: Channel,
     /// The axis the rows are stacked along.
     pub value: Channel,
+    /// Whether the mark is drawn with no categories, its rows then making one
+    /// stack: true of a waffle, where a bar draws nothing.
+    pub whole: bool,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -1084,7 +1087,11 @@ impl ChannelMap {
                 .iter()
                 .any(|end| mark.options.contains_key(end.wire_name()))
         })
-        .map(|(band, value, _)| BarStack { band, value });
+        .map(|(band, value, _)| BarStack {
+            band,
+            value,
+            whole: matches!(mark.kind, MarkKind::WaffleX | MarkKind::WaffleY),
+        });
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.

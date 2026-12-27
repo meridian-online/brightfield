@@ -100,9 +100,6 @@ pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
         "axisX" | "axisY" | "axisFx" | "axisFy" => "custom axis layer",
         "gridX" | "gridY" | "gridFx" | "gridFy" => "custom gridline layer",
         "interval" => "drag selection",
-        "nearest" | "nearestX" | "nearestY" => "nearest-point selection",
-        "toggle" => "click selection",
-        "region" => "region selection",
         "pan" | "panX" | "panY" | "panZoom" | "panZoomX" | "panZoomY" => "pan and zoom control",
         "search" => "search box",
         "table" => "table view",
@@ -198,6 +195,7 @@ mod tests {
                 );
             }
         }
-        assert!(named >= 30, "only {named} registry names have a plain name");
+        // Fewer names are left each time a feature is built.
+        assert!(named >= 20, "only {named} registry names have a plain name");
     }
 }

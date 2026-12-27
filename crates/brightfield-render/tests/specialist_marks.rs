@@ -12,6 +12,7 @@ use brightfield_render::mark::{
 };
 use brightfield_render::scale::infer_scales;
 use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::{parse_spec, Component, Format};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use serde_json::Value;
 use vello::Scene;
@@ -435,7 +436,7 @@ fn the_globe_is_the_one_plot_draws_in_each_projection() {
     assert!(graticule_every_ten(Projection::ReflectY).is_empty());
 }
 
-/// What `kind` draws for one column of numbers and one of names, on a plot
+/// What `kind` draws for two columns of numbers and one of names, on a plot
 /// 200 pixels wide and 160 high, `y` running up the page as a plot's does: how
 /// many shapes, and how many lines and curves they are made of.
 fn drawn(kind: MarkKind, channels: &[(Channel, &str)], y_range: (f64, f64)) -> (u32, u32) {
@@ -445,6 +446,7 @@ fn drawn(kind: MarkKind, channels: &[(Channel, &str)], y_range: (f64, f64)) -> (
             Arc::new(Float64Array::from(vec![30.0, 55.0, 12.0])) as ArrayRef,
         ),
         ("k", Arc::new(StringArray::from(vec!["a", "b", "c"]))),
+        ("low", Arc::new(Float64Array::from(vec![10.0, 20.0, 5.0]))),
     ])
     .expect("the rows");
     let mut map = ChannelMap::new();
@@ -488,5 +490,46 @@ fn a_mark_with_one_axis_is_drawn() {
         // after.
         let waffle = matches!(kind, MarkKind::WaffleX | MarkKind::WaffleY);
         assert_eq!(shapes, if waffle { 9 } else { 3 }, "{kind:?}");
+    }
+}
+
+/// A waffle written with the two ends of each bar, and no length, is drawn.
+#[test]
+fn a_waffle_between_two_ends_is_drawn() {
+    for (kind, band, ends) in [
+        (MarkKind::WaffleY, Channel::X, [Channel::Y1, Channel::Y2]),
+        (MarkKind::WaffleX, Channel::Y, [Channel::X1, Channel::X2]),
+    ] {
+        let channels = [(band, "k"), (ends[0], "low"), (ends[1], "n")];
+        assert_eq!(drawn(kind, &channels, (160.0, 0.0)).0, 9, "{kind:?}");
+    }
+}
+
+/// A waffle with no categories is one stack of its rows, so its axis runs to
+/// their total. A bar with none draws nothing and its axis is left alone.
+#[test]
+fn a_waffle_with_no_categories_has_room_for_its_total() {
+    let batch = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Float64Array::from(vec![30.0, 55.0, 12.0])) as ArrayRef,
+    )])
+    .expect("the rows");
+    for (mark, end) in [("waffleY", 97.0), ("barY", 55.0)] {
+        let spec = format!("plot:\n  - {{ mark: {mark}, data: {{ from: t }}, y: n }}\n");
+        let spec = parse_spec(&spec, Format::Yaml).expect("parses").spec;
+        let Some(Component::Plot(plot)) = &spec.root else {
+            panic!("a plot");
+        };
+        let Component::Mark(node) = &plot.items[0] else {
+            panic!("a mark");
+        };
+        let scales = infer_scales(
+            &batch,
+            &ChannelMap::from_mark(node),
+            (0.0, 200.0),
+            (160.0, 0.0),
+        );
+        let y = scales.get(Channel::Y).expect("a y axis");
+        assert_eq!(y.domain_max(), Some(end), "{mark}");
     }
 }

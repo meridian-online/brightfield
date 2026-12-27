@@ -103,6 +103,12 @@ impl Item<ProtocolDoc> for InspectorPane {
             .model
             .inspected_operator_step(doc.canvas_holds.node())
             .filter(|step| doc.model.is_saved_operator_step(step))
+            .or_else(|| {
+                // So is a saved step that writes a file, in its operation's form.
+                doc.model
+                    .inspected_step(doc.canvas_holds.node())
+                    .filter(|step| doc.editable_sinks.contains(*step))
+            })
             .map(str::to_owned);
         if let Some(step) = editable {
             if edit_step_ui(ui, doc.edit_step_refusal.as_deref(), mode) {

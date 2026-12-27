@@ -249,6 +249,21 @@ pub(super) fn frame_anchor(frame: Rect, anchor: Option<&str>) -> (f64, f64) {
     (x, y)
 }
 
+/// A shape a mark draws for a row: its outline and where that is put. The mark
+/// paints it and a click is tested against it, so the two are one list.
+pub(super) struct RowShape {
+    pub row: usize,
+    pub path: BezPath,
+    pub at: Affine,
+}
+
+impl RowShape {
+    /// The outline in the plot's pixels.
+    pub(super) fn placed(&self) -> BezPath {
+        self.at * self.path.clone()
+    }
+}
+
 /// Where each row is placed, in pixels, through the plot's projection when it
 /// has one. A channel the mark does not write sits at its `frameAnchor`. `None`
 /// for a row with no place: a missing value, or a coordinate the projection

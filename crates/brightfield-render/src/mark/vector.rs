@@ -8,7 +8,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::ScaleSet;
 
-use super::specialist::{places, Colouring, Defaults, Ink, Numbers};
+use super::specialist::{places, Colouring, Defaults, Ink, Numbers, RowShape};
 use super::{column_as_f64, HighlightState, MarkRenderer};
 
 /// Half the width of a vector's head or a spike's base, in pixels, when `r` is
@@ -139,7 +139,6 @@ impl MarkRenderer for VectorRenderer {
         scales: &ScaleSet,
         highlight: Option<&HighlightState>,
     ) {
-        let options = channel_map.specialist();
         let ink = Ink::of(
             batch,
             channel_map,
@@ -154,37 +153,54 @@ impl MarkRenderer for VectorRenderer {
                 stroke_opacity: 1.0,
             },
         );
-        let shape = match options.text("shape") {
-            Some("arrow") => VectorShape::Arrow,
-            Some("spike") => VectorShape::Spike,
-            _ if self.spike => VectorShape::Spike,
-            _ => VectorShape::Arrow,
-        };
-        let anchor = options
-            .text("anchor")
-            .unwrap_or(if self.spike { "start" } else { "middle" });
-        let r = channel_map.literal(Channel::R).unwrap_or(RADIUS);
-        let length = match options.numbers("length", batch) {
-            Some(Numbers::Column(values)) if !options.length_in_pixels() => {
-                let unit = options.held_length_unit().or_else(|| length_unit(&values));
-                Numbers::Column(values.into_iter().map(|v| Some(v? * unit?)).collect())
-            }
-            Some(constant) => constant,
-            None => Numbers::Constant(LENGTH),
-        };
-        let rotate = options
-            .numbers("rotate", batch)
-            .unwrap_or(Numbers::Constant(0.0));
-        for (row, place) in places(batch, channel_map, scales).into_iter().enumerate() {
-            let (Some(place), Some(length), Some(degrees)) =
-                (place, length.at(row), rotate.at(row))
-            else {
-                continue;
-            };
-            let at = vector_placement(place, degrees, anchor, length);
-            ink.paint(scene, &shape.path(length, r), at, row);
+        for shape in vectors(self.spike, batch, channel_map, scales).1 {
+            ink.paint(scene, &shape.path, shape.at, shape.row);
         }
     }
+}
+
+/// The shape a vector mark draws, and one of them for each row it places.
+pub(super) fn vectors(
+    spike: bool,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> (VectorShape, Vec<RowShape>) {
+    let options = channel_map.specialist();
+    let shape = match options.text("shape") {
+        Some("arrow") => VectorShape::Arrow,
+        Some("spike") => VectorShape::Spike,
+        _ if spike => VectorShape::Spike,
+        _ => VectorShape::Arrow,
+    };
+    let anchor = options
+        .text("anchor")
+        .unwrap_or(if spike { "start" } else { "middle" });
+    let r = channel_map.literal(Channel::R).unwrap_or(RADIUS);
+    let length = match options.numbers("length", batch) {
+        Some(Numbers::Column(values)) if !options.length_in_pixels() => {
+            let unit = options.held_length_unit().or_else(|| length_unit(&values));
+            Numbers::Column(values.into_iter().map(|v| Some(v? * unit?)).collect())
+        }
+        Some(constant) => constant,
+        None => Numbers::Constant(LENGTH),
+    };
+    let rotate = options
+        .numbers("rotate", batch)
+        .unwrap_or(Numbers::Constant(0.0));
+    let drawn = places(batch, channel_map, scales)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(row, place)| {
+            let length = length.at(row)?;
+            Some(RowShape {
+                row,
+                path: shape.path(length, r),
+                at: vector_placement(place?, rotate.at(row)?, anchor, length),
+            })
+        })
+        .collect();
+    (shape, drawn)
 }
 
 /// The hexagon Observable Plot draws for a dot of radius `r`, standing on a
@@ -259,35 +275,49 @@ impl MarkRenderer for HexagonRenderer {
                 stroke_opacity: 1.0,
             },
         );
-        let radii = match (channel_map.get(Channel::R), scales.get(Channel::R)) {
-            (Some(column), Some(scale)) => Numbers::Column(
-                column_as_f64(batch, column)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|v| v.map(|v| scale.map_f64(v)))
-                    .collect(),
-            ),
-            _ => Numbers::Constant(channel_map.literal(Channel::R).unwrap_or(HEXAGON_RADIUS)),
-        };
-        let turn = channel_map
-            .specialist()
-            .numbers("rotate", batch)
-            .unwrap_or(Numbers::Constant(0.0));
-        let mut drawn: Vec<(usize, (f64, f64), f64)> = places(batch, channel_map, scales)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(row, place)| Some((row, place?, radii.at(row).filter(|r| *r > 0.0)?)))
-            .collect();
-        if matches!(radii, Numbers::Column(_)) {
-            // The largest first, so a small one is not hidden under it.
-            drawn.sort_by(|a, b| b.2.total_cmp(&a.2));
-        }
-        for (row, place, r) in drawn {
-            let Some(degrees) = turn.at(row) else {
-                continue;
-            };
-            let at = Affine::translate(place) * Affine::rotate(degrees.to_radians());
-            ink.paint(scene, &hexagon(r), at, row);
+        for shape in hexagons(batch, channel_map, scales) {
+            ink.paint(scene, &shape.path, shape.at, shape.row);
         }
     }
+}
+
+/// The hexagon of each row that has one, in the order they are drawn.
+pub(super) fn hexagons(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<RowShape> {
+    let radii = match (channel_map.get(Channel::R), scales.get(Channel::R)) {
+        (Some(column), Some(scale)) => Numbers::Column(
+            column_as_f64(batch, column)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| v.map(|v| scale.map_f64(v)))
+                .collect(),
+        ),
+        _ => Numbers::Constant(channel_map.literal(Channel::R).unwrap_or(HEXAGON_RADIUS)),
+    };
+    let turn = channel_map
+        .specialist()
+        .numbers("rotate", batch)
+        .unwrap_or(Numbers::Constant(0.0));
+    let mut drawn: Vec<(usize, (f64, f64), f64)> = places(batch, channel_map, scales)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(row, place)| Some((row, place?, radii.at(row).filter(|r| *r > 0.0)?)))
+        .collect();
+    if matches!(radii, Numbers::Column(_)) {
+        // The largest first, so a small one is not hidden under it.
+        drawn.sort_by(|a, b| b.2.total_cmp(&a.2));
+    }
+    drawn
+        .into_iter()
+        .filter_map(|(row, place, r)| {
+            Some(RowShape {
+                row,
+                path: hexagon(r),
+                at: Affine::translate(place) * Affine::rotate(turn.at(row)?.to_radians()),
+            })
+        })
+        .collect()
 }

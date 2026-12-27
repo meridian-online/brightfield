@@ -10,7 +10,8 @@ use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet};
 
 use super::bar::{bar_spans, BarAxis};
-use super::specialist::{frame, Colouring, Defaults, Ink};
+use super::rect::merge_ends;
+use super::specialist::{frame, Colouring, Defaults, Ink, RowShape};
 use super::{
     column_as_f64, position_keys, scale_alpha, selected_counts, selected_fraction_of,
     HighlightState, MarkRenderer, DEFAULT_DIMMED_ALPHA,
@@ -140,6 +141,10 @@ impl MarkRenderer for WaffleRenderer {
     ) {
         self.colouring
             .augment(scales, batch, channel_map, x_range, y_range);
+        // A zoom has set the axes, which the ends would widen back.
+        if !scales.navigated() {
+            merge_ends(scales, batch, channel_map, x_range, y_range);
+        }
     }
 
     fn render(
@@ -150,38 +155,92 @@ impl MarkRenderer for WaffleRenderer {
         scales: &ScaleSet,
         highlight: Option<&HighlightState>,
     ) {
-        let (band, value, ends) = match self.axis {
+        let Some(waffles) = Waffles::of(self.axis, batch, channel_map, scales) else {
+            return;
+        };
+        let options = channel_map.specialist();
+        let look = CellLook {
+            gap: options.number("gap").unwrap_or(1.0),
+            rx: options.number("rx"),
+            ry: options.number("ry"),
+        };
+        let ink = Ink::of(batch, channel_map, scales, highlight, &DEFAULTS);
+        let selected = selected_counts(batch);
+        for (row, bar) in waffles.bars.iter().enumerate() {
+            let Some(WaffleBar { edge, from, to }) = *bar else {
+                continue;
+            };
+            let outline = |from: f64, to: f64| waffles.outline(edge, from, to);
+            if selected.is_none() {
+                outline(from, to).draw(scene, &ink, row, &look, 1.0);
+                continue;
+            }
+            // Part of each group is selected: the whole is drawn faint, and the
+            // selected cells over it.
+            let faint = if highlight.is_some() {
+                1.0
+            } else {
+                DEFAULT_DIMMED_ALPHA
+            };
+            outline(from, to).draw(scene, &ink, row, &look, faint);
+            if let Some(share) = selected_fraction_of(selected.as_ref(), row, to - from) {
+                let lit = Ink::of(batch, channel_map, scales, None, &DEFAULTS);
+                outline(from, from + (to - from) * share).draw(scene, &lit, row, &look, 1.0);
+            }
+        }
+    }
+}
+
+/// Where one row's bar of cells starts across its band, and the values it runs
+/// between.
+#[derive(Clone, Copy)]
+struct WaffleBar {
+    edge: f64,
+    from: f64,
+    to: f64,
+}
+
+/// Every bar of a waffle, placed, and the grid their cells sit on.
+struct Waffles {
+    axis: BarAxis,
+    grid: WaffleGrid,
+    baseline: f64,
+    unit: f64,
+    round: bool,
+    bars: Vec<Option<WaffleBar>>,
+}
+
+impl Waffles {
+    fn of(
+        axis: BarAxis,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &ScaleSet,
+    ) -> Option<Self> {
+        let (band, value, ends) = match axis {
             BarAxis::Y => (Channel::X, Channel::Y, [Channel::Y1, Channel::Y2]),
             BarAxis::X => (Channel::Y, Channel::X, [Channel::X1, Channel::X2]),
         };
-        let (Some(frame), Some(value_scale)) = (frame(scales), scales.get(value)) else {
-            return;
-        };
-        let rows = batch.num_rows();
-        let whole = Some(String::new());
+        let (frame, value_scale) = (frame(scales)?, scales.get(value)?);
         // With no band the waffle runs the width of the frame.
-        let (names, width) = match (channel_map.get(band), scales.get(band)) {
-            (Some(column), Some(scale)) => {
-                // A y axis runs up the page, so its bands have a width below zero.
-                let (Some(names), Some(width)) = (
-                    position_keys(batch, column, scale),
-                    scale.band_width().map(f64::abs),
-                ) else {
-                    return;
-                };
-                (names, width)
-            }
-            _ => (
-                vec![whole; rows],
-                match self.axis {
+        let bands = channel_map.get(band).zip(scales.get(band));
+        let (names, width) = match bands {
+            // A y axis runs up the page, so its bands have a width below zero.
+            Some((column, scale)) => (
+                position_keys(batch, column, scale)?,
+                scale.band_width()?.abs(),
+            ),
+            None => (
+                vec![Some(String::new()); batch.num_rows()],
+                match axis {
                     BarAxis::Y => frame.width(),
                     BarAxis::X => frame.height(),
                 },
             ),
         };
-        let middle = |name: &str| match (channel_map.get(band), scales.get(band)) {
-            (Some(_), Some(scale)) => scale.map_category(name),
-            _ => Some(match self.axis {
+        let middle = |name: &str| match bands {
+            Some((_, scale)) => scale.map_category(name),
+            None => Some(match axis {
                 BarAxis::Y => frame.center().x,
                 BarAxis::X => frame.center().y,
             }),
@@ -203,68 +262,72 @@ impl MarkRenderer for WaffleRenderer {
                 .into_iter()
                 .map(|span| span.map(|s| (s.from, s.to)))
                 .collect(),
-            _ => return,
+            _ => return None,
         };
         let options = channel_map.specialist();
         let unit = options.number("unit").unwrap_or(1.0).max(0.0);
-        let Some(cell) = pixels_per_unit(value_scale)
+        let cell = pixels_per_unit(value_scale)
             .map(|scale| unit * scale)
-            .filter(|cell| cell.is_finite() && *cell > 0.0)
-        else {
-            return;
-        };
+            .filter(|cell| cell.is_finite() && *cell > 0.0)?;
         let grid = WaffleGrid::new(width, cell, options.number("multiple"));
+        let bars = names
+            .iter()
+            .zip(spans)
+            .map(|(name, span)| {
+                let ((from, to), middle) = (span?, middle(name.as_deref()?)?);
+                let edge = middle - grid.columns * grid.across / 2.0;
+                Some(WaffleBar { edge, from, to })
+            })
+            .collect();
+        Some(Self {
+            axis,
+            grid,
+            baseline: value_scale.map_f64(0.0),
+            unit,
+            round: options.is_on("round"),
+            bars,
+        })
+    }
+
+    /// The cells between two values of the bar that starts at `edge`.
+    fn outline(&self, edge: f64, from: f64, to: f64) -> Waffle {
         let count = |v: f64| {
-            let cells = v / unit;
-            if options.is_on("round") {
+            let cells = v / self.unit;
+            if self.round {
                 (cells + 0.5).floor()
             } else {
                 cells
             }
         };
-        let look = CellLook {
-            gap: options.number("gap").unwrap_or(1.0),
-            rx: options.number("rx"),
-            ry: options.number("ry"),
-        };
-        let ink = Ink::of(batch, channel_map, scales, highlight, &DEFAULTS);
-        let baseline = value_scale.map_f64(0.0);
-        let selected = selected_counts(batch);
-        for row in 0..rows {
-            let (Some(name), Some((from, to))) = (names[row].as_deref(), spans[row]) else {
-                continue;
-            };
-            let Some(middle) = middle(name) else {
-                continue;
-            };
-            let edge = middle - grid.columns * grid.across / 2.0;
-            let outline = |from: f64, to: f64| Waffle {
-                axis: self.axis,
-                grid,
-                origin: match self.axis {
-                    BarAxis::Y => (edge, baseline),
-                    BarAxis::X => (baseline, edge),
-                },
-                corners: waffle_outline(count(from), count(to), grid.columns),
-            };
-            if selected.is_none() {
-                outline(from, to).draw(scene, &ink, row, &look, 1.0);
-                continue;
-            }
-            // Part of each group is selected: the whole is drawn faint, and the
-            // selected cells over it.
-            let faint = if highlight.is_some() {
-                1.0
-            } else {
-                DEFAULT_DIMMED_ALPHA
-            };
-            outline(from, to).draw(scene, &ink, row, &look, faint);
-            if let Some(share) = selected_fraction_of(selected.as_ref(), row, to - from) {
-                let lit = Ink::of(batch, channel_map, scales, None, &DEFAULTS);
-                outline(from, from + (to - from) * share).draw(scene, &lit, row, &look, 1.0);
-            }
+        Waffle {
+            axis: self.axis,
+            grid: self.grid,
+            origin: match self.axis {
+                BarAxis::Y => (edge, self.baseline),
+                BarAxis::X => (self.baseline, edge),
+            },
+            corners: waffle_outline(count(from), count(to), self.grid.columns),
         }
     }
+}
+
+/// The outline of each row's cells.
+pub(super) fn waffle_shapes(
+    axis: BarAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<RowShape>> {
+    let waffles = Waffles::of(axis, batch, channel_map, scales)?;
+    let shape = |(row, bar): (usize, &Option<WaffleBar>)| {
+        let bar = (*bar)?;
+        Some(RowShape {
+            row,
+            path: waffles.outline(bar.edge, bar.from, bar.to).path(),
+            at: Affine::IDENTITY,
+        })
+    };
+    Some(waffles.bars.iter().enumerate().filter_map(shape).collect())
 }
 
 /// How each cell looks inside its square.
@@ -292,7 +355,7 @@ impl Waffle {
         }
     }
 
-    fn draw(&self, scene: &mut Scene, ink: &Ink<'_>, row: usize, look: &CellLook, alpha: f32) {
+    fn path(&self) -> BezPath {
         let mut outline = BezPath::new();
         for (i, &corner) in self.corners.iter().enumerate() {
             if i == 0 {
@@ -302,6 +365,11 @@ impl Waffle {
             }
         }
         outline.close_path();
+        outline
+    }
+
+    fn draw(&self, scene: &mut Scene, ink: &Ink<'_>, row: usize, look: &CellLook, alpha: f32) {
+        let outline = self.path();
         let along = self.corners.iter().map(|c| c.1);
         let first = along.clone().fold(f64::INFINITY, f64::min).floor();
         let last = along.fold(f64::NEG_INFINITY, f64::max).ceil();

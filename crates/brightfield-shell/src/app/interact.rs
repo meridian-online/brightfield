@@ -173,6 +173,40 @@ impl ChartDoc {
         self.live.as_ref()?.held_clause(name, contributor).cloned()
     }
 
+    /// Keep the rectangle a region was drawn as with the session that holds its
+    /// clause.
+    pub(crate) fn keep_region(&mut self, region: crate::chart_item::RegionDrawn) {
+        if let Some(live) = self.live.as_mut() {
+            live.keep_region(region);
+        }
+    }
+
+    /// The rectangles of the regions drawn on this document's session.
+    pub(crate) fn regions_drawn(&self) -> &[crate::chart_item::RegionDrawn] {
+        self.live.as_ref().map_or(&[], |live| live.regions_drawn())
+    }
+
+    /// The clause a click on `contributor`'s marks adds to or takes from, see
+    /// [`LiveDashboard::standing_clause`].
+    #[must_use]
+    pub fn standing_clause(
+        &self,
+        name: &str,
+        contributor: &ComponentPath,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        self.live
+            .as_ref()?
+            .standing_clause(name, contributor)
+            .cloned()
+    }
+
+    /// What the plain value `name` is set to now, or `None` with no live
+    /// session.
+    #[must_use]
+    pub fn param_value(&self, name: &str) -> Option<&brightfield_spec::ast::SpecValue> {
+        self.live.as_ref()?.param_value(name)
+    }
+
     /// The selection a click at raster-local `p` on plot `plot` makes on a
     /// region drawn there, or `None` off the regions — see
     /// [`crate::regions::region_clause_at`]. `None` on a document with no live
@@ -373,6 +407,12 @@ impl ChartDoc {
             Ok(composed) => {
                 self.composed = composed;
                 self.canvas.invalidate();
+                // Under a `single` selection this clause replaced the others.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
                 // A gesture that lands clears the last one that did not: the
                 // fault describes the picture on screen, and this is a new one.
                 self.interaction_fault = None;

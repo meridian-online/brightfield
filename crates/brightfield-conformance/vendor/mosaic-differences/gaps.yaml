@@ -20,9 +20,7 @@
 - id: inputs
   missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
 - id: interactions
-  missing: Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing.
-- id: one-gesture-per-plot
-  missing: A plot keeps one brush or click, and any other selects nothing.
+  missing: Brushing a split plot selects nothing.
 - id: gesture-columns
   missing: A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing.
 - id: legends
@@ -56,4 +54,4 @@
 - id: shared-counts
   missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.
 - id: rows-past-a-limit
-  missing: The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.
+  missing: The check cannot compare a chart sorted to its top few after a brush, or click a bar in it that is not drawn. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.

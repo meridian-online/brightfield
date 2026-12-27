@@ -117,7 +117,7 @@ pub(super) fn bar_spans(
 
 /// The lowest and highest ends of the stacks `channel_map`'s bar draws from
 /// `batch`, or `None` for a mark that does not stack or a band axis that is not
-/// a band. On a plot split into small multiples a stack starts again in each
+/// a band. A waffle with no categories is one stack. On a plot split into small multiples a stack starts again in each
 /// panel, and the ends are over every panel's stacks.
 pub(crate) fn stacked_extent(
     batch: &RecordBatch,
@@ -125,9 +125,15 @@ pub(crate) fn stacked_extent(
     scales: &ScaleSet,
 ) -> Option<(f64, f64)> {
     let stack = channel_map.bar_stack()?;
-    let band_scale = scales.get(stack.band)?;
-    band_scale.band_width()?;
-    let mut bands = position_keys(batch, channel_map.get(stack.band)?, band_scale)?;
+    let mut bands = match channel_map.get(stack.band) {
+        Some(column) => {
+            let band_scale = scales.get(stack.band)?;
+            band_scale.band_width()?;
+            position_keys(batch, column, band_scale)?
+        }
+        None if stack.whole => vec![Some(String::new()); batch.num_rows()],
+        None => return None,
+    };
     if !channel_map.facets().is_empty() {
         let panels = crate::facet::row_panels(batch, channel_map.facets());
         for (band, panel) in bands.iter_mut().zip(panels) {

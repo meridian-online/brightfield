@@ -9,7 +9,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::delaunay::{Delaunay, Voronoi};
 use crate::scale::ScaleSet;
 
-use super::specialist::{frame, groups, places, Colouring, Defaults, Ink};
+use super::specialist::{frame, groups, places, Colouring, Defaults, Ink, RowShape};
 use super::{HighlightState, MarkRenderer};
 
 /// Which shape is drawn from the triangulation.
@@ -88,50 +88,67 @@ impl MarkRenderer for DelaunayRenderer {
         scales: &ScaleSet,
         highlight: Option<&HighlightState>,
     ) {
-        let Some(frame) = frame(scales) else {
-            return;
-        };
         let ink = Ink::of(batch, channel_map, scales, highlight, &self.defaults());
-        let z = channel_map.specialist().text("z").or_else(|| {
-            // Only a hull groups by its colour when no `z` is written.
-            (self.kind == DelaunayKind::Hull)
-                .then(|| {
-                    channel_map
-                        .get(Channel::Fill)
-                        .or_else(|| channel_map.get(Channel::Stroke))
-                })
-                .flatten()
-        });
-        let places = places(batch, channel_map, scales);
-        for rows in groups(batch, z, &places) {
-            let points: Vec<(f64, f64)> = rows.iter().filter_map(|&i| places[i]).collect();
-            let delaunay = Delaunay::new(points.clone());
-            let mut paint = |path: &BezPath, row: usize| {
-                ink.paint(scene, path, Affine::IDENTITY, row);
-            };
-            match self.kind {
-                DelaunayKind::Voronoi => {
-                    let voronoi = Voronoi::new(&delaunay, frame);
-                    for (i, &row) in rows.iter().enumerate() {
-                        if let Some(cell) = voronoi.cell(i) {
-                            paint(&cell, row);
-                        }
+        for shape in net_shapes(self.kind, batch, channel_map, scales) {
+            ink.paint(scene, &shape.path, shape.at, shape.row);
+        }
+    }
+}
+
+/// What a mark of `kind` draws: a cell or a link for each row, and for a mesh or
+/// a hull one shape for each group, which carries the group's first row.
+pub(super) fn net_shapes(
+    kind: DelaunayKind,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<RowShape> {
+    let Some(frame) = frame(scales) else {
+        return Vec::new();
+    };
+    let z = channel_map.specialist().text("z").or_else(|| {
+        // Only a hull groups by its colour when no `z` is written.
+        (kind == DelaunayKind::Hull)
+            .then(|| {
+                channel_map
+                    .get(Channel::Fill)
+                    .or_else(|| channel_map.get(Channel::Stroke))
+            })
+            .flatten()
+    });
+    let places = places(batch, channel_map, scales);
+    let mut drawn = Vec::new();
+    for rows in groups(batch, z, &places) {
+        let points: Vec<(f64, f64)> = rows.iter().filter_map(|&i| places[i]).collect();
+        let delaunay = Delaunay::new(points.clone());
+        let mut add = |path: BezPath, row: usize| {
+            drawn.push(RowShape {
+                row,
+                path,
+                at: Affine::IDENTITY,
+            });
+        };
+        match kind {
+            DelaunayKind::Voronoi => {
+                let voronoi = Voronoi::new(&delaunay, frame);
+                for (i, &row) in rows.iter().enumerate() {
+                    if let Some(cell) = voronoi.cell(i) {
+                        add(cell, row);
                     }
                 }
-                DelaunayKind::VoronoiMesh => {
-                    paint(&Voronoi::new(&delaunay, frame).mesh(), rows[0]);
-                }
-                DelaunayKind::DelaunayMesh => paint(&delaunay.mesh(), rows[0]),
-                DelaunayKind::Hull => paint(&delaunay.hull_path(), rows[0]),
-                DelaunayKind::DelaunayLink => {
-                    for (from, to) in delaunay.links() {
-                        let mut link = BezPath::new();
-                        link.move_to(points[from]);
-                        link.line_to(points[to]);
-                        paint(&link, rows[to]);
-                    }
+            }
+            DelaunayKind::VoronoiMesh => add(Voronoi::new(&delaunay, frame).mesh(), rows[0]),
+            DelaunayKind::DelaunayMesh => add(delaunay.mesh(), rows[0]),
+            DelaunayKind::Hull => add(delaunay.hull_path(), rows[0]),
+            DelaunayKind::DelaunayLink => {
+                for (from, to) in delaunay.links() {
+                    let mut link = BezPath::new();
+                    link.move_to(points[from]);
+                    link.line_to(points[to]);
+                    add(link, rows[to]);
                 }
             }
         }
     }
+    drawn
 }

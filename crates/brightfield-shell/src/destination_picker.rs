@@ -194,7 +194,7 @@ impl RemoteService {
     }
 
     /// arc's word for its kind of credential.
-    const fn credential_kind(self) -> &'static str {
+    pub(crate) const fn credential_kind(self) -> &'static str {
         match self {
             Self::S3 => "s3",
             Self::R2 => "r2",
@@ -221,7 +221,7 @@ impl RemoteService {
     }
 
     /// The slots of a credential set both arc's listing and DuckDB's writing take.
-    const fn slots(self) -> &'static [&'static str] {
+    pub(crate) const fn slots(self) -> &'static [&'static str] {
         match self {
             Self::S3 => &["key_id", "secret", "session_token", "region", "endpoint"],
             Self::R2 => &["key_id", "secret", "account_id", "endpoint", "region"],
@@ -236,7 +236,7 @@ impl RemoteService {
     }
 
     /// Whether a set holding `has` holds enough to sign in with.
-    fn enough(self, has: impl Fn(&str) -> bool) -> bool {
+    pub(crate) fn enough(self, has: impl Fn(&str) -> bool) -> bool {
         match self {
             Self::S3 | Self::Gcs => has("key_id") && has("secret"),
             Self::R2 => has("key_id") && has("secret") && (has("account_id") || has("endpoint")),
@@ -507,6 +507,42 @@ pub fn outside_protocol(text: &str, protocol_dir: Option<&Path>) -> Option<PathB
     };
     let path = links_followed(&dir.join(path));
     (!path.starts_with(links_followed(dir))).then_some(path)
+}
+
+/// **The paths on this computer, outside its own folder, that the Protocol in `dir`
+/// writes when it runs**: where each `COPY ... TO` and `EXPORT DATABASE` of its SQL
+/// steps writes, read from the SQL as the folder holds it, so a step edited by hand is
+/// read as one arc wrote is. A remote address is not one, and neither is a
+/// destination the SQL works out as it runs. Empty for a Protocol whose file does not
+/// read: arc says what is wrong with it when it is run.
+#[must_use]
+pub fn local_writes_outside(dir: &Path) -> Vec<PathBuf> {
+    let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+        return Vec::new();
+    };
+    let mut outside: Vec<PathBuf> = Vec::new();
+    for file in manifest.steps.iter().filter_map(|step| step.sql.as_deref()) {
+        let Ok(sql) = std::fs::read_to_string(dir.join(file)) else {
+            continue;
+        };
+        let writes = brightfield_protocol::sql_assets::file_writes(&sql)
+            .map(|found| found.writes)
+            .unwrap_or_default();
+        for to in writes.into_iter().filter_map(|write| write.to) {
+            let remote = to
+                .split_once("://")
+                .is_some_and(|(scheme, _)| !scheme.eq_ignore_ascii_case("file"));
+            if remote {
+                continue;
+            }
+            if let Some(path) = outside_protocol(&to, Some(dir)) {
+                if !outside.contains(&path) {
+                    outside.push(path);
+                }
+            }
+        }
+    }
+    outside
 }
 
 /// The folder the system's panel opens on: the Protocol's `exports` folder, the

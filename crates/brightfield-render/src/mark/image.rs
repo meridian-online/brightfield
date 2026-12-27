@@ -16,7 +16,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::scale::ScaleSet;
 
 use super::dot::fit_to_frame;
-use super::specialist::places;
+use super::specialist::{places, RowShape};
 use super::{
     apply_highlight, column_as_f64, column_as_string, HighlightState, MarkOpacity, MarkRenderer,
 };
@@ -343,9 +343,6 @@ impl MarkRenderer for ImageRenderer {
         let Some(pictures) = options.pictures() else {
             return;
         };
-        let sources = picture_sources(batch, channel_map);
-        let size = Size::of(batch, channel_map, scales);
-        let turn = options.numbers("rotate", batch);
         let fit = Fit::of(options.text("preserveAspectRatio"));
         let quality = match options.text("imageRendering") {
             Some("pixelated" | "crisp-edges" | "-moz-crisp-edges" | "optimizeSpeed") => {
@@ -354,27 +351,16 @@ impl MarkRenderer for ImageRenderer {
             _ => ImageQuality::Medium,
         };
         let opacity = MarkOpacity::of(channel_map, batch);
-        for (row, place) in places(batch, channel_map, scales).into_iter().enumerate() {
-            let (Some((x, y)), Some((width, height, radius))) = (place, size.at(row)) else {
-                continue;
-            };
-            let Some(picture) = sources
-                .get(row)
-                .and_then(Option::as_deref)
-                .and_then(|src| pictures.get(src))
-            else {
-                continue;
-            };
-            let into = Rect::from_center_size((x, y), (width, height));
+        for shown_at in placed_pictures(pictures, batch, channel_map, scales) {
+            let PlacedPicture {
+                row,
+                picture,
+                into,
+                radius,
+                turned,
+            } = shown_at;
+            let (x, y) = (into.center().x, into.center().y);
             let drawn = fit.place(picture.width, picture.height, into);
-            let degrees = match &turn {
-                Some(turn) => match turn.at(row) {
-                    Some(degrees) => degrees,
-                    None => continue,
-                },
-                None => 0.0,
-            };
-            let turned = Affine::rotate_about(degrees.to_radians(), (x, y));
             let shown = apply_highlight(opacity.apply(peniko::Color::BLACK, row), row, highlight);
             let alpha = shown.components[3];
             if alpha <= 0.0 {
@@ -413,6 +399,66 @@ impl MarkRenderer for ImageRenderer {
             scene.pop_layer();
         }
     }
+}
+
+/// A row's picture that has been read, and the box it is drawn in.
+struct PlacedPicture<'a> {
+    row: usize,
+    picture: &'a Picture,
+    into: Rect,
+    /// The radius of the circle it is cut to.
+    radius: Option<f64>,
+    turned: Affine,
+}
+
+fn placed_pictures<'a>(
+    pictures: &'a Pictures,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<PlacedPicture<'a>> {
+    let sources = picture_sources(batch, channel_map);
+    let size = Size::of(batch, channel_map, scales);
+    let turn = channel_map.specialist().numbers("rotate", batch);
+    places(batch, channel_map, scales)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(row, place)| {
+            let (place, (width, height, radius)) = (place?, size.at(row)?);
+            let picture = pictures.get(sources.get(row)?.as_deref()?)?;
+            let degrees = turn.as_ref().map_or(Some(0.0), |turn| turn.at(row))?;
+            Some(PlacedPicture {
+                row,
+                picture,
+                into: Rect::from_center_size(place, (width, height)),
+                radius,
+                turned: Affine::rotate_about(degrees.to_radians(), place),
+            })
+        })
+        .collect()
+}
+
+/// The box of each picture drawn, or the circle it is cut to.
+pub(super) fn picture_shapes(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<RowShape>> {
+    let pictures = channel_map.specialist().pictures()?;
+    let shape = |p: PlacedPicture<'_>| RowShape {
+        row: p.row,
+        path: match p.radius {
+            Some(r) => Circle::new(p.into.center(), r).to_path(0.05),
+            None => p.into.to_path(0.1),
+        },
+        at: p.turned,
+    };
+    Some(
+        placed_pictures(pictures, batch, channel_map, scales)
+            .into_iter()
+            .map(shape)
+            .collect(),
+    )
 }
 
 #[cfg(test)]

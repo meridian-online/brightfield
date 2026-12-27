@@ -436,8 +436,11 @@ impl MarkLower for PixelGridLowerer {
                     Some(
                         ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
                     ) => match ctx.params.get(&p.0) {
-                        Some(brightfield_spec::ast::ParamNode::Value(SpecValue::Array(ends))) => {
-                            ends.get(at).and_then(literal_sql)
+                        // Read where the query is written, so a new value moves
+                        // the grid. DuckDB counts a list from one.
+                        Some(brightfield_spec::ast::ParamNode::Value(SpecValue::Array(_))) => {
+                            let value = format!("(${})[{}]", p.0, at + 1);
+                            Some(format!("COALESCE(TRY_CAST({value} AS DOUBLE), 0)"))
                         }
                         _ => None,
                     },

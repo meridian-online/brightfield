@@ -1200,6 +1200,8 @@ pub fn plan_for_mark_keyed(
     facts: &SourceFacts,
 ) -> Result<QueryPlan, EmitError> {
     let (mut plan, mark_path) = lower_mark_plan_keyed(spec, mark_index, facts)?;
+    // A globe's outline, its grid lines and a hexagon mesh read no table.
+    let reads_no_table = matches!(plan, QueryPlan::Singleton { .. });
     let marks_with_paths = collect_marks_with_paths(spec);
     let (mark, _) = marks_with_paths
         .get(mark_index)
@@ -1220,13 +1222,10 @@ pub fn plan_for_mark_keyed(
     // Selection threading: if the mark has a filter_by reference and the
     // referenced name is a selection (`selection_node`), compile the live
     // contributors into a predicate and thread it into the lowered plan.
-    // Self-exclusion identity is the stable plot-node path
-    // (decision 4) — `plot_node_path`, NOT `parent_plot`, so a mark and the
-    // brushing interactor in the same plot resolve to the same identity (else a
-    // plot filters itself).
+    // The mark's own path goes with it, since a clause can spare a whole plot
+    // or this one mark (`brightfield_spec::contributor`).
     if let Some(selection_name) = mark_filter_by_name(mark) {
         if let Some(sel_node) = selection_node(spec, selection_name) {
-            let self_source = brightfield_spec::analysis::plot_node_path(&mark_path);
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1234,7 +1233,7 @@ pub fn plan_for_mark_keyed(
                         .map(|(_, c)| c.as_slice())
                 })
                 .unwrap_or(&[]);
-            let predicate = compile_selection(&sel_node, self_source, contributors);
+            let predicate = compile_selection(&sel_node, &mark_path, contributors);
             // Skip wrapping in Predicate::True case so unfiltered queries
             // stay structurally identical to pre-card behaviour (relied on
             // by existing render-shape tests).
@@ -1285,7 +1284,9 @@ pub fn plan_for_mark_keyed(
                 })
                 .unwrap_or(&[]);
             let predicate = compile_selection(&sel_node, HIGHLIGHT_NO_SELF_EXCLUDE, contributors);
-            if predicate != Predicate::True {
+            // A mark that reads no table has no row to be in the selection, and no
+            // column for the predicate to name.
+            if predicate != Predicate::True && !reads_no_table {
                 plan = if plan_aggregates(&plan) {
                     if brightfield_spec::analysis::mark_can_honour_highlight(mark) {
                         project_selected_count(plan, &predicate)
@@ -1466,7 +1467,7 @@ fn selected_part_aggregate(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowsAudience {
     /// A mark drawn on a plot. Crossfilter drops the clause that plot
-    /// published — [`compile_selection`] is given the mark's own plot node
+    /// published — [`compile_selection`] is given the mark's own component
     /// path — so this is byte-identical to what
     /// [`emit_query`] compiles for the same mark, and
     /// the chart and a grid asking as `Plot` cannot resolve two WHERE clauses.
@@ -1484,7 +1485,7 @@ impl RowsAudience {
     /// `mark_path`.
     fn self_source(self, mark_path: &str) -> &str {
         match self {
-            Self::Plot => brightfield_spec::analysis::plot_node_path(mark_path),
+            Self::Plot => mark_path,
             Self::Reader => crate::lower::NO_SELF_EXCLUDE,
         }
     }
@@ -1583,8 +1584,8 @@ pub fn emit_rows_query(
     let plan = crate::lower::apply_data_filter(extras, base);
 
     // What `audience` decides is the self-exclusion identity: a mark passes its
-    // own plot node path and drops the clause that plot published, a reader
-    // passes the sentinel and drops nothing.
+    // own component path and drops the clauses that spare it, a reader passes
+    // the sentinel and drops nothing.
     Ok(emit_rows_plan(
         spec,
         plan,
@@ -2497,6 +2498,34 @@ plot:
             "highlight must not filter rows: {}",
             emitted.sql
         );
+    }
+
+    /// A mark that draws no rows has none to be in the selection, and its query
+    /// has no column for the predicate to name.
+    #[test]
+    fn a_highlight_leaves_a_mark_that_reads_no_table_alone() {
+        for mark in ["sphere", "graticule", "hexgrid"] {
+            let text = format!(
+                "params:\n  brush: {{ select: single }}\nplot:\n- {{ mark: {mark} }}\n\
+                 - {{ mark: dot, data: {{ from: t }}, x: a, y: b }}\n\
+                 - {{ select: highlight, by: $brush }}\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("a > 1".to_string()),
+                )],
+            )];
+            let sql = |index| {
+                emit_query(&spec, index, None, Some(&selections))
+                    .expect("emit")
+                    .sql
+            };
+            assert!(!sql(0).contains("a > 1"), "{mark}: {}", sql(0));
+            assert!(sql(1).contains("a > 1"), "the dot is still dimmed");
+        }
     }
 
     /// with NO live selection a highlight plot's mark emits SQL

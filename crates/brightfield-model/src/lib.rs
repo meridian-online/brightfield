@@ -53,4 +53,5 @@ pub mod profile_model;
 pub mod reload_feedback;
 pub mod shell_model;
 pub mod spec_save;
+pub mod toggle;
 pub mod workspace;

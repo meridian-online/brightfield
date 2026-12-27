@@ -34,7 +34,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use brightfield_spec::analysis::{plot_node_path, ComponentPath};
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::contributor::spares;
 use brightfield_sql::cube;
 use brightfield_sql::emit::{
     emit_query_keyed, interpolate_sql, lower_mark_plan_keyed, mark_selection_name,
@@ -245,13 +246,13 @@ impl Session {
         if fb_name != name {
             return None;
         }
-        let self_source = plot_node_path(&mark_path);
 
         // The contributors this mark's compiled predicate actually sees.
         let visible: Vec<&(ComponentPath, Predicate)> = match resolution {
-            SelectionResolution::Crossfilter => {
-                entries.iter().filter(|(p, _)| p.0 != self_source).collect()
-            }
+            SelectionResolution::Crossfilter => entries
+                .iter()
+                .filter(|(p, _)| !spares(&p.0, &mark_path))
+                .collect(),
             _ => entries.iter().collect(),
         };
         // Cross-filter-untouched mark: its predicate does not include the

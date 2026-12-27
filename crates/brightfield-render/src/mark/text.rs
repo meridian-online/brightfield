@@ -16,7 +16,7 @@ use super::{
 };
 
 /// Font size for text-mark labels, in logical pixels.
-const TEXT_MARK_SIZE: f32 = 11.0;
+pub(super) const TEXT_MARK_SIZE: f32 = 11.0;
 
 /// How far a line of text rises above its baseline, as a share of its size:
 /// Inter's capitals and figures are 0.73 of it.
@@ -156,7 +156,7 @@ impl MarkRenderer for TextRenderer {
 /// summary's figure rounded by [`summary_label`], or the column as
 /// [`column_as_labels`] writes it. A summary that is a date or a word, the
 /// largest or smallest of its column, is written as the column's own are.
-fn printed(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
+pub(super) fn printed(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
     let written = column_as_labels(batch, column)?;
     if column != AGGREGATE_LABEL_COL || column_as_string(batch, column).is_some() {
         return Some(written);
