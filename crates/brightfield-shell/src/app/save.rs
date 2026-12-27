@@ -71,6 +71,8 @@ pub(super) struct VersionShown {
     /// The page drawn before the cursor moved: its live session and its
     /// composition.
     pub(super) kept: (LiveDashboard, Composed),
+    /// Slider drag handles belonging to `kept`, restored on `return_to_now`.
+    pub(super) kept_drags: crate::interval_drag::IntervalDrags,
 }
 
 /// Why [`ChartDoc::save_chart_at`] did not write the chart. Each variant's
@@ -728,14 +730,14 @@ impl ChartDoc {
             };
         match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
-                let shown_live = self.replace_live(live);
+                let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
                 // moved, not the version drawn before this one.
-                let kept = match self.version_shown.take() {
-                    Some(previous) => previous.kept,
+                let (kept, kept_drags) = match self.version_shown.take() {
+                    Some(previous) => (previous.kept, previous.kept_drags),
                     None => match shown_live {
-                        Some(live) => (live, shown_composed),
+                        Some(live) => ((live, shown_composed), shown_drags),
                         None => return false,
                     },
                 };
@@ -744,6 +746,7 @@ impl ChartDoc {
                     at,
                     kind,
                     kept,
+                    kept_drags,
                 });
                 // A refusal named the version drawn before this one.
                 self.interaction_fault = None;
@@ -775,7 +778,7 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        self.put_back(shown.kept);
+        self.put_back(shown.kept, shown.kept_drags);
         true
     }
 
@@ -1001,5 +1004,87 @@ vconcat:
             "original menu rebuilt on return_to_now"
         );
         assert!(doc.page_inputs.searches.is_empty());
+    }
+
+    /// Previewing a version with a slider at the same component path and a
+    /// different default value starts with fresh `IntervalDrags`, and returning
+    /// to now restores the original session's drag handle.
+    #[test]
+    fn show_version_scopes_interval_drags_and_restores_on_return_to_now() {
+        const NOW_SPEC: &str = "\
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 50, y: 2 }
+    - { v: 100, y: 3 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    value: 90
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+    width: 300
+    height: 180
+";
+        const VERSION_SPEC: &str = "\
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 50, y: 2 }
+    - { v: 100, y: 3 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    value: 30
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+    width: 300
+    height: 180
+";
+        let mut live =
+            crate::pipeline::LiveDashboard::load_str(NOW_SPEC, None).expect("initial live");
+        let composed = live.present().expect("initial present");
+        let mut doc = super::ChartDoc::empty();
+        doc.open(composed);
+        doc.attach_live(live);
+        let key = doc.composed.intervals[0].key().to_string();
+        doc.interval_drags.note(&key, 75.0);
+        assert_eq!(doc.interval_drags.peek(&key), Some(75.0));
+
+        assert!(doc.show_version(
+            "v1",
+            std::time::SystemTime::UNIX_EPOCH,
+            brightfield_protocol::chart_history::HistoryKind::Save,
+            VERSION_SPEC,
+        ));
+        assert_eq!(
+            doc.interval_drags.peek(&key),
+            None,
+            "preview starts with fresh drag handles instead of reusing outgoing 75.0"
+        );
+        assert_eq!(doc.interval_drags.shown(&key, 30.0), 30.0);
+
+        assert!(doc.return_to_now());
+        assert_eq!(
+            doc.interval_drags.peek(&key),
+            Some(75.0),
+            "returning to now restores the original session's drag handle"
+        );
     }
 }

@@ -58,15 +58,10 @@ vconcat:
             x: weight
             y: height
             fill: sport
-            r: 4
-            opacity: 0.7
-          - mark: dot
-            data: { from: athletes, filterBy: $hover }
-            x: weight
-            y: height
-            fill: sport
-            stroke: black
-            r: 7
+            r: 5
+          - select: highlight
+            by: $hover
+            opacity: 0.2
         width: 540
         height: 260
       - legend: color

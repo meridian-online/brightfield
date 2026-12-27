@@ -118,19 +118,22 @@ vconcat:
         .collect();
     assert_eq!(labels, vec!["All", "aquatics", "archery"]);
 
-    // Click the menu to open its popup, verify it responds, and choose aquatics.
+    // Click the menu to open its popup, then click the rendered "aquatics"
+    // option through the window harness.
+    let menu_path = "root/vconcat[0]";
     click(&mut app, &ctx, rect.center());
-    let action = app
-        .chart_doc_mut()
+    let aquatics_rect = app
+        .chart_doc()
         .page_inputs
-        .menus
-        .values_mut()
-        .next()
-        .unwrap()
-        .choose(1)
-        .expect("choose aquatics");
-    assert!(app.chart_doc_mut().apply_input_action(action));
-    frame(&mut app, &ctx, Vec::new());
+        .menu_option_rects
+        .get(menu_path)
+        .and_then(|opts| {
+            opts.iter()
+                .find(|(label, _)| label == "aquatics")
+                .map(|(_, r)| *r)
+        })
+        .expect("ComboBox popup opened and rendered 'aquatics'");
+    click(&mut app, &ctx, aquatics_rect.center());
 
     assert_eq!(mark_rows(&mut app, 0), 2, "plot narrowed to aquatics");
     let held = app
@@ -144,18 +147,26 @@ vconcat:
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].1.to_string(), "\"sport\" = 'aquatics'");
 
-    // Choose All -> clears clause and restores all 3 rows.
-    let clear = app
-        .chart_doc_mut()
+    // Reopen the popup and click the rendered "All" option -> clears clause
+    // and restores all 3 rows.
+    let rect_after = app
+        .chart_doc()
         .page_inputs
-        .menus
-        .values_mut()
-        .next()
-        .unwrap()
-        .choose(0)
-        .expect("choose All");
-    assert!(app.chart_doc_mut().apply_input_action(clear));
-    frame(&mut app, &ctx, Vec::new());
+        .rect_for(menu_key)
+        .expect("menu rect after pick");
+    click(&mut app, &ctx, rect_after.center());
+    let all_rect = app
+        .chart_doc()
+        .page_inputs
+        .menu_option_rects
+        .get(menu_path)
+        .and_then(|opts| {
+            opts.iter()
+                .find(|(label, _)| label == "All")
+                .map(|(_, r)| *r)
+        })
+        .expect("ComboBox popup reopened and rendered 'All'");
+    click(&mut app, &ctx, all_rect.center());
     assert_eq!(mark_rows(&mut app, 0), 3, "plot restored on All");
 }
 
@@ -711,5 +722,61 @@ vconcat:
             .get("q")
             .is_none_or(Vec::is_empty),
         "stale slider selection clause must be retracted when range shifts past it"
+    );
+}
+
+/// Two data-derived `filterBy` sliders bound to the same scalar parameter with
+/// disjoint ranges (`[0, 10]` vs `[20, 30]`) must converge cleanly without
+/// infinite recursion and record a diagnostic.
+#[test]
+fn disjoint_filter_by_sliders_on_same_param_converge_with_diagnostic() {
+    const SPEC: &str = r#"
+params:
+  p: 15
+  sel: { select: intersect }
+data:
+  low:
+    - { v: 0, y: 1 }
+    - { v: 10, y: 2 }
+  high:
+    - { v: 20, y: 3 }
+    - { v: 30, y: 4 }
+vconcat:
+  - hconcat:
+      - input: slider
+        as: $p
+        from: low
+        column: v
+        filterBy: $sel
+      - input: slider
+        as: $p
+        from: high
+        column: v
+        filterBy: $sel
+  - plot:
+      - mark: dot
+        data: { from: low }
+        x: v
+        y: y
+    width: 300
+    height: 180
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    // Advance the session generation via a parameter write to trigger
+    // post-build slider reconciliation across both disjoint sliders.
+    assert!(app.chart_doc_mut().apply_input_action(
+        brightfield_model::inputs::InputAction::SetParam {
+            name: "p".to_string(),
+            value: SpecValue::Float(15.0),
+        }
+    ));
+    frame(&mut app, &ctx, Vec::new());
+    assert!(
+        app.chart_doc().interaction_fault().is_some(),
+        "disjoint sliders on the same param must surface a diagnostic rather than looping"
     );
 }

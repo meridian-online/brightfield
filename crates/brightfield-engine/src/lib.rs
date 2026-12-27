@@ -253,6 +253,9 @@ fn escape_ident(name: &str) -> String {
 /// they are the same thing.
 pub type DispatchResult = (usize, Result<Vec<RecordBatch>, EngineError>);
 
+/// Cache key for [`Session::column_min_max`]: `(sql_source, column, compiled_filter)`.
+type ColumnMinMaxKey = (String, String, Option<String>);
+
 /// An active execution session. Owns a DuckDB connection, the loaded spec,
 /// analysis, and prepared statement cache.
 ///
@@ -314,6 +317,11 @@ pub struct Session {
     /// what it counted, `None` where DuckDB refused it. See
     /// `Session::bar_sum_marks`.
     bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
+    /// Cached `(min, max)` bounds for data-derived input sliders, keyed by
+    /// `(sql_source, column, compiled_filter_sql)` so repeated compositions and
+    /// slider drags do not re-scan the base table when source and filter are
+    /// unchanged (`column_min_max_cache_skips_repeat_scans_during_slider_drag`).
+    column_min_max_cache: std::cell::RefCell<HashMap<ColumnMinMaxKey, Option<(f64, f64)>>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///

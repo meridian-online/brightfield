@@ -73,10 +73,10 @@ fn table_cell_at(
     row: usize,
 ) -> (String, Option<ScalarValue>) {
     use duckdb::arrow::array::{
-        BooleanArray, Decimal128Array, Float32Array, Float64Array, Int16Array, Int32Array,
-        Int64Array, Int8Array, LargeStringArray, StringArray, StringViewArray,
-        TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-        TimestampSecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+        BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array,
+        LargeStringArray, StringArray, StringViewArray, TimestampMicrosecondArray,
+        TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt16Array,
+        UInt32Array, UInt64Array, UInt8Array,
     };
     use duckdb::arrow::datatypes::{DataType, TimeUnit};
 
@@ -150,10 +150,11 @@ fn table_cell_at(
             let raw = any
                 .downcast_ref::<UInt64Array>()
                 .map_or(0, |a| a.value(row));
+            let text = raw.to_string();
             let scalar = i64::try_from(raw)
                 .map(ScalarValue::Int)
-                .unwrap_or(ScalarValue::Float(raw as f64));
-            (raw.to_string(), Some(scalar))
+                .unwrap_or_else(|_| ScalarValue::RawNumber(text.clone()));
+            (text, Some(scalar))
         }
         DataType::Float32 => {
             let v = f64::from(
@@ -178,17 +179,10 @@ fn table_cell_at(
             };
             (format_table_float(v), Some(scalar))
         }
-        DataType::Decimal128(_, scale) => {
-            let raw = any
-                .downcast_ref::<Decimal128Array>()
-                .map_or(0, |a| a.value(row));
-            let v = (raw as f64) / 10_f64.powi(i32::from(*scale));
-            let scalar = if v.is_finite() {
-                ScalarValue::Float(v)
-            } else {
-                ScalarValue::Text(v.to_string().to_lowercase())
-            };
-            (format_table_float(v), Some(scalar))
+        DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => {
+            let text =
+                duckdb::arrow::util::display::array_value_to_string(array, row).unwrap_or_default();
+            (text.clone(), Some(ScalarValue::RawNumber(text)))
         }
         DataType::Date32 | DataType::Date64 => {
             let text =
@@ -1543,9 +1537,93 @@ impl Session {
         Ok(DistinctValues { values, truncated })
     }
 
+    /// Compile `filter_by` into a SQL WHERE predicate excluding `self_source`
+    /// regardless of selection resolution (used by `input: table` so a table
+    /// sharing an `intersect` selection for `as:` and `filterBy:` does not
+    /// filter itself on its own hover row).
+    #[must_use]
+    pub fn compiled_filter_sql_excluding_self(
+        &self,
+        filter_by: Option<&str>,
+        self_source: &str,
+    ) -> Option<String> {
+        let name = filter_by?;
+        let sel = selection_node(&self.spec, name)?;
+        let preds: Vec<(String, Predicate)> = self
+            .selection_state
+            .get(name)
+            .map(|contribs| {
+                contribs
+                    .iter()
+                    .filter(|(path, _)| path.0 != self_source)
+                    .map(|(path, pred)| (path.0.clone(), pred.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let compiled = compile_selection(&sel, self_source, &preds);
+        match compiled {
+            Predicate::True => None,
+            other => Some(other.to_string()),
+        }
+    }
+
+    /// Whether `value` still occurs in `column` of `source` under the effective
+    /// `filter_by` predicate (sparing `self_source` under crossfilter), used to
+    /// verify truncated menus do not retract a valid choice sorted past the cap.
+    pub fn value_exists_filtered(
+        &self,
+        source: &TableSource,
+        column: &str,
+        filter_by: Option<&str>,
+        self_source: &str,
+        value: &SpecValue,
+        unnest: bool,
+    ) -> Result<bool, EngineError> {
+        let (src_sql, resolved_source) = self.format_table_source(source);
+        let col = escape_ident(column);
+        let literal = match value {
+            SpecValue::String(s) => ScalarValue::Text(s.clone()).to_sql_literal(),
+            SpecValue::Integer(i) => ScalarValue::Int(*i).to_sql_literal(),
+            SpecValue::Float(f) if f.is_finite() => ScalarValue::Float(*f).to_sql_literal(),
+            SpecValue::Bool(b) => ScalarValue::Bool(*b).to_sql_literal(),
+            _ => return Ok(false),
+        };
+        let filter_sql = self.compiled_filter_sql(filter_by, self_source);
+        let sql = if unnest {
+            match filter_sql {
+                Some(ref where_clause) => format!(
+                    "SELECT 1 FROM (SELECT unnest(\"{col}\") AS __bf_val FROM {src_sql} \
+                     WHERE ({where_clause})) WHERE __bf_val = {literal} LIMIT 1"
+                ),
+                None => format!(
+                    "SELECT 1 FROM (SELECT unnest(\"{col}\") AS __bf_val FROM {src_sql}) \
+                     WHERE __bf_val = {literal} LIMIT 1"
+                ),
+            }
+        } else {
+            match filter_sql {
+                Some(ref where_clause) => format!(
+                    "SELECT 1 FROM {src_sql} WHERE \"{col}\" = {literal} \
+                     AND ({where_clause}) LIMIT 1"
+                ),
+                None => format!("SELECT 1 FROM {src_sql} WHERE \"{col}\" = {literal} LIMIT 1"),
+            }
+        };
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| EngineError::DistinctFailed {
+                source_name: resolved_source,
+                column: column.to_string(),
+                reason: e.to_string(),
+            })?;
+        Ok(batches.iter().any(|b| b.num_rows() > 0))
+    }
+
     /// Read the numeric `(min, max)` of `column` in `source`, optionally
     /// filtered by `filter_by` (sparing `self_source` under crossfilter).
     /// Returns `Ok(None)` when the filtered column has no non-null values.
+    /// Results are cached per `(source_sql, column, compiled_filter)` on this
+    /// session (`column_min_max_cache_skips_repeat_scans_during_slider_drag`).
     pub fn column_min_max(
         &self,
         source: &TableSource,
@@ -1555,8 +1633,13 @@ impl Session {
     ) -> Result<Option<(f64, f64)>, EngineError> {
         use duckdb::arrow::array::{Array, Float64Array};
         let (src_sql, resolved_source) = self.format_table_source(source);
+        let filter_sql = self.compiled_filter_sql(filter_by, self_source);
+        let cache_key = (src_sql.clone(), column.to_string(), filter_sql.clone());
+        if let Some(cached) = self.column_min_max_cache.borrow().get(&cache_key).copied() {
+            return Ok(cached);
+        }
         let col = escape_ident(column);
-        let sql = match self.compiled_filter_sql(filter_by, self_source) {
+        let sql = match filter_sql {
             Some(ref where_clause) => format!(
                 "SELECT CAST(MIN(\"{col}\") AS DOUBLE) AS lo, \
                  CAST(MAX(\"{col}\") AS DOUBLE) AS hi \
@@ -1575,6 +1658,7 @@ impl Session {
                 column: column.to_string(),
                 reason: e.to_string(),
             })?;
+        let mut result = None;
         for batch in &batches {
             if batch.num_rows() == 0 {
                 continue;
@@ -1586,17 +1670,75 @@ impl Session {
                     let a = lo.value(0);
                     let b = hi.value(0);
                     if a.is_finite() && b.is_finite() {
-                        return Ok(Some((a, b)));
+                        result = Some((a, b));
+                        break;
                     }
                 }
             }
         }
-        Ok(None)
+        self.column_min_max_cache
+            .borrow_mut()
+            .insert(cache_key, result);
+        Ok(result)
+    }
+
+    /// Whether `source` has a stable natural scan order (either a stored DuckDB
+    /// base table, or a view over literal values / plain scans without
+    /// order-unstable operators like `GROUP BY`, `DISTINCT`, `PIVOT`, or
+    /// `JOIN`), so `row_number() OVER ()` preserves natural insertion order
+    /// across `LIMIT`/`OFFSET` batches while aggregate/distinct views fall back
+    /// to `ORDER BY ALL` for a deterministic total order.
+    fn has_stable_source_order(&self, source: &TableSource) -> bool {
+        let (schema, table) = match source {
+            TableSource::Plain(name) => (
+                "main".to_string(),
+                self.resolve_source_table(name).to_string(),
+            ),
+            TableSource::Qualified(parts) if parts.len() == 2 => {
+                (parts[0].clone(), parts[1].clone())
+            }
+            TableSource::Qualified(parts) if parts.len() >= 3 => (
+                parts[parts.len() - 2].clone(),
+                parts[parts.len() - 1].clone(),
+            ),
+            _ => return false,
+        };
+        let is_table = self
+            .conn
+            .query_row(
+                "SELECT count(*) > 0 FROM duckdb_tables() \
+                 WHERE schema_name = ?1 AND table_name = ?2",
+                duckdb::params![&schema, &table],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        if is_table {
+            return true;
+        }
+        let view_sql: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT sql FROM duckdb_views() \
+                 WHERE schema_name = ?1 AND view_name = ?2 LIMIT 1",
+                duckdb::params![&schema, &table],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(sql) = view_sql else {
+            return false;
+        };
+        let lower = sql.to_ascii_lowercase();
+        !(lower.contains("group by")
+            || lower.contains("distinct")
+            || lower.contains("pivot")
+            || lower.contains(" join "))
     }
 
     /// Query a paged batch of rows and total count for an `input: table` widget,
-    /// honouring `filter_by` (sparing `self_source` under crossfilter), column
-    /// selection, optional sorting, and `LIMIT`/`OFFSET`.
+    /// honouring `filter_by` (excluding `self_source` so a table sharing an
+    /// `intersect` selection for `as:` and `filterBy:` does not collapse on its
+    /// own hover), column selection, deterministic total ordering across
+    /// `LIMIT`/`OFFSET` batches, and optional sorting.
     pub fn table_input_page(
         &self,
         query: &TableInputQuery<'_>,
@@ -1620,7 +1762,7 @@ impl Session {
                 .unwrap_or_else(|| "*".to_string()),
             reason,
         };
-        let filter_sql = self.compiled_filter_sql(filter_by, self_source);
+        let filter_sql = self.compiled_filter_sql_excluding_self(filter_by, self_source);
         let where_frag = match filter_sql {
             Some(ref pred) => format!(" WHERE ({pred})"),
             None => String::new(),
@@ -1637,7 +1779,7 @@ impl Session {
             .and_then(|b| b.column(0).as_any().downcast_ref::<Int64Array>())
             .map_or(0, |a| usize::try_from(a.value(0).max(0)).unwrap_or(0));
 
-        // 2. Projection and optional sort.
+        // 2. Projection and deterministic total ordering across batches.
         let projection = match columns {
             Some(cols) if !cols.is_empty() => cols
                 .iter()
@@ -1646,16 +1788,71 @@ impl Session {
                 .join(", "),
             _ => "*".to_string(),
         };
-        let order_frag = match sort {
+        let base_table = self.has_stable_source_order(source);
+        let inner_proj = if projection == "*" {
+            "*".to_string()
+        } else {
+            format!("{projection}, \"__bf_ord\"")
+        };
+        let data_sql = match sort {
             Some((col, desc)) => {
                 let dir = if desc { "DESC" } else { "ASC" };
-                format!(" ORDER BY \"{}\" {dir}", escape_ident(col))
+                let sort_col = escape_ident(col);
+                // Determine projected column count for deterministic positional
+                // tie-breaking (matching `ordered_window_sql`).
+                let ncols = match columns {
+                    Some(cols) if !cols.is_empty() => cols.len(),
+                    _ => {
+                        let probe = format!("SELECT {projection} FROM {src_sql} WHERE FALSE");
+                        let mut probe_stmt =
+                            self.conn.prepare(&probe).map_err(|e| fail(e.to_string()))?;
+                        let probe_arrow = probe_stmt
+                            .query_arrow(duckdb::params![])
+                            .map_err(|e| fail(e.to_string()))?;
+                        probe_arrow.get_schema().fields().len()
+                    }
+                };
+                let ties = (1..=ncols)
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if base_table {
+                    let tie_frag = if ties.is_empty() {
+                        "\"__bf_ord\"".to_string()
+                    } else {
+                        format!("{ties}, \"__bf_ord\"")
+                    };
+                    format!(
+                        "WITH __bf_src AS (SELECT *, row_number() OVER () AS \"__bf_ord\" FROM {src_sql}) \
+                         SELECT * EXCLUDE (\"__bf_ord\") FROM (\
+                           SELECT {inner_proj} FROM __bf_src{where_frag} \
+                           ORDER BY \"{sort_col}\" {dir}, {tie_frag} LIMIT {limit} OFFSET {offset}\
+                         )"
+                    )
+                } else {
+                    let tie_frag = if ties.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {ties}")
+                    };
+                    format!(
+                        "SELECT {projection} FROM {src_sql}{where_frag} \
+                         ORDER BY \"{sort_col}\" {dir}{tie_frag} LIMIT {limit} OFFSET {offset}"
+                    )
+                }
             }
-            None => String::new(),
+            None if base_table => format!(
+                "WITH __bf_src AS (SELECT *, row_number() OVER () AS \"__bf_ord\" FROM {src_sql}) \
+                 SELECT * EXCLUDE (\"__bf_ord\") FROM (\
+                   SELECT {inner_proj} FROM __bf_src{where_frag} \
+                   ORDER BY \"__bf_ord\" LIMIT {limit} OFFSET {offset}\
+                 )"
+            ),
+            None => format!(
+                "SELECT {projection} FROM {src_sql}{where_frag} \
+                 ORDER BY ALL LIMIT {limit} OFFSET {offset}"
+            ),
         };
-        let data_sql = format!(
-            "SELECT {projection} FROM {src_sql}{where_frag}{order_frag} LIMIT {limit} OFFSET {offset}"
-        );
         // Read the Arrow schema from the prepared statement before collecting
         // batches so zero-row filtered results still report column names and
         // numeric types (verified by `table_input_page_preserves_schema_when_filtered_empty`).
@@ -2189,5 +2386,103 @@ vconcat:
             page.rows[3].values[0],
             Some(ScalarValue::Text("-inf".to_string()))
         );
+    }
+
+    #[test]
+    fn table_input_page_preserves_exact_decimal128_and_uint64_values() {
+        let session = distinct_fixture_session();
+        session
+            .conn
+            .execute_batch(
+                "CREATE TABLE big_nums (d DECIMAL(18, 0), u UBIGINT); \
+                 INSERT INTO big_nums VALUES \
+                   (9007199254740992, 18446744073709551614), \
+                   (9007199254740993, 18446744073709551615);",
+            )
+            .expect("create big_nums table");
+        let page = session
+            .table_input_page(&TableInputQuery {
+                source: &TableSource::plain("big_nums"),
+                columns: None,
+                filter_by: None,
+                self_source: "",
+                sort: None,
+                offset: 0,
+                limit: 10,
+            })
+            .expect("big_nums page");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].cells[0], "9007199254740992");
+        assert_eq!(page.rows[1].cells[0], "9007199254740993");
+        assert_eq!(page.rows[0].cells[1], "18446744073709551614");
+        assert_eq!(page.rows[1].cells[1], "18446744073709551615");
+        let pred = Predicate::PointSet {
+            fields: vec!["\"d\"".to_string(), "\"u\"".to_string()],
+            tuples: vec![page.rows[1].values.clone()],
+        };
+        let matched: i64 = session
+            .conn
+            .query_row(
+                &format!("SELECT count(*) FROM big_nums WHERE {pred}"),
+                [],
+                |r| r.get(0),
+            )
+            .expect("count exact row");
+        assert_eq!(matched, 1, "hovering row 1 selects only row 1: {pred}");
+    }
+
+    #[test]
+    fn table_input_page_sorted_batches_break_ties_deterministically() {
+        let session = distinct_fixture_session();
+        session
+            .conn
+            .execute_batch(
+                "CREATE TABLE ties (grp INTEGER, id INTEGER); \
+                 INSERT INTO ties SELECT 1, i FROM range(12) t(i);",
+            )
+            .expect("create ties table");
+        let mut seen = Vec::new();
+        for offset in [0, 3, 6, 9] {
+            let page = session
+                .table_input_page(&TableInputQuery {
+                    source: &TableSource::plain("ties"),
+                    columns: None,
+                    filter_by: None,
+                    self_source: "",
+                    sort: Some(("grp", false)),
+                    offset,
+                    limit: 3,
+                })
+                .expect("batch");
+            assert_eq!(page.rows.len(), 3);
+            for row in page.rows {
+                seen.push(row.cells[1].clone());
+            }
+        }
+        let expected: Vec<String> = (0..12).map(|i| i.to_string()).collect();
+        assert_eq!(seen, expected, "no duplicates or omissions across batches");
+    }
+
+    #[test]
+    fn column_min_max_cache_skips_repeat_scans_during_slider_drag() {
+        let session = distinct_fixture_session();
+        let src = TableSource::plain("t");
+        let first = session
+            .column_min_max(&src, "n", None, "root/slider")
+            .expect("first query");
+        assert_eq!(first, Some((1.0, 3.0)));
+
+        session.begin_scan_tally();
+        let second = session
+            .column_min_max(&src, "n", None, "root/slider")
+            .expect("cached query");
+        let tally = session.take_scan_tally();
+        assert_eq!(second, Some((1.0, 3.0)));
+        assert_eq!(
+            tally.scans(),
+            Some(0),
+            "unchanged source and filter must hit the bounds cache with zero scans"
+        );
+        assert!(tally.statements.is_empty());
     }
 }

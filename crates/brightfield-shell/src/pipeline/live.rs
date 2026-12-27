@@ -2614,6 +2614,7 @@ fn bound_position(value: &ScalarValue) -> Option<f64> {
     match value {
         ScalarValue::Float(n) => Some(*n),
         ScalarValue::Int(i) => Some(*i as f64),
+        ScalarValue::RawNumber(s) => s.parse::<f64>().ok().filter(|n| n.is_finite()),
         ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => Some(*us as f64),
         ScalarValue::Text(_) | ScalarValue::Bool(_) => None,
     }

@@ -69,12 +69,23 @@ pub struct PageSliderModel {
     pub value: f64,
     /// Optional explicit pixel width from `width:`.
     pub width: Option<f64>,
+    /// Whether this slider has resolved valid `[min, max]` bounds (false when
+    /// data-derived bounds have not loaded or failed, preventing dispatch
+    /// against placeholder `[0, 1]` bounds).
+    pub range_ready: bool,
+    /// Last DuckDB refresh error, if any.
+    pub last_error: Option<String>,
     /// Whether `refresh` has seeded the initial value once.
     seeded: bool,
 }
 
 impl PageSliderModel {
     /// Build a [`PageSliderModel`] from an [`Input`] AST node at `path`.
+    ///
+    /// Uses [`brightfield_spec::analysis::slider_selection_mode`] so page
+    /// sliders, rail controls, and analysis agree on selection vs scalar mode
+    /// and reject incomplete selection sliders lacking both literal bounds and
+    /// a `from:` + `column:` data source.
     #[must_use]
     pub fn from_input(spec: &Spec, path: &str, input: &Input) -> Option<Self> {
         if input.kind != InputKind::Slider {
@@ -82,15 +93,14 @@ impl PageSliderModel {
         }
         let contributor_str = format!("{path}/input[slider]");
         let target = resolve_target(spec, input.as_param.as_ref(), contributor_str.clone());
-        let select_opt = string_option(input, "select");
-        let mode = match (&target, select_opt.as_deref()) {
+        let mode = match (
+            &target,
+            brightfield_spec::analysis::slider_selection_mode(spec, input),
+        ) {
             (Some(InputTarget::Param(_)), _) => SliderSelectMode::Param,
-            (_, Some("interval" | "intervalX" | "intervalY" | "intervalXY")) => {
-                SliderSelectMode::Interval
-            }
-            (Some(InputTarget::Selection { .. }), _) => SliderSelectMode::Point,
-            (None, Some("point")) => SliderSelectMode::Point,
-            (None, _) => SliderSelectMode::Param,
+            (_, Some(false)) => SliderSelectMode::Interval,
+            (_, Some(true)) => SliderSelectMode::Point,
+            (_, None) => SliderSelectMode::Param,
         };
 
         let label = string_option(input, "label");
@@ -103,6 +113,17 @@ impl PageSliderModel {
         let declared_step = number_option(input, "step").filter(|s| *s > 0.0);
         let declared_value = number_option(input, "value");
         let width = number_option(input, "width").filter(|w| *w > 0.0);
+
+        let has_literal_bounds = declared_min.is_some() && declared_max.is_some();
+        let has_data_source = from.is_some() && column.is_some();
+        // Match `build_interval_sliders`: omit incomplete selection sliders
+        // lacking a target selection, column/field, or both literal bounds and
+        // a data source.
+        if mode != SliderSelectMode::Param
+            && (target.is_none() || field.is_none() || (!has_literal_bounds && !has_data_source))
+        {
+            return None;
+        }
 
         let min = declared_min.unwrap_or(0.0);
         let max = declared_max.unwrap_or(1.0);
@@ -143,6 +164,8 @@ impl PageSliderModel {
             step: declared_step,
             value,
             width,
+            range_ready: has_literal_bounds || !has_data_source,
+            last_error: None,
             seeded: false,
         })
     }
@@ -177,20 +200,61 @@ impl PageSliderModel {
         let mut derived_from_data = false;
         if self.derives_range() {
             if let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) {
-                if let Some((lo, hi)) = session
-                    .column_min_max(from, col, self.filter_by.as_deref(), &self.contributor.0)
-                    .map_err(|e| e.to_string())?
-                {
-                    if self.declared_min.is_none() {
-                        self.min = lo;
-                        derived_from_data = true;
+                match session.column_min_max(
+                    from,
+                    col,
+                    self.filter_by.as_deref(),
+                    &self.contributor.0,
+                ) {
+                    Ok(Some((lo, hi))) => {
+                        if self.declared_min.is_none() {
+                            self.min = lo;
+                            derived_from_data = true;
+                        }
+                        if self.declared_max.is_none() {
+                            self.max = hi;
+                            derived_from_data = true;
+                        }
+                        self.range_ready = true;
+                        self.last_error = None;
                     }
-                    if self.declared_max.is_none() {
-                        self.max = hi;
-                        derived_from_data = true;
+                    Ok(None) => {
+                        self.range_ready =
+                            self.declared_min.is_some() && self.declared_max.is_some();
+                        self.last_error = None;
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        self.range_ready =
+                            self.declared_min.is_some() && self.declared_max.is_some();
+                        self.last_error = Some(msg.clone());
+                        return Err(msg);
                     }
                 }
             }
+        } else {
+            self.range_ready = true;
+            self.last_error = None;
+        }
+
+        if !self.range_ready {
+            // Data range unavailable: retract any active clause if held, and do
+            // not dispatch against placeholder `[0, 1]` bounds.
+            let clear = match &self.target {
+                Some(InputTarget::Selection { name, contributor })
+                    if session
+                        .current_selections()
+                        .get(name)
+                        .is_some_and(|entries| entries.iter().any(|(c, _)| c == contributor)) =>
+                {
+                    Some(InputAction::ClearSelect {
+                        name: name.clone(),
+                        contributor: contributor.clone(),
+                    })
+                }
+                _ => None,
+            };
+            return Ok(clear);
         }
 
         if self.declared_step.is_none() && derived_from_data {

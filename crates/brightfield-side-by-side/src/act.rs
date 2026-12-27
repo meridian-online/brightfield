@@ -7,7 +7,7 @@ use brightfield_model::inputs::menu::PageMenuModel;
 use brightfield_model::inputs::search::PageSearchModel;
 use brightfield_model::inputs::slider::PageSliderModel;
 use brightfield_model::inputs::table::PageTableModel;
-use brightfield_model::inputs::{quote_ident, resolve_from_source, InputAction, InputTarget};
+use brightfield_model::inputs::{resolve_from_source, InputAction};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::pick::{as_value, Pick};
@@ -577,23 +577,21 @@ fn input(action: &Action, dash: &LiveDashboard, composed: &Composed) -> Doing {
         match inp.kind {
             InputKind::Menu => {
                 if let Some(mut model) = PageMenuModel::from_input(dash.spec(), path, inp) {
-                    let _ = model.refresh(dash.session());
-                    let sv = json_to_spec_value(&selection.value);
-                    if let Some(act) = model.choose_value(&sv).or_else(|| {
-                        let opt = brightfield_model::inputs::menu::PageMenuOption {
-                            value: sv.clone(),
-                            label: brightfield_model::inputs::option_display_label(&sv),
-                            is_all: false,
-                        };
-                        model.action_for_option(&opt)
-                    }) {
-                        return input_action_to_doing(act);
+                    if let Err(err) = model.refresh(dash.session()) {
+                        return Doing::Unable(format!("menu refresh failed: {err}"));
                     }
+                    let sv = json_to_spec_value(&selection.value);
+                    let Some(act) = model.choose_value(&sv) else {
+                        return Doing::Unable(format!("menu option not found: {sv:?}"));
+                    };
+                    return input_action_to_doing(act);
                 }
             }
             InputKind::Slider => {
                 if let Some(mut model) = PageSliderModel::from_input(dash.spec(), path, inp) {
-                    let _ = model.refresh(dash.session());
+                    if let Err(err) = model.refresh(dash.session()) {
+                        return Doing::Unable(format!("slider refresh failed: {err}"));
+                    }
                     let value = numbers(&selection.value)
                         .map(|[_, hi]| hi)
                         .or_else(|| selection.value.as_f64());
@@ -618,41 +616,13 @@ fn input(action: &Action, dash: &LiveDashboard, composed: &Composed) -> Doing {
             }
             InputKind::Table => {
                 if let Some(mut model) = PageTableModel::from_input(dash.spec(), path, inp) {
-                    let _ = model.refresh(dash.session());
-                    if let Some(InputTarget::Selection { name, contributor }) = model.target.clone()
-                    {
-                        let fields: Vec<String> =
-                            model.columns.iter().map(|c| quote_ident(&c.name)).collect();
-                        let tuple = selection
-                            .value
-                            .as_array()
-                            .and_then(|rows| rows.first())
-                            .and_then(Value::as_array)
-                            .map(|row| {
-                                row.iter()
-                                    .map(json_to_scalar)
-                                    .collect::<Vec<Option<ScalarValue>>>()
-                            });
-                        if let Some(tuple) = tuple {
-                            if !fields.is_empty() && tuple.len() == fields.len() {
-                                let pred = SqlPredicate::PointSet {
-                                    fields,
-                                    tuples: vec![tuple],
-                                };
-                                return Doing::Apply(
-                                    vec![Interaction::Select {
-                                        name,
-                                        contributor,
-                                        predicate: pred.clone(),
-                                    }],
-                                    Some(pred),
-                                );
-                            }
-                        }
-                        if let Some(act) = model.action_for_row(0) {
-                            return input_action_to_doing(act);
-                        }
+                    if let Err(err) = model.refresh(dash.session()) {
+                        return Doing::Unable(format!("table refresh failed: {err}"));
                     }
+                    let Some(act) = model.action_for_row(0) else {
+                        return Doing::Unable("table has no row 0 to hover".to_string());
+                    };
+                    return input_action_to_doing(act);
                 }
             }
         }
@@ -720,22 +690,6 @@ fn json_to_spec_value(v: &Value) -> SpecValue {
                 .map(|(k, val)| (k.clone(), json_to_spec_value(val)))
                 .collect(),
         ),
-    }
-}
-
-fn json_to_scalar(v: &Value) -> Option<ScalarValue> {
-    match v {
-        Value::Null => None,
-        Value::Bool(b) => Some(ScalarValue::Bool(*b)),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Some(ScalarValue::Int(i))
-            } else {
-                n.as_f64().map(ScalarValue::Float)
-            }
-        }
-        Value::String(s) => Some(ScalarValue::Text(s.clone())),
-        _ => None,
     }
 }
 

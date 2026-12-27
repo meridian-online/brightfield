@@ -522,6 +522,23 @@ impl ChartDoc {
         self.input_dragging = dragging;
     }
 
+    /// Whether an input widget is currently being dragged.
+    #[must_use]
+    pub fn is_input_dragging(&self) -> bool {
+        self.input_dragging
+    }
+
+    /// Surface a chart-level interaction diagnostic banner.
+    pub(crate) fn set_interaction_fault(&mut self, fault: crate::app::ChartFault) {
+        self.interaction_fault = Some(fault);
+    }
+
+    /// Current chart-level interaction diagnostic, if any.
+    #[must_use]
+    pub fn interaction_fault(&self) -> Option<&crate::app::ChartFault> {
+        self.interaction_fault.as_ref()
+    }
+
     /// Dispatch at most one owed value per interval slider, newest only.
     ///
     /// Each dispatch is an `Interaction::Select` carrying the structured

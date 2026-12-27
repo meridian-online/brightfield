@@ -1257,6 +1257,7 @@ dependencies = [
  "brightfield-spec",
  "brightfield-sql",
  "indexmap",
+ "regex",
  "serde_json",
 ]
 

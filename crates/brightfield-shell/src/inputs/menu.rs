@@ -9,7 +9,17 @@ use meridian_design::{semantic, spacing};
 
 use crate::design::Mode;
 
-/// Draw `model` inside `rect` clipped to `clip`, returning the interactive rect
+/// Outcome of drawing one menu widget frame on the page.
+pub(crate) struct MenuOutcome {
+    /// Interactive rect of the menu control.
+    pub rect: egui::Rect,
+    /// Rendered dropdown option rects `(label, rect)` while the popup is open.
+    pub option_rects: Vec<(String, egui::Rect)>,
+    /// Any [`InputAction`] triggered by clicking an option this frame.
+    pub action: Option<InputAction>,
+}
+
+/// Draw `model` inside `rect` clipped to `clip`, returning the drawn geometry
 /// and any [`InputAction`] triggered this frame.
 pub(crate) fn draw_menu(
     ui: &mut egui::Ui,
@@ -17,11 +27,13 @@ pub(crate) fn draw_menu(
     clip: egui::Rect,
     model: &mut PageMenuModel,
     mode: Mode,
-) -> (egui::Rect, Option<InputAction>) {
+) -> MenuOutcome {
     let mut action = None;
     let mut drawn = rect;
+    let mut option_rects = Vec::new();
     let sem = semantic(mode.is_dark());
     let text_colour = chrome::colour(sem.text.primary);
+    let muted_colour = chrome::colour(sem.text.muted);
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(clip));
@@ -30,7 +42,7 @@ pub(crate) fn draw_menu(
         match model.style {
             MenuStyle::Checkbox if !model.derived && model.options.len() == 2 => {
                 ui.horizontal_centered(|ui| {
-                    let mut checked = model.selected == 0;
+                    let mut checked = !model.cleared && model.selected == 0;
                     let label = model.label.as_deref().unwrap_or("");
                     let resp =
                         ui.checkbox(&mut checked, egui::RichText::new(label).color(text_colour));
@@ -48,13 +60,12 @@ pub(crate) fn draw_menu(
                     }
                     let mut chosen = None;
                     for (i, opt) in model.options.iter().enumerate() {
-                        if ui
-                            .radio(
-                                model.selected == i,
-                                egui::RichText::new(&opt.label).color(text_colour),
-                            )
-                            .clicked()
-                        {
+                        let resp = ui.radio(
+                            !model.cleared && model.selected == i,
+                            egui::RichText::new(&opt.label).color(text_colour),
+                        );
+                        option_rects.push((opt.label.clone(), resp.rect));
+                        if resp.clicked() {
                             chosen = Some(i);
                         }
                     }
@@ -78,12 +89,22 @@ pub(crate) fn draw_menu(
                         .selected_text(selected_text)
                         .show_ui(ui, |ui| {
                             for (i, opt) in model.options.iter().enumerate() {
-                                if ui
-                                    .selectable_label(model.selected == i, &opt.label)
-                                    .clicked()
-                                {
+                                let opt_resp = ui.selectable_label(
+                                    !model.cleared && model.selected == i,
+                                    &opt.label,
+                                );
+                                option_rects.push((opt.label.clone(), opt_resp.rect));
+                                if opt_resp.clicked() {
                                     chosen = Some(i);
                                 }
+                            }
+                            if model.truncated {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("Showing first 1,000 options")
+                                        .small()
+                                        .color(muted_colour),
+                                );
                             }
                         });
                     drawn = combo_resp.response.rect;
@@ -95,5 +116,9 @@ pub(crate) fn draw_menu(
         }
     });
 
-    (drawn, action)
+    MenuOutcome {
+        rect: drawn,
+        option_rects,
+        action,
+    }
 }

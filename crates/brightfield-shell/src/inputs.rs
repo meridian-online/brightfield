@@ -40,8 +40,11 @@ pub struct PageInputsState {
     pub table_rects: IndexMap<String, table::TableDrawnRects>,
     /// Per-search rendered suggestion rects on the last frame (keyed by path).
     pub search_suggestion_rects: IndexMap<String, Vec<(String, egui::Rect)>>,
-    /// Last frame's hovered row per table (for pointer-stillness gating).
-    table_hover_seen: IndexMap<String, Option<usize>>,
+    /// Per-menu rendered option rects while open on the last frame (keyed by path).
+    pub menu_option_rects: IndexMap<String, Vec<(String, egui::Rect)>>,
+    /// Last frame's hovered `(row_index, pointer_pos)` per table (for
+    /// pointer-stillness gating matching `ChartItem`).
+    table_hover_seen: IndexMap<String, Option<(usize, egui::Pos2)>>,
     /// Horizontal scroll offset per table so sticky headers stay locked to body columns.
     table_scroll_x: IndexMap<String, f32>,
     /// Screen-space rects drawn this frame for hit-testing (`(contributor_key, rect)`).
@@ -65,6 +68,7 @@ impl PageInputsState {
         self.tables.clear();
         self.table_rects.clear();
         self.search_suggestion_rects.clear();
+        self.menu_option_rects.clear();
         self.table_hover_seen.clear();
         self.table_scroll_x.clear();
         self.rects.clear();
@@ -78,6 +82,7 @@ impl PageInputsState {
         self.rects.clear();
         self.table_rects.clear();
         self.search_suggestion_rects.clear();
+        self.menu_option_rects.clear();
         self.dragging = false;
     }
 
@@ -94,140 +99,280 @@ impl PageInputsState {
     }
 }
 
+/// Maximum bounded reconciliation passes during [`sync_page_inputs`] before
+/// stopping with a diagnostic (preventing infinite recursion on disjoint
+/// mutually-constraining inputs).
+const MAX_SYNC_PASSES: usize = 8;
+
+/// Title for diagnostics surfaced when page inputs fail to refresh or cannot
+/// reconcile conflicting ranges.
+const INPUT_FAULT_TITLE: &str = "Page input could not update";
+
 /// Ensure page-input models exist for `doc`'s live spec and are refreshed
 /// against the live session whenever the document loads or selections change.
 pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
-    let mut state = std::mem::take(&mut doc.page_inputs);
-    let mut stale_clears: Vec<InputAction> = Vec::new();
-    let mut slider_updates: Vec<(String, f64, f64, Option<f64>, f64, bool)> = Vec::new();
-    if let Some(live) = doc.live_dashboard() {
-        let generation = live.generation();
-        let needs_build = !state.built;
-        let needs_refresh = needs_build || state.last_generation != Some(generation);
-        if needs_refresh {
-            if needs_build {
-                state.menus.clear();
-                state.sliders.clear();
-                state.searches.clear();
-                state.tables.clear();
-                state.table_hover_seen.clear();
-                let spec = live.spec();
-                for (path, input) in collect_input_nodes(spec) {
-                    match input.kind {
-                        InputKind::Menu => {
-                            if let Some(model) = PageMenuModel::from_input(spec, &path, input) {
-                                state.menus.insert(path, model);
+    let mut seen_param_writes: std::collections::HashMap<
+        String,
+        Vec<brightfield_spec::ast::SpecValue>,
+    > = std::collections::HashMap::new();
+
+    for pass in 0..MAX_SYNC_PASSES {
+        let mut state = std::mem::take(&mut doc.page_inputs);
+        let mut stale_clears: Vec<InputAction> = Vec::new();
+        let mut slider_updates: Vec<(String, f64, f64, Option<f64>, f64, bool)> = Vec::new();
+        let mut first_error: Option<String> = None;
+
+        if let Some(live) = doc.live_dashboard() {
+            let generation = live.generation();
+            let needs_build = !state.built;
+            let needs_refresh = needs_build || state.last_generation != Some(generation);
+            if needs_refresh {
+                if needs_build {
+                    state.menus.clear();
+                    state.sliders.clear();
+                    state.searches.clear();
+                    state.tables.clear();
+                    state.table_hover_seen.clear();
+                    let spec = live.spec();
+                    for (path, input) in collect_input_nodes(spec) {
+                        match input.kind {
+                            InputKind::Menu => {
+                                if let Some(model) = PageMenuModel::from_input(spec, &path, input) {
+                                    state.menus.insert(path, model);
+                                }
+                            }
+                            InputKind::Slider => {
+                                if let Some(model) = PageSliderModel::from_input(spec, &path, input)
+                                {
+                                    state.sliders.insert(path, model);
+                                }
+                            }
+                            InputKind::Search => {
+                                if let Some(model) = PageSearchModel::from_input(spec, &path, input)
+                                {
+                                    state.searches.insert(path, model);
+                                }
+                            }
+                            InputKind::Table => {
+                                if let Some(model) = PageTableModel::from_input(spec, &path, input)
+                                {
+                                    state.tables.insert(path, model);
+                                }
                             }
                         }
-                        InputKind::Slider => {
-                            if let Some(model) = PageSliderModel::from_input(spec, &path, input) {
-                                state.sliders.insert(path, model);
+                    }
+                    state.built = true;
+                }
+                let session = live.session();
+                for model in state.menus.values_mut() {
+                    let param_source = model
+                        .from
+                        .as_ref()
+                        .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                    if needs_build || model.filter_by.is_some() || param_source {
+                        match model.refresh(session) {
+                            Ok(Some(clear)) => stale_clears.push(clear),
+                            Ok(None) => {}
+                            Err(err) => {
+                                first_error.get_or_insert(err);
                             }
                         }
-                        InputKind::Search => {
-                            if let Some(model) = PageSearchModel::from_input(spec, &path, input) {
-                                state.searches.insert(path, model);
+                    }
+                    model.sync_from_session(session);
+                }
+                for model in state.sliders.values_mut() {
+                    if !needs_build {
+                        if let Some(shown) = doc.interval_drags.peek(model.key()) {
+                            model.value = shown;
+                        }
+                    }
+                    let param_source = model
+                        .from
+                        .as_ref()
+                        .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                    if needs_build
+                        || ((model.filter_by.is_some() || param_source) && model.derives_range())
+                    {
+                        let value_before = model.value;
+                        match model.refresh(session) {
+                            Ok(reconcile) => {
+                                if !needs_build {
+                                    let value_changed =
+                                        (model.value - value_before).abs() > f64::EPSILON;
+                                    slider_updates.push((
+                                        model.key().to_string(),
+                                        model.min,
+                                        model.max,
+                                        model.step,
+                                        model.value,
+                                        value_changed,
+                                    ));
+                                }
+                                if let Some(action) = reconcile {
+                                    stale_clears.push(action);
+                                }
+                            }
+                            Err(err) => {
+                                first_error.get_or_insert(err);
                             }
                         }
-                        InputKind::Table => {
-                            if let Some(model) = PageTableModel::from_input(spec, &path, input) {
-                                state.tables.insert(path, model);
+                    }
+                }
+                for model in state.searches.values_mut() {
+                    let param_source = model
+                        .from
+                        .as_ref()
+                        .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                    if needs_build || model.filter_by.is_some() || param_source {
+                        if let Err(err) = model.refresh(session) {
+                            first_error.get_or_insert(err);
+                        }
+                    }
+                    model.sync_from_session(session);
+                }
+                let mut reloaded_tables: Vec<String> = Vec::new();
+                for (path, model) in &mut state.tables {
+                    if needs_build || model.filter_by.is_some() || model.from.is_param_ref() {
+                        match model.refresh(session) {
+                            Ok(Some(clear)) => {
+                                stale_clears.push(clear);
+                                reloaded_tables.push(path.clone());
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                first_error.get_or_insert(err);
                             }
                         }
                     }
+                    model.sync_from_session(session);
                 }
-                state.built = true;
+                for path in reloaded_tables {
+                    state.table_hover_seen.shift_remove(&path);
+                }
+                state.last_generation = Some(generation);
             }
-            let session = live.session();
-            for model in state.menus.values_mut() {
-                let param_source = model
-                    .from
-                    .as_ref()
-                    .is_some_and(brightfield_engine::TableSource::is_param_ref);
-                if needs_build || model.filter_by.is_some() || param_source {
-                    if let Ok(Some(clear)) = model.refresh(session) {
-                        stale_clears.push(clear);
+        }
+        doc.page_inputs = state;
+        for (key, min, max, step, value, value_changed) in slider_updates {
+            if value_changed {
+                doc.interval_drags.sync_shown(&key, value);
+            }
+            if let Some(ctrl) = doc.composed.intervals.iter_mut().find(|c| c.key() == key) {
+                ctrl.min = min;
+                ctrl.max = max;
+                ctrl.step = step;
+                ctrl.value = value;
+            }
+        }
+        if let Some(err) = first_error {
+            doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
+        }
+
+        if stale_clears.is_empty() {
+            return;
+        }
+
+        // Reconcile per-target `SetParam` proposals so two sliders with
+        // disjoint ranges targeting the same parameter cannot oscillate forever
+        // (`disjoint_filter_by_sliders_on_same_param_converge_with_diagnostic`).
+        let mut param_proposals: std::collections::HashMap<
+            String,
+            brightfield_spec::ast::SpecValue,
+        > = std::collections::HashMap::new();
+        let mut conflicting_params: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for action in &stale_clears {
+            if let InputAction::SetParam { name, value } = action {
+                if let Some(prev) = param_proposals.get(name) {
+                    if prev != value {
+                        conflicting_params.insert(name.clone());
+                    }
+                } else {
+                    param_proposals.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        if !conflicting_params.is_empty() {
+            let mut names: Vec<String> = conflicting_params.iter().cloned().collect();
+            names.sort();
+            doc.set_interaction_fault(crate::app::ChartFault::new(
+                INPUT_FAULT_TITLE,
+                format!(
+                    "Conflicting slider ranges for parameter(s): {}",
+                    names.join(", ")
+                ),
+            ));
+        }
+
+        let mut dispatched_any = false;
+        let mut cycle_detected = false;
+        for action in stale_clears {
+            match &action {
+                InputAction::SetParam { name, value } => {
+                    if conflicting_params.contains(name) {
+                        continue;
+                    }
+                    let history = seen_param_writes.entry(name.clone()).or_default();
+                    if history.contains(value) {
+                        cycle_detected = true;
+                        continue;
+                    }
+                    history.push(value.clone());
+                }
+                InputAction::ClearSelect { name, contributor } => {
+                    // Re-verify ownership right before dispatching so a stale
+                    // menu under `single` resolution cannot clear a replacement
+                    // contributor's clause.
+                    let owns = doc.live_dashboard().is_some_and(|live| {
+                        live.session()
+                            .current_selections()
+                            .get(name)
+                            .is_some_and(|entries| entries.iter().any(|(c, _)| c == contributor))
+                    });
+                    if !owns {
+                        continue;
                     }
                 }
-                model.sync_from_session(session);
+                InputAction::Select { .. } => {}
             }
-            for model in state.sliders.values_mut() {
-                if !needs_build {
-                    if let Some(shown) = doc.interval_drags.peek(model.key()) {
-                        model.value = shown;
-                    }
-                }
-                let param_source = model
-                    .from
-                    .as_ref()
-                    .is_some_and(brightfield_engine::TableSource::is_param_ref);
-                if needs_build
-                    || ((model.filter_by.is_some() || param_source) && model.derives_range())
-                {
-                    let value_before = model.value;
-                    if let Ok(reconcile) = model.refresh(session) {
-                        if !needs_build {
-                            let value_changed = (model.value - value_before).abs() > f64::EPSILON;
-                            slider_updates.push((
-                                model.key().to_string(),
-                                model.min,
-                                model.max,
-                                model.step,
-                                model.value,
-                                value_changed,
-                            ));
-                        }
-                        if let Some(action) = reconcile {
-                            stale_clears.push(action);
-                        }
-                    }
-                }
+            if doc.apply_input_action(action) {
+                dispatched_any = true;
             }
-            for model in state.searches.values_mut() {
-                let param_source = model
-                    .from
-                    .as_ref()
-                    .is_some_and(brightfield_engine::TableSource::is_param_ref);
-                if needs_build || model.filter_by.is_some() || param_source {
-                    let _ = model.refresh(session);
-                }
-                model.sync_from_session(session);
-            }
-            let mut reloaded_tables: Vec<String> = Vec::new();
-            for (path, model) in &mut state.tables {
-                if needs_build || model.filter_by.is_some() || model.from.is_param_ref() {
-                    if let Ok(Some(clear)) = model.refresh(session) {
-                        stale_clears.push(clear);
-                        reloaded_tables.push(path.clone());
-                    }
-                }
-                model.sync_from_session(session);
-            }
-            for path in reloaded_tables {
-                state.table_hover_seen.shift_remove(&path);
-            }
-            state.last_generation = Some(generation);
+        }
+        if cycle_detected || (dispatched_any && pass + 1 == MAX_SYNC_PASSES) {
+            doc.set_interaction_fault(crate::app::ChartFault::new(
+                INPUT_FAULT_TITLE,
+                "Page inputs did not converge after reconciliation; stopped updating.",
+            ));
+            return;
+        }
+        if !dispatched_any {
+            return;
         }
     }
-    doc.page_inputs = state;
-    for (key, min, max, step, value, value_changed) in slider_updates {
-        if value_changed {
-            doc.interval_drags.sync_shown(&key, value);
+}
+
+/// Retract any active table hover clauses for tables not drawn this frame
+/// (e.g. clipped completely off-screen or when the chart pane stops drawing).
+fn clear_unseen_table_hovers(
+    doc: &mut ChartDoc,
+    drawn_tables: &std::collections::HashSet<String>,
+    actions: &mut Vec<InputAction>,
+) {
+    let paths: Vec<String> = doc
+        .page_inputs
+        .tables
+        .keys()
+        .filter(|p| !drawn_tables.contains(*p))
+        .cloned()
+        .collect();
+    for path in paths {
+        doc.page_inputs.table_hover_seen.shift_remove(&path);
+        if let Some(model) = doc.page_inputs.tables.get_mut(&path) {
+            if let Some(clear) = model.hover_action(None) {
+                actions.push(clear);
+            }
         }
-        if let Some(ctrl) = doc.composed.intervals.iter_mut().find(|c| c.key() == key) {
-            ctrl.min = min;
-            ctrl.max = max;
-            ctrl.step = step;
-            ctrl.value = value;
-        }
-    }
-    if !stale_clears.is_empty() {
-        for clear in stale_clears {
-            doc.apply_input_action(clear);
-        }
-        // Re-sync after retracting stale clauses so downstream filterBy inputs
-        // observe the updated generation immediately.
-        sync_page_inputs(doc);
     }
 }
 
@@ -241,7 +386,15 @@ pub(crate) fn draw_page_inputs(
 ) -> bool {
     doc.page_inputs.begin_frame();
     if !doc.is_live() || doc.composed.page_inputs.is_empty() {
-        return false;
+        let mut stale = Vec::new();
+        clear_unseen_table_hovers(doc, &std::collections::HashSet::new(), &mut stale);
+        let mut cleared = false;
+        for action in stale {
+            if doc.apply_input_action(action) {
+                cleared = true;
+            }
+        }
+        return cleared;
     }
 
     sync_page_inputs(doc);
@@ -255,8 +408,14 @@ pub(crate) fn draw_page_inputs(
     let mut slider_drags: Vec<(String, f64)> = Vec::new();
     let mut table_sorts: Vec<(String, String, bool)> = Vec::new();
     let mut table_load_more: Vec<String> = Vec::new();
+    let mut drawn_tables: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut dragging = false;
     let mut repaint = false;
+    let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+    let gesturing = ui
+        .ctx()
+        .input(|i| i.pointer.any_down() || i.smooth_scroll_delta != egui::Vec2::ZERO)
+        || doc.is_input_dragging();
 
     for item in &placed {
         let screen_rect = egui::Rect::from_min_size(
@@ -270,10 +429,10 @@ pub(crate) fn draw_page_inputs(
 
         if let Some(model) = doc.page_inputs.menus.get_mut(&item.path) {
             let key = model.contributor.0.clone();
-            let (drawn_rect, maybe_action) = menu::draw_menu(ui, screen_rect, clip, model, mode);
-            let hit_rect = drawn_rect.intersect(clip);
+            let outcome = menu::draw_menu(ui, screen_rect, clip, model, mode);
+            let hit_rect = outcome.rect.intersect(clip);
             if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
-                doc.page_inputs.rects.push((key, hit_rect));
+                doc.page_inputs.rects.push((key.clone(), hit_rect));
                 doc.page_inputs.rects.push((item.path.clone(), hit_rect));
                 let label = model
                     .label
@@ -282,13 +441,26 @@ pub(crate) fn draw_page_inputs(
                 doc.controls
                     .push(chrome::NamedControl::labelled(hit_rect, label));
             }
-            if let Some(action) = maybe_action {
+            if !outcome.option_rects.is_empty() {
+                for (_, opt_rect) in &outcome.option_rects {
+                    doc.page_inputs
+                        .rects
+                        .push((format!("{key}/option"), *opt_rect));
+                }
+                doc.page_inputs
+                    .menu_option_rects
+                    .insert(item.path.clone(), outcome.option_rects);
+            }
+            if let Some(action) = outcome.action {
                 actions.push(action);
             }
             continue;
         }
 
         if let Some(model) = doc.page_inputs.sliders.get_mut(&item.path) {
+            if !model.range_ready {
+                continue;
+            }
             let key = model.key().to_string();
             let in_intervals = intervals.iter().any(|c| c.key() == key);
             let current = if in_intervals {
@@ -355,6 +527,7 @@ pub(crate) fn draw_page_inputs(
         }
 
         if let Some(model) = doc.page_inputs.tables.get_mut(&item.path) {
+            drawn_tables.insert(item.path.clone());
             let key = model.contributor.0.clone();
             let prev_scroll_x = doc
                 .page_inputs
@@ -390,35 +563,42 @@ pub(crate) fn draw_page_inputs(
                 table_load_more.push(item.path.clone());
             }
 
-            // Pointer-stillness gate for table row hover: moving onto a new row
-            // records it and asks for one frame; resting on the same row on the
-            // next frame publishes; leaving the table body clears immediately.
+            // Pointer-stillness gate for table row hover (DEV-0022): compare
+            // both the row index and exact pointer position across two frames,
+            // suppress publication during active gestures, and clear immediately
+            // on leave.
             let prev = doc
                 .page_inputs
                 .table_hover_seen
                 .get(&item.path)
                 .copied()
                 .flatten();
-            doc.page_inputs
-                .table_hover_seen
-                .insert(item.path.clone(), outcome.hovered_row);
-            match outcome.hovered_row {
-                None => {
-                    if let Some(action) = model.hover_action(None) {
-                        actions.push(action);
-                    }
+            if outcome.hovered_row.is_none() {
+                doc.page_inputs
+                    .table_hover_seen
+                    .insert(item.path.clone(), None);
+                if let Some(action) = model.hover_action(None) {
+                    actions.push(action);
                 }
-                Some(row_idx) if prev != Some(row_idx) => {
+            } else if gesturing || dragging {
+                doc.page_inputs
+                    .table_hover_seen
+                    .insert(item.path.clone(), None);
+            } else if let Some((row_idx, pos)) = outcome.hovered_row.zip(pointer_pos) {
+                doc.page_inputs
+                    .table_hover_seen
+                    .insert(item.path.clone(), Some((row_idx, pos)));
+                if prev != Some((row_idx, pos)) {
                     repaint = true;
-                }
-                Some(row_idx) => {
-                    if let Some(action) = model.hover_action(Some(row_idx)) {
-                        actions.push(action);
-                    }
+                } else if let Some(action) = model.hover_action(Some(row_idx)) {
+                    actions.push(action);
                 }
             }
         }
     }
+
+    // Any table clipped completely off-screen this frame acts as a pointer leave.
+    clear_unseen_table_hovers(doc, &drawn_tables, &mut actions);
 
     doc.page_inputs.dragging = dragging;
     if dragging {
@@ -428,28 +608,41 @@ pub(crate) fn draw_page_inputs(
     // Apply table header sorts and incremental scroll batch loads against the session.
     if !table_sorts.is_empty() || !table_load_more.is_empty() {
         let mut state = std::mem::take(&mut doc.page_inputs);
+        let mut table_error: Option<String> = None;
         if let Some(live) = doc.live_dashboard() {
             let session = live.session();
             for (path, col, reset) in table_sorts {
                 if let Some(model) = state.tables.get_mut(&path) {
-                    if let Ok(clear) = model.toggle_sort(&col, reset, session) {
-                        repaint = true;
-                        state.table_hover_seen.shift_remove(&path);
-                        if let Some(action) = clear {
-                            actions.push(action);
+                    match model.toggle_sort(&col, reset, session) {
+                        Ok(clear) => {
+                            repaint = true;
+                            state.table_hover_seen.shift_remove(&path);
+                            if let Some(action) = clear {
+                                actions.push(action);
+                            }
+                        }
+                        Err(err) => {
+                            table_error.get_or_insert(err);
                         }
                     }
                 }
             }
             for path in table_load_more {
                 if let Some(model) = state.tables.get_mut(&path) {
-                    if matches!(model.load_more(session), Ok(true)) {
-                        repaint = true;
+                    match model.load_more(session) {
+                        Ok(true) => repaint = true,
+                        Ok(false) => {}
+                        Err(err) => {
+                            table_error.get_or_insert(err);
+                        }
                     }
                 }
             }
         }
         doc.page_inputs = state;
+        if let Some(err) = table_error {
+            doc.set_interaction_fault(crate::app::ChartFault::engine(INPUT_FAULT_TITLE, err));
+        }
     }
 
     for action in actions {

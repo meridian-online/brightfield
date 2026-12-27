@@ -67,6 +67,14 @@ pub struct PageMenuModel {
     pub options: Vec<PageMenuOption>,
     /// Index of the currently selected entry in `options`.
     pub selected: usize,
+    /// `true` when DuckDB truncated the distinct-values query at
+    /// `PAGE_MENU_OPTIONS_CAP`.
+    pub truncated: bool,
+    /// `true` when a literal (non-derived) menu's selection clause was cleared
+    /// externally (e.g. Escape / global Clear Selection) so no option is active.
+    pub cleared: bool,
+    /// Last DuckDB refresh error, if any.
+    pub last_error: Option<String>,
     /// Whether `refresh` has seeded the initial selection once.
     seeded: bool,
 }
@@ -139,6 +147,9 @@ impl PageMenuModel {
             declared_value,
             options,
             selected: 0,
+            truncated: false,
+            cleared: false,
+            last_error: None,
             seeded: false,
         };
 
@@ -179,18 +190,26 @@ impl PageMenuModel {
 
         if self.derived {
             let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) else {
+                self.last_error = None;
                 return Ok(None);
             };
-            let dv = session
-                .distinct_values_filtered(
-                    from,
-                    col,
-                    self.filter_by.as_deref(),
-                    &self.contributor.0,
-                    PAGE_MENU_OPTIONS_CAP,
-                    self.list_match.is_some(),
-                )
-                .map_err(|e| e.to_string())?;
+            let dv = match session.distinct_values_filtered(
+                from,
+                col,
+                self.filter_by.as_deref(),
+                &self.contributor.0,
+                PAGE_MENU_OPTIONS_CAP,
+                self.list_match.is_some(),
+            ) {
+                Ok(dv) => dv,
+                Err(e) => {
+                    let msg = e.to_string();
+                    self.last_error = Some(msg.clone());
+                    return Err(msg);
+                }
+            };
+            self.truncated = dv.truncated;
+            self.last_error = None;
 
             let mut next = Vec::with_capacity(dv.values.len() + 1);
             next.push(all_option());
@@ -203,6 +222,9 @@ impl PageMenuModel {
                 });
             }
             self.options = next;
+        } else {
+            self.truncated = false;
+            self.last_error = None;
         }
 
         let mut cleared_action = None;
@@ -232,15 +254,51 @@ impl PageMenuModel {
                 .position(|o| !o.is_all && values_match(&o.value, &prev.value))
             {
                 self.selected = idx;
+                self.cleared = false;
             } else {
-                // Fall back to index 0 when `filterBy` narrows out the prior choice,
-                // and return ClearSelect so the session drops the stale clause.
-                self.selected = 0;
-                if let Some(InputTarget::Selection { name, contributor }) = &self.target {
-                    cleared_action = Some(InputAction::ClearSelect {
-                        name: name.clone(),
-                        contributor: contributor.clone(),
-                    });
+                // When the distinct-values query was truncated at the cap,
+                // verify whether `prev.value` still exists under the effective
+                // filter before retracting a valid selection sorted past the cap.
+                let still_exists = self.truncated
+                    && self.derived
+                    && match (self.from.as_ref(), self.column.as_deref()) {
+                        (Some(from), Some(col)) => session
+                            .value_exists_filtered(
+                                from,
+                                col,
+                                self.filter_by.as_deref(),
+                                &self.contributor.0,
+                                &prev.value,
+                                self.list_match.is_some(),
+                            )
+                            .unwrap_or(false),
+                        _ => false,
+                    };
+                if still_exists {
+                    self.options.push(prev);
+                    self.selected = self.options.len() - 1;
+                    self.cleared = false;
+                } else {
+                    // Fall back to index 0 when `filterBy` narrows out the prior
+                    // choice, and return ClearSelect only if the session still
+                    // holds this contributor's clause (avoiding clearing a
+                    // replacement contributor's clause under `single` resolution).
+                    self.selected = 0;
+                    if !self.derived {
+                        self.cleared = true;
+                    }
+                    if let Some(InputTarget::Selection { name, contributor }) = &self.target {
+                        let owns_clause = session
+                            .current_selections()
+                            .get(name)
+                            .is_some_and(|entries| entries.iter().any(|(c, _)| c == contributor));
+                        if owns_clause {
+                            cleared_action = Some(InputAction::ClearSelect {
+                                name: name.clone(),
+                                contributor: contributor.clone(),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -248,22 +306,38 @@ impl PageMenuModel {
         Ok(cleared_action)
     }
 
-    /// Re-sync the displayed selection from the live session (e.g. after a
-    /// global Clear Selection or an external param change).
+    /// Re-sync the displayed selection from the live session (reconstructing
+    /// active clauses after a session swap or clearing after Escape / global
+    /// Clear Selection).
     pub fn sync_from_session(&mut self, session: &Session) {
         match &self.target {
             Some(InputTarget::Param(name)) => {
                 if let Some(val) = session.current_params().get(name) {
                     self.select_matching_value(val, false);
+                    self.cleared = false;
                 }
             }
             Some(InputTarget::Selection { name, contributor }) => {
-                let has_clause = session
+                let held = session
                     .current_selections()
                     .get(name)
-                    .is_some_and(|entries| entries.iter().any(|(c, _)| c == contributor));
-                if !has_clause && self.derived {
-                    self.selected = 0;
+                    .and_then(|entries| entries.iter().find(|(c, _)| c == contributor))
+                    .map(|(_, pred)| pred);
+                match held {
+                    Some(pred) => {
+                        self.cleared = false;
+                        if let Some(val) = spec_value_from_menu_predicate(pred) {
+                            self.select_matching_value(&val, self.derived);
+                        }
+                    }
+                    None => {
+                        if self.derived {
+                            self.selected = 0;
+                            self.cleared = false;
+                        } else {
+                            self.cleared = true;
+                        }
+                    }
                 }
             }
             None => {}
@@ -292,9 +366,13 @@ impl PageMenuModel {
         self.action_for_option(&opt)
     }
 
-    /// Currently selected option, if any.
+    /// Currently selected option, if any. Returns `None` when a literal menu
+    /// was explicitly cleared by an external Clear Selection.
     #[must_use]
     pub fn current_option(&self) -> Option<&PageMenuOption> {
+        if self.cleared {
+            return None;
+        }
         self.options.get(self.selected)
     }
 
@@ -311,6 +389,7 @@ impl PageMenuModel {
             return None;
         }
         self.selected = index;
+        self.cleared = false;
         self.action_for_option(&self.options[index])
     }
 
@@ -519,6 +598,36 @@ fn values_match(a: &SpecValue, b: &SpecValue) -> bool {
         (SpecValue::Integer(i), SpecValue::Float(f))
         | (SpecValue::Float(f), SpecValue::Integer(i)) => (*i as f64 - *f).abs() < f64::EPSILON,
         _ => false,
+    }
+}
+
+fn scalar_to_spec_value(v: &ScalarValue) -> SpecValue {
+    match v {
+        ScalarValue::Text(s) => SpecValue::String(s.clone()),
+        ScalarValue::Int(i) => SpecValue::Integer(*i),
+        ScalarValue::Float(f) => SpecValue::Float(*f),
+        ScalarValue::Bool(b) => SpecValue::Bool(*b),
+        ScalarValue::RawNumber(s) => s
+            .parse::<i64>()
+            .map(SpecValue::Integer)
+            .or_else(|_| s.parse::<f64>().map(SpecValue::Float))
+            .unwrap_or_else(|_| SpecValue::String(s.clone())),
+        ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => {
+            SpecValue::Integer(*us)
+        }
+    }
+}
+
+fn spec_value_from_menu_predicate(pred: &Predicate) -> Option<SpecValue> {
+    match pred {
+        Predicate::Point { values, .. } => match values.as_slice() {
+            [single] => Some(scalar_to_spec_value(single)),
+            many if !many.is_empty() => Some(SpecValue::Array(
+                many.iter().map(scalar_to_spec_value).collect(),
+            )),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -782,11 +891,18 @@ vconcat:
         let labels: Vec<&str> = player.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, vec!["All", "Rhyne"]);
 
-        // Choose Rhyne, then switch team to Aces -> Rhyne disappears from player
-        // menu and refresh emits ClearSelect so the stale clause is retracted.
-        let _ = player
-            .choose_value(&SpecValue::String("Rhyne".to_string()))
-            .expect("choose Rhyne");
+        // Choose Rhyne and push into session, then switch team to Aces -> Rhyne
+        // disappears from player menu and refresh emits ClearSelect so the stale
+        // clause is retracted.
+        let Some(InputAction::Select {
+            name: pname,
+            contributor: pcontrib,
+            predicate: ppred,
+        }) = player.choose_value(&SpecValue::String("Rhyne".to_string()))
+        else {
+            panic!("choose Rhyne");
+        };
+        session.set_selection_state(&pname, pcontrib, ppred);
         let Some(InputAction::Select {
             name,
             contributor,
@@ -841,5 +957,167 @@ vconcat:
                 },
             })
         );
+    }
+
+    #[test]
+    fn stale_menu_under_single_selection_does_not_clear_another_contributors_clause() {
+        let yaml = r#"
+params:
+  f: { select: single }
+data:
+  t:
+    - { team: Aces, player: Aja }
+    - { team: Dream, player: Rhyne }
+vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: team
+  - input: menu
+    as: $f
+    from: t
+    column: player
+    filterBy: $f
+"#;
+        let (spec, mut session) = load(yaml);
+        let nodes = collect_input_nodes(&spec);
+        let mut team = PageMenuModel::from_input(&spec, &nodes[0].0, nodes[0].1).unwrap();
+        let mut player = PageMenuModel::from_input(&spec, &nodes[1].0, nodes[1].1).unwrap();
+        team.refresh(&session).unwrap();
+        player.refresh(&session).unwrap();
+
+        // Pick player=Rhyne, then pick team=Aces (under `single`, team replaces player).
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = player.choose_value(&SpecValue::String("Rhyne".to_string()))
+        else {
+            panic!("player select");
+        };
+        session.propagate_selection(&name, contributor, predicate);
+
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = team.choose_value(&SpecValue::String("Aces".to_string()))
+        else {
+            panic!("team select");
+        };
+        // Under single resolution, team's clause supersedes player's.
+        session.clear_selection_state(&name, player.contributor.clone());
+        session.propagate_selection(&name, contributor, predicate);
+
+        // Refreshing player sees Rhyne is gone, resets to All, and MUST NOT
+        // emit ClearSelect because player no longer owns the clause.
+        let clear = player.refresh(&session).expect("player refresh");
+        assert_eq!(clear, None, "must not retract another contributor's clause");
+        assert_eq!(player.selected, 0);
+    }
+
+    #[test]
+    fn menu_sync_reconstructs_selection_on_rebuild_and_clears_literal_menu() {
+        let yaml = r#"
+params:
+  f: { select: intersect }
+data:
+  t:
+    - { sport: aquatics }
+    - { sport: archery }
+vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: sport
+  - input: menu
+    as: $f
+    field: sport
+    options: [aquatics, archery]
+"#;
+        let (spec, mut session) = load(yaml);
+        let nodes = collect_input_nodes(&spec);
+        let mut derived = PageMenuModel::from_input(&spec, &nodes[0].0, nodes[0].1).unwrap();
+        derived.refresh(&session).unwrap();
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = derived.choose_value(&SpecValue::String("archery".to_string()))
+        else {
+            panic!("derived select");
+        };
+        session.propagate_selection(&name, contributor, predicate);
+
+        // Rebuild a fresh derived model against the existing session and sync:
+        // it must recover "archery" instead of resetting to "All".
+        let mut rebuilt = PageMenuModel::from_input(&spec, &nodes[0].0, nodes[0].1).unwrap();
+        rebuilt.refresh(&session).unwrap();
+        rebuilt.sync_from_session(&session);
+        assert_eq!(rebuilt.current_label(), "archery");
+
+        // Literal menu synced when no clause is held marks itself cleared.
+        let mut literal = PageMenuModel::from_input(&spec, &nodes[1].0, nodes[1].1).unwrap();
+        assert_eq!(literal.current_label(), "aquatics");
+        literal.sync_from_session(&session);
+        assert!(literal.cleared);
+        assert_eq!(literal.current_label(), "");
+    }
+
+    #[test]
+    fn truncated_menu_preserves_valid_choice_sorted_past_cap() {
+        // Generate 1050 distinct string values ("v0000".."v1049") so "v1049"
+        // sorts past PAGE_MENU_OPTIONS_CAP (1000).
+        let yaml = r#"
+params:
+  f: { select: crossfilter }
+data:
+  t:
+    query: "SELECT printf('v%04d', i) AS k, CASE WHEN i >= 1040 THEN 'tail' ELSE 'head' END AS grp FROM range(1050) r(i)"
+vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: grp
+  - input: menu
+    as: $f
+    from: t
+    column: k
+    filterBy: $f
+"#;
+        let (spec, mut session) = load(yaml);
+        let nodes = collect_input_nodes(&spec);
+        let mut grp = PageMenuModel::from_input(&spec, &nodes[0].0, nodes[0].1).unwrap();
+        let mut item = PageMenuModel::from_input(&spec, &nodes[1].0, nodes[1].1).unwrap();
+        grp.refresh(&session).unwrap();
+        // Narrow to 'tail' first so v1049 is in the first 1000.
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = grp.choose_value(&SpecValue::String("tail".to_string()))
+        else {
+            panic!("grp select");
+        };
+        session.propagate_selection(&name, contributor.clone(), predicate);
+        item.refresh(&session).unwrap();
+        assert!(!item.truncated);
+        let Some(InputAction::Select {
+            name: iname,
+            contributor: icontrib,
+            predicate: ipred,
+        }) = item.choose_value(&SpecValue::String("v1049".to_string()))
+        else {
+            panic!("pick v1049");
+        };
+        session.propagate_selection(&iname, icontrib, ipred);
+
+        // Broaden grp back to All: now 1050 values exist (truncated=true) and
+        // v1049 sorts past index 1000, but it still exists in DuckDB!
+        session.clear_selection_state(&name, contributor);
+        let clear = item.refresh(&session).expect("broadened refresh");
+        assert!(item.truncated);
+        assert_eq!(clear, None, "valid choice past cap must not be retracted");
+        assert_eq!(item.current_label(), "v1049");
     }
 }

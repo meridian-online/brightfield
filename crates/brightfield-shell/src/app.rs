@@ -332,6 +332,7 @@ pub(crate) struct ChartStash {
     generated_title_units: std::collections::BTreeMap<String, String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
+    interval_drags: IntervalDrags,
     explorer_filter: crate::explorer_filter::ExplorerFilterState,
     /// The edits the stashed chart draws and its file does not hold, with
     /// their undo, so the chart put back reads Edited as it draws.
@@ -1451,6 +1452,7 @@ impl ChartDoc {
             generated_title_units: std::mem::take(&mut self.generated_title_units),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
+            interval_drags: std::mem::take(&mut self.interval_drags),
             explorer_filter: std::mem::take(&mut self.explorer_filter),
             pending_edits: std::mem::take(&mut self.pending_edits),
             stepped_back: self.stepped_back.take(),
@@ -1499,6 +1501,7 @@ impl ChartDoc {
         }
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
+        self.interval_drags = stash.interval_drags;
         self.explorer_filter = stash.explorer_filter;
         self.pending_edits = stash.pending_edits;
         self.stepped_back = stash.stepped_back;
@@ -1622,16 +1625,24 @@ impl ChartDoc {
         let _ = self.replace_live(live);
     }
 
-    /// Register non-grid selection clauses currently held by the live session
-    /// (such as a menu declaring an initial `value:`) so `selection_active()`
-    /// and `clear_selection()` track and retract them.
+    /// Register non-grid, non-navigation selection clauses currently held by
+    /// the live session (such as a menu declaring an initial `value:`) so
+    /// `selection_active()` and `clear_selection()` track and retract them
+    /// without sweeping pan/zoom navigation clauses into Clear Selection.
     pub(super) fn register_seeded_selections(&mut self) {
         let Some(live) = self.live.as_ref() else {
             return;
         };
+        let pan_zoom_contribs: std::collections::HashSet<ComponentPath> =
+            brightfield_spec::analysis::build_pan_zoom_bindings(live.spec())
+                .into_iter()
+                .map(|b| b.contributor)
+                .collect();
         for (name, entries) in live.session().current_selections() {
             for (contributor, _) in entries {
-                if contributor.0 != crate::app::GRID_CONTRIBUTOR {
+                if contributor.0 != crate::app::GRID_CONTRIBUTOR
+                    && !pan_zoom_contribs.contains(contributor)
+                {
                     let entry = (name.clone(), contributor.clone());
                     if !self.active_selections.contains(&entry) {
                         self.active_selections.push(entry);
@@ -1641,23 +1652,29 @@ impl ChartDoc {
         }
     }
 
-    /// Install a new live session, clearing cached page-input widgets so the
-    /// next frame rebuilds them for the incoming spec, replacing non-grid
-    /// active selections with those held on the incoming session.
-    pub(super) fn replace_live(&mut self, live: LiveDashboard) -> Option<LiveDashboard> {
+    /// Install a new live session, clearing cached page-input widgets and
+    /// scoping `interval_drags` to the incoming session, replacing non-grid
+    /// active selections with those held on the incoming session. Returns the
+    /// outgoing `(live, interval_drags)` so preview paths can restore both.
+    pub(super) fn replace_live(
+        &mut self,
+        live: LiveDashboard,
+    ) -> (Option<LiveDashboard>, IntervalDrags) {
         self.page_inputs.clear();
+        let prev_drags = std::mem::take(&mut self.interval_drags);
         self.active_selections
             .retain(|(_, c)| c.0 == crate::app::GRID_CONTRIBUTOR);
         let previous = self.live.replace(live);
         self.register_seeded_selections();
-        previous
+        (previous, prev_drags)
     }
 
-    /// Install a rebuilt `(live, composed)` pair, resetting prior gestures and
-    /// cached page-input widgets while keeping selections seeded on load by
-    /// the rebuilt session.
+    /// Install a rebuilt `(live, composed)` pair, resetting prior gestures,
+    /// slider drag handles, and cached page-input widgets while keeping
+    /// selections seeded on load by the rebuilt session.
     pub(super) fn install_rebuilt_live(&mut self, live: LiveDashboard, composed: Composed) {
         self.page_inputs.clear();
+        self.interval_drags.clear();
         self.live = Some(live);
         self.composed = composed;
         self.forget_gestures();
@@ -1670,6 +1687,7 @@ impl ChartDoc {
         self.settle_shelf_keep();
         self.cancel_shelf_load();
         self.page_inputs.clear();
+        self.interval_drags.clear();
         self.live.take()
     }
 

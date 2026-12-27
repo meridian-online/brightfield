@@ -75,6 +75,61 @@ impl WidgetOutputType {
         }
         Self::from_input_kind(input.kind)
     }
+
+    /// Classify `input` in the context of `spec`'s declared parameters.
+    ///
+    /// Per Mosaic 0.36.0, an `input: slider` targeting a declared `Selection`
+    /// with a `field:` or `column:` defaults `select:` to `'point'` and
+    /// therefore publishes a `Selection` clause even when `select:` is omitted.
+    #[must_use]
+    pub fn from_input_for_spec(input: &Input, params: &IndexMap<String, ParamNode>) -> Self {
+        if slider_selection_mode_in(input, params).is_some() {
+            return WidgetOutputType::Selection;
+        }
+        Self::from_input(input)
+    }
+}
+
+/// Resolve whether an `input: slider` publishes a selection clause
+/// (`Some(is_point)`, where `true` = `point` and `false` = `interval`) or a
+/// scalar parameter (`None`).
+///
+/// Shared by `build_interval_sliders`, `check_param_type_mismatches`, and
+/// `PageSliderModel` so analysis, rail controls, and page widgets agree on one
+/// rule (Mosaic 0.36.0 defaults omitted `select:` to `point` whenever `as:` is
+/// a selection and `field:` or `column:` is supplied).
+#[must_use]
+pub fn slider_selection_mode(spec: &Spec, input: &Input) -> Option<bool> {
+    slider_selection_mode_in(input, &spec.params)
+}
+
+fn slider_selection_mode_in(input: &Input, params: &IndexMap<String, ParamNode>) -> Option<bool> {
+    if input.kind != InputKind::Slider {
+        return None;
+    }
+    let select_opt = match input.options.get("select") {
+        Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(s.as_str()),
+        _ => None,
+    };
+    if let Some(kind) = select_opt {
+        return match kind {
+            "interval" | "intervalX" | "intervalY" | "intervalXY" => Some(false),
+            "point" => Some(true),
+            _ => None,
+        };
+    }
+    let has_field = input.options.contains_key("field") || input.options.contains_key("column");
+    let targets_selection = match input.as_param.as_ref().and_then(|p| params.get(&p.0)) {
+        Some(ParamNode::Selection(_)) => true,
+        Some(ParamNode::Value(_)) => false,
+        // Undeclared `as: $s` with a `column:`/`field:` creates a selection in Mosaic.
+        None => input.as_param.is_some() && has_field,
+    };
+    if targets_selection && has_field {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// Classification of a param's declared type.
@@ -751,7 +806,7 @@ fn check_type_mismatches_in(
                     // clause, and reading the kind alone gets one of the two
                     // scalar↔selection directions wrong whichever way it is
                     // resolved.
-                    let widget_type = WidgetOutputType::from_input(inp);
+                    let widget_type = WidgetOutputType::from_input_for_spec(inp, params);
                     let param_type = ParamDeclaredType::from_param_node(param_node);
                     if param_type.is_incompatible_with(widget_type) {
                         warnings.push(ParseWarning::ParamTypeMismatch {
@@ -1268,7 +1323,7 @@ pub fn build_interval_sliders(
 ) -> Vec<IntervalSlider> {
     let mut out = Vec::new();
     if let Some(root) = &spec.root {
-        collect_interval_sliders(root, "root", &mut out, warnings);
+        collect_interval_sliders(root, &spec.params, "root", &mut out, warnings);
     }
     out
 }
@@ -1281,6 +1336,7 @@ pub fn build_interval_sliders(
 /// against.
 fn collect_interval_sliders(
     component: &Component,
+    params: &IndexMap<String, ParamNode>,
     path: &str,
     out: &mut Vec<IntervalSlider>,
     warnings: &mut Vec<ParseWarning>,
@@ -1300,14 +1356,14 @@ fn collect_interval_sliders(
                 Some(SpecValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
-            let Some(select_kind) = text("select") else {
+            let Some(is_point) = slider_selection_mode_in(node, params) else {
                 return;
             };
-            let is_point = match select_kind.as_str() {
-                "interval" | "intervalX" | "intervalY" | "intervalXY" => false,
-                "point" => true,
-                _ => return,
-            };
+            // Do not build a selection slider targeting a declared scalar param.
+            if let Some(ParamNode::Value(_)) = node.as_param.as_ref().and_then(|p| params.get(&p.0))
+            {
+                return;
+            }
             let widget_path = ComponentPath(format!("{path}/input[slider]"));
             let selection = node.as_param.as_ref().map(|p| p.0.clone());
             let source_column = text("column");
@@ -1359,17 +1415,29 @@ fn collect_interval_sliders(
         }
         Component::Plot(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/plot[{i}]"), out, warnings);
+                collect_interval_sliders(item, params, &format!("{path}/plot[{i}]"), out, warnings);
             }
         }
         Component::HConcat(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/hconcat[{i}]"), out, warnings);
+                collect_interval_sliders(
+                    item,
+                    params,
+                    &format!("{path}/hconcat[{i}]"),
+                    out,
+                    warnings,
+                );
             }
         }
         Component::VConcat(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/vconcat[{i}]"), out, warnings);
+                collect_interval_sliders(
+                    item,
+                    params,
+                    &format!("{path}/vconcat[{i}]"),
+                    out,
+                    warnings,
+                );
             }
         }
         _ => {}
@@ -4064,22 +4132,43 @@ from: t
             "a slider carrying `select:` publishes a clause — upstream-legal"
         );
 
-        // Arm 2: the SAME spec with `select:` dropped. The slider now publishes
-        // a bare number into a clause list — the genuine mismatch, and the one
-        // the deleted rule used to catch.
+        // Arm 2: a bare slider with neither `select:` nor a column/field to
+        // predicate over publishes a bare number into a clause list — the
+        // genuine mismatch.
         let bare = r#"
 params:
   brush: { select: crossfilter }
+input: slider
+as: $brush
+min: 0
+max: 10
+"#;
+        assert!(
+            warns_on(bare, "brush"),
+            "a bare slider with no `select:` or `column:`/`field:` publishes a \
+             number, and a number is not a clause — must warn"
+        );
+
+        // Arm 2b: per Mosaic 0.36.0, a slider targeting a selection with a
+        // `column:` and omitted `select:` defaults to `select: point`.
+        let implicit_point = r#"
+params:
+  brush: { select: single }
 input: slider
 as: $brush
 column: batch
 from: t
 "#;
         assert!(
-            warns_on(bare, "brush"),
-            "a slider with no `select:` publishes a number, and a number is \
-             not a clause — dropping `select:` must re-warn"
+            !warns_on(implicit_point, "brush"),
+            "a selection-bound slider with `column:` defaults `select:` to point"
         );
+        let parsed = parse_spec(implicit_point, Format::Yaml).expect("parses");
+        let mut slider_warnings = Vec::new();
+        let sliders = build_interval_sliders(&parsed.spec, &mut slider_warnings);
+        assert!(slider_warnings.is_empty(), "{slider_warnings:?}");
+        assert_eq!(sliders.len(), 1);
+        assert!(sliders[0].is_point, "omitted select defaults to point");
 
         // Arm 3: the other direction, unchanged — a selection-producing
         // widget cannot write into a scalar param.

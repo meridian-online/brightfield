@@ -94,6 +94,8 @@ pub struct PageTableModel {
     last_filter_sql: Option<String>,
     /// Last resolved SQL `FROM` target observed, to detect `from: $param` switches.
     last_source_sql: Option<String>,
+    /// Last DuckDB refresh/sort error, if any.
+    pub last_error: Option<String>,
     /// Whether the initial batch has been fetched.
     loaded: bool,
 }
@@ -191,6 +193,7 @@ impl PageTableModel {
             published_row: None,
             last_filter_sql: None,
             last_source_sql: None,
+            last_error: None,
             loaded: false,
         })
     }
@@ -198,19 +201,43 @@ impl PageTableModel {
     /// Load the initial batch, or reload from offset 0 when `filterBy` or a
     /// `from: $param` source table changed. Returns `Ok(Some(ClearSelect))`
     /// when a reload invalidated a previously published hover row.
+    ///
+    /// Cache keys (`last_filter_sql`, `last_source_sql`) are committed only
+    /// after a successful reload; switching to a new source whose schema lacks
+    /// the prior sort column resets the sort and retries once.
     pub fn refresh(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
-        let current_filter =
-            session.compiled_filter_sql(self.filter_by.as_deref(), &self.contributor.0);
+        let current_filter = session
+            .compiled_filter_sql_excluding_self(self.filter_by.as_deref(), &self.contributor.0);
         let current_source = session.format_table_source(&self.from).0;
-        if self.loaded
-            && current_filter == self.last_filter_sql
-            && self.last_source_sql.as_deref() == Some(current_source.as_str())
-        {
+        let source_changed = self.last_source_sql.as_deref() != Some(current_source.as_str());
+        if self.loaded && !source_changed && current_filter == self.last_filter_sql {
             return Ok(None);
         }
-        self.last_filter_sql = current_filter;
-        self.last_source_sql = Some(current_source);
-        self.reload(session)
+        // Reset an existing sort if switching to a new table source and the
+        // first attempt fails (e.g. sort column absent in the new source).
+        let res = match self.reload(session) {
+            Ok(clear) => Ok(clear),
+            Err(_) if source_changed && self.sort.is_some() => {
+                self.sort = None;
+                self.reload(session)
+            }
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(clear) => {
+                self.last_filter_sql = current_filter;
+                self.last_source_sql = Some(current_source);
+                self.last_error = None;
+                Ok(clear)
+            }
+            Err(e) => {
+                self.rows.clear();
+                self.total_rows = 0;
+                self.published_row = None;
+                self.last_error = Some(e.clone());
+                Err(e)
+            }
+        }
     }
 
     /// Force a reload from offset 0 under the current sort and `filterBy`.
@@ -230,7 +257,11 @@ impl PageTableModel {
                 offset: 0,
                 limit: self.row_batch,
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                self.last_error = Some(msg.clone());
+                msg
+            })?;
 
         self.columns = page
             .columns
@@ -267,6 +298,7 @@ impl PageTableModel {
         self.total_rows = page.total_rows;
         self.rows = page.rows;
         self.loaded = true;
+        self.last_error = None;
         let clear = if self.published_row.take().is_some() {
             match &self.target {
                 Some(InputTarget::Selection { name, contributor }) => {
@@ -325,6 +357,7 @@ impl PageTableModel {
         reset: bool,
         session: &Session,
     ) -> Result<Option<InputAction>, String> {
+        let prev_sort = self.sort.clone();
         if reset {
             self.sort = None;
         } else if let Some(ref mut cur) = self.sort {
@@ -342,7 +375,13 @@ impl PageTableModel {
                 descending: false,
             });
         }
-        self.reload(session)
+        match self.reload(session) {
+            Ok(clear) => Ok(clear),
+            Err(e) => {
+                self.sort = prev_sort;
+                Err(e)
+            }
+        }
     }
 
     /// Compute the [`InputAction`] for a resting pointer on `settled_row` (or
@@ -660,5 +699,80 @@ from: $tbl
         session.propagate_param("tbl", SpecValue::String("b".to_string()));
         table.refresh(&session).expect("load b");
         assert_eq!(table.rows[0].cells, vec!["FromB"]);
+    }
+
+    #[test]
+    fn table_sharing_intersect_selection_for_as_and_filter_by_sustains_hover() {
+        let yaml = r#"
+params:
+  s: { select: intersect }
+data:
+  t:
+    - { name: Alice, score: 10 }
+    - { name: Bob, score: 20 }
+input: table
+from: t
+as: $s
+filterBy: $s
+columns: [name, score]
+"#;
+        let (spec, mut session) = load(yaml);
+        let mut table = first_table(&spec);
+        assert_eq!(table.refresh(&session).expect("initial"), None);
+        assert_eq!(table.total_rows, 2);
+
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = table.hover_action(Some(0))
+        else {
+            panic!("expected hover Select");
+        };
+        session.propagate_selection(&name, contributor, predicate);
+
+        // Refreshing after publishing our own hover must keep all 2 rows and
+        // MUST NOT emit ClearSelect.
+        assert_eq!(table.refresh(&session).expect("after hover"), None);
+        assert_eq!(table.total_rows, 2);
+        assert_eq!(table.published_row, Some(0));
+    }
+
+    #[test]
+    fn table_source_switch_resets_incompatible_sort_and_does_not_cache_errors() {
+        let yaml = r#"
+params:
+  tbl: a
+data:
+  a:
+    - { only_a: 2 }
+    - { only_a: 1 }
+  b:
+    - { only_b: 9 }
+input: table
+from: $tbl
+"#;
+        let (spec, mut session) = load(yaml);
+        let mut table = first_table(&spec);
+        table.refresh(&session).expect("load a");
+        table
+            .toggle_sort("only_a", false, &session)
+            .expect("sort by only_a");
+        assert_eq!(table.rows[0].cells, vec!["1"]);
+
+        // Switching to source B (lacking `only_a`) resets the incompatible sort
+        // and loads source B cleanly.
+        session.propagate_param("tbl", SpecValue::String("b".to_string()));
+        table.refresh(&session).expect("load b after sort reset");
+        assert_eq!(table.sort, None);
+        assert_eq!(table.rows[0].cells, vec!["9"]);
+
+        // Switching to a missing source returns Err, clears stale rows, and
+        // does not poison the cache key so retrying still reports Err.
+        session.propagate_param("tbl", SpecValue::String("missing".to_string()));
+        assert!(table.refresh(&session).is_err());
+        assert!(table.rows.is_empty());
+        assert!(table.last_error.is_some());
+        assert!(table.refresh(&session).is_err());
     }
 }

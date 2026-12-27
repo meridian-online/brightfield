@@ -51,6 +51,8 @@ pub struct PageSearchModel {
     dispatched_query: String,
     /// Autocomplete values queried from DuckDB when `from` + `column` are set.
     pub suggestions: Vec<String>,
+    /// Last DuckDB refresh error, if any.
+    pub last_error: Option<String>,
 }
 
 impl PageSearchModel {
@@ -86,39 +88,76 @@ impl PageSearchModel {
             pending_query: None,
             dispatched_query: String::new(),
             suggestions: Vec::new(),
+            last_error: None,
         })
     }
 
     /// Refresh autocomplete suggestions from DuckDB, honouring `filterBy`.
     pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
         let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) else {
+            self.last_error = None;
             return Ok(());
         };
-        let dv = session
-            .distinct_values_filtered(
-                from,
-                col,
-                self.filter_by.as_deref(),
-                &self.contributor.0,
-                PAGE_SEARCH_SUGGESTIONS_CAP,
-                false,
-            )
-            .map_err(|e| e.to_string())?;
+        let dv = match session.distinct_values_filtered(
+            from,
+            col,
+            self.filter_by.as_deref(),
+            &self.contributor.0,
+            PAGE_SEARCH_SUGGESTIONS_CAP,
+            false,
+        ) {
+            Ok(dv) => dv,
+            Err(e) => {
+                let msg = e.to_string();
+                self.suggestions.clear();
+                self.last_error = Some(msg.clone());
+                return Err(msg);
+            }
+        };
         self.suggestions = dv.values.iter().map(option_display_label).collect();
+        self.last_error = None;
         Ok(())
     }
 
-    /// Re-sync displayed text after an external clear (such as Escape).
+    /// Re-sync displayed text from the live session (both restoring held
+    /// clauses/params after a session swap and clearing after Escape / global
+    /// Clear Selection).
     pub fn sync_from_session(&mut self, session: &Session) {
-        if let Some(InputTarget::Selection { name, contributor }) = &self.target {
-            let has_clause = session
-                .current_selections()
-                .get(name)
-                .is_some_and(|entries| entries.iter().any(|(c, _)| c == contributor));
-            if !has_clause && !self.dispatched_query.is_empty() && self.pending_query.is_none() {
-                self.query.clear();
-                self.dispatched_query.clear();
+        if self.pending_query.is_some() {
+            return;
+        }
+        match &self.target {
+            Some(InputTarget::Param(name)) => {
+                let text = match session.current_params().get(name) {
+                    Some(SpecValue::String(s)) => s.clone(),
+                    Some(other) => option_display_label(other),
+                    None => String::new(),
+                };
+                self.query = text.clone();
+                self.dispatched_query = text;
             }
+            Some(InputTarget::Selection { name, contributor }) => {
+                let held_text = session
+                    .current_selections()
+                    .get(name)
+                    .and_then(|entries| entries.iter().find(|(c, _)| c == contributor))
+                    .and_then(|(_, pred)| match pred {
+                        Predicate::Match { text, .. } => Some(text.clone()),
+                        _ => None,
+                    });
+                match held_text {
+                    Some(text) => {
+                        self.query = text.clone();
+                        self.dispatched_query = text;
+                    }
+                    None if !self.dispatched_query.is_empty() || !self.query.is_empty() => {
+                        self.query.clear();
+                        self.dispatched_query.clear();
+                    }
+                    None => {}
+                }
+            }
+            None => {}
         }
     }
 
@@ -177,19 +216,39 @@ impl PageSearchModel {
     }
 
     /// Filter autocomplete suggestions against the current `query`, returning
-    /// up to `limit` matches.
+    /// up to `limit` matches using the configured [`MatchMethod`] (including
+    /// case-insensitive regular expressions for `MatchMethod::Regexp`).
     #[must_use]
     pub fn matching_suggestions(&self, limit: usize) -> Vec<&str> {
         if self.suggestions.is_empty() || limit == 0 {
             return Vec::new();
         }
+        if self.query.is_empty() {
+            return self
+                .suggestions
+                .iter()
+                .take(limit)
+                .map(String::as_str)
+                .collect();
+        }
+        if self.method == MatchMethod::Regexp {
+            let pattern = format!("(?i){}", self.query);
+            return match regex::Regex::new(&pattern) {
+                Ok(re) => self
+                    .suggestions
+                    .iter()
+                    .filter(|s| re.is_match(s))
+                    .take(limit)
+                    .map(String::as_str)
+                    .collect(),
+                // Incomplete regex while typing: return no crash and no bogus matches.
+                Err(_) => Vec::new(),
+            };
+        }
         let needle = self.query.to_lowercase();
         self.suggestions
             .iter()
             .filter(|s| {
-                if needle.is_empty() {
-                    return true;
-                }
                 let hay = s.to_lowercase();
                 match self.method {
                     MatchMethod::Prefix => hay.starts_with(&needle),
@@ -327,5 +386,30 @@ vconcat:
         );
         search.refresh(&session).expect("filtered");
         assert_eq!(search.suggestions, vec!["Phelps"]);
+    }
+
+    #[test]
+    fn regexp_autocomplete_matches_case_insensitive_and_handles_incomplete_patterns() {
+        let yaml = r#"
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { name: Alice }
+    - { name: Bob }
+    - { name: albert }
+input: search
+as: $q
+from: t
+column: name
+type: regexp
+"#;
+        let (spec, session) = load(yaml);
+        let mut search = first_search(&spec);
+        search.refresh(&session).expect("refresh");
+        search.note_text("^Al".to_string());
+        assert_eq!(search.matching_suggestions(8), vec!["Alice", "albert"]);
+        search.note_text("^(Al".to_string());
+        assert!(search.matching_suggestions(8).is_empty());
     }
 }
