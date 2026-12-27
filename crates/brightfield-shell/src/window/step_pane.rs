@@ -1557,7 +1557,18 @@ impl MeridianApp {
         }
     }
 
-    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
+    /// Whether `step` is a kept step, not yet saved, that runs a command
+    /// rather than SQL.
+    fn is_kept_command(&self, step: &str) -> bool {
+        self.charts
+            .doc
+            .typed_steps()
+            .iter()
+            .any(|t| t.name == step && t.command.is_some())
+    }
+
+    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`. A
+    /// kept command step is given no buffer.
     pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
         if !self.step_pane.buffers.contains_key(step) {
             let writable = self.step_writable(step);
@@ -1568,6 +1579,12 @@ impl MeridianApp {
                 .iter()
                 .find(|t| t.name == step)
             {
+                // A kept command step holds a command line and no SQL, so it is
+                // given no buffer a Save could record as a SQL step under its name
+                // (`a_kept_command_step_opens_as_its_summary_with_no_sql_to_edit`).
+                if typed.command.is_some() {
+                    return None;
+                }
                 Some(StepSqlBuffer {
                     saved: typed.statement.clone(),
                     current: typed.statement.clone(),
@@ -2288,7 +2305,8 @@ impl MeridianApp {
         let is_sql_editable = matches!(
             seam_kind,
             Some(SeamKind::Sql { .. } | SeamKind::Check { .. } | SeamKind::Measure { .. })
-        ) || self.protocol.doc.model.is_typed(step);
+        ) || (self.protocol.doc.model.is_typed(step)
+            && !self.is_kept_command(step));
         let is_op = matches!(seam_kind, Some(SeamKind::Op { .. }));
         let is_check = matches!(seam_kind, Some(SeamKind::Check { .. }));
         let is_measure = matches!(seam_kind, Some(SeamKind::Measure { .. }));

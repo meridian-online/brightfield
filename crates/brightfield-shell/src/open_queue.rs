@@ -96,7 +96,9 @@ pub enum OpenOutcome {
 ///   ahead and says the file is missing
 ///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`). It needs the folder of
 ///   each Protocol one of its steps runs too, where that folder is there, since the open reads
-///   that Protocol's steps (`a_protocol_whose_step_runs_one_in_an_ungranted_folder_asks_for_it`);
+///   that Protocol's steps (`a_protocol_whose_step_runs_one_in_an_ungranted_folder_asks_for_it`),
+///   and of each Protocol those run in turn, as far as a grant lets them be read
+///   (`a_protocol_run_through_another_asks_for_its_folder_too`);
 /// - an archive needs the archive file, which a grant on that file alone covers;
 /// - data needs itself: a data file the system granted on its own opens with that grant
 ///   (`a_lone_data_file_opens_with_its_own_grant`), and a folder needs a grant on it.
@@ -132,14 +134,9 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
                         wanted.push(file);
                     }
                 }
-                // The folder of each Protocol a step of this one runs, which the open reads to
-                // say whether this edition runs that Protocol's steps. One that is not there
-                // is not asked for, as a source is not.
-                for folder in protocols_it_runs(&dir) {
-                    if !crate::own_files::is_missing(&folder) {
-                        wanted.push(folder);
-                    }
-                }
+                // The folder of each Protocol a step of this one runs, and of each those run in
+                // turn, which the open reads to say whether this edition runs their steps.
+                wanted.extend(protocols_it_reaches(&dir, grants));
                 wanted.push(dir);
             }
             Route::Archive(archive) => wanted.push(archive),
@@ -154,10 +151,50 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
     }
 }
 
+/// The folder of each Protocol the open of the one in `dir` reads: those its steps run, then
+/// those the steps of each of them run, as [`crate::beyond_edition`] follows them, to the depth
+/// arc runs them ([`crate::beyond_edition::MAX_CHILD_DEPTH`]). A folder is followed into where
+/// `grants` covers it, since its Protocol file cannot be read before that: one still to grant is
+/// listed and its own steps are asked about by the check after it is granted, so each open asks
+/// for the next folder. A folder that is not there is left out, as a source is, and one met
+/// before is not read again, so Protocols that run each other end the walk.
+fn protocols_it_reaches(dir: &Path, grants: &crate::grants::Grants) -> Vec<PathBuf> {
+    // A folder is known by where it resolves, or by its path with `.` and `..` taken out where
+    // the system will not resolve it.
+    let known_as = |folder: &Path| {
+        folder
+            .canonicalize()
+            .unwrap_or_else(|_| crate::grants::lexical(folder))
+    };
+    let mut met: Vec<PathBuf> = vec![known_as(dir)];
+    let mut reached: Vec<PathBuf> = Vec::new();
+    let mut to_read: VecDeque<(PathBuf, usize)> = VecDeque::from([(dir.to_path_buf(), 0)]);
+    while let Some((at, depth)) = to_read.pop_front() {
+        if depth >= crate::beyond_edition::MAX_CHILD_DEPTH {
+            continue;
+        }
+        for folder in protocols_it_runs(&at) {
+            if crate::own_files::is_missing(&folder) {
+                continue;
+            }
+            let key = known_as(&folder);
+            if met.contains(&key) {
+                continue;
+            }
+            met.push(key);
+            if grants.needs(std::slice::from_ref(&folder)).is_empty() {
+                to_read.push_back((folder.clone(), depth + 1));
+            }
+            reached.push(folder);
+        }
+    }
+    reached
+}
+
 /// The folder of each Protocol a step of the Protocol in `dir` runs by a path that starts `./`
 /// or `../`, as its file writes the step, read without arc's validation of the file. Nothing for
 /// a file that does not read or parse: the open says what is wrong with it. The Protocols those
-/// Protocols run in turn are not followed here.
+/// Protocols run in turn are followed by [`protocols_it_reaches`].
 fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
     let Ok(text) = std::fs::read_to_string(dir.join(MANIFEST)) else {
         return Vec::new();

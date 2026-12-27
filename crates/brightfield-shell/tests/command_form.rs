@@ -87,7 +87,12 @@ impl FolderWindow {
     }
 
     fn run(&mut self, events: Vec<egui::Event>) {
-        self.time += 1.0;
+        self.run_after(1.0, events);
+    }
+
+    /// Draw one frame `seconds` after the last.
+    fn run_after(&mut self, seconds: f64, events: Vec<egui::Event>) {
+        self.time += seconds;
         let modifiers = events
             .iter()
             .find_map(|e| match e {
@@ -144,6 +149,40 @@ impl FolderWindow {
 
     fn keep(&mut self) {
         self.run(vec![press(egui::Key::Enter, egui::Modifiers::COMMAND)]);
+        self.settle();
+    }
+
+    /// Click the spine's row for `step`, which opens the step in the canvas.
+    fn click_step_row(&mut self, step: &str) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.run(vec![press(
+                egui::Key::B,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )]);
+            self.settle();
+        }
+        let row = self
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.matches_step(step))
+            .cloned()
+            .unwrap_or_else(|| panic!("no spine row for {step}"));
+        let at = row
+            .step_rect
+            .unwrap_or_else(|| panic!("no place to click for {step}: {row:?}"))
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // A press and its release a second apart are a hold and not a click.
+        let frame = 1.0 / 60.0;
+        self.run_after(frame, vec![egui::Event::PointerMoved(at)]);
+        self.run_after(frame, vec![button(true)]);
+        self.run_after(frame, vec![button(false)]);
         self.settle();
     }
 
@@ -378,6 +417,68 @@ fn the_command_form_is_found_from_the_palette_kept_saved_and_run() {
     );
 }
 
+/// A kept command step opened from its row is drawn as its summary, with no
+/// SQL to edit: no SQL buffer is made for it, SQL typed for the step is not
+/// taken, and Save writes the step as the command it was kept as.
+#[test]
+fn a_kept_command_step_opens_as_its_summary_with_no_sql_to_edit() {
+    let (_held, root) = isolate("kept_opens_as_summary");
+    let proto = root.join("proto");
+    protocol_folder(&proto, "kept_opens_as_summary");
+    let line = "mkdir -p build && cp input.csv build/copy.csv";
+
+    let mut win = FolderWindow::on(&proto, &root.join("history"));
+    win.start_from_palette(COMMAND_TITLE);
+    win.fill(|draft| {
+        draft.name = "copy_input".to_string();
+        draft.command = line.to_string();
+        draft.reads = vec!["input.csv".to_string()];
+        draft.produces = vec!["build/copy.csv".to_string()];
+    });
+    win.keep();
+    assert!(
+        win.app.making_command().is_none(),
+        "the form was kept: {}",
+        win.said()
+    );
+
+    win.click_step_row("copy_input");
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.step.as_deref(), Some("copy_input"), "{}", win.said());
+    assert!(snap.buffer.is_none(), "no SQL is held: {:?}", snap.buffer);
+    assert!(win.app.step_sql_buffer("copy_input").is_none());
+    assert!(
+        win.last_text
+            .iter()
+            .any(|text| text == "copy_input \u{b7} command"),
+        "the step is drawn as a command: {:?}",
+        win.last_text
+    );
+
+    // SQL typed for the step, as the editor would type it, has no buffer to land in.
+    let ctx = win.ctx.clone();
+    win.app
+        .set_step_sql_text(&ctx, "copy_input", "SELECT 1 AS n");
+    win.settle();
+    assert!(win.app.step_sql_buffer("copy_input").is_none());
+    let kept = win.app.chart_doc().typed_steps().to_vec();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        kept[0].command.as_ref().map(|c| c.command.as_str()),
+        Some(line)
+    );
+
+    win.cmd_s();
+    assert!(
+        win.app.chart_doc().typed_steps().is_empty(),
+        "Save recorded the step: {}",
+        win.said()
+    );
+    let step = saved_step(&proto, "copy_input");
+    assert_eq!(step["command"].as_str(), Some(line), "{step:?}");
+    assert!(step.get("sql").is_none(), "{step:?}");
+}
+
 /// Open the form over a data file's Protocol through the chart palette.
 fn open_form(win: &mut OpWindow) {
     win.palette(ADD_COMMAND_VERB);
@@ -489,8 +590,8 @@ fn a_data_files_protocol_keeps_a_command_step_reopens_and_saves_one_more() {
 }
 
 /// A program named under the programs the command uses is written as a `tool:`
-/// precondition of the step, and what the command prints is kept under the
-/// name given.
+/// precondition of the step, known by its file's contents, what the command
+/// prints is kept under the name given, and arc runs the saved step.
 #[test]
 fn a_program_named_is_saved_as_the_steps_tool_precondition() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
@@ -517,11 +618,23 @@ fn a_program_named_is_saved_as_the_steps_tool_precondition() {
     assert_eq!(tools.len(), 1, "{step:?}");
     assert_eq!(tools[0]["tool"]["name"].as_str(), Some("wc"), "{step:?}");
     assert_eq!(
-        tools[0]["tool"]["version"].as_str(),
-        Some("$ARC_TOOL --version"),
-        "{step:?}"
+        tools[0]["tool"]["contents"].as_bool(),
+        Some(true),
+        "the program is known by its file's contents: {step:?}"
+    );
+    assert!(
+        tools[0]["tool"].get("version").is_none(),
+        "no version question is asked, which wc does not answer on a Mac: {step:?}"
     );
     assert_eq!(step["output"].as_str(), Some("line_count"), "{step:?}");
+
+    // arc runs the saved step: it finds wc, hashes it and runs the line.
+    let run = arc_with_args(&runner(), win.dir(), &["run"]);
+    assert!(
+        run.succeeded,
+        "arc runs the command:\nstdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
 }
 
 /// A blank command stops Keep: the form stays open and says what it needs,

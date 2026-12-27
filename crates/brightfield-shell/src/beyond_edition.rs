@@ -386,8 +386,35 @@ enum ChildReference<'a> {
     Registry,
 }
 
+/// Whether arc reads `reference` as a name in the registry: two names with one `/` between them,
+/// with or without `@revision`, and not a path that starts `./`, `../` or `/`. arc's own check of
+/// each name's characters is left to arc. The form that adds a step running a Protocol and
+/// `child_reference` both ask here, so a bare `shared` is a registry name to neither.
+#[must_use]
+pub fn names_the_registry(reference: &str) -> bool {
+    if reference.trim() != reference
+        || reference.starts_with('/')
+        || reference.starts_with("./")
+        || reference.starts_with("../")
+    {
+        return false;
+    }
+    let name = match reference.split_once('@') {
+        Some((_, "")) => return false,
+        Some((name, _)) => name,
+        None => reference,
+    };
+    let mut parts = name.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(namespace), Some(name), None) if !namespace.is_empty() && !name.is_empty()
+    )
+}
+
 /// What `raw`, a step's reference to another Protocol, names. `None` for a reference arc refuses
-/// when it loads the step: a blank one, one with a space at either end, or an absolute path.
+/// when it loads the step: a blank one, one with a space at either end, an absolute path, or one
+/// that is neither a path starting `./` or `../` nor a name in the registry, such as a bare
+/// `shared`.
 fn child_reference(raw: &str) -> Option<ChildReference<'_>> {
     if raw.trim().is_empty()
         || raw.trim() != raw
@@ -400,7 +427,8 @@ fn child_reference(raw: &str) -> Option<ChildReference<'_>> {
     match raw.strip_prefix("./").or_else(|| raw.strip_prefix("../")) {
         Some(rest) if rest.trim().is_empty() => None,
         Some(_) => Some(ChildReference::Folder(raw)),
-        None => Some(ChildReference::Registry),
+        None if names_the_registry(raw) => Some(ChildReference::Registry),
+        None => None,
     }
 }
 
@@ -444,7 +472,11 @@ fn child_beyond(
     let named = dir.join(local);
     let child_dir = match named.canonicalize() {
         Ok(child_dir) => child_dir,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return refused(&named),
+        // The folder did not resolve, so it is named as the step's path reads with its `.`
+        // and `..` taken out, rather than as `parent/../shared`.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return refused(&crate::grants::lexical(&named))
+        }
         Err(_) => return unread(),
     };
     if walk.active.contains(&child_dir) {
@@ -1803,6 +1835,51 @@ mod tests {
         assert_eq!(found_in(&parent, Edition::Managed), None);
     }
 
+    /// A folder under one the system will not let Brightfield look inside does not resolve, so
+    /// the remedy names it as the step's path reads with its `..` taken out.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_folder_that_does_not_resolve_is_named_without_its_dots() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_shared", "../locked/shared"),
+        );
+        let locked = tmp.path().join("locked");
+        protocol_in(
+            &locked,
+            "shared",
+            "name: shared\nengine: duckdb\nsteps: []\n",
+        );
+        let shut = |mode: u32| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode))
+                .expect("the permissions are set");
+        };
+        shut(0o000);
+        if locked.join("shared").canonicalize().is_ok() {
+            // Whoever runs this reads past permissions, as root does, so there is no refusal
+            // to read here.
+            shut(0o755);
+            return;
+        }
+        let beyond = found_in(&parent, Edition::Managed);
+        shut(0o755);
+        let folder = parent
+            .parent()
+            .expect("the folder the Protocols are in")
+            .join("locked")
+            .join("shared");
+        assert_eq!(
+            beyond.expect("the step is found").reason,
+            Reason::RefusedProtocol {
+                reference: "../locked/shared".to_string(),
+                folder,
+            }
+        );
+    }
+
     /// arc reads the other Protocol's folder when the step runs, so a step ahead of it could
     /// write a Protocol there. With nothing to read before the run, the managed edition holds the
     /// step back, and the full edition, which runs each kind of step, does not.
@@ -1884,7 +1961,15 @@ mod tests {
             "parent",
             &running("parent", "run_shared", "../x"),
         );
-        for reference in ["", " ../shared", "/abs/shared", "../"] {
+        for reference in [
+            "",
+            " ../shared",
+            "/abs/shared",
+            "../",
+            "shared",
+            "a/b/c",
+            "acme/",
+        ] {
             assert_eq!(
                 child_beyond(
                     &parent,
@@ -1900,6 +1985,10 @@ mod tests {
         assert_eq!(child_reference(" ../shared"), None);
         assert_eq!(child_reference("/abs/shared"), None);
         assert_eq!(child_reference("../"), None);
+        // A bare name is neither a folder's path nor a name in the registry, to arc and to the
+        // form alike.
+        assert_eq!(child_reference("shared"), None);
+        assert_eq!(child_reference("acme/shared@"), None);
         assert_eq!(
             child_reference("../shared"),
             Some(ChildReference::Folder("../shared"))

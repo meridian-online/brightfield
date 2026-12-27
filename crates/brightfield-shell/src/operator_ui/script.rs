@@ -441,6 +441,24 @@ fn step_name(draft: &OperatorDraft) -> String {
 
 /// The key's name, `required` beside it when it is, and arc's description.
 pub(super) fn draw_label(key: &str, cx: &OperatorFieldCx<'_>, ui: &mut egui::Ui) {
+    let description = cx
+        .schema
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    draw_label_saying(key, description, cx, ui);
+}
+
+/// The key's name, `required` beside it when it is, and `description` under
+/// them when there is one: arc's ([`draw_label`]), or a sentence of the form's
+/// own.
+pub(super) fn draw_label_saying(
+    key: &str,
+    description: Option<&str>,
+    cx: &OperatorFieldCx<'_>,
+    ui: &mut egui::Ui,
+) {
     let sem = semantic(cx.mode.is_dark());
     let font = ui_font();
     let muted = chrome::colour(sem.text.muted);
@@ -458,14 +476,8 @@ pub(super) fn draw_label(key: &str, cx: &OperatorFieldCx<'_>, ui: &mut egui::Ui)
             );
         }
     });
-    if let Some(desc) = cx
-        .schema
-        .get("description")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-    {
-        ui.label(egui::RichText::new(desc).font(font).color(muted));
+    if let Some(description) = description {
+        ui.label(egui::RichText::new(description).font(font).color(muted));
     }
 }
 

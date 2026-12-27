@@ -40,11 +40,6 @@ pub const NOTICE: &str = "A command runs on your Mac outside Brightfield's check
 /// a run refuses, and what naming a program changes about later runs.
 pub const PROGRAMS_HINT: &str = "Name each program the command starts, apart from the shell's own commands and the basic file commands such as cp, mv and mkdir. Run refuses a step that starts a program it does not name, and a line the shell cannot read. A step that names its programs is skipped on a later run until its command, what it reads, what it produces or one of its programs changes.";
 
-/// The version line written for each program named: arc runs it with the
-/// program it found bound to `ARC_TOOL`, so the version reported is that
-/// program's own.
-const TOOL_VERSION: &str = "$ARC_TOOL --version";
-
 /// The step name a new command step is offered, made free of the Protocol's
 /// own before the form opens.
 const DEFAULT_NAME: &str = "run_command";
@@ -127,8 +122,9 @@ impl CommandDraft {
 
     /// The step as a YAML mapping, its keys in the order a reader of the
     /// Protocol file meets them: the name, the description, the command, what
-    /// it reads and produces, a `tool:` precondition for each program, and the
-    /// name its output is kept under. A key with nothing to say is left out.
+    /// it reads and produces, a `tool:` precondition for each program, known
+    /// by the contents of the file its name finds, and the name its output is
+    /// kept under. A key with no value to write is left out.
     fn mapping(&self) -> serde_yaml::Mapping {
         use serde_yaml::{Mapping, Value};
         let names =
@@ -155,7 +151,11 @@ impl CommandDraft {
                 .map(|program| {
                     let mut tool = Mapping::new();
                     tool.insert("name".into(), program.into());
-                    tool.insert("version".into(), TOOL_VERSION.into());
+                    // The program is known by the bytes of the file its name
+                    // finds, since a version question is one some programs do
+                    // not answer (`wc --version` fails on a Mac), and arc
+                    // refuses the run when it gets no answer.
+                    tool.insert("contents".into(), true.into());
                     let mut precondition = Mapping::new();
                     precondition.insert("tool".into(), Value::Mapping(tool));
                     Value::Mapping(precondition)
@@ -823,23 +823,45 @@ mod tests {
         let mut draft = draft("python3 scripts/tidy.py && jq . out.json");
         draft.programs = vec!["python3".to_string(), " jq ".to_string()];
         let step = read_back(&draft, "  ");
-        let tools: Vec<(Option<String>, Option<String>)> = step
+        let tools: Vec<(Option<String>, Option<String>, bool)> = step
             .preconditions
             .iter()
             .map(|precondition| match precondition {
-                arc::spec::Precondition::Tool { tool } => (tool.name.clone(), tool.version.clone()),
+                arc::spec::Precondition::Tool { tool } => {
+                    (tool.name.clone(), tool.version.clone(), tool.contents)
+                }
                 other => panic!("a tool precondition, not {other:?}"),
             })
             .collect();
-        let version = Some("$ARC_TOOL --version".to_string());
         assert_eq!(
             tools,
             [
-                (Some("python3".to_string()), version.clone()),
-                (Some("jq".to_string()), version)
+                (Some("python3".to_string()), None, true),
+                (Some("jq".to_string()), None, true)
             ]
         );
         assert!(draft.faults(&none_taken()).is_empty());
+    }
+
+    /// A step written by hand, or saved by an earlier Brightfield, that asks a
+    /// program its version still loads and reads as a command step, its
+    /// version line as written.
+    #[test]
+    fn a_saved_step_that_asks_a_programs_version_still_reads() {
+        let text = "name: p\nengine: duckdb\nsteps:\n  - name: count_lines\n    \
+                    command: wc -l in.csv\n    preconditions:\n      - tool:\n          \
+                    name: python3\n          version: $ARC_TOOL --version\n";
+        let manifest = brightfield_protocol::parse_manifest_str(text).expect("arc loads it");
+        let step = &manifest.steps[0];
+        match &step.preconditions[0] {
+            arc::spec::Precondition::Tool { tool } => {
+                assert_eq!(tool.version.as_deref(), Some("$ARC_TOOL --version"));
+                assert!(!tool.contents);
+            }
+            other => panic!("a tool precondition, not {other:?}"),
+        }
+        let read = crate::generated::parse_command_step(step).expect("a command step");
+        assert_eq!(read.argument, "wc -l in.csv");
     }
 
     #[test]

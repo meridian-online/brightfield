@@ -21,10 +21,11 @@ use std::time::{Duration, Instant, SystemTime};
 use brightfield_workbench::{chrome, Tone};
 use meridian_design::{semantic, spacing};
 
+use crate::beyond_edition::names_the_registry;
 use crate::operator_form::field_id;
 use crate::protocol::{mono_font, ui_font};
 
-use super::script::draw_label;
+use super::script::{draw_label, draw_label_saying};
 use super::{
     slug_step_name, OperatorBegin, OperatorDraft, OperatorFieldCx, OperatorStart, OperatorUi, Stage,
 };
@@ -206,30 +207,6 @@ pub const FROM_THE_REGISTRY: &str = "A Protocol from the registry cannot be run 
 /// arc refuses as written.
 pub const NOT_A_FOLDERS_PATH: &str =
     "Start the path with ./ or ../, such as ../shared, so that it names a folder from this Protocol's folder.";
-
-/// Whether arc reads `reference` as a name in the registry: two names with one
-/// `/` between them, with or without `@revision`, and not a path that starts
-/// `./`, `../` or `/`. arc's own check of each name's characters is left to arc.
-#[must_use]
-pub fn names_the_registry(reference: &str) -> bool {
-    if reference.trim() != reference
-        || reference.starts_with('/')
-        || reference.starts_with("./")
-        || reference.starts_with("../")
-    {
-        return false;
-    }
-    let name = match reference.split_once('@') {
-        Some((_, "")) => return false,
-        Some((name, _)) => name,
-        None => reference,
-    };
-    let mut parts = name.split('/');
-    matches!(
-        (parts.next(), parts.next(), parts.next()),
-        (Some(namespace), Some(name), None) if !namespace.is_empty() && !name.is_empty()
-    )
-}
 
 /// What the `protocol` field says in place of its chips when a look found no
 /// folder holding a Protocol.
@@ -692,25 +669,7 @@ fn draw_protocol(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
     let muted = chrome::colour(sem.text.muted);
     // The field's name and its required mark, with a sentence of this form's
     // in place of arc's description, which offers a name from the registry.
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new("protocol")
-                .font(font.clone())
-                .color(chrome::colour(sem.text.primary)),
-        );
-        if cx.required {
-            ui.label(
-                egui::RichText::new("required")
-                    .font(font.clone())
-                    .color(muted),
-            );
-        }
-    });
-    ui.label(
-        egui::RichText::new(PROTOCOL_ASKS)
-            .font(font.clone())
-            .color(muted),
-    );
+    draw_label_saying("protocol", Some(PROTOCOL_ASKS), cx, ui);
 
     let current = text_of(cx.draft, "protocol").to_string();
     let mut chosen: Option<String> = None;

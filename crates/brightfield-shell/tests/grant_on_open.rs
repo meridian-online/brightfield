@@ -353,6 +353,51 @@ fn a_protocol_whose_step_runs_one_in_an_ungranted_folder_asks_for_it() {
     );
 }
 
+/// A Protocol reached through another: this one runs `../shared`, which runs `../other`. The
+/// open reads each one's steps, so once `shared` is granted `other` is asked for, which is what
+/// the banner over a refused folder tells the analyst to expect on opening the Protocol again.
+/// `other` runs this Protocol back, and the walk ends there.
+#[test]
+fn a_protocol_run_through_another_asks_for_its_folder_too() {
+    let root = folder("runs-through-another");
+    let running = |name: &str, reference: &str| {
+        format!(
+            "name: {name}\nengine: duckdb\nsteps:\n  - name: run_next\n    \
+             op: run_protocol@1\n    with:\n      protocol: {reference}\n"
+        )
+    };
+    let dir = root.join("protocol");
+    let shared = root.join("shared");
+    let other = root.join("other");
+    for (at, name, reference) in [
+        (&dir, "first", "../shared"),
+        (&shared, "shared", "../other"),
+        (&other, "other", "../protocol"),
+    ] {
+        protocol_in(at, None);
+        std::fs::write(at.join("arcform.yaml"), running(name, reference)).expect("its manifest");
+    }
+
+    let store = Grants::in_memory();
+    store.grant(&dir).expect("the Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![shared.clone()])),
+        "the folder between is asked for first, since what it runs is not read before that"
+    );
+    store.grant(&shared).expect("the folder between is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        expected(OpenOutcome::NeedsGrant(vec![other.clone()])),
+        "the folder reached through it is asked for on the next open"
+    );
+    store.grant(&other).expect("the last folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        OpenOutcome::Opened
+    );
+}
+
 #[test]
 fn a_source_whose_folder_is_gone_is_reported_missing_not_asked_for() {
     let root = folder("gone-source");
