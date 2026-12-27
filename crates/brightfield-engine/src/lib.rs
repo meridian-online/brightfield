@@ -52,6 +52,7 @@ pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
+pub use brightfield_spec::ast::TableSource;
 pub use column_sources::ColumnSources;
 pub use extensions::Extensions;
 pub use join_profile::{
@@ -82,7 +83,7 @@ pub use profile::{
 };
 pub use rows::{
     CellLiteral, DistinctValues, RegionReader, RowsView, TableInputColumn, TableInputPage,
-    TableInputQuery, TableInputRow, TableSource, Unmatched, UNMATCHED_BLANK,
+    TableInputQuery, TableInputRow, Unmatched, UNMATCHED_BLANK,
 };
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
 pub use sql_ast::{

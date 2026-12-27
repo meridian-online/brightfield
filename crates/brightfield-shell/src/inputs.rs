@@ -99,6 +99,7 @@ impl PageInputsState {
 pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
     let mut state = std::mem::take(&mut doc.page_inputs);
     let mut stale_clears: Vec<InputAction> = Vec::new();
+    let mut slider_updates: Vec<(String, f64, f64, Option<f64>, f64)> = Vec::new();
     if let Some(live) = doc.live_dashboard() {
         let generation = live.generation();
         let needs_build = !state.built;
@@ -139,7 +140,11 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
             }
             let session = live.session();
             for model in state.menus.values_mut() {
-                if needs_build || model.filter_by.is_some() {
+                let param_source = model
+                    .from
+                    .as_ref()
+                    .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                if needs_build || model.filter_by.is_some() || param_source {
                     if let Ok(Some(clear)) = model.refresh(session) {
                         stale_clears.push(clear);
                     }
@@ -147,26 +152,65 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                 model.sync_from_session(session);
             }
             for model in state.sliders.values_mut() {
-                if needs_build || (model.filter_by.is_some() && model.derives_range()) {
-                    let _ = model.refresh(session);
+                let param_source = model
+                    .from
+                    .as_ref()
+                    .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                if needs_build
+                    || ((model.filter_by.is_some() || param_source) && model.derives_range())
+                {
+                    if let Ok(reconcile) = model.refresh(session) {
+                        if !needs_build {
+                            slider_updates.push((
+                                model.key().to_string(),
+                                model.min,
+                                model.max,
+                                model.step,
+                                model.value,
+                            ));
+                        }
+                        if let Some(action) = reconcile {
+                            stale_clears.push(action);
+                        }
+                    }
                 }
             }
             for model in state.searches.values_mut() {
-                if needs_build || model.filter_by.is_some() {
+                let param_source = model
+                    .from
+                    .as_ref()
+                    .is_some_and(brightfield_engine::TableSource::is_param_ref);
+                if needs_build || model.filter_by.is_some() || param_source {
                     let _ = model.refresh(session);
                 }
                 model.sync_from_session(session);
             }
-            for model in state.tables.values_mut() {
-                if needs_build || model.filter_by.is_some() {
-                    let _ = model.refresh(session);
+            let mut reloaded_tables: Vec<String> = Vec::new();
+            for (path, model) in &mut state.tables {
+                if needs_build || model.filter_by.is_some() || model.from.is_param_ref() {
+                    if let Ok(Some(clear)) = model.refresh(session) {
+                        stale_clears.push(clear);
+                        reloaded_tables.push(path.clone());
+                    }
                 }
                 model.sync_from_session(session);
+            }
+            for path in reloaded_tables {
+                state.table_hover_seen.shift_remove(&path);
             }
             state.last_generation = Some(generation);
         }
     }
     doc.page_inputs = state;
+    for (key, min, max, step, value) in slider_updates {
+        doc.interval_drags.sync_shown(&key, value);
+        if let Some(ctrl) = doc.composed.intervals.iter_mut().find(|c| c.key() == key) {
+            ctrl.min = min;
+            ctrl.max = max;
+            ctrl.step = step;
+            ctrl.value = value;
+        }
+    }
     if !stale_clears.is_empty() {
         for clear in stale_clears {
             doc.apply_input_action(clear);
@@ -378,8 +422,12 @@ pub(crate) fn draw_page_inputs(
             let session = live.session();
             for (path, col, reset) in table_sorts {
                 if let Some(model) = state.tables.get_mut(&path) {
-                    if model.toggle_sort(&col, reset, session).is_ok() {
+                    if let Ok(clear) = model.toggle_sort(&col, reset, session) {
                         repaint = true;
+                        state.table_hover_seen.shift_remove(&path);
+                        if let Some(action) = clear {
+                            actions.push(action);
+                        }
                     }
                 }
             }

@@ -1642,10 +1642,12 @@ impl ChartDoc {
     }
 
     /// Install a new live session, clearing cached page-input widgets so the
-    /// next frame rebuilds them for the incoming spec, and register seeded
-    /// non-grid selections held on the incoming session.
+    /// next frame rebuilds them for the incoming spec, replacing non-grid
+    /// active selections with those held on the incoming session.
     pub(super) fn replace_live(&mut self, live: LiveDashboard) -> Option<LiveDashboard> {
         self.page_inputs.clear();
+        self.active_selections
+            .retain(|(_, c)| c.0 == crate::app::GRID_CONTRIBUTOR);
         let previous = self.live.replace(live);
         self.register_seeded_selections();
         previous
@@ -1677,9 +1679,10 @@ impl ChartDoc {
     }
 
     /// Restore previously parked active selection handles after attaching the
-    /// session.
+    /// session, keeping any seeded non-grid selections held by the live session.
     pub(crate) fn restore_active_selections(&mut self, selections: Vec<(String, ComponentPath)>) {
         self.active_selections = selections;
+        self.register_seeded_selections();
     }
 
     /// Whether a live session is behind this document — whether gestures can

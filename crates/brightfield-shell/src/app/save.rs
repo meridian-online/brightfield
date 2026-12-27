@@ -838,6 +838,7 @@ impl ChartDoc {
         self.versions.clear_cursor();
         // The version's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
+        self.register_seeded_selections();
         true
     }
 }
@@ -939,6 +940,11 @@ data:
     - { grp: A, x: 1, y: 10 }
     - { grp: B, x: 2, y: 20 }
 vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: grp
+    value: A
   - input: search
     as: $f
     from: t
@@ -960,6 +966,10 @@ vconcat:
         crate::inputs::sync_page_inputs(&mut doc);
         assert_eq!(doc.page_inputs.menus.len(), 1);
         assert!(doc.page_inputs.searches.is_empty());
+        assert!(
+            !doc.selection_active(),
+            "unseeded initial spec starts with no active selections"
+        );
 
         let shown = doc.show_version(
             "v1",
@@ -968,11 +978,11 @@ vconcat:
             VERSION_SPEC,
         );
         assert!(shown, "version loads");
-        crate::inputs::sync_page_inputs(&mut doc);
         assert!(
-            doc.page_inputs.menus.is_empty(),
-            "old menu cleared on version swap"
+            doc.selection_active(),
+            "previewed version's seeded menu value is tracked"
         );
+        crate::inputs::sync_page_inputs(&mut doc);
         assert_eq!(
             doc.page_inputs.searches.len(),
             1,
@@ -980,6 +990,10 @@ vconcat:
         );
 
         assert!(doc.return_to_now(), "returns to original live session");
+        assert!(
+            !doc.selection_active(),
+            "returning to an unseeded session must not leak the previewed version's selection"
+        );
         crate::inputs::sync_page_inputs(&mut doc);
         assert_eq!(
             doc.page_inputs.menus.len(),

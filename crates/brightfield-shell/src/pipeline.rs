@@ -1182,14 +1182,11 @@ fn interval_controls(spec: &Spec, session: Option<&Session>) -> Vec<IntervalCont
             let mut derived_from_data = false;
             if min.is_none() || max.is_none() {
                 if let (Some(session), Some(from), Some(col)) =
-                    (session, s.from.as_deref(), s.source_column.as_deref())
+                    (session, s.from.as_ref(), s.source_column.as_deref())
                 {
-                    if let Ok(Some((lo, hi))) = session.column_min_max(
-                        &brightfield_engine::TableSource::plain(from),
-                        col,
-                        s.filter_by.as_deref(),
-                        &s.path.0,
-                    ) {
+                    if let Ok(Some((lo, hi))) =
+                        session.column_min_max(from, col, s.filter_by.as_deref(), &s.path.0)
+                    {
                         if min.is_none() {
                             min = Some(lo);
                             derived_from_data = true;

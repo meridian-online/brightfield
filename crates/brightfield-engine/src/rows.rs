@@ -1,6 +1,6 @@
 //! Step row queries, windowed grid reads, hover point and bin probes, unmatched keys, and distinct column values.
 
-use brightfield_spec::ast::{table_named, SpecValue};
+use brightfield_spec::ast::{table_named, SpecValue, TableSource};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::emit::{
     collect_marks, emit_rows_query, rows_source, selection_node, RowsAudience,
@@ -17,46 +17,6 @@ use super::{
     collect_column_refs, condition_has_star, escape_ident, gate_condition, gate_order,
     ordered_window_sql, serialized_sql, stored_order_window_sql, unordered_window_sql, Session,
 };
-
-/// Table reference for an input-widget query: either a single table name (which
-/// may contain a literal dot or start with `$` to resolve via a parameter) or a
-/// schema-qualified path such as `["my_schema", "my_table"]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TableSource {
-    /// Plain table name or `$param` reference, quoted as one identifier.
-    Plain(String),
-    /// Schema/catalog-qualified path, with each segment quoted separately and
-    /// joined by `.`.
-    Qualified(Vec<String>),
-}
-
-impl TableSource {
-    /// Construct a plain (single-identifier or `$param`) table source.
-    #[must_use]
-    pub fn plain(name: impl Into<String>) -> Self {
-        Self::Plain(name.into())
-    }
-
-    /// Construct a schema-qualified table source from path segments. A
-    /// single-segment path becomes [`Self::Plain`].
-    #[must_use]
-    pub fn qualified(parts: Vec<String>) -> Option<Self> {
-        match parts.len() {
-            0 => None,
-            1 => parts.into_iter().next().map(Self::Plain),
-            _ => Some(Self::Qualified(parts)),
-        }
-    }
-
-    /// Human-readable table label for logs, errors, and accessibility names.
-    #[must_use]
-    pub fn display_name(&self) -> String {
-        match self {
-            Self::Plain(name) => name.clone(),
-            Self::Qualified(parts) => parts.join("."),
-        }
-    }
-}
 
 /// Parameters for [`Session::table_input_page`].
 #[derive(Debug, Clone, Copy)]
@@ -200,20 +160,35 @@ fn table_cell_at(
                 any.downcast_ref::<Float32Array>()
                     .map_or(0.0, |a| a.value(row)),
             );
-            (format_table_float(v), Some(ScalarValue::Float(v)))
+            let scalar = if v.is_finite() {
+                ScalarValue::Float(v)
+            } else {
+                ScalarValue::Text(v.to_string().to_lowercase())
+            };
+            (format_table_float(v), Some(scalar))
         }
         DataType::Float64 => {
             let v = any
                 .downcast_ref::<Float64Array>()
                 .map_or(0.0, |a| a.value(row));
-            (format_table_float(v), Some(ScalarValue::Float(v)))
+            let scalar = if v.is_finite() {
+                ScalarValue::Float(v)
+            } else {
+                ScalarValue::Text(v.to_string().to_lowercase())
+            };
+            (format_table_float(v), Some(scalar))
         }
         DataType::Decimal128(_, scale) => {
             let raw = any
                 .downcast_ref::<Decimal128Array>()
                 .map_or(0, |a| a.value(row));
             let v = (raw as f64) / 10_f64.powi(i32::from(*scale));
-            (format_table_float(v), Some(ScalarValue::Float(v)))
+            let scalar = if v.is_finite() {
+                ScalarValue::Float(v)
+            } else {
+                ScalarValue::Text(v.to_string().to_lowercase())
+            };
+            (format_table_float(v), Some(scalar))
         }
         DataType::Date32 | DataType::Date64 => {
             let text =
@@ -2176,6 +2151,43 @@ vconcat:
                 .column_min_max(&dotted, "score", None, "")
                 .expect("dotted min/max"),
             Some((5.0, 15.0))
+        );
+    }
+
+    #[test]
+    fn table_input_page_encodes_non_finite_floats_as_text_literals() {
+        let session = distinct_fixture_session();
+        session
+            .conn
+            .execute_batch(
+                "CREATE TABLE floats (v DOUBLE); \
+                 INSERT INTO floats VALUES (1.5), ('nan'::DOUBLE), ('inf'::DOUBLE), ('-inf'::DOUBLE);",
+            )
+            .expect("create floats table");
+        let page = session
+            .table_input_page(&TableInputQuery {
+                source: &TableSource::plain("floats"),
+                columns: None,
+                filter_by: None,
+                self_source: "",
+                sort: None,
+                offset: 0,
+                limit: 10,
+            })
+            .expect("floats page");
+        assert_eq!(page.rows.len(), 4);
+        assert_eq!(page.rows[0].values[0], Some(ScalarValue::Float(1.5)));
+        assert_eq!(
+            page.rows[1].values[0],
+            Some(ScalarValue::Text("nan".to_string()))
+        );
+        assert_eq!(
+            page.rows[2].values[0],
+            Some(ScalarValue::Text("inf".to_string()))
+        );
+        assert_eq!(
+            page.rows[3].values[0],
+            Some(ScalarValue::Text("-inf".to_string()))
         );
     }
 }

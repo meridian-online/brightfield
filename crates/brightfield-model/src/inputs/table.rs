@@ -92,6 +92,8 @@ pub struct PageTableModel {
     pub published_row: Option<usize>,
     /// Last compiled `filterBy` SQL observed, to detect when a reload is needed.
     last_filter_sql: Option<String>,
+    /// Last resolved SQL `FROM` target observed, to detect `from: $param` switches.
+    last_source_sql: Option<String>,
     /// Whether the initial batch has been fetched.
     loaded: bool,
 }
@@ -188,23 +190,33 @@ impl PageTableModel {
             sort: None,
             published_row: None,
             last_filter_sql: None,
+            last_source_sql: None,
             loaded: false,
         })
     }
 
-    /// Load the initial batch, or reload from offset 0 when `filterBy` changed.
-    pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
+    /// Load the initial batch, or reload from offset 0 when `filterBy` or a
+    /// `from: $param` source table changed. Returns `Ok(Some(ClearSelect))`
+    /// when a reload invalidated a previously published hover row.
+    pub fn refresh(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
         let current_filter =
             session.compiled_filter_sql(self.filter_by.as_deref(), &self.contributor.0);
-        if self.loaded && current_filter == self.last_filter_sql {
-            return Ok(());
+        let current_source = session.format_table_source(&self.from).0;
+        if self.loaded
+            && current_filter == self.last_filter_sql
+            && self.last_source_sql.as_deref() == Some(current_source.as_str())
+        {
+            return Ok(None);
         }
         self.last_filter_sql = current_filter;
+        self.last_source_sql = Some(current_source);
         self.reload(session)
     }
 
     /// Force a reload from offset 0 under the current sort and `filterBy`.
-    pub fn reload(&mut self, session: &Session) -> Result<(), String> {
+    /// Invalidates `published_row` and returns `Ok(Some(ClearSelect))` when a
+    /// previously hovered row clause must be retracted.
+    pub fn reload(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
         let page = session
             .table_input_page(&TableInputQuery {
                 source: &self.from,
@@ -255,7 +267,20 @@ impl PageTableModel {
         self.total_rows = page.total_rows;
         self.rows = page.rows;
         self.loaded = true;
-        Ok(())
+        let clear = if self.published_row.take().is_some() {
+            match &self.target {
+                Some(InputTarget::Selection { name, contributor }) => {
+                    Some(InputAction::ClearSelect {
+                        name: name.clone(),
+                        contributor: contributor.clone(),
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(clear)
     }
 
     /// Whether more rows remain in DuckDB beyond `self.rows.len()`.
@@ -292,13 +317,14 @@ impl PageTableModel {
 
     /// Click a column header: plain click sorts ascending then toggles
     /// descending; `reset` (Cmd/Ctrl-click) clears the sort order. Reloads
-    /// batch 0 from DuckDB.
+    /// batch 0 from DuckDB and returns `Ok(Some(ClearSelect))` when a hovered
+    /// row clause was invalidated.
     pub fn toggle_sort(
         &mut self,
         column: &str,
         reset: bool,
         session: &Session,
-    ) -> Result<(), String> {
+    ) -> Result<Option<InputAction>, String> {
         if reset {
             self.sort = None;
         } else if let Some(ref mut cur) = self.sort {
@@ -550,5 +576,89 @@ columns: [name, score]
                 contributor: table.contributor.clone(),
             })
         );
+    }
+
+    #[test]
+    fn table_reload_and_sort_retract_stale_hover_clause() {
+        let yaml = r#"
+params:
+  q: { select: intersect }
+  hover: { select: intersect }
+data:
+  t:
+    - { name: Alice, score: 10 }
+    - { name: Bob, score: 20 }
+input: table
+from: t
+filterBy: $q
+as: $hover
+columns: [name, score]
+"#;
+        let (spec, mut session) = load(yaml);
+        let mut table = first_table(&spec);
+        assert_eq!(table.refresh(&session).expect("load"), None);
+        assert!(table.hover_action(Some(0)).is_some());
+        assert_eq!(table.published_row, Some(0));
+
+        // Filtering via $q replaces row 0 (Alice -> Bob); refresh must
+        // invalidate published_row and emit ClearSelect so a pointer still
+        // resting on row 0 publishes Bob next frame.
+        session.set_selection_state(
+            "q",
+            ComponentPath("other".to_string()),
+            Predicate::Point {
+                column: "\"name\"".to_string(),
+                values: vec![ScalarValue::Text("Bob".to_string())],
+                meta: None,
+            },
+        );
+        let clear = table.refresh(&session).expect("filtered refresh");
+        assert_eq!(table.published_row, None);
+        assert_eq!(
+            clear,
+            Some(InputAction::ClearSelect {
+                name: "hover".to_string(),
+                contributor: table.contributor.clone(),
+            })
+        );
+        // Hovering row 0 now publishes Bob instead of being suppressed.
+        let next = table.hover_action(Some(0)).expect("publish new row 0");
+        assert_eq!(
+            next,
+            InputAction::Select {
+                name: "hover".to_string(),
+                contributor: table.contributor.clone(),
+                predicate: Predicate::PointSet {
+                    fields: vec!["\"name\"".to_string(), "\"score\"".to_string()],
+                    tuples: vec![vec![
+                        Some(ScalarValue::Text("Bob".to_string())),
+                        Some(ScalarValue::Int(20)),
+                    ]],
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn table_param_source_reloads_when_table_param_changes() {
+        let yaml = r#"
+params:
+  tbl: a
+data:
+  a:
+    - { name: FromA }
+  b:
+    - { name: FromB }
+input: table
+from: $tbl
+"#;
+        let (spec, mut session) = load(yaml);
+        let mut table = first_table(&spec);
+        table.refresh(&session).expect("load a");
+        assert_eq!(table.rows[0].cells, vec!["FromA"]);
+
+        session.propagate_param("tbl", SpecValue::String("b".to_string()));
+        table.refresh(&session).expect("load b");
+        assert_eq!(table.rows[0].cells, vec!["FromB"]);
     }
 }

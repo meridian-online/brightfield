@@ -89,24 +89,7 @@ pub(crate) fn number_option(input: &Input, key: &str) -> Option<f64> {
 /// names, `$param` references, and schema-qualified `[schema, table]` arrays.
 #[must_use]
 pub fn resolve_from_source(input: &Input) -> Option<TableSource> {
-    if let Some(ref src) = input.from_source {
-        return Some(TableSource::plain(src.clone()));
-    }
-    match input.options.get("from") {
-        Some(ValueOrParamRef::Param(p)) => Some(TableSource::plain(format!("${}", p.0))),
-        Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(TableSource::plain(s.clone())),
-        Some(ValueOrParamRef::Value(SpecValue::Array(parts))) => {
-            let names: Vec<String> = parts
-                .iter()
-                .filter_map(|v| match v {
-                    SpecValue::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect();
-            TableSource::qualified(names)
-        }
-        _ => None,
-    }
+    TableSource::from_input(input)
 }
 
 /// Double-quote a SQL column identifier, doubling embedded quotes.

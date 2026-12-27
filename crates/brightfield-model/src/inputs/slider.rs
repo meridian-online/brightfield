@@ -165,8 +165,15 @@ impl PageSliderModel {
 
     /// Query DuckDB for data-derived `min`/`max` (honouring `filterBy`), set
     /// default step `(max - min) / 500` when derived without explicit `step:`,
-    /// and reconcile the initial value.
-    pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
+    /// and reconcile the value and any held selection clause when the range
+    /// shifts.
+    ///
+    /// Returns `Ok(Some(action))` when a post-seed range shift requires
+    /// retracting or updating an active selection clause (or clamping a bound
+    /// scalar parameter) in DuckDB.
+    pub fn refresh(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
+        let old_min = self.min;
+        let old_max = self.max;
         let mut derived_from_data = false;
         if self.derives_range() {
             if let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) {
@@ -193,6 +200,7 @@ impl PageSliderModel {
             }
         }
 
+        let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
         if !self.seeded {
             self.seeded = true;
             let param_val = match &self.target {
@@ -211,14 +219,60 @@ impl PageSliderModel {
                 SliderSelectMode::Interval => self.max,
                 SliderSelectMode::Param | SliderSelectMode::Point => (self.min + self.max) / 2.0,
             });
-            let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
             self.value = raw.clamp(lo, hi);
+            return Ok(None);
+        }
+
+        let held_clause = match &self.target {
+            Some(InputTarget::Selection { name, contributor }) => session
+                .current_selections()
+                .get(name)
+                .and_then(|entries| entries.iter().find(|(c, _)| c == contributor))
+                .map(|(_, pred)| pred),
+            _ => None,
+        };
+        let out_of_range = self.value < lo || self.value > hi;
+        if out_of_range {
+            self.value = match self.mode {
+                SliderSelectMode::Interval => self.max,
+                SliderSelectMode::Param | SliderSelectMode::Point => self.value.clamp(lo, hi),
+            };
+            let action = match &self.target {
+                Some(InputTarget::Selection { name, contributor }) if held_clause.is_some() => {
+                    Some(InputAction::ClearSelect {
+                        name: name.clone(),
+                        contributor: contributor.clone(),
+                    })
+                }
+                Some(InputTarget::Param(_)) => self.action_for(self.value),
+                _ => None,
+            };
+            return Ok(action);
+        }
+
+        if let Some(pred) = held_clause {
+            if self.mode == SliderSelectMode::Interval {
+                let held_lo_differs = match pred {
+                    Predicate::Interval {
+                        lo: ScalarValue::Float(v),
+                        ..
+                    } => (*v - self.min).abs() > f64::EPSILON,
+                    _ => (self.min - old_min).abs() > f64::EPSILON,
+                };
+                if held_lo_differs {
+                    return Ok(self.action_for(self.value));
+                }
+            }
+        } else if self.mode == SliderSelectMode::Interval
+            && (self.value - old_max).abs() <= f64::EPSILON
+        {
+            // Resting at the top of an unfiltered range tracks the new max.
+            self.value = self.max;
         } else {
-            let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
             self.value = self.value.clamp(lo, hi);
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Display label: explicit `label:`, else parameter/selection name, else
@@ -454,6 +508,78 @@ vconcat:
         assert_eq!(
             slider.value, 8.0,
             "live session param must take precedence over static YAML value:"
+        );
+    }
+
+    #[test]
+    fn filter_by_slider_reconciles_stale_selection_clause_when_range_shifts() {
+        let yaml = r#"
+params:
+  cat: { select: intersect }
+  q: { select: intersect }
+data:
+  t:
+    - { kind: a, v: 10 }
+    - { kind: a, v: 50 }
+    - { kind: b, v: 100 }
+    - { kind: b, v: 200 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    filterBy: $cat
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: v
+"#;
+        let (spec, mut session) = load(yaml);
+        let mut slider = first_slider(&spec);
+        // Restrict to kind = b -> range [100, 200], then drag slider to 120.
+        session.set_selection_state(
+            "cat",
+            ComponentPath("other".to_string()),
+            Predicate::Point {
+                column: "\"kind\"".to_string(),
+                values: vec![ScalarValue::Text("b".to_string())],
+                meta: None,
+            },
+        );
+        assert_eq!(slider.refresh(&session).expect("cat=b"), None);
+        assert_eq!((slider.min, slider.max), (100.0, 200.0));
+        slider.value = 120.0;
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = slider.action_for(120.0)
+        else {
+            panic!("expected Select");
+        };
+        session.set_selection_state(&name, contributor.clone(), predicate);
+
+        // Switch upstream category to kind = a -> range [10, 50]; 120 is out
+        // of bounds, so refresh resets to 50 and returns ClearSelect.
+        session.set_selection_state(
+            "cat",
+            ComponentPath("other".to_string()),
+            Predicate::Point {
+                column: "\"kind\"".to_string(),
+                values: vec![ScalarValue::Text("a".to_string())],
+                meta: None,
+            },
+        );
+        let clear = slider.refresh(&session).expect("cat=a");
+        assert_eq!((slider.min, slider.max, slider.value), (10.0, 50.0, 50.0));
+        assert_eq!(
+            clear,
+            Some(InputAction::ClearSelect {
+                name: "q".to_string(),
+                contributor: slider.contributor.clone(),
+            })
         );
     }
 }

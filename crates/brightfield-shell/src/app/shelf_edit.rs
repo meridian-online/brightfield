@@ -1763,6 +1763,7 @@ impl ChartDoc {
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
+        self.register_seeded_selections();
         true
     }
 

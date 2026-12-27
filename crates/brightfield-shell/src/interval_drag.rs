@@ -139,6 +139,16 @@ impl IntervalDrags {
         handle.pending = Some(value);
     }
 
+    /// Reconcile an existing drag handle's displayed value after an external
+    /// range refresh (such as an upstream `filterBy` selection shifting a
+    /// data-derived slider's `[min, max]`) without queueing a fresh dispatch.
+    pub fn sync_shown(&mut self, key: &str, value: f64) {
+        if let Some(handle) = self.handles.get_mut(key) {
+            handle.shown = value;
+            handle.pending = None;
+        }
+    }
+
     /// Claim `key`'s pending value for dispatch, or `None` when there is
     /// nothing waiting or a dispatch is already outstanding.
     ///

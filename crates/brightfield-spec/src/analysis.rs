@@ -1240,7 +1240,7 @@ pub struct IntervalSlider {
     /// The column the pushed clause is over (`field:` if given, else `column:`).
     pub column: String,
     /// The source table (`from:`) when the slider's range can be read from data.
-    pub from: Option<String>,
+    pub from: Option<crate::ast::TableSource>,
     /// The column in `from:` whose min/max sets the range (`column:`).
     pub source_column: Option<String>,
     /// Optional `filterBy:` selection filtering the range query.
@@ -1314,7 +1314,8 @@ fn collect_interval_sliders(
             let field = text("field").or_else(|| source_column.clone());
             let min = number("min");
             let max = number("max");
-            let has_data_range = node.from_source.is_some() && source_column.is_some();
+            let from = crate::ast::TableSource::from_input(node);
+            let has_data_range = from.is_some() && source_column.is_some();
 
             let mut missing: Vec<String> = Vec::new();
             if selection.is_none() {
@@ -1345,7 +1346,7 @@ fn collect_interval_sliders(
                 path: widget_path,
                 selection,
                 column,
-                from: node.from_source.clone(),
+                from,
                 source_column,
                 filter_by: node.filter_by.as_ref().map(|p| p.0.clone()),
                 label: text("label"),
@@ -6284,6 +6285,37 @@ vconcat:
         assert!(
             validate_crossfilter_columns(&spec).is_ok(),
             "column `c` present only on row 2 must be recognised in inline source schema"
+        );
+    }
+
+    #[test]
+    fn schema_qualified_interval_slider_parses_without_warning() {
+        let yaml = r#"
+params:
+  q: { select: intersect }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: [sales, orders]
+    column: amount
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let mut warnings = Vec::new();
+        let sliders = build_interval_sliders(&spec, &mut warnings);
+        assert!(
+            warnings.is_empty(),
+            "schema-qualified data-derived slider must not warn: {warnings:?}"
+        );
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(
+            sliders[0].from,
+            Some(crate::ast::TableSource::Qualified(vec![
+                "sales".to_string(),
+                "orders".to_string(),
+            ]))
         );
     }
 }

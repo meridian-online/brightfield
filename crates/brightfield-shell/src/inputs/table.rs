@@ -161,7 +161,7 @@ pub(crate) fn draw_table(
                         let Some(row) = model.rows.get(row_idx) else {
                             continue;
                         };
-                        let (row_rect, _) = ui.allocate_exact_size(
+                        let (row_rect, row_resp) = ui.allocate_exact_size(
                             egui::vec2(row_width, TABLE_ROW_HEIGHT),
                             egui::Sense::hover(),
                         );
@@ -170,7 +170,15 @@ pub(crate) fn draw_table(
                             continue;
                         }
                         drawn.rows.push((row_idx, row_vis));
-                        let is_hovered = pointer_pos.is_some_and(|p| row_vis.contains(p));
+                        let occluded = pointer_pos.is_some_and(|p| {
+                            ui.ctx()
+                                .layer_id_at(p)
+                                .is_some_and(|l| l.order > ui.layer_id().order)
+                        });
+                        let is_hovered = !occluded
+                            && (row_resp.hovered()
+                                || pointer_pos.is_some_and(|p| row_vis.contains(p)))
+                            && pointer_pos.is_some_and(|p| row_vis.contains(p));
                         if is_hovered {
                             hovered_row = Some(row_idx);
                         }
