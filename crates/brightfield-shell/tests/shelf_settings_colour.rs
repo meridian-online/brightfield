@@ -40,7 +40,7 @@ use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::{Harness, SnapshotOptions};
-use meridian_design::{semantic, viz};
+use meridian_design::semantic;
 
 /// The Outline rail's default width.
 const WIDTH: f32 = 240.0;
@@ -51,11 +51,6 @@ const NARROWEST: f32 = 160.0;
 /// Where the list's top left sits in the test's window, off the origin so no
 /// reading assumes the list starts at zero.
 const ORIGIN: egui::Pos2 = egui::pos2(12.0, 9.0);
-
-/// Colour's slot in the design system's categorical order, blue, gold, teal,
-/// red, violet, orange, plum, green counted from zero: orange. Read from the
-/// system's order and not from the function that assigns a channel its hue.
-const ORANGE: usize = 5;
 
 /// The four schemes the strip offers, in the order it draws them.
 const OFFERED: [&str; 4] = ["viridis", "blues", "turbo", "meridian"];
@@ -360,11 +355,7 @@ fn expected_ramp(scheme: SequentialScheme) -> Vec<egui::Color32> {
 }
 
 fn hue(mode: Mode) -> egui::Color32 {
-    chrome::colour(if mode.is_dark() {
-        viz::CATEGORICAL_DARK[ORANGE]
-    } else {
-        viz::CATEGORICAL_LIGHT[ORANGE]
-    })
+    chrome::colour(semantic(mode.is_dark()).borders.focus)
 }
 
 fn drawn_row<'a>(frame: &'a Frame, name: &str) -> &'a SettingRowDrawn {
