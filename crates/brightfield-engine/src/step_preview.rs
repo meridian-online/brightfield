@@ -106,7 +106,16 @@ impl ProtocolDbGate {
         let _ = self.register_stop_scoped(stop);
     }
 
-    /// Record `stop` under a unique token so [`StopRegistration`] removes its
+    /// Register `stop` on this gate until the returned [`StopGuard`] is dropped
+    /// so [`Self::begin_run`] interrupts an in-flight read-only DB probe
+    /// promptly without stalling the caller.
+    #[must_use]
+    pub fn register_stop_guard(&self, stop: &PreviewStop) -> StopGuard<'_> {
+        let id = self.register_stop_scoped(stop);
+        StopGuard { gate: self, id }
+    }
+
+    /// Record `stop` under a unique token so [`StopGuard`] removes its
     /// own entry without disturbing concurrent previews.
     fn register_stop_scoped(&self, stop: &PreviewStop) -> u64 {
         let id = self.next_stop_id.fetch_add(1, Ordering::SeqCst);
@@ -195,13 +204,13 @@ impl Drop for ProtocolRunGuard {
     }
 }
 
-/// Removes this preview's registered stop entry when `open_from_protocol_db` exits.
-struct StopRegistration<'a> {
+/// Removes a registered [`PreviewStop`] entry from [`ProtocolDbGate`] on drop.
+pub struct StopGuard<'a> {
     gate: &'a ProtocolDbGate,
     id: u64,
 }
 
-impl Drop for StopRegistration<'_> {
+impl Drop for StopGuard<'_> {
     fn drop(&mut self) {
         self.gate.unregister_stop(self.id);
     }
@@ -1810,13 +1819,9 @@ impl crate::WarmPreview {
         if open.stop.is_stopped() {
             return Err(PreviewRefusal::Superseded);
         }
-        let _stop_reg = open.db_path.map(|_| {
-            let id = open.db_gate.register_stop_scoped(open.stop);
-            StopRegistration {
-                gate: open.db_gate,
-                id,
-            }
-        });
+        let _stop_reg = open
+            .db_path
+            .map(|_| open.db_gate.register_stop_guard(open.stop));
 
         let mut requests = open.extensions.requests.to_vec();
         if reads_a_workbook(open.step_sql) && !requests.iter().any(|r| r.name == "excel") {

@@ -634,6 +634,7 @@ mod tests {
                     picked_step: None,
                     filter_matches: None,
                     row_counts: None,
+                    cte_measurements: None,
                     warning_badges: None,
                 },
                 std::slice::from_ref(&hull),
