@@ -283,6 +283,7 @@ mod possible_copies;
 mod predicate_readout;
 mod preferences;
 mod preview_connections;
+mod protocol_canvas_motion;
 mod protocol_contract;
 mod protocol_filter_bar;
 mod protocol_panels;

@@ -113,6 +113,18 @@ impl MeridianApp {
                 }
                 ctx.request_repaint();
             }
+            crate::preferences::PreferencesAction::SetAmbientField(enabled) => {
+                self.set_ambient_field(enabled);
+                if self.persist_appearance {
+                    if let Err(why) = crate::preferences::save_ambient_field(enabled) {
+                        self.toasts.push(Toast::new(
+                            Severity::Warning,
+                            format!("Could not save ambient background setting: {why}"),
+                        ));
+                    }
+                }
+                ctx.request_repaint();
+            }
             crate::preferences::PreferencesAction::Choose => {
                 self.preferences_pick_requested = true;
             }
