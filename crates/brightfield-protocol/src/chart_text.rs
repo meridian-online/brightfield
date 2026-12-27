@@ -132,6 +132,7 @@ use brightfield_spec::edit::{
     unnamed_colour_legends_for, ChartEdit, LegendPlacement, RefuseReason, StandaloneRemovalStep,
 };
 use brightfield_spec::layout::collect_legend_nodes;
+use brightfield_spec::vocab::InteractorKind;
 use brightfield_spec::{
     parse_spec, serialise_spec, serialise_value, Component, Format, Spec, SpecValue,
 };
@@ -496,21 +497,20 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                     in_place.extend(channels_in_place(&item, interactor, channels));
                     rewritten.push(named);
                 }
-                let axes = turned_axis_options(text, &item, interactor);
-                in_place.extend(axes.iter().cloned());
-                rewritten.extend(axes);
+                if interactor.kind.pans() {
+                    in_place.extend(turned_axis_options(text, &item, interactor));
+                    rewritten.push(turned_whole(text, &item, &turned)?);
+                    if let Some(select) = kind_in_place(&item, interactor.kind, turned.kind) {
+                        in_place.push(select);
+                    }
+                    continue;
+                }
                 if turned.kind == interactor.kind {
                     continue;
                 }
                 let wire = turned.kind.wire_name().to_string();
-                let spelled = one_line("select", &SpecValue::String(wire.clone()))?;
-                let mut path = item.clone();
-                path.push(PathPart::from("select"));
-                in_place.push(SpecEdit::RewriteFragment {
-                    path,
-                    from: interactor.kind.wire_name().to_string(),
-                    to: wire,
-                });
+                let spelled = one_line("select", &SpecValue::String(wire))?;
+                in_place.extend(kind_in_place(&item, interactor.kind, turned.kind));
                 rewritten.push(set_key(text, item, "select", spelled));
             }
             vec![in_place, rewritten]
@@ -1308,6 +1308,55 @@ fn flow_scalar(item: &SpecValue) -> Option<String> {
     }
 }
 
+/// The rewrite of the kind an interactor is written with, or `None` where it
+/// stays.
+fn kind_in_place(item: &[PathPart], from: InteractorKind, to: InteractorKind) -> Option<SpecEdit> {
+    let mut path = item.to_vec();
+    path.push(PathPart::from("select"));
+    (from != to).then(|| SpecEdit::RewriteFragment {
+        path,
+        from: from.wire_name().to_string(),
+        to: to.wire_name().to_string(),
+    })
+}
+
+/// A pan or zoom written again on one line as `turned`, for one whose keys
+/// cannot be told apart from the text around them. A comment in it is lost.
+fn turned_whole(
+    text: &str,
+    item: &[PathPart],
+    turned: &Interactor,
+) -> Result<SpecEdit, ChartTextRefusal> {
+    let not_written = || ChartTextRefusal::ValueNotOneLine {
+        key: "select".to_string(),
+    };
+    let mut held: serde_yaml::Value = serde_yaml::from_str(text).map_err(|_| not_written())?;
+    for part in item {
+        held = step_yaml(&held, part).ok_or_else(not_written)?.clone();
+    }
+    let mut written = serde_json::Map::new();
+    for (key, value) in held.as_mapping().ok_or_else(not_written)? {
+        let key = key.as_str().ok_or_else(not_written)?;
+        let other = Interactor::AXIS_OPTIONS
+            .iter()
+            .find_map(|(x, y)| (key == *x).then_some(*y).or((key == *y).then_some(*x)));
+        let mut value = serde_json::to_value(value).map_err(|_| not_written())?;
+        if key == "select" {
+            value = turned.kind.wire_name().into();
+        } else if let (true, Some(ValueOrParamRef::Value(channels))) =
+            (key == "channels", turned.options.get(key))
+        {
+            let spelled = serialise_value(channels).map_err(|_| not_written())?;
+            value = serde_yaml::from_str(&spelled).map_err(|_| not_written())?;
+        }
+        written.insert(other.unwrap_or(key).to_string(), value);
+    }
+    Ok(SpecEdit::Replace {
+        path: item.to_vec(),
+        value: serde_json::Value::Object(written).to_string(),
+    })
+}
+
 /// The edits that give a pan or zoom's options on each axis to the other: the
 /// key renamed where it holds one of a pair, and the two values changed over
 /// where it holds both, so a comment beside either stays.
@@ -1327,10 +1376,19 @@ fn turned_axis_options(text: &str, item: &[PathPart], interactor: &Interactor) -
                 .to_string(),
         })
     };
-    let rename = |from: &str, to: &str| SpecEdit::RewriteFragment {
-        path: route.clone(),
-        from: format!("{from}:"),
-        to: format!("{to}:"),
+    // A selection is sought with its key, since `x:` or `y:` alone also ends
+    // another key such as `empty:`.
+    let rename = |from: &str, to: &str, value: &str| {
+        let value = if value.starts_with('$') {
+            format!(" {value}")
+        } else {
+            String::new()
+        };
+        SpecEdit::RewriteFragment {
+            path: route.clone(),
+            from: format!("{from}:{value}"),
+            to: format!("{to}:{value}"),
+        }
     };
     Interactor::AXIS_OPTIONS
         .iter()
@@ -1339,8 +1397,8 @@ fn turned_axis_options(text: &str, item: &[PathPart], interactor: &Interactor) -
                 set_key(text, route.clone(), x, on_y),
                 set_key(text, route.clone(), y, on_x),
             ],
-            (Some(_), None) => vec![rename(x, y)],
-            (None, Some(_)) => vec![rename(y, x)],
+            (Some(on_x), None) => vec![rename(x, y, &on_x)],
+            (None, Some(on_y)) => vec![rename(y, x, &on_y)],
             (None, None) => Vec::new(),
         })
         .collect()

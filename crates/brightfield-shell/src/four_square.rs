@@ -526,7 +526,7 @@ fn compose_preview_cell(
     // The plots left out had a share of the width, which the ones drawn take:
     // the page is laid out wider by as much, with its rows already read.
     let share = f64::from(drawn.width) / viewport.width;
-    if share >= 0.99 {
+    if share <= 0.0 || share >= 0.99 {
         return Ok(drawn);
     }
     live.set_viewport(brightfield_spec::layout::Rect {

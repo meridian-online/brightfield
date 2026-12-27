@@ -760,6 +760,50 @@ fn a_field_opened_on_a_row_scrolled_away_is_brought_into_view() {
     assert!(win.ctx.memory(|m| m.has_focus(field)));
 }
 
+/// The section's own key brings an open field back into view with the keys, and
+/// a click on another pane then takes them away.
+#[test]
+fn the_key_brings_back_a_field_scrolled_away() {
+    let mut win = weather_bars("changebring");
+    search(&mut win, "y");
+    let mut turns = 0;
+    while win.app.change_section().unwrap().cursor() != Some("y-title") {
+        win.key(egui::Key::ArrowDown);
+        win.settle();
+        turns += 1;
+        assert!(turns < 80, "no title to reword on y");
+    }
+    win.press("enter");
+    assert!(win.app.change_section().unwrap().drawn().field.is_some());
+    let over = win.app.change_section().unwrap().drawn().field.unwrap();
+    point(&mut win, over.center());
+    let woken = woken(&win);
+    for down in [4000.0, -8000.0] {
+        scroll_the_list(&mut win, down);
+        rest_until_pictured(&mut win, &woken);
+        if win.app.change_section().unwrap().drawn().field.is_none() {
+            break;
+        }
+    }
+    let change = win.app.change_section().unwrap();
+    assert!(change.drawn().field.is_none(), "the field is scrolled away");
+    let field = brightfield_shell::change_pane::field_id();
+    win.ctx.memory_mut(|m| m.surrender_focus(field));
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART,
+    ));
+    win.settle();
+    win.press("shift-e");
+    rest_until_pictured(&mut win, &woken);
+    let change = win.app.change_section().unwrap();
+    assert!(change.drawn().field.is_some(), "brought back");
+    assert!(win.ctx.memory(|m| m.has_focus(field)));
+    win.ctx.memory_mut(|m| m.surrender_focus(field));
+    win.settle();
+    let change = win.app.change_section().unwrap();
+    assert!(!change.has_keys(&win.ctx), "the keys are not held on to");
+}
+
 /// Enter on what the chart already says closes the field, and keeps nothing.
 #[test]
 fn a_value_the_chart_already_has_closes_its_field() {

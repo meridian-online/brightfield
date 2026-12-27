@@ -160,6 +160,28 @@ fn turning_a_pan_takes_its_axes_options_with_it() {
         assert_eq!(turned, chart(to));
         assert_eq!(write_all(&turned, std::slice::from_ref(&turn)), chart(from));
     }
+    // Where the key reads like the text around it, or is quoted, the item is
+    // still written, and read back as it was turned.
+    for (from, reads) in [
+        (
+            "  - { select: panZoomY, empty: true, y: $ys }",
+            "{ select: panZoomX, empty: true, x: $ys }",
+        ),
+        (
+            "  - select: panZoomY\n    # y: $ys is shared\n    'y': $ys\n    yfield: b",
+            "{ select: panZoomX, x: $ys, xfield: b }",
+        ),
+    ] {
+        let chart = format!(
+            "data:\n  t: SELECT 1 AS a, 2 AS b\nplot:\n  - mark: barY\n    \
+             data: {{ from: t }}\n    x: a\n    y: b\n{from}\nwidth: 300\n"
+        );
+        let turned = write_all(&chart, std::slice::from_ref(&turn));
+        let read: serde_yaml::Value = serde_yaml::from_str(&turned).expect("yaml");
+        let expected: serde_yaml::Value = serde_yaml::from_str(reads).expect("yaml");
+        assert_eq!(read["plot"][1], expected, "{turned}");
+        assert_eq!(read["width"], 300);
+    }
 }
 
 /// `text` with each of `edits` written into the text the one before it left,

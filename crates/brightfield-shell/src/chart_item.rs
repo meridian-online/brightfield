@@ -1358,8 +1358,9 @@ fn on_hero_legend(doc: &ChartDoc, p: kurbo::Point) -> bool {
 ///
 /// On the plot itself, a click is on the marks where one is under the pointer.
 /// A plot whose marks cannot be asked what is under a point takes every click
-/// on it as one on its marks, since those are what fills it. The search box is given the keys unless the click was also a
-/// selection's, whose keys stay the chart's.
+/// on it as one on its marks, since those are what fills it. The search box is
+/// given the keys unless the click was also a selection's, whose keys stay the
+/// chart's.
 fn part_clicked(doc: &mut ChartDoc, pressed: PartPress, p: kurbo::Point) -> Option<PartRequest> {
     let request = |part, lead, keys| PartRequest { part, lead, keys };
     match pressed {
@@ -1389,7 +1390,7 @@ fn part_clicked(doc: &mut ChartDoc, pressed: PartPress, p: kurbo::Point) -> Opti
                 .peekable();
             let selects = clicked.peek().is_some();
             let answers = handle.hover.is_some()
-                || handle.shapes.is_some()
+                || answering_shapes(handle).is_some()
                 || clicked.any(|g| g.pick.is_some());
             let part = if !answers || mark_under(doc, HERO_PLOT, p) {
                 Part::Marks
@@ -1413,12 +1414,14 @@ fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
     }) {
         return true;
     }
-    let shapes_answer = handle.gestures.iter().any(|b| b.kind == BrushKind::Shape);
-    handle
-        .shapes
-        .as_ref()
-        .filter(|s| s.tip || shapes_answer)
-        .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+    answering_shapes(handle).is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+}
+
+/// `handle`'s shapes where they answer the pointer, with a tip or a selection.
+/// A map's countries that do neither say nothing of what is under a point.
+fn answering_shapes(handle: &PlotHandle) -> Option<&ShapeLayer> {
+    let selects = handle.gestures.iter().any(|b| b.kind == BrushKind::Shape);
+    handle.shapes.as_ref().filter(|s| s.tip || selects)
 }
 
 /// Whether a mark of `plot` is under `p` (page-local logical pixels): the
@@ -6422,5 +6425,34 @@ height: 240
         assert_eq!(clicked(0.25, 0.95).part, Part::Marks, "on the short bar");
         assert_eq!(clicked(0.75, 0.3).part, Part::Marks, "on the tall bar");
         assert!(!clicked(0.75, 0.3).keys, "the selection keeps the keys");
+    }
+
+    /// Shapes with a tip are asked what is under a click. Shapes with none
+    /// cannot say, so a click among them is on the marks.
+    #[test]
+    fn a_click_on_shapes_that_answer_nothing_is_on_the_marks() {
+        let part = |tip: &str, across: f64| {
+            let text = format!(
+                "data:\n  t:\n    - {{ v: 1.5, geom: '{{\"type\":\"Polygon\",\"coordinates\":\
+                 [[[0,0],[10,0],[10,30],[0,30],[0,0]]]}}' }}\n    \
+                 - {{ v: 2.5, geom: '{{\"type\":\"Polygon\",\"coordinates\":\
+                 [[[30,0],[40,0],[40,30],[30,30],[30,0]]]}}' }}\nplot:\n  \
+                 - {{ mark: geo, data: {{ from: t }}, fill: v{tip} }}\nwidth: 400\nheight: 300\n"
+            );
+            let mut live = crate::pipeline::LiveDashboard::load_str(&text, None).expect("loads");
+            let composed = live.present().expect("it draws");
+            let mut doc = ChartDoc::headless(composed);
+            doc.attach_live(live);
+            let area = doc.composed.plots[HERO_PLOT].data_area();
+            assert!(doc.composed.plots[HERO_PLOT].shapes.is_some());
+            let p = kurbo::Point::new(area.x + area.width * across, area.y + area.height * 0.5);
+            part_clicked(&mut doc, PartPress::Body(p), p)
+                .expect("a click")
+                .part
+        };
+        assert_eq!(part(", tip: true", 0.5), Part::Space, "between the shapes");
+        assert_eq!(part(", tip: true", 0.15), Part::Marks, "on a shape");
+        assert_eq!(part("", 0.15), Part::Marks);
+        assert_eq!(part("", 0.5), Part::Marks);
     }
 }

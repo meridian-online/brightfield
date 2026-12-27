@@ -273,9 +273,11 @@ impl ChangePane {
             .is_some_and(|r| r.part == self.part && r.lead == self.lead)
     }
 
-    /// Give the section the keys, on the part and the search it is on.
+    /// Give the section the keys, on the part and the search it is on. An open
+    /// field takes them, brought into view where its row was scrolled away.
     pub fn take_keys(&mut self) {
         self.take_focus = true;
+        self.bring_cursor |= self.asking.is_some();
         self.in_view = true;
     }
 
@@ -355,6 +357,16 @@ impl ChangePane {
             .is_some_and(|id| self.outcome(id).is_none());
         if gone {
             self.cursor = None;
+        }
+        // A field goes with its outcome, as when a step back takes it off the
+        // list, and with it what was typed and drawn.
+        let unasked = self
+            .asking
+            .as_ref()
+            .is_some_and(|asking| self.outcome(&asking.id).is_none());
+        if unasked {
+            self.asking = None;
+            self.asked.push(Asked::PutBack);
         }
     }
 
@@ -705,6 +717,10 @@ impl ChangePane {
                 }
             });
         self.wanted = wanted;
+        // With no room for the list there is no field to give the keys to.
+        if left <= 0.0 && self.asking.is_some() {
+            self.take_focus = false;
+        }
         // A field opened by a click in this frame is brought into view and
         // given the keys in the next. One a frame has tried to bring is left to
         // the list's own scrolling, which asks for its frames.
@@ -776,7 +792,7 @@ impl ChangePane {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, outcome.label.clone())
         });
         let on = self.cursor.as_ref() == Some(&outcome.id);
-        if on && self.bring_cursor {
+        if (on || asking) && self.bring_cursor {
             ui.scroll_to_rect(rect, None);
         }
         if !ui.is_rect_visible(rect) {
