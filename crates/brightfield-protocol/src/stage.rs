@@ -1168,7 +1168,8 @@ fn derive_badges(
                     badges.insert(KindBadge::Splink);
                 }
                 // `text_embed` is no longer arc's, but a record an older arc made may name it.
-                "ydf" | "umap_project" | "text_embed" => {
+                "ydf" | "umap_project" | "statsforecast" | "surprise" | "find_topics"
+                | "analyse_text" | "image_embed" | "text_embed" => {
                     badges.insert(KindBadge::Ml);
                 }
                 GATE_OP | DATAPACKAGE_DESCRIBE_OP | DESCRIBE_WRITE_OP => {

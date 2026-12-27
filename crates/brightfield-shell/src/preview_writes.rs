@@ -327,7 +327,13 @@ fn writes_elsewhere(op: &str) -> bool {
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
+const REFUSES_LINKS: [&str; 5] = [
+    "run_protocol",
+    "ydf",
+    "statsforecast",
+    "surprise",
+    "find_topics",
+];
 
 /// The operator `op` names, with or without a version.
 fn op_name(op: &str) -> &str {
@@ -1933,17 +1939,36 @@ mod tests {
 
     #[test]
     fn an_operator_that_refuses_links_holds_the_preview() {
-        let dir = protocol(
-            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: child\n    \
-             op: run_protocol@1\n    with:\n      protocol: ./child\n",
-            &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
-        );
-        arc::spec::Manifest::load(dir.path()).expect("arc loads it");
-        let held = Without::of(dir.path(), false).err();
-        assert_eq!(
-            held.as_ref().map(WithoutErr::message),
-            Some("child does not run over links")
-        );
+        for (name, step) in [
+            (
+                "child",
+                "  - name: child\n    op: run_protocol@1\n    with:\n      protocol: ./child\n",
+            ),
+            (
+                "forecast",
+                "  - name: forecast\n    op: statsforecast@1\n    with:\n      input: data/s.parquet\n      time: ds\n      value: y\n      horizon: 3\n      out: build/forecast.parquet\n",
+            ),
+            (
+                "rec",
+                "  - name: rec\n    op: surprise@1\n    with:\n      ratings: data/r.parquet\n      user: u\n      item: i\n      rating: r\n      out: build/top.parquet\n",
+            ),
+            (
+                "topics",
+                "  - name: topics\n    op: find_topics@1\n    with:\n      input: data/t.parquet\n      column: body\n      topics: 3\n      out: build/topics.parquet\n      weights: build/weights.parquet\n",
+            ),
+        ] {
+            let dir = protocol(
+                &format!("steps:\n  - name: b\n    sql: models/b.sql\n{step}"),
+                &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
+            );
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let held = Without::of(dir.path(), false).err();
+            assert_eq!(
+                held.as_ref().map(WithoutErr::message),
+                Some(format!("{name} does not run over links").as_str()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

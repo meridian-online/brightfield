@@ -1849,6 +1849,9 @@ fn plan_manifest_operator_edit(
             "extension",
             "path",
         ] {
+            if key == "schema" && op_base == "describe_write" {
+                continue;
+            }
             if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
                 if rewrite_str(val) {
                     changed += 1;
@@ -1856,10 +1859,11 @@ fn plan_manifest_operator_edit(
             }
         }
 
-        if op_base != "parquet_export" {
+        if !matches!(op_base, "parquet_export" | "describe_write") {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
-                    op_base == "umap_project" || looks_like_operator_file(canonical_dir, input)
+                    matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
+                        || looks_like_operator_file(canonical_dir, input)
                 });
                 if should_check && rewrite_str(val) {
                     changed += 1;
@@ -2137,16 +2141,22 @@ fn collect_operator_step(
         "extension",
         "path",
     ] {
+        if key == "schema" && op_base == "describe_write" {
+            continue;
+        }
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
             classify_source(canonical_dir, Path::new(""), path, produced, builder);
         }
     }
 
     // `input:` names a Parquet file for operators such as `umap_project`, while
-    // `parquet_export` takes a SQL table or view name (including schema-qualified `silver.orders`).
-    if op_base != "parquet_export" {
+    // `parquet_export` and `describe_write` take a SQL table or view name
+    // (including schema-qualified `silver.orders`).
+    if !matches!(op_base, "parquet_export" | "describe_write") {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-            if op_base == "umap_project" || looks_like_operator_file(canonical_dir, input) {
+            if matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
+                || looks_like_operator_file(canonical_dir, input)
+            {
                 classify_source(canonical_dir, Path::new(""), input, produced, builder);
             }
         }
@@ -2194,6 +2204,14 @@ fn collect_operator_step(
                 }
             }
             record_produced_target(canonical_dir, target, is_extract_dest, produced);
+        }
+    }
+
+    if op_base == "describe_write" {
+        for key in ["dictionary", "schema", "lineage"] {
+            if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
+                record_produced_target(canonical_dir, target, false, produced);
+            }
         }
     }
 
@@ -5105,6 +5123,27 @@ mod tests {
         let split_plan = plan(&split_dir).expect("plan succeeds");
         assert_eq!(split_plan.blocker(), None);
         assert!(split_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn describe_write_outputs_are_treated_as_produced_not_sources() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("describe_proto");
+        write_file(
+            &dir.join("models/01_orders.sql"),
+            b"CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n",
+        );
+        write_file(
+            &dir.join("models/02_read_dict.sql"),
+            b"SELECT * FROM read_json('build/orders.schema.json');\n",
+        );
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: describe_proto\nengine: duckdb\nsteps:\n  - name: orders\n    sql: models/01_orders.sql\n  - name: describe\n    op: describe_write@1\n    with:\n      input: orders\n      dictionary: build/dictionary.md\n      schema: build/orders.schema.json\n      lineage: build/lineage.json\n  - name: read_schema\n    sql: models/02_read_dict.sql\n",
+        );
+        let describe_plan = plan(&dir).expect("plan succeeds");
+        assert_eq!(describe_plan.blocker(), None);
+        assert!(describe_plan.sources.is_empty());
     }
 
     #[test]
