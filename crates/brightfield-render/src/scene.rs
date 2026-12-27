@@ -140,7 +140,7 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
             }
             // Hold the opacity column's range over every row before dropping
             // filtered-out rows, so scales still cover every row.
-            let channel_map = crate::mark::hold_opacity_range(entry.channel_map, entry.batch);
+            let channel_map = crate::mark::hold_opacity_ranges(entry.channel_map, entry.batch);
             let highlight = entry.highlight.map(|held| {
                 let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
                 HighlightState {
@@ -487,8 +487,8 @@ impl RampDomain {
 
 /// The ramps a plot's complete render draws, for [`UnsampledDomains::ramps`].
 ///
-/// `measured` runs beside `entries`: for each colour channel a sampled mark
-/// names a number column on, the channel and the column's unsampled ends.
+/// `measured` runs beside `entries`: for a sampled mark, each colour channel it
+/// names a number column on, with the column's unsampled ends.
 ///
 /// The plot's own scale inference is run again with each such mark's rows
 /// replaced by their ends. Layers join, keep or replace a ramp by their order
@@ -519,19 +519,20 @@ pub fn complete_ramps(
             let schema = entry.batch.schema();
             let mut columns: Vec<(&str, ArrayRef)> = Vec::new();
             for (channel, extent) in measured.get(i)? {
-                let (Some(column), Some(extent)) = (entry.channel_map.get(*channel), extent) else {
+                let Some((column, extent)) = entry.channel_map.get(*channel).zip(*extent) else {
                     continue;
                 };
-                // One column on both channels is one column of the rows.
-                if columns.iter().any(|(held, _)| *held == column) {
+                // A fill and a stroke may name one column.
+                if columns.iter().any(|(name, _)| *name == column) {
                     continue;
                 }
                 let kind = schema.field_with_name(column).ok()?.data_type();
                 columns.push((column, extent.as_rows(kind)));
             }
-            (!columns.is_empty())
-                .then(|| RecordBatch::try_from_iter(columns).ok())
-                .flatten()
+            if columns.is_empty() {
+                return None;
+            }
+            RecordBatch::try_from_iter(columns).ok()
         })
         .collect();
     let stand_ins: Vec<ChartData<'_>> = entries
@@ -558,9 +559,8 @@ pub fn complete_ramps(
 }
 
 impl RampExtent {
-    /// The ends as the rows of a number column, standing in for one of type
-    /// `kind`. There are three whatever the ends are, so two columns of one mark
-    /// stand side by side: with no positive value the high end is given twice.
+    /// The ends as three rows of a number column, standing in for one of type
+    /// `kind`, so two columns of one mark stand side by side.
     ///
     /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
     /// mark still draws a ramp from one. A raster listed before that mark finds
@@ -1312,14 +1312,21 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
 /// rule ([`colour_reverse_applies`] lists them). A choropleth, a hexbin, a
 /// raster, a heatmap and a cell keep their linear ramp under `diverging`.
 ///
-/// A `denseLine` or a `rasterTile` coloured by its density draws the scale too.
-/// It is not counted here, since that colour reads no column of the data.
+/// A `denseLine` or a `rasterTile` draws the scale too, along its density.
 ///
 /// It is the judge an editor asks before it offers `diverging`, of the marks
 /// whose fill reads data: a dot in a literal ink builds no ramp.
 #[must_use]
 pub fn colour_diverging_applies(marks: &[MarkKind]) -> bool {
-    colour_reverse_applies(marks)
+    colour_reverse_applies(marks) || colours_a_pixel_grid(marks)
+}
+
+/// Whether a mark whose cells are coloured along their density is among `marks`.
+/// Its ramp is made as a dot's is, at the plot's `colorScale`.
+fn colours_a_pixel_grid(marks: &[MarkKind]) -> bool {
+    marks
+        .iter()
+        .any(|kind| matches!(kind, MarkKind::DenseLine | MarkKind::RasterTile))
 }
 
 /// Whether a plot's `colorScale: quantize` (stepped colours) sets its colour
@@ -1341,14 +1348,13 @@ pub fn colour_steps_applies(marks: &[MarkKind]) -> bool {
 /// by a dot's rule is among `marks`. A hexbin, a raster and a cell draw their
 /// linear ramp under either name.
 ///
-/// A `denseLine` or a `rasterTile` coloured by its density draws both too. It is
-/// not counted here, since that colour reads no column of the data.
+/// A `denseLine` or a `rasterTile` draws both too, along its density.
 ///
 /// It is the judge an editor asks before it offers the two, of the marks whose
 /// fill reads data: a dot or a country in a literal ink builds no ramp.
 #[must_use]
 pub fn colour_log_quantile_applies(marks: &[MarkKind]) -> bool {
-    colour_reverse_applies(marks) || marks.contains(&MarkKind::Geo)
+    colour_reverse_applies(marks) || marks.contains(&MarkKind::Geo) || colours_a_pixel_grid(marks)
 }
 
 /// Run each colour scale the other way, as the plot's `colorReverse: true`
@@ -1593,6 +1599,7 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
         x_written: extent.x.is_none() && pins.x_written,
         y_written: extent.y.is_none() && pins.y_written,
         colour: pins.colour.clone(),
+        stroke: pins.stroke.clone(),
     }
 }
 
@@ -4688,6 +4695,48 @@ mod tests {
                 if (domain_min, domain_max) == (1.0, 9.0)
         ));
         assert_eq!(UnsampledDomains::default().ramp_for(Channel::Fill), None);
+    }
+
+    /// Dots with a number on `fill` and another on `stroke` feed two ramps, each
+    /// found from its own column's ends, and one whose ends were not measured
+    /// does not hide the other.
+    #[test]
+    fn a_marks_fill_and_stroke_ramps_are_each_found_from_their_own_ends() {
+        let column =
+            |rows: Vec<f64>| std::sync::Arc::new(arrow::array::Float64Array::from(rows)) as _;
+        let drawn = RecordBatch::try_from_iter([
+            ("v", column(vec![4.0, 5.0])),
+            ("w", column(vec![40.0, 50.0])),
+        ])
+        .unwrap();
+        let mut map = ChannelMap::new();
+        map.insert(Channel::Fill, "v".to_string());
+        map.insert(Channel::Stroke, "w".to_string());
+        let dot = crate::mark::DotRenderer::default();
+        let ends = |min, max, least_positive| RampExtent {
+            min,
+            max,
+            least_positive,
+        };
+        let (fill, stroke) = (ends(-2.0, -1.0, None), ends(10.0, 90.0, Some(10.0)));
+        let ramps = |stroke| {
+            complete_ramps(
+                &[layer(&drawn, &map, &dot, None)],
+                &[vec![(Channel::Fill, Some(fill)), (Channel::Stroke, stroke)]],
+            )
+        };
+        let linear = |min, max| Some(RampDomain::Linear { min, max });
+        assert_eq!(
+            ramps(Some(stroke)),
+            [
+                (Channel::Fill, linear(-2.0, -1.0)),
+                (Channel::Stroke, linear(10.0, 90.0))
+            ]
+        );
+        assert_eq!(
+            ramps(None),
+            [(Channel::Fill, linear(-2.0, -1.0)), (Channel::Stroke, None)]
+        );
     }
 
     /// A raster listed before dots leaves their ramp alone on a plot at rest and

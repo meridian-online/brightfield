@@ -10,24 +10,24 @@ use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::{Paint, Picture};
 use crate::scale::{ColourScale, Scale, ScaleSet, SequentialScheme};
 
-use super::dot::DotRenderer;
+use super::dot::{fit_to_frame, DotRenderer};
 use super::image::Pictures;
 use super::{
     apply_highlight, column_as_f64, position_keys, resolve_position, scale_alpha, CategoryColumn,
-    HighlightState, MarkOpacity,
+    HighlightState,
 };
 
 /// The options these marks read that no [`Channel`] carries.
 const OPTIONS: &[&str] = &[
     "anchor",
     "bandwidth",
-    "fillOpacity",
     "frameAnchor",
     "gap",
     "height",
@@ -41,8 +41,6 @@ const OPTIONS: &[&str] = &[
     "ry",
     "shape",
     "src",
-    "strokeOpacity",
-    "strokeWidth",
     "unit",
     "width",
     "z",
@@ -267,7 +265,7 @@ impl RowShape {
 /// Where each row is placed, in pixels, through the plot's projection when it
 /// has one. A channel the mark does not write sits at its `frameAnchor`. `None`
 /// for a row with no place: a missing value, or a coordinate the projection
-/// does not show.
+/// does not show. `dx` and `dy` move what is drawn there, and are the painter's.
 pub(super) fn places(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
@@ -280,10 +278,6 @@ pub(super) fn places(
     let anchor = frame_anchor(frame, channel_map.specialist().text("frameAnchor"));
     let x = Place::of(Channel::X, anchor.0, batch, channel_map, scales);
     let y = Place::of(Channel::Y, anchor.1, batch, channel_map, scales);
-    let moved = (
-        channel_map.dx().unwrap_or(0.0),
-        channel_map.dy().unwrap_or(0.0),
-    );
     (0..rows)
         .map(|i| {
             let (px, py) = match (channel_map.projection(), x.raw(i), y.raw(i)) {
@@ -296,7 +290,7 @@ pub(super) fn places(
                 }
                 _ => (x.pixel(i)?, y.pixel(i)?),
             };
-            (px.is_finite() && py.is_finite()).then_some((px + moved.0, py + moved.1))
+            (px.is_finite() && py.is_finite()).then_some((px, py))
         })
         .collect()
 }
@@ -479,11 +473,10 @@ impl<'a> Source<'a> {
 pub(super) struct Ink<'a> {
     fill: Option<Source<'a>>,
     stroke: Option<Source<'a>>,
-    stroke_width: Numbers,
-    fill_opacity: Numbers,
-    stroke_opacity: Numbers,
-    round: bool,
-    opacity: MarkOpacity,
+    /// How solid the mark is where the file does not say.
+    fill_opacity: f32,
+    stroke_opacity: f32,
+    paint: Paint,
     highlight: Option<&'a HighlightState>,
 }
 
@@ -498,7 +491,7 @@ impl<'a> Ink<'a> {
         highlight: Option<&'a HighlightState>,
         defaults: &Defaults,
     ) -> Self {
-        let options = channel_map.specialist();
+        let style = channel_map.style();
         let written = |channel: Channel| {
             channel_map.has(channel) || channel_map.colour_in(channel, scales.ink()).is_some()
         };
@@ -515,61 +508,61 @@ impl<'a> Ink<'a> {
         if defaults.stroke && !written(Channel::Stroke) && (filled_by_default || !filled) {
             stroke = default();
         }
-        let number = |key: &str, default: f64| {
-            options
-                .numbers(key, batch)
-                .unwrap_or(Numbers::Constant(default))
+        // A line with square corners is cut off at them, as Plot's miter limit
+        // of 1 cuts it.
+        let line = Stroke::new(defaults.stroke_width);
+        let line = if defaults.round {
+            line.with_caps(Cap::Round).with_join(Join::Round)
+        } else {
+            line.with_caps(Cap::Butt)
+                .with_join(Join::Miter)
+                .with_miter_limit(1.0)
         };
+        #[allow(clippy::cast_possible_truncation)]
+        let unless_written =
+            |written: bool, default: f64| if written { 1.0 } else { default as f32 };
         Self {
             fill,
             stroke,
-            stroke_width: number("strokeWidth", defaults.stroke_width),
-            fill_opacity: number("fillOpacity", defaults.fill_opacity),
-            stroke_opacity: number("strokeOpacity", defaults.stroke_opacity),
-            round: defaults.round,
-            opacity: MarkOpacity::of(channel_map, batch),
+            fill_opacity: unless_written(style.fill_opacity.is_some(), defaults.fill_opacity),
+            stroke_opacity: unless_written(style.stroke_opacity.is_some(), defaults.stroke_opacity),
+            paint: Paint::of(channel_map, batch, line),
             highlight,
         }
     }
 
-    fn colour(&self, source: &Source<'_>, opacity: &Numbers, row: usize) -> Color {
-        #[allow(clippy::cast_possible_truncation)]
-        let alpha = opacity.at(row).unwrap_or(0.0) as f32;
-        let colour = scale_alpha(apply_highlight(source.at(row), row, self.highlight), alpha);
-        self.opacity.apply(colour, row)
+    fn colour(&self, source: &Source<'_>, solid: f32, row: usize) -> Color {
+        scale_alpha(apply_highlight(source.at(row), row, self.highlight), solid)
     }
 
     /// The colour `row` is filled in, or `None` for a mark with no fill.
     pub(super) fn fill(&self, row: usize) -> Option<Color> {
-        let fill = self.fill.as_ref()?;
-        Some(self.colour(fill, &self.fill_opacity, row))
+        let fill = self.colour(self.fill.as_ref()?, self.fill_opacity, row);
+        Some(self.paint.fill_colour(fill, row))
     }
 
-    /// Fill `path`, then outline it, in the ink of `row`. A line with square
-    /// corners is cut off at them, as Plot's miter limit of 1 cuts it.
+    /// The move `dx` and `dy` ask for.
+    pub(super) fn place(&self) -> Affine {
+        self.paint.place()
+    }
+
+    /// Paint what follows as one picture, blended once with what is under it.
+    /// End it with [`Paint::end_picture`].
+    pub(super) fn begin_picture(&mut self, scene: &mut Scene, bounds: Rect) -> Picture {
+        self.paint.begin_picture(scene, bounds)
+    }
+
+    /// Paint `path` in the ink of `row`, its fill and its outline.
     pub(super) fn paint(&self, scene: &mut Scene, path: &BezPath, at: Affine, row: usize) {
         if path.elements().is_empty() {
             return;
         }
-        if let Some(colour) = self.fill(row) {
-            scene.fill(Fill::NonZero, at, colour, None, path);
-        }
-        let (Some(stroke), Some(width)) = (&self.stroke, self.stroke_width.at(row)) else {
-            return;
-        };
-        if width > 0.0 {
-            let style = if self.round {
-                Stroke::new(width)
-                    .with_caps(Cap::Round)
-                    .with_join(Join::Round)
-            } else {
-                Stroke::new(width)
-                    .with_caps(Cap::Butt)
-                    .with_join(Join::Bevel)
-            };
-            let colour = self.colour(stroke, &self.stroke_opacity, row);
-            scene.stroke(&style, at, colour, None, path);
-        }
+        let stroke = self.stroke.as_ref().map(|stroke| {
+            let colour = self.colour(stroke, self.stroke_opacity, row);
+            (self.paint.stroke_colour(colour, row), self.paint.width(row))
+        });
+        self.paint
+            .draw_inked(scene, &(at * path.clone()), self.fill(row), stroke);
     }
 }
 
@@ -598,16 +591,12 @@ impl Colouring {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
-        use super::MarkRenderer;
         let Self {
             scheme,
             colour_scale,
         } = self;
-        DotRenderer {
-            scheme,
-            colour_scale,
-        }
-        .augment_scales(scales, batch, channel_map, x_range, y_range);
+        DotRenderer::augment_fill_ramp(scheme, colour_scale, scales, batch, channel_map);
+        fit_to_frame(scales, channel_map, x_range, y_range);
         let Some(column) = channel_map.get(Channel::Stroke) else {
             return;
         };

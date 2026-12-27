@@ -1636,7 +1636,7 @@ impl ChartDoc {
         table_profiles: &[ColumnProfile],
     ) {
         self.layer_profiles
-            .insert(table_name.to_lowercase(), table_profiles.to_vec());
+            .insert(table_name.to_lowercase(), Some(table_profiles.to_vec()));
         if !self
             .protocol_tables
             .iter()
@@ -1714,7 +1714,8 @@ impl ChartDoc {
 
     /// Cached or lazily-profiled column profiles for a table loaded in this
     /// chart's live DuckDB session (e.g. a second table layered on a reopened
-    /// saved chart).
+    /// saved chart). Failed or unsupported outcomes are stored as `None` so
+    /// subsequent frames do not repeat DuckDB profiling until reload or rebuild.
     pub(crate) fn layer_table_profiles(&mut self, table_name: &str) -> Option<&[ColumnProfile]> {
         let key = table_name.to_lowercase();
         if !self.layer_profiles.contains_key(&key) {
@@ -1727,11 +1728,13 @@ impl ChartDoc {
                 .cloned()
                 .unwrap_or_else(|| table_name.to_string());
             let outcome = live.coordinator().session().profile_source(&source_name);
-            if let brightfield_engine::ProfileOutcome::Profiled { columns, .. } = outcome {
-                self.layer_profiles.insert(key.clone(), columns);
-            }
+            let cached = match outcome {
+                brightfield_engine::ProfileOutcome::Profiled { columns, .. } => Some(columns),
+                _ => None,
+            };
+            self.layer_profiles.insert(key.clone(), cached);
         }
-        self.layer_profiles.get(&key).map(Vec::as_slice)
+        self.layer_profiles.get(&key)?.as_deref()
     }
 
     /// Keep the shelf's preview of `column` on `channel` standing on the plot at

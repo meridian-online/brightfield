@@ -15,8 +15,8 @@ use crate::vocab::{
 
 use super::transforms::{
     banded_aggregate, binned_histogram, consumed_option_shape_is_readable, inline_source_columns,
-    mark_sort, shadowed_colour, InlineColumns, AGGREGATE_CHANNEL_FIELDS, CHANNEL_TRANSFORM_KEYS,
-    RENDERED_CHANNEL_FIELDS,
+    is_drawn_unasked, mark_sort, shadowed_colour, InlineColumns, AGGREGATE_CHANNEL_FIELDS,
+    CHANNEL_TRANSFORM_KEYS, RENDERED_CHANNEL_FIELDS,
 };
 use super::{
     dollar_ident, is_regions_off, maybe_lift, string_to_spec_value, version_matches,
@@ -173,6 +173,15 @@ impl Walker {
                             attribute: attribute.to_string(),
                             plot: ChartRef::PlotDefaults,
                         });
+                    }
+                    for name in defaults.keys() {
+                        self.note_setting_left_out(name);
+                        if crate::support::is_unread_plot_setting(name) {
+                            self.warnings.push(ParseWarning::UnreadPlotSetting {
+                                attribute: name.clone(),
+                                plot: ChartRef::PlotDefaults,
+                            });
+                        }
                     }
                     self.plot_defaults = inherited;
                     spec.plot_defaults = defaults;
@@ -717,6 +726,14 @@ impl Walker {
         .into_iter()
         .map(str::to_string)
         .collect();
+        let unread_settings: Vec<String> = attributes
+            .keys()
+            .filter(|key| crate::support::is_unread_plot_setting(key))
+            .cloned()
+            .collect();
+        for key in attributes.keys() {
+            self.note_setting_left_out(key);
+        }
         // `plotDefaults:` fills in whatever this plot left unset — key-agnostic,
         // the whole bag, not a chosen few — so a value already on the plot
         // always wins over the same key's default.
@@ -732,8 +749,16 @@ impl Walker {
         // Named once the walk is done, when the plot's place among the file's
         // plots is known and it can be called by its label. The origin written
         // here is a placeholder `resolve_unread_axis_origins` replaces.
-        if !unread.is_empty() {
+        if !unread.is_empty() || !unread_settings.is_empty() {
             let path = self.component_path.join("/");
+            for attribute in unread_settings {
+                self.pending_unread_axis
+                    .push((self.warnings.len(), path.clone()));
+                self.warnings.push(ParseWarning::UnreadPlotSetting {
+                    attribute,
+                    plot: ChartRef::ThisChart,
+                });
+            }
             for attribute in unread {
                 self.pending_unread_axis
                     .push((self.warnings.len(), path.clone()));
@@ -1286,6 +1311,21 @@ impl Walker {
             .push(ParseWarning::UnknownProjection { value: shown });
     }
 
+    /// Say, once in a file for each name, that a setting is left out on purpose
+    /// ([`crate::support::exception_for`]).
+    fn note_setting_left_out(&mut self, name: &str) {
+        let Some(reason) = crate::support::exception_for(name) else {
+            return;
+        };
+        let note = ParseWarning::SettingLeftOut {
+            setting: name.to_string(),
+            reason,
+        };
+        if !self.warnings.contains(&note) {
+            self.warnings.push(note);
+        }
+    }
+
     /// Name every option key on `mark_name`'s node that no lowerer and no
     /// renderer reads — see [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`].
     ///
@@ -1317,7 +1357,15 @@ impl Walker {
                 crate::vocab::mark_option_is_consumed_by(mark_name, key)
                     && consumed_option_shape_is_readable(mark_name, key, val)
             };
-            if key == "mark" || key == "data" || consumed {
+            // `sort` has a diagnostic of its own, `UnconsumedSort`.
+            if matches!(key, "mark" | "data" | "sort")
+                || consumed
+                || is_drawn_unasked(mark_name, key, val)
+            {
+                continue;
+            }
+            if crate::support::exception_for(key).is_some() {
+                self.note_setting_left_out(key);
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {

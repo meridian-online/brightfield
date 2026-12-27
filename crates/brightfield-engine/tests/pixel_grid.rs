@@ -187,7 +187,7 @@ fn a_raster_tiles_origin_follows_its_parameter() {
 #[test]
 fn a_brushed_range_moves_the_ends_and_keeps_the_points_outside() {
     let spec = chart("denseLine", "x: x, y: y, width: 101, height: 12, z: k");
-    let plan = plan_for_mark(&spec, 0, None, None).expect("the mark lowers");
+    let plan = plan_for_mark(&spec, 0, None, None, None).expect("the mark lowers");
     assert!(
         !plan_returns_rows(&plan),
         "a cell is not a row of the table"
@@ -380,7 +380,7 @@ fn a_range_on_both_axes_counts_each_row_once() {
     for mark in ["rasterTile", "denseLine"] {
         let mut spec = chart(mark, "x: x, y: y, width: 60, height: 40");
         let read_plan = |spec: &brightfield_spec::ast::Spec, brushed: bool| -> Cells {
-            let plan = plan_for_mark(spec, 0, None, None).expect("the mark lowers");
+            let plan = plan_for_mark(spec, 0, None, None, None).expect("the mark lowers");
             let QueryPlan::PixelGrid { input, mut grid } = plan else {
                 panic!("{mark} is a grid: {plan:?}");
             };
@@ -422,7 +422,7 @@ fn a_range_on_both_axes_counts_each_row_once() {
 #[test]
 fn the_grid_is_as_fine_as_the_plot_and_no_finer_than_a_picture() {
     let cells = |options: &str| -> PixelGrid {
-        match plan_for_mark(&chart("rasterTile", options), 0, None, None) {
+        match plan_for_mark(&chart("rasterTile", options), 0, None, None, None) {
             Ok(QueryPlan::PixelGrid { grid, .. }) => *grid,
             other => panic!("a tile is a grid: {other:?}"),
         }
@@ -460,7 +460,7 @@ fn a_line_far_past_the_brushed_range_costs_no_more_than_the_grid() {
         )
         .expect("a table");
     let spec = chart("denseLine", "x: x, y: y, width: 400, height: 10, z: k");
-    let plan = plan_for_mark(&spec, 0, None, None).expect("the mark lowers");
+    let plan = plan_for_mark(&spec, 0, None, None, None).expect("the mark lowers");
     let QueryPlan::PixelGrid { input, mut grid } = plan else {
         panic!("a dense line is a grid: {plan:?}");
     };

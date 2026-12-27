@@ -1145,6 +1145,30 @@ fn a_sampled_colour_ramp_and_its_steps_are_the_complete_renders() {
     }
 }
 
+/// **A sampled outline has the complete render's ramp too**, beside a fill on a
+/// ramp of its own.
+#[test]
+fn a_sampled_dots_outline_ramp_is_the_complete_renders() {
+    let both =
+        heat_scatter(6_400, "").replace("    fill: heat\n", "    fill: spread\n    stroke: heat\n");
+    let (dir, spec) = fixture("ramp-outline", &both);
+    let path = spec.to_str().expect("utf-8 path");
+    let complete = compose_spec_sampled(path, None).expect("compose complete");
+    let sampled =
+        compose_spec_sampled(path, SampleRate::from_modulus(64)).expect("compose sampled");
+    assert!(sampled.plots[0].sample.is_some(), "fixture check");
+    for channel in [Channel::Fill, Channel::Stroke] {
+        let ramp = |composed: &Composed| format!("{:?}", composed.plots[0].scales.get(channel));
+        assert!(
+            ramp(&complete).contains("Sequential"),
+            "{}",
+            ramp(&complete)
+        );
+        assert_eq!(ramp(&sampled), ramp(&complete), "{channel:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// **A thinned dot layer beside a hexbin coloured by its counts opens**, and
 /// the counts' ramp is the one the hexbin draws alone: the hexbin counts every
 /// row, and the dots, which have no fill column, do not feed it.

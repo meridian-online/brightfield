@@ -11,8 +11,8 @@ use brightfield_shell::column_header::{
     column_header_frame, draw_column_band_with_role, CategoryBarKind, ColumnBandFacts, GridDensity,
 };
 use brightfield_shell::data_grid::{
-    is_known_sentinel, show_table_sized, CellInk, CellText, ColumnRoleWash, ColumnRoles,
-    ColumnTypeFamily, ColumnWidths, GridColumn, HeaderStyle, RowSource, SetWidths, TableOptions,
+    is_known_sentinel, show_table_sized, CellInk, CellText, ColumnKind, ColumnRoleWash,
+    ColumnRoles, ColumnWidths, GridColumn, HeaderStyle, RowSource, SetWidths, TableOptions,
 };
 use brightfield_shell::design::Mode;
 use brightfield_shell::grid_shading::resolve_column_wash_for_row;
@@ -126,9 +126,9 @@ fn cells_take_storage_type_ink_and_resting_wash_in_light_and_dark() {
             .column_shading_named("opened")
             .expect("opened column shading");
 
-        assert_eq!(num_col.family, ColumnTypeFamily::Numeric);
-        assert_eq!(text_col.family, ColumnTypeFamily::Text);
-        assert_eq!(temp_col.family, ColumnTypeFamily::Temporal);
+        assert_eq!(num_col.kind, Some(ColumnKind::Number));
+        assert_eq!(text_col.kind, Some(ColumnKind::Words));
+        assert_eq!(temp_col.kind, Some(ColumnKind::DateTime));
 
         assert_eq!(num_col.wash, Some(chrome::colour(shade.numeric_wash)));
         assert_eq!(text_col.wash, Some(chrome::colour(shade.text_wash)));
@@ -178,12 +178,7 @@ fn cells_take_storage_type_ink_and_resting_wash_in_light_and_dark() {
         let temp_row1 = drawn.cell_shading_at(1, 2).expect("row 1 opened cell");
         assert_eq!(
             num_row1.wash,
-            resolve_column_wash_for_row(
-                ColumnTypeFamily::Numeric,
-                ColumnRoleWash::None,
-                true,
-                mode
-            )
+            resolve_column_wash_for_row(Some(ColumnKind::Number), ColumnRoleWash::None, true, mode)
         );
         assert_ne!(
             num_cell.wash, num_row1.wash,
@@ -755,6 +750,208 @@ fn timestamp_column_with_finetype_schema_tints_only_genuinely_invalid_cells() {
             cell.invalid_wash, None,
             "valid Arrow-cast timestamp cell at row {} was falsely tinted invalid",
             cell.row
+        );
+    }
+}
+
+#[test]
+fn semantic_place_and_temporal_columns_upgrade_cell_ink_while_preserving_null_and_sentinel() {
+    use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
+    use brightfield_shell::one_step::facts_of_column;
+
+    struct MixedSource {
+        cols: Vec<GridColumn>,
+        rows: Vec<Vec<CellText>>,
+    }
+    impl RowSource for MixedSource {
+        fn prepare(&mut self, _visible: std::ops::Range<u64>) {}
+        fn total_rows(&self) -> u64 {
+            self.rows.len() as u64
+        }
+        fn columns(&self) -> &[GridColumn] {
+            &self.cols
+        }
+        fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
+            self.rows.get(row as usize)?.get(col).cloned()
+        }
+    }
+
+    let make_profile = |name: &str, ty: &str, label: Option<&str>| ColumnProfile {
+        name: name.to_owned(),
+        type_name: ty.to_owned(),
+        non_null: 2,
+        nulls: 0,
+        distinct: 2,
+        distinct_approximate: false,
+        min: None,
+        max: None,
+        semantic: match label {
+            Some(l) => SemanticType::Labelled {
+                label: l.to_owned(),
+                confidence: 0.99,
+                check: ValueCheck::NoConstraint,
+            },
+            None => SemanticType::Unlabelled,
+        },
+        top: None,
+        moments: None,
+        temporal: None,
+        top_values: Vec::new(),
+        example: None,
+    };
+
+    let cols = vec![
+        GridColumn {
+            name: "latitude".to_owned(),
+            numeric: true,
+            unit: None,
+            storage: Some("DOUBLE".to_owned()),
+        },
+        GridColumn {
+            name: "city".to_owned(),
+            numeric: false,
+            unit: None,
+            storage: Some("VARCHAR".to_owned()),
+        },
+        GridColumn {
+            name: "recorded_on".to_owned(),
+            numeric: false,
+            unit: None,
+            storage: Some("VARCHAR".to_owned()),
+        },
+    ];
+    let rows = vec![
+        vec![
+            CellText::numeric("-33.86"),
+            CellText::text("Sydney"),
+            CellText::text("2024-01-15"),
+        ],
+        vec![
+            CellText::muted("NULL"),
+            CellText::sentinel("\\N"),
+            CellText::secondary("secondary-note"),
+        ],
+    ];
+
+    let mut lat_fact = facts_of_column(&make_profile("latitude", "DOUBLE", None));
+    lat_fact.coordinate = true;
+    let city_fact = facts_of_column(&make_profile(
+        "city",
+        "VARCHAR",
+        Some("geography.location.city"),
+    ));
+    let date_fact = facts_of_column(&make_profile(
+        "recorded_on",
+        "VARCHAR",
+        Some("datetime.date.iso"),
+    ));
+    let band_facts = ColumnBandFacts::new(&[lat_fact, city_fact, date_fact]);
+
+    for mode in [Mode::Light, Mode::Dark] {
+        let shade = semantic(mode.is_dark()).column_shading;
+        let ctx = egui::Context::default();
+        let mut drawn = None;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 260.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut src = MixedSource {
+                    cols: cols.clone(),
+                    rows: rows.clone(),
+                };
+                drawn = Some(show_table_sized(
+                    ui,
+                    "semantic-place-temporal-test",
+                    mode,
+                    &mut src,
+                    TableOptions {
+                        widths: ColumnWidths::Natural,
+                        header: HeaderStyle::Band {
+                            density: GridDensity::Compact,
+                            facts: &band_facts,
+                        },
+                        set: &SetWidths::new(),
+                        cursor: None,
+                        column_roles: None,
+                    },
+                ));
+            });
+        });
+        let drawn = drawn.expect("grid drawn");
+
+        let lat_band = drawn.band_named("latitude").expect("latitude band");
+        let city_band = drawn.band_named("city").expect("city band");
+        let date_band = drawn.band_named("recorded_on").expect("date band");
+        assert_eq!(lat_band.mark.kind, Some(ColumnKind::Place));
+        assert_eq!(city_band.mark.kind, Some(ColumnKind::Place));
+        assert_eq!(date_band.mark.kind, Some(ColumnKind::DateTime));
+        assert_eq!(
+            lat_band.header_bar.map(|(_, c)| c),
+            Some(chrome::colour(shade.place_accent))
+        );
+        assert_eq!(
+            city_band.header_bar.map(|(_, c)| c),
+            Some(chrome::colour(shade.place_accent))
+        );
+        assert_eq!(
+            drawn.cell_shading_at(0, 0).expect("lat cell").wash,
+            Some(chrome::colour(shade.place_wash))
+        );
+        assert_eq!(
+            drawn.cell_shading_at(0, 1).expect("city cell").wash,
+            Some(chrome::colour(shade.place_wash))
+        );
+        assert_eq!(
+            drawn.cell_shading_at(0, 2).expect("date cell").wash,
+            Some(chrome::colour(shade.temporal_wash))
+        );
+
+        let text_colour = |needle: &str| {
+            let mut found = None;
+            fn visit(shape: &egui::Shape, needle: &str, found: &mut Option<egui::Color32>) {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == needle => {
+                        let c = t
+                            .galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|s| s.format.color)
+                            .unwrap_or(t.override_text_color.unwrap_or(egui::Color32::TRANSPARENT));
+                        *found = Some(c);
+                    }
+                    egui::Shape::Vec(v) => {
+                        for s in v {
+                            visit(s, needle, found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in &out.shapes {
+                visit(&c.shape, needle, &mut found);
+            }
+            found.unwrap_or_else(|| panic!("{mode:?}: missing cell text {needle:?}"))
+        };
+
+        assert_eq!(text_colour("-33.86"), chrome::colour(shade.place_ink));
+        assert_eq!(text_colour("Sydney"), chrome::colour(shade.place_ink));
+        assert_eq!(
+            text_colour("2024-01-15"),
+            chrome::colour(shade.temporal_ink)
+        );
+        // Null, sentinel, and secondary cells keep their own inks.
+        let sem = semantic(mode.is_dark());
+        assert_eq!(text_colour("NULL"), chrome::colour(sem.text.muted));
+        assert_eq!(text_colour("\\N"), chrome::colour(shade.sentinel_ink));
+        assert_eq!(
+            text_colour("secondary-note"),
+            chrome::colour(sem.text.secondary)
         );
     }
 }

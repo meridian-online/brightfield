@@ -1485,6 +1485,13 @@ fn model_inspector_column_inspector_and_open_card_render_all_five_facts_within_2
         profile: &profile,
         source_index: 1,
         heading: "postcode".to_string(),
+        mark: brightfield_shell::column_mark::ColumnMark::from_profile(
+            &profile,
+            None,
+            None,
+            false,
+            "postcode".to_string(),
+        ),
         glyph: glyph_for_column(&profile, None, None),
         storage: "VARCHAR".to_string(),
         label: Some("geography.address.postal_code".to_string()),

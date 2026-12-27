@@ -7,6 +7,7 @@ use peniko::Fill;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet};
 
 use super::bar::{bar_spans, BarAxis};
@@ -164,7 +165,8 @@ impl MarkRenderer for WaffleRenderer {
             rx: options.number("rx"),
             ry: options.number("ry"),
         };
-        let ink = Ink::of(batch, channel_map, scales, highlight, &DEFAULTS);
+        let mut ink = Ink::of(batch, channel_map, scales, highlight, &DEFAULTS);
+        let picture = ink.begin_picture(scene, waffles.reach());
         let selected = selected_counts(batch);
         for (row, bar) in waffles.bars.iter().enumerate() {
             let Some(WaffleBar { edge, from, to }) = *bar else {
@@ -188,6 +190,7 @@ impl MarkRenderer for WaffleRenderer {
                 outline(from, from + (to - from) * share).draw(scene, &lit, row, &look, 1.0);
             }
         }
+        Paint::end_picture(scene, picture);
     }
 }
 
@@ -289,6 +292,18 @@ impl Waffles {
         })
     }
 
+    /// A box round every bar.
+    fn reach(&self) -> Rect {
+        self.bars
+            .iter()
+            .flatten()
+            .map(|bar| self.outline(bar.edge, bar.from, bar.to).path())
+            .filter(|path| !path.elements().is_empty())
+            .map(|path| path.bounding_box())
+            .reduce(|all, bar| all.union(bar))
+            .unwrap_or_default()
+    }
+
     /// The cells between two values of the bar that starts at `edge`.
     fn outline(&self, edge: f64, from: f64, to: f64) -> Waffle {
         let count = |v: f64| {
@@ -383,7 +398,7 @@ impl Waffle {
             let covered = (share(self.grid.across) * share(self.grid.along)) as f32;
             if let Some(colour) = ink.fill(row) {
                 let colour = scale_alpha(colour, covered * alpha);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &outline);
+                scene.fill(Fill::NonZero, ink.place(), colour, None, &outline);
             }
             return;
         }
@@ -407,7 +422,7 @@ impl Waffle {
             Fill::NonZero,
             peniko::Mix::Normal,
             alpha,
-            Affine::IDENTITY,
+            ink.place(),
             &outline,
         );
         ink.paint(scene, &cells, Affine::IDENTITY, row);

@@ -47,6 +47,9 @@ vello-bump-probe = ["vello/debug_layers"]
 
 [dev-dependencies]
 vello = { workspace = true, features = ["wgpu"] }
+# Names the pictures a scene holds, which `vello` does not re-export: the option
+# probe compares them.
+vello_encoding = "0.9"
 # PNG baselines for the model scene.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The pipeline tests run a spec through DuckDB and the SQL emitter before

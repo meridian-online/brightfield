@@ -4,23 +4,25 @@
 //! `each_list_is_the_paths_the_mark_drew` holds the two to the same paths, so a
 //! click lands on what is on screen.
 
-use std::collections::HashMap;
-
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
-use kurbo::{BezPath, Circle, Point, Rect};
+use kurbo::{BezPath, Circle, Point, Rect, Stroke, Vec2};
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::pick::{Element, Outline};
 use crate::scale::{Scale, ScaleSet};
 use crate::text::{measure_width, TextAnchor};
 
+use super::area::{area_shapes, AreaAxis};
 use super::bar::bar_spans;
 use super::delaunay::{net_shapes, DelaunayKind};
 use super::dot::{dot_position, DotRadius};
 use super::image::picture_shapes;
+use super::line::line_series;
+use super::series::LinePainter;
 use super::specialist::RowShape;
-use super::text::{column_as_labels, placed_labels, TEXT_MARK_SIZE};
+use super::text::{placed_labels, TEXT_MARK_SIZE};
 use super::vector::{hexagons, vectors, VectorShape};
 use super::waffle::waffle_shapes;
 use super::{
@@ -66,8 +68,8 @@ pub fn elements(
         MarkKind::Cell => cells(batch, channel_map, scales),
         MarkKind::Line | MarkKind::LineY => lines(LineAxis::Y, batch, channel_map, scales),
         MarkKind::LineX => lines(LineAxis::X, batch, channel_map, scales),
-        MarkKind::AreaY => area(LineAxis::Y, batch, channel_map, scales),
-        MarkKind::AreaX => area(LineAxis::X, batch, channel_map, scales),
+        MarkKind::AreaY => areas(AreaAxis::Y, batch, channel_map, scales),
+        MarkKind::AreaX => areas(AreaAxis::X, batch, channel_map, scales),
         MarkKind::RuleX => rules(RuleAxis::X, batch, channel_map, scales),
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
         MarkKind::Text => labels(batch, channel_map, scales),
@@ -79,14 +81,25 @@ pub fn elements(
         MarkKind::Vector | MarkKind::VectorX | MarkKind::VectorY | MarkKind::Spike => {
             match vectors(kind == MarkKind::Spike, batch, channel_map, scales) {
                 (VectorShape::Spike, shapes) => Some(filled(shapes)),
-                (VectorShape::Arrow, shapes) => Some(lined(shapes)),
+                (VectorShape::Arrow, shapes) => {
+                    Some(lined(shapes, stroke_width(batch, channel_map)))
+                }
             }
         }
         MarkKind::Voronoi => Some(filled(net(DelaunayKind::Voronoi))),
         MarkKind::Hull => Some(filled(net(DelaunayKind::Hull))),
-        MarkKind::VoronoiMesh => Some(lined(net(DelaunayKind::VoronoiMesh))),
-        MarkKind::DelaunayMesh => Some(lined(net(DelaunayKind::DelaunayMesh))),
-        MarkKind::DelaunayLink => Some(lined(net(DelaunayKind::DelaunayLink))),
+        MarkKind::VoronoiMesh => Some(lined(
+            net(DelaunayKind::VoronoiMesh),
+            stroke_width(batch, channel_map),
+        )),
+        MarkKind::DelaunayMesh => Some(lined(
+            net(DelaunayKind::DelaunayMesh),
+            stroke_width(batch, channel_map),
+        )),
+        MarkKind::DelaunayLink => Some(lined(
+            net(DelaunayKind::DelaunayLink),
+            stroke_width(batch, channel_map),
+        )),
         _ => {
             debug_assert!(
                 kind.draws_a_summary() || kind.status() == ImplStatus::Unimplemented,
@@ -95,13 +108,21 @@ pub fn elements(
             None
         }
     };
-    let mut elems = found.unwrap_or_default();
-    if let Some(rows) = remap {
-        for elem in &mut elems {
-            elem.row = rows[elem.row];
+    let mut found = found.unwrap_or_default();
+    // A label's box and a country's shape are worked out where `dx` and `dy`
+    // have moved them to.
+    let moved = Vec2::new(channel_map.style().dx, channel_map.style().dy);
+    if !matches!(kind, MarkKind::Text | MarkKind::Geo) && moved != Vec2::ZERO {
+        for element in &mut found {
+            element.outline.shift(moved);
         }
     }
-    elems
+    if let Some(rows) = remap {
+        for element in &mut found {
+            element.row = rows[element.row];
+        }
+    }
+    found
 }
 
 /// Shapes picked anywhere inside them, whether or not they are filled in.
@@ -116,14 +137,14 @@ fn filled(shapes: Vec<RowShape>) -> Vec<Element> {
 }
 
 /// Shapes with no inside, picked along their lines.
-fn lined(shapes: Vec<RowShape>) -> Vec<Element> {
+fn lined(shapes: Vec<RowShape>, width: impl Fn(usize) -> f64) -> Vec<Element> {
     shapes
         .into_iter()
         .map(|shape| Element {
             row: shape.row,
             outline: Outline::Stroke {
                 path: shape.placed(),
-                width: LINE_STROKE_WIDTH,
+                width: width(shape.row),
             },
         })
         .collect()
@@ -132,6 +153,11 @@ fn lined(shapes: Vec<RowShape>) -> Vec<Element> {
 /// Where each row of `batch` sits, from its `x` and `y`: the points a nearest
 /// pick measures to. A mark that places a row by one axis alone has the plot's
 /// own middle on the other, so a pick along the placed axis still finds it.
+/// A point is where the scales put the row, whatever `dx` and `dy` move the
+/// mark by, as Mosaic's nearest interactors measure it. A label placed by
+/// `frameAnchor` or at a written number is measured to the middle of what is
+/// printed instead, `dx` and `dy` included
+/// (`frame_anchored_text_row_points_use_placed_label_positions`).
 #[must_use]
 pub fn row_points(
     batch: &RecordBatch,
@@ -372,101 +398,51 @@ fn cells(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec
 }
 
 /// One element for each series, which carries the first row the series holds.
+/// A line that changes its look along the way has one for each stretch of it.
 fn lines(
     axis: LineAxis,
     batch: &RecordBatch,
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    let groups = map
-        .get(Channel::Stroke)
-        .filter(|_| map.colour(Channel::Stroke).is_none())
-        .and_then(|column| column_as_labels(batch, column));
-    let mut series: Vec<(usize, Vec<Point>)> = Vec::new();
-    let mut seen: HashMap<Option<&str>, usize> = HashMap::new();
-    for row in 0..batch.num_rows() {
-        let (Some(px), Some(py)) = (x.at(xs, row), y.at(ys, row)) else {
-            continue;
-        };
-        let key = groups.as_ref().and_then(|g| g[row].as_deref());
-        let slot = *seen.entry(key).or_insert_with(|| {
-            series.push((row, Vec::new()));
-            series.len() - 1
-        });
-        series[slot].1.push(Point::new(px, py));
-    }
+    let painter = LinePainter::of(batch, map, scales, LINE_STROKE_WIDTH);
     Some(
-        series
-            .into_iter()
-            .filter_map(|(row, points)| {
-                Some(Element {
-                    row,
-                    outline: Outline::Stroke {
-                        path: BezPath::from_vec(
-                            along(axis, points)?
-                                .enumerate()
-                                .map(|(i, p)| match i {
-                                    0 => kurbo::PathEl::MoveTo(p),
-                                    _ => kurbo::PathEl::LineTo(p),
-                                })
-                                .collect(),
-                        ),
-                        width: LINE_STROKE_WIDTH,
-                    },
-                })
+        line_series(axis, batch, map, scales)?
+            .iter()
+            .flat_map(|points| painter.shapes(points))
+            .map(|line| Element {
+                row: line.row,
+                outline: Outline::Stroke {
+                    path: line.path,
+                    width: line.width,
+                },
             })
             .collect(),
     )
 }
 
-/// `points` in order along the axis the mark is drawn over, or `None` for fewer
-/// than the two a line needs.
-fn along(axis: LineAxis, mut points: Vec<Point>) -> Option<impl Iterator<Item = Point>> {
-    points.sort_by(|a, b| {
-        match axis {
-            LineAxis::Y => a.x.partial_cmp(&b.x),
-            LineAxis::X => a.y.partial_cmp(&b.y),
-        }
-        .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    (points.len() >= 2).then(|| points.into_iter())
+/// How wide a rule is drawn at each row.
+fn stroke_width(batch: &RecordBatch, map: &ChannelMap) -> impl Fn(usize) -> f64 {
+    let paint = Paint::of(map, batch, Stroke::new(LINE_STROKE_WIDTH));
+    move |row| paint.width(row)
 }
 
-fn area(
-    axis: LineAxis,
+/// One element for each band, which carries the first row the band holds.
+fn areas(
+    axis: AreaAxis,
     batch: &RecordBatch,
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    if [xs, ys].iter().any(|s| matches!(s, Scale::Band { .. })) {
-        return None;
-    }
-    let mut first = None;
-    let mut points = Vec::new();
-    for row in 0..batch.num_rows() {
-        if let (Some(xv), Some(yv)) = (x.number(row), y.number(row)) {
-            first.get_or_insert(row);
-            points.push(Point::new(xs.map_f64(xv), ys.map_f64(yv)));
-        }
-    }
-    let points: Vec<Point> = along(axis, points)?.collect();
-    let foot = |p: Point| match axis {
-        LineAxis::Y => Point::new(p.x, ys.map_f64(0.0)),
-        LineAxis::X => Point::new(xs.map_f64(0.0), p.y),
-    };
-    let mut path = BezPath::new();
-    path.move_to(foot(points[0]));
-    for &p in &points {
-        path.line_to(p);
-    }
-    path.line_to(foot(points[points.len() - 1]));
-    path.close_path();
-    Some(vec![Element {
-        row: first?,
-        outline: Outline::Filled(path),
-    }])
+    Some(
+        area_shapes(axis, batch, map, scales)?
+            .into_iter()
+            .map(|shape| Element {
+                row: shape.first,
+                outline: Outline::Filled(shape.path),
+            })
+            .collect(),
+    )
 }
 
 fn rules(
@@ -485,6 +461,7 @@ fn rules(
         None => column_as_f64(batch, map.get(position)?)?,
     };
     let (from, to) = (across.range_start(), across.range_end());
+    let width = stroke_width(batch, map);
     Some(
         values
             .into_iter()
@@ -506,7 +483,7 @@ fn rules(
                     row,
                     outline: Outline::Stroke {
                         path,
-                        width: LINE_STROKE_WIDTH,
+                        width: width(row),
                     },
                 })
             })
@@ -550,7 +527,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::{ArrayRef, Float64Array, StringArray};
-    use kurbo::{Affine, Shape, Stroke};
+    use brightfield_spec::layout::{Curve, MarkStyle, NumberOrColumn, Series};
+    use kurbo::{Affine, Shape};
     use peniko::{Color, Fill};
     use vello::Scene;
 
@@ -621,6 +599,7 @@ mod tests {
         kind: MarkKind,
         columns: Vec<(&str, ArrayRef)>,
         channels: &[(Channel, &str)],
+        style: MarkStyle,
     ) -> (Vec<Element>, Vec<u32>, Vec<u32>) {
         let batch = RecordBatch::try_from_iter_with_nullable(
             columns
@@ -632,6 +611,7 @@ mod tests {
         for (channel, column) in channels {
             map.insert(*channel, (*column).to_string());
         }
+        map.set_style(style);
         let registry = default_renderers();
         let renderer = find_renderer(&registry, kind).expect("the mark is drawn");
         let mut scales = infer_scales(&batch, &map, X, Y);
@@ -655,12 +635,7 @@ mod tests {
                     fill(&|s| s.fill(Fill::NonZero, Affine::IDENTITY, ink, None, p));
                 }
                 Outline::Stroke { path, width } => {
-                    for piece in path.segments() {
-                        let piece = piece.to_path(0.1);
-                        fill(&|s| {
-                            s.stroke(&Stroke::new(*width), Affine::IDENTITY, ink, None, &piece);
-                        });
-                    }
+                    fill(&|s| s.stroke(&Stroke::new(*width), Affine::IDENTITY, ink, None, path));
                 }
             }
         }
@@ -769,7 +744,7 @@ mod tests {
             ),
         ];
         for (kind, columns, channels, rows) in cases {
-            let (found, drawn, again) = paths(kind, columns, channels);
+            let (found, drawn, again) = paths(kind, columns, channels, MarkStyle::default());
             let found: Vec<usize> = found.iter().map(|e| e.row).collect();
             assert_eq!(found, rows, "{kind:?}");
             assert!(!drawn.is_empty(), "{kind:?} drew nothing");
@@ -806,7 +781,7 @@ mod tests {
             MarkKind::Spike,
             MarkKind::Voronoi,
         ] {
-            let (found, ..) = paths(kind, columns(), &xy);
+            let (found, ..) = paths(kind, columns(), &xy, MarkStyle::default());
             assert_eq!(found.len(), 4, "{kind}");
             for (row, place) in places.iter().enumerate() {
                 let place = place.expect("placed");
@@ -825,11 +800,11 @@ mod tests {
             MarkKind::VoronoiMesh,
             MarkKind::DelaunayMesh,
         ] {
-            let (found, ..) = paths(kind, columns(), &xy);
+            let (found, ..) = paths(kind, columns(), &xy, MarkStyle::default());
             let rows: Vec<usize> = found.iter().map(|e| e.row).collect();
             assert_eq!(rows, [0], "{kind} is one shape");
         }
-        let (links, ..) = paths(MarkKind::DelaunayLink, columns(), &xy);
+        let (links, ..) = paths(MarkKind::DelaunayLink, columns(), &xy, MarkStyle::default());
         assert!(links.len() >= 5, "four points have five edges or more");
     }
 
@@ -867,6 +842,41 @@ mod tests {
         }
     }
 
+    /// A line's curve and series and an area's stacked bands are what a click is
+    /// tested against, and each is reached at the width it is drawn.
+    #[test]
+    fn a_styled_line_or_area_is_picked_by_the_paths_it_drew() {
+        let style = || MarkStyle {
+            curve: Curve::MonotoneX,
+            series: Series::Column("s".to_string()),
+            stroke_width: Some(NumberOrColumn::Number(9.0)),
+            ..MarkStyle::default()
+        };
+        let columns = || {
+            vec![
+                (
+                    "x",
+                    numbers(&[Some(2.0), Some(1.0), Some(3.0), Some(1.0), Some(2.0)]),
+                ),
+                (
+                    "y",
+                    numbers(&[Some(4.0), Some(2.0), Some(7.0), Some(5.0), Some(6.0)]),
+                ),
+                ("s", words(&["p", "p", "p", "q", "q"])),
+            ]
+        };
+        let xy = [(Channel::X, "x"), (Channel::Y, "y")];
+        for kind in [MarkKind::LineY, MarkKind::AreaY] {
+            let (found, drawn, again) = paths(kind, columns(), &xy, style());
+            let rows: Vec<usize> = found.iter().map(|e| e.row).collect();
+            assert_eq!(rows, [0, 3], "{kind:?}");
+            assert_eq!(drawn, again, "{kind:?}");
+            if let Outline::Stroke { width, .. } = found[0].outline {
+                assert_eq!(width, 9.0);
+            }
+        }
+    }
+
     /// A click on a waffle's cells finds its row, standing or lying.
     #[test]
     fn a_waffle_is_picked_by_its_cells() {
@@ -878,7 +888,7 @@ mod tests {
         ] {
             let columns = vec![("x", x), ("y", y)];
             let xy = [(Channel::X, "x"), (Channel::Y, "y")];
-            let (found, ..) = paths(kind, columns, &xy);
+            let (found, ..) = paths(kind, columns, &xy, MarkStyle::default());
             assert_eq!(found.len(), 3, "{kind}");
             for element in &found {
                 let Outline::Filled(path) = &element.outline else {
@@ -888,6 +898,103 @@ mod tests {
                 assert_eq!(crate::pick::at(&found, middle), Some(element.row), "{kind}");
             }
         }
+    }
+
+    /// A line that changes width along the way is picked stretch by stretch, each
+    /// at its own width and standing for the rows drawn that way.
+    #[test]
+    fn a_line_that_changes_its_look_is_picked_by_each_stretch_it_drew() {
+        let style = MarkStyle {
+            curve: Curve::Basis,
+            series: Series::Column("s".to_string()),
+            stroke_width: Some(NumberOrColumn::Column("w".to_string())),
+            ..MarkStyle::default()
+        };
+        let columns = vec![
+            (
+                "x",
+                numbers(&[Some(5.0), Some(1.0), Some(2.0), Some(3.0), Some(4.0)]),
+            ),
+            (
+                "y",
+                numbers(&[Some(4.0), Some(2.0), Some(7.0), Some(5.0), Some(6.0)]),
+            ),
+            (
+                "w",
+                numbers(&[Some(20.0), Some(1.0), Some(1.0), Some(20.0), Some(20.0)]),
+            ),
+            ("s", words(&["p"; 5])),
+        ];
+        let (found, drawn, again) = paths(
+            MarkKind::LineY,
+            columns,
+            &[(Channel::X, "x"), (Channel::Y, "y")],
+            style,
+        );
+        let stretches: Vec<(usize, f64)> = found
+            .iter()
+            .map(|e| match e.outline {
+                Outline::Stroke { width, .. } => (e.row, width),
+                _ => panic!("a line is a stroke"),
+            })
+            .collect();
+        // The thin points are rows 1 and 2. The thick ones are 3, 4 and 0.
+        assert_eq!(stretches, [(1, 1.0), (0, 20.0)]);
+        assert_eq!(drawn, again);
+    }
+
+    /// A value that is not a number has no place on an axis, so its row is left out
+    /// of the line and the rest are joined as if it were not there.
+    #[test]
+    fn a_line_leaves_out_a_row_whose_place_is_not_a_number() {
+        let outlines = |rows: &[(f64, f64)]| {
+            let xs: Vec<_> = rows.iter().map(|(x, _)| Some(*x)).collect();
+            let ys: Vec<_> = rows.iter().map(|(_, y)| Some(*y)).collect();
+            let (found, drawn, again) = paths(
+                MarkKind::LineY,
+                vec![("x", numbers(&xs)), ("y", numbers(&ys))],
+                &[(Channel::X, "x"), (Channel::Y, "y")],
+                MarkStyle::default(),
+            );
+            assert_eq!(drawn, again);
+            found.into_iter().map(|e| e.outline).collect::<Vec<_>>()
+        };
+        // Out of order, and enough of them that sorting is more than a few swaps.
+        let kept: Vec<(f64, f64)> = (0..40)
+            .map(|i| (f64::from(i * 17 % 40), f64::from(i * 7 % 11)))
+            .collect();
+        let mut with_gaps = kept.clone();
+        for at in [30, 19, 8, 3] {
+            with_gaps.insert(at, (f64::NAN, 5.0));
+        }
+        with_gaps.insert(12, (6.5, f64::NAN));
+        assert_eq!(outlines(&with_gaps), outlines(&kept));
+    }
+
+    /// `dx` and `dy` move what is drawn, so they move what a click lands on.
+    #[test]
+    fn a_mark_moved_by_dx_and_dy_is_picked_where_it_is_drawn() {
+        let at = |style| {
+            let (found, ..) = paths(
+                MarkKind::Dot,
+                vec![
+                    ("x", numbers(&[Some(1.0), Some(2.0)])),
+                    ("y", numbers(&[Some(1.0), Some(2.0)])),
+                ],
+                &[(Channel::X, "x"), (Channel::Y, "y")],
+                style,
+            );
+            match found[0].outline {
+                Outline::Circle(circle) => circle.center,
+                _ => panic!("a dot is a circle"),
+            }
+        };
+        let moved = MarkStyle {
+            dx: 30.0,
+            dy: -12.0,
+            ..MarkStyle::default()
+        };
+        assert_eq!(at(moved) - at(MarkStyle::default()), Vec2::new(30.0, -12.0));
     }
 
     #[test]
@@ -900,6 +1007,7 @@ mod tests {
                 ("t", words(&["i", "a long label"])),
             ],
             &[(Channel::X, "x"), (Channel::Y, "y"), (Channel::Text, "t")],
+            MarkStyle::default(),
         );
         let boxes: Vec<Rect> = found
             .iter()
@@ -918,6 +1026,7 @@ mod tests {
             MarkKind::RegressionY,
             vec![("x", numbers(&[Some(1.0)])), ("y", numbers(&[Some(1.0)]))],
             &[(Channel::X, "x"), (Channel::Y, "y")],
+            MarkStyle::default(),
         );
         assert_eq!(found, []);
     }

@@ -104,6 +104,7 @@ vocab_enum! {
     /// renderer for it.
     pub enum MarkKind {
         // Area / bar / column
+        Area => ("area", Unimplemented),
         AreaY => ("areaY", Implemented),
         AreaX => ("areaX", Implemented),
         BarY => ("barY", Implemented),
@@ -515,9 +516,9 @@ vocab_enum! {
 /// - `filterBy` — read by `brightfield_spec::analysis` when a mark declares
 ///   the filter at mark level rather than inside its `data:` block.
 /// - `type` — the density lowerer's kernel/estimator discriminator.
-/// - `thresholds` `bins` `binWidth` `bandwidth` — the density / hexbin
-///   binning knobs, read by the lowerer and threaded back into the renderer
-///   on a colour-scheme rebuild.
+/// - `thresholds` `bins` `binWidth` — the density / hexbin binning knobs, read
+///   by the lowerer; a contour's `thresholds` and a hexgrid's `binWidth` are
+///   read by their renderers from [`crate::layout::MarkStyle`].
 /// - `geometry` — the geo mark's geometry column, resolved in
 ///   `brightfield_spec::layout`.
 /// - `label` — the number a bar prints on itself, read by
@@ -576,7 +577,6 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
     "thresholds",
     "bins",
     "binWidth",
-    "bandwidth",
     "geometry",
     "sort",
     "label",
@@ -588,12 +588,6 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// mark's name as a spec writes it: keys [`CONSUMED_MARK_OPTION_KEYS`] leaves
 /// out because the other kinds do not read them.
 ///
-/// - `geo`: `strokeWidth` — read by
-///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::stroke_width`, and drawn by
-///   `brightfield_render::mark::GeoRenderer`, which outlines each shape at that
-///   width when the mark names a `stroke:` colour. The other marks draw their
-///   own widths, so on them the key is still reported.
 /// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
 ///   shown by the window as the hovered shape's name and value. No other mark
 ///   draws a tip, so on them the key is still reported.
@@ -621,7 +615,7 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// [`mark_option_is_consumed_by`] asks those rather than listing them here kind
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
-    ("geo", &["strokeWidth", "tip"]),
+    ("geo", &["tip"]),
     ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
     ("barX", &["inset"]),
     ("barY", &["inset"]),
@@ -638,8 +632,6 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("waffleX", WAFFLE_KEYS),
     ("waffleY", WAFFLE_KEYS),
     ("image", IMAGE_KEYS),
-    ("sphere", GLOBE_KEYS),
-    ("graticule", GLOBE_KEYS),
     ("denseLine", DENSE_LINE_KEYS),
     ("rasterTile", RASTER_TILE_KEYS),
     ("voronoi", DELAUNAY_KEYS),
@@ -650,8 +642,7 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
 ];
 
 /// Read by `brightfield_render::mark::ImageRenderer`. `crossOrigin` is a
-/// browser's rule for reading another site's pictures and has no meaning here,
-/// so it is still reported.
+/// browser's rule for reading another site's pictures, and is left out.
 const IMAGE_KEYS: &[&str] = &[
     "src",
     "r",
@@ -661,63 +652,27 @@ const IMAGE_KEYS: &[&str] = &[
     "preserveAspectRatio",
     "imageRendering",
     "frameAnchor",
-    "dx",
-    "dy",
 ];
-
-/// Read by `brightfield_render::mark::GlobeRenderer`.
-const GLOBE_KEYS: &[&str] = &["strokeWidth", "strokeOpacity", "fillOpacity"];
 
 /// Read by `brightfield_render::mark::HexagonRenderer`.
-const HEXAGON_KEYS: &[&str] = &[
-    "r",
-    "rotate",
-    "frameAnchor",
-    "dx",
-    "dy",
-    "strokeWidth",
-    "strokeOpacity",
-    "fillOpacity",
-];
+const HEXAGON_KEYS: &[&str] = &["r", "rotate", "frameAnchor"];
 
 /// Read by `brightfield_render::mark::VectorRenderer`.
-const VECTOR_KEYS: &[&str] = &[
-    "r",
-    "length",
-    "rotate",
-    "shape",
-    "anchor",
-    "frameAnchor",
-    "dx",
-    "dy",
-    "strokeWidth",
-    "strokeOpacity",
-    "fillOpacity",
-];
+const VECTOR_KEYS: &[&str] = &["r", "length", "rotate", "shape", "anchor", "frameAnchor"];
 
 /// Read by `brightfield_render::mark::WaffleRenderer`.
-const WAFFLE_KEYS: &[&str] = &[
-    "unit",
-    "gap",
-    "multiple",
-    "round",
-    "rx",
-    "ry",
-    "strokeWidth",
-    "strokeOpacity",
-    "fillOpacity",
-];
+const WAFFLE_KEYS: &[&str] = &["unit", "gap", "multiple", "round", "rx", "ry"];
 
 /// Read by `brightfield_sql::pixel_grid::PixelGridLowerer` and
 /// `brightfield_render::mark::PixelGridRenderer`.
 const DENSE_LINE_KEYS: &[&str] = &[
+    "bandwidth",
     "z",
     "normalize",
     "pixelSize",
     "pad",
     "width",
     "height",
-    "fillOpacity",
     "imageRendering",
 ];
 
@@ -725,6 +680,7 @@ const DENSE_LINE_KEYS: &[&str] = &[
 /// tiles ahead of a pan; the whole grid is one query here, so either way is
 /// drawn already.
 const RASTER_TILE_KEYS: &[&str] = &[
+    "bandwidth",
     "weight",
     "origin",
     "dim",
@@ -733,20 +689,55 @@ const RASTER_TILE_KEYS: &[&str] = &[
     "pad",
     "width",
     "height",
-    "fillOpacity",
     "imageRendering",
 ];
 
 /// Read by `brightfield_render::mark::DelaunayRenderer`.
-const DELAUNAY_KEYS: &[&str] = &[
-    "z",
-    "frameAnchor",
+const DELAUNAY_KEYS: &[&str] = &["z", "frameAnchor"];
+
+/// The options that say how a mark is painted, which each drawn mark but `text`
+/// reads: [`crate::layout::MarkStyle`] holds them, and the renderers paint
+/// through one painter, `brightfield_render`'s `paint.rs`.
+pub const PAINT_OPTION_KEYS: &[&str] = &[
     "dx",
     "dy",
-    "strokeWidth",
-    "strokeOpacity",
     "fillOpacity",
+    "mixBlendMode",
+    "paintOrder",
+    "strokeDasharray",
+    "strokeDashoffset",
+    "strokeLinecap",
+    "strokeLinejoin",
+    "strokeMiterlimit",
+    "strokeOpacity",
+    "strokeWidth",
 ];
+
+/// The options that shape a line: [`crate::layout::MarkStyle`] holds them.
+pub const LINE_OPTION_KEYS: &[&str] = &[
+    "curve",
+    "marker",
+    "markerEnd",
+    "markerMid",
+    "markerStart",
+    "tension",
+    "z",
+];
+
+/// Whether the drawn mark `kind` reads the paint or line option `key`.
+fn mark_reads_style(kind: MarkKind, key: &str) -> bool {
+    if kind.status() != ImplStatus::Implemented {
+        return false;
+    }
+    if PAINT_OPTION_KEYS.contains(&key) {
+        return kind != MarkKind::Text;
+    }
+    match kind {
+        MarkKind::Line | MarkKind::LineX | MarkKind::LineY => LINE_OPTION_KEYS.contains(&key),
+        MarkKind::AreaX | MarkKind::AreaY => matches!(key, "curve" | "tension" | "z"),
+        _ => false,
+    }
+}
 
 /// Whether a mark option key reaches a lowerer or a renderer.
 ///
@@ -757,6 +748,38 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
     CONSUMED_MARK_OPTION_KEYS.contains(&key)
 }
 
+/// The specialist marks painted as pictures.
+const PICTURES: [&str; 3] = ["image", "denseLine", "rasterTile"];
+
+/// The specialist marks that are one net of lines.
+const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
+
+/// Whether the drawn mark `mark` passes over `key`, one of the keys
+/// [`CONSUMED_MARK_OPTION_KEYS`] or [`PAINT_OPTION_KEYS`] says marks read. The
+/// author of a file that sets one is told it had no effect.
+fn mark_passes_over(mark: &str, key: &str) -> bool {
+    match key {
+        "sort" => !matches!(mark, "barX" | "barY"),
+        "text" => mark != "text",
+        "type" => !matches!(mark, "regressionX" | "regressionY"),
+        "stroke" => mark == "text" || PICTURES.contains(&mark),
+        // A mesh is lines, and takes no fill.
+        "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
+        // Both draw the count of rows in each cell, whatever `fill` asks for.
+        "fill" => matches!(mark, "heatmap" | "raster" | "image"),
+        "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "contour" | "image"),
+        // A picture has no fill or edge of its own.
+        "paintOrder" => PICTURES.contains(&mark),
+        _ if key.starts_with("stroke") => PICTURES.contains(&mark),
+        // Each bins the axis it is named for, and the counts make the other.
+        "x" => mark == "densityY",
+        "y" => mark == "densityX",
+        "x1" | "x2" => matches!(mark, "areaX" | "rectX" | "ruleY"),
+        "y1" | "y2" => matches!(mark, "areaY" | "rectY" | "ruleX"),
+        _ => false,
+    }
+}
+
 /// Whether a mark option key reaches a lowerer or a renderer on the mark named
 /// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], a key that kind reads
 /// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), a key that splits a
@@ -764,10 +787,14 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
 /// on a row-level kind ([`crate::layout::mark_kind_filters`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
+    if mark_passes_over(mark, key) {
+        return false;
+    }
     mark_option_is_consumed(key)
         || CONSUMED_MARK_OPTION_KEYS_BY_KIND
             .iter()
             .any(|(kind, keys)| *kind == mark && keys.contains(&key))
+        || MarkKind::from_wire(mark).is_some_and(|kind| mark_reads_style(kind, key))
         || (crate::layout::FACET_OPTION_KEYS.contains(&key)
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
         || (key == crate::layout::MARK_FILTER_KEY
@@ -1222,9 +1249,14 @@ mod tests {
     /// Per-kind consumed options are read only on the marks that draw them, so
     /// other mark kinds still report them honestly.
     #[test]
-    fn stroke_width_is_read_on_geo_alone() {
+    fn an_option_is_read_only_on_the_marks_that_draw_it() {
         assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
-        assert!(!mark_option_is_consumed_by("dot", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("dot", "strokeWidth"));
+        assert!(!mark_option_is_consumed_by("text", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("voronoi", "strokeWidth"));
+        assert!(!mark_option_is_consumed_by("image", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("lineY", "curve"));
+        assert!(!mark_option_is_consumed_by("dot", "curve"));
         assert!(!mark_option_is_consumed("strokeWidth"));
         assert!(mark_option_is_consumed_by("dot", "fill"));
         assert!(mark_option_is_consumed_by("dot", "r"));
@@ -1233,12 +1265,19 @@ mod tests {
         assert!(!mark_option_is_consumed_by("line", "channels"));
         for key in ["dx", "dy", "fontSize", "frameAnchor"] {
             assert!(mark_option_is_consumed_by("text", key));
-            assert!(!mark_option_is_consumed_by("dot", key));
+        }
+        assert!(!mark_option_is_consumed_by("dot", "fontSize"));
+        for key in ["dx", "dy"] {
+            assert!(mark_option_is_consumed_by("dot", key));
         }
         for mark in ["barX", "barY", "rect", "rectX", "rectY", "cell"] {
             assert!(mark_option_is_consumed_by(mark, "inset"));
         }
         assert!(!mark_option_is_consumed_by("dot", "inset"));
+        assert!(mark_option_is_consumed_by("rectY", "x1"));
+        assert!(!mark_option_is_consumed_by("rectY", "y1"));
+        assert!(mark_option_is_consumed_by("barX", "sort"));
+        assert!(!mark_option_is_consumed_by("dot", "sort"));
     }
 
     /// verification: every variant of every Kind enum exposes an

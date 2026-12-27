@@ -264,17 +264,26 @@ fn with_sample_under_the_aggregation(plan: QueryPlan, modulus: u32) -> QueryPlan
             group_by,
             aggregates,
         } => QueryPlan::Aggregation {
-            input: Box::new(QueryPlan::Sample { input, modulus }),
+            input: Box::new(QueryPlan::Sample {
+                input,
+                modulus,
+                whole: None,
+            }),
             group_by,
             aggregates,
         },
         QueryPlan::AggregateScalar { input, aggregates } => QueryPlan::AggregateScalar {
-            input: Box::new(QueryPlan::Sample { input, modulus }),
+            input: Box::new(QueryPlan::Sample {
+                input,
+                modulus,
+                whole: None,
+            }),
             aggregates,
         },
         other => QueryPlan::Sample {
             input: Box::new(other),
             modulus,
+            whole: None,
         },
     }
 }

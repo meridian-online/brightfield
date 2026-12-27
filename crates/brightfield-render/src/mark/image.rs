@@ -8,11 +8,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Circle, Rect, Shape};
+use kurbo::{Affine, Circle, Rect, Shape, Stroke};
 use peniko::{Blob, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::ScaleSet;
 
 use super::dot::fit_to_frame;
@@ -351,6 +352,7 @@ impl MarkRenderer for ImageRenderer {
             _ => ImageQuality::Medium,
         };
         let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, Stroke::default());
         for shown_at in placed_pictures(pictures, batch, channel_map, scales) {
             let PlacedPicture {
                 row,
@@ -366,6 +368,8 @@ impl MarkRenderer for ImageRenderer {
             if alpha <= 0.0 {
                 continue;
             }
+            let layer = paint.begin_layer(scene, turned.transform_rect_bbox(into));
+            let turned = paint.place() * turned;
             // Plot's `clip-path: circle(r)` is measured from the picture's box,
             // so a circle wider than the box leaves the box's own corners.
             let clip = match radius {
@@ -397,6 +401,7 @@ impl MarkRenderer for ImageRenderer {
                 scene.pop_layer();
             }
             scene.pop_layer();
+            Paint::end_picture(scene, layer);
         }
     }
 }

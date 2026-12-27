@@ -698,7 +698,7 @@ pub(super) fn compose_from_results(
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
             // Index for index with `chart_data`: each colour channel a sampled
-            // mark names a number column on, and that column's unsampled ends.
+            // mark names a number column on, with that column's unsampled ends.
             let mut ramp_ends: Vec<Vec<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
@@ -803,8 +803,8 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
-                    // The number columns this mark puts on colour ramps, with
-                    // their unsampled ends when they were measured. A text or
+                    // Each number column this mark puts on a colour ramp, with
+                    // its unsampled ends when they were measured. A text or
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
@@ -1048,7 +1048,8 @@ pub(super) fn compose_from_results(
                 .map(|(&mi, &kind)| {
                     unselected.get(mi).is_none_or(Option::is_none)
                         && mark_counts_rows_past(kind)
-                        && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
+                        && plan_for_mark(spec, mi, None, None, None)
+                            .is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
@@ -1478,23 +1479,21 @@ pub(super) fn compose_from_results(
             // in it.
             if plot_sample.is_some() {
                 let unrestorable = unrestorable_under_sampling(&scales, &plot_domains);
-                let has_opacity_column = drawn
-                    .iter()
-                    .any(|&mi| channel_maps[mi].opacity_column().is_some());
-                if !unrestorable.is_empty() || has_opacity_column {
+                let opacity_columns =
+                    opacity_options_from_columns(drawn.iter().map(|&mi| &channel_maps[mi]));
+                if !unrestorable.is_empty() || !opacity_columns.is_empty() {
                     let mut names: Vec<&str> =
                         unrestorable.iter().map(|(c, _)| c.wire_name()).collect();
                     let mut faults: Vec<String> = unrestorable
                         .iter()
                         .map(|(c, why)| format!("{} is {}", c.wire_name(), why.reason()))
                         .collect();
-                    if has_opacity_column {
-                        names.push("opacity");
-                        faults.push(
-                            "opacity is an opacity column anchored to the drawn rows, which a \
+                    for option in opacity_columns {
+                        names.push(option);
+                        faults.push(format!(
+                            "{option} is an opacity column anchored to the drawn rows, which a \
                              sample would rescale"
-                                .to_string(),
-                        );
+                        ));
                     }
                     let names = names.join(", ");
                     return Err(format!(
@@ -2413,6 +2412,33 @@ fn red_green_palette_checks(
             label_at(j),
         ),
     )]
+}
+
+/// The opacity options `maps` read from a column, by their names in the file.
+/// Each is scaled to the range of the rows drawn, so a sample would move it.
+fn opacity_options_from_columns<'a>(
+    maps: impl Iterator<Item = &'a ChannelMap> + Clone,
+) -> Vec<&'static str> {
+    let from_column = |option: &Option<brightfield_spec::layout::NumberOrColumn>| {
+        option.as_ref().is_some_and(|o| o.column().is_some())
+    };
+    let mut options = Vec::new();
+    if maps.clone().any(|map| map.opacity_column().is_some()) {
+        options.push("opacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().fill_opacity))
+    {
+        options.push("fillOpacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().stroke_opacity))
+    {
+        options.push("strokeOpacity");
+    }
+    options
 }
 
 #[cfg(test)]

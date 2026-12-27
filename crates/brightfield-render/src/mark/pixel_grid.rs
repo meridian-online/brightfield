@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, Float64Array};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
-use kurbo::Affine;
+use kurbo::{Affine, Rect, Stroke};
 use peniko::{Blob, Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use vello::Scene;
 
@@ -16,7 +16,7 @@ use crate::scale::{anchor_scale, infer_scales_in, Scale, ScaleSet};
 use super::dot::DotRenderer;
 use super::specialist::{frame, Colouring, SpecialistOptions};
 use super::{
-    column_as_f64, column_as_labels, CategoryColumn, HighlightState, MarkOpacity, MarkRenderer,
+    column_as_f64, column_as_labels, CategoryColumn, HighlightState, MarkRenderer,
     DENSITY_COUNT_COL,
 };
 
@@ -346,8 +346,7 @@ impl MarkRenderer for PixelGridRenderer {
         let ramp = scales
             .get(Channel::Fill)
             .filter(|_| matches!(paint, Paint::Ramp));
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let solid = options.number("fillOpacity").unwrap_or(1.0).clamp(0.0, 1.0);
+        let painter = crate::paint::Paint::of(channel_map, batch, Stroke::default());
         let quality = match options.text("imageRendering") {
             Some("pixelated" | "crisp-edges" | "-moz-crisp-edges") => ImageQuality::Low,
             _ => ImageQuality::Medium,
@@ -378,11 +377,11 @@ impl MarkRenderer for PixelGridRenderer {
                 width,
                 height,
             };
-            let alpha = opacity.apply_uniform(Color::BLACK).components[3];
+            let alpha = painter.fill_colour(Color::BLACK, grid.row).components[3];
             #[allow(clippy::cast_possible_truncation)]
             let brush = ImageBrush::new(image)
                 .with_quality(quality)
-                .with_alpha(alpha * solid as f32);
+                .with_alpha(alpha);
             let at = Affine::new([
                 (right - left) / f64::from(width),
                 0.0,
@@ -391,7 +390,10 @@ impl MarkRenderer for PixelGridRenderer {
                 left,
                 top,
             ]);
-            scene.draw_image(&brush, at);
+            let whole = Rect::from_points((left, top), (right, bottom));
+            let layer = painter.begin_layer(scene, whole);
+            scene.draw_image(&brush, painter.place() * at);
+            crate::paint::Paint::end_picture(scene, layer);
         }
     }
 }

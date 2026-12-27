@@ -119,6 +119,7 @@ impl AdvisoryKind {
             | ParseWarning::InvalidRegionsSwitch { .. }
             | ParseWarning::RegionsOnPlotDefaults { .. }
             | ParseWarning::UnreadAxisAttribute { .. }
+            | ParseWarning::UnreadPlotSetting { .. }
             | ParseWarning::InvalidTickFormat { .. }
             | ParseWarning::UnreadDateDirective { .. }
             | ParseWarning::TickFormatOnWrongAxis { .. }
@@ -156,7 +157,9 @@ impl AdvisoryKind {
             | ParseWarning::ColourNameShadowsColumn { .. }
             | ParseWarning::BrushOnSplitPlot { .. }
             | ParseWarning::SmallChartsLeftOut { .. }
-            | ParseWarning::MarkDrewNothing { .. } => Self::DrawingNote,
+            | ParseWarning::MarkDrewNothing { .. }
+            // Left out on purpose, so not a setting that failed to be used.
+            | ParseWarning::SettingLeftOut { .. } => Self::DrawingNote,
             ParseWarning::PicturesLeftOut { .. } => Self::Pictures,
         }
     }
@@ -529,7 +532,9 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::UnreadAxisEnds { attribute, .. }
         | ParseWarning::AxisEndsOnFixedAxis { attribute, .. }
         | ParseWarning::AxisEndsThroughZeroOnLog { attribute, .. }
+        | ParseWarning::UnreadPlotSetting { attribute, .. }
         | ParseWarning::UnreadAxisAttribute { attribute, .. } => attribute.clone(),
+        ParseWarning::SettingLeftOut { setting, .. } => setting.clone(),
         ParseWarning::UnknownProjection { value } => value.clone(),
         // The key, which is the word the author can search their file for.
         ParseWarning::InvalidRegionsSwitch { .. } | ParseWarning::RegionsOnPlotDefaults { .. } => {
@@ -603,6 +608,8 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::UnreadAxisEnds { .. }
         | ParseWarning::AxisEndsOnFixedAxis { .. }
         | ParseWarning::AxisEndsThroughZeroOnLog { .. }
+        | ParseWarning::UnreadPlotSetting { .. }
+        | ParseWarning::SettingLeftOut { .. }
         | ParseWarning::UnreadAxisAttribute { .. } => "plot",
         ParseWarning::UnknownAggregate { .. }
         | ParseWarning::UnconsumedChannelTransform { .. }
