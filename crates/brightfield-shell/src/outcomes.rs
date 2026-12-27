@@ -633,18 +633,23 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             continue;
         };
         let other = on_the_other_axis(axis, rest);
-        // A null over a shared default says the default is not used here, and
-        // the other axis has no such default to say it of. A null `xAxis:` or
-        // `yAxis:` hides the axis, which goes with it.
         let defaults = &facts.spec.plot_defaults.0;
-        if *value == SpecValue::Null
-            && rest != "Axis"
-            && defaults.contains_key(key)
-            && !defaults.contains_key(&other)
-        {
-            if plot.attributes.contains_key(&other) {
-                edits.push(shelf_edit::unset_key(facts.spec, facts.path, &other));
-            }
+        let (here, coming) = if axis == 'x' {
+            (&facts.channels.x, &facts.channels.y)
+        } else {
+            (&facts.channels.y, &facts.channels.x)
+        };
+        // What an earlier turn wrote to stand over a shared default goes, and
+        // is not carried across. It is told from a null the author wrote by
+        // the default itself, which that turn put on the other axis.
+        let stands_over = *value == SpecValue::Null
+            || (rest == "Label"
+                && matches!(value, SpecValue::String(s) if here.derived_title() == Some(s)));
+        let moved = defaults
+            .get(key)
+            .is_some_and(|held| plot.attributes.get(&other) == Some(&turned_side(rest, held)));
+        if stands_over && moved && !defaults.contains_key(&other) {
+            edits.push(shelf_edit::unset_key(facts.spec, facts.path, &other));
             continue;
         }
         edits.push(ChartEdit::SetPlotAttribute {
@@ -653,7 +658,20 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             value: turned_side(rest, value),
         });
         if !plot.attributes.contains_key(&other) {
-            edits.push(shelf_edit::unset_key(facts.spec, facts.path, key));
+            // The channel coming to this axis had the title it gives itself. A
+            // null would blank it, so where a shared title has to be stood over
+            // it is written out.
+            let title = (rest == "Label" && defaults.contains_key(key))
+                .then(|| coming.derived_title())
+                .flatten();
+            edits.push(match title {
+                Some(title) => ChartEdit::SetPlotAttribute {
+                    plot: facts.path.clone(),
+                    key: key.clone(),
+                    value: SpecValue::String(title.to_string()),
+                },
+                None => shelf_edit::unset_key(facts.spec, facts.path, key),
+            });
         }
     }
     if plot

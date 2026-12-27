@@ -352,17 +352,50 @@ fn a_side_of_an_axis_turns_with_the_bars() {
     assert_eq!(sides(&chart), was);
 }
 
-/// Turning bars and turning them back leaves an axis with no title of its own
-/// as it was, where the other takes one from the shared defaults.
+/// The chart's file after `turns` turns of bars that take `shared` from the
+/// file's defaults and hold `own`.
+fn turned(shared: &str, own: &str, turns: usize) -> serde_yaml::Value {
+    let mut chart = Chart::open(&format!("{BARS}{own}plotDefaults:\n  {shared}\n"));
+    for _ in 0..turns {
+        chart.keep(&chart.named("turn"));
+    }
+    serde_yaml::from_str(&chart.saved()).expect("yaml")
+}
+
+/// A title from the shared defaults goes with its axis, and the category keeps
+/// the title it gives itself. Turning back leaves neither on the wrong axis.
 #[test]
-fn a_shared_title_turned_and_back_blanks_no_other() {
-    let mut chart = Chart::open(&format!("{BARS}plotDefaults:\n  yLabel: Price\n"));
-    chart.keep(&chart.named("turn"));
-    chart.keep(&chart.named("turn"));
-    let text = chart.saved();
-    let spec = serde_yaml::from_str::<serde_yaml::Value>(&text).expect("yaml");
-    assert!(spec.get("xLabel").is_none(), "{text}");
-    assert_eq!(spec["yLabel"], "Price");
+fn a_shared_title_turns_with_its_axis_and_back() {
+    let once = turned("yLabel: Price", "", 1);
+    assert_eq!(once["xLabel"], "Price");
+    assert_eq!(once["yLabel"], "region", "the category names itself");
+    let twice = turned("yLabel: Price", "", 2);
+    assert!(twice.get("xLabel").is_none(), "{twice:?}");
+    assert_eq!(twice["yLabel"], "Price");
+}
+
+/// A title the chart hides over a shared one stays hidden on the axis it goes
+/// to, and comes back hidden.
+#[test]
+fn a_hidden_title_stays_hidden_when_bars_turn() {
+    let hidden = Some(&serde_yaml::Value::Null);
+    let once = turned("yLabel: Price", "yLabel: null\n", 1);
+    assert_eq!(once.get("xLabel"), hidden, "{once:?}");
+    let twice = turned("yLabel: Price", "yLabel: null\n", 2);
+    assert_eq!(twice.get("yLabel"), hidden, "{twice:?}");
+}
+
+/// An axis placed by the shared defaults hides no other axis when bars are
+/// turned and turned back, and one the chart hides itself goes with its axis.
+#[test]
+fn a_shared_axis_side_turned_and_back_hides_no_other() {
+    let once = turned("xAxis: top", "", 1);
+    assert_eq!(once["yAxis"], "right");
+    let twice = turned("xAxis: top", "", 2);
+    assert!(twice.get("yAxis").is_none(), "{twice:?}");
+    assert_eq!(twice["xAxis"], "top");
+    let own = turned("xAxis: top", "xAxis: null\n", 1);
+    assert_eq!(own.get("yAxis"), Some(&serde_yaml::Value::Null), "{own:?}");
 }
 
 /// A number format the column's own type gives is on the chart already, so it
