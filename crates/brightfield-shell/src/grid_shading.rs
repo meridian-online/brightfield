@@ -1,156 +1,54 @@
-//! Layered grid column shading: storage-type cell ink, sentinel pill
-//! detection, resting vertical type washes, active Source/Filtered/Preview
+//! Layered grid column shading: kind-based cell ink, sentinel pill
+//! detection, resting vertical kind washes, active Source/Filtered/Preview
 //! role wash overrides, and per-cell FineType invalid checks.
 //!
-//! Every colour comes from `meridian_design::semantic(dark).column_shading`
-//! (verified >= 4.5:1 text contrast in both Light and Dark modes by the design
-//! crate's chrome gate). This module carries no raw colour literals.
+//! Colours come from `meridian_design::semantic(dark).column_shading` (via
+//! [`ColumnKind`] and [`crate::column_mark::ColumnInks`]), clearing >= 4.5:1
+//! text contrast in both Light and Dark modes. This module carries no raw
+//! colour literals.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use arrow::datatypes::DataType;
 use brightfield_engine::semantic::SchemaCatalogue;
 use brightfield_workbench::chrome;
 use meridian_design::colour::Rgba;
-use meridian_design::semantic;
+use meridian_design::semantic::{self, ColumnKind};
 
 use crate::column_header::ColumnBandFacts;
+use crate::column_mark::ColumnInks;
 use crate::data_grid::CellInk;
 use crate::design::Mode;
 
 /// Blend weight of `rows.hover_background` flattened over a column's wash on
 /// odd (striped) rows so zebra striping stays visible while preserving the
-/// column's hue family and clearing >= 4.5:1 contrast for every cell ink.
+/// column's hue family and clearing >= 4.5:1 contrast for cell inks.
 pub const STRIPE_TINT_ALPHA: f32 = 0.25;
 
-/// Broad storage-type family that decides a column's resting cell ink,
-/// resting vertical column wash, and 2 pt header top accent rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ColumnTypeFamily {
-    /// Integer, floating-point, and fixed-point decimal columns.
-    Numeric,
-    /// Character string, categorical, UUID, enum, and boolean columns.
-    Text,
-    /// Date, time, timestamp, and interval columns.
-    Temporal,
-    /// Binary, nested (`LIST`, `STRUCT`, `MAP`, arrays), or untyped columns.
-    Other,
+/// The foreground [`CellInk`] a non-null, non-sentinel cell of `kind` takes.
+#[must_use]
+pub const fn cell_ink_for_kind(kind: Option<ColumnKind>) -> CellInk {
+    match kind {
+        Some(ColumnKind::Number) => CellInk::Numeric,
+        Some(ColumnKind::Words) => CellInk::Text,
+        Some(ColumnKind::DateTime) => CellInk::Temporal,
+        Some(ColumnKind::Place) => CellInk::Place,
+        None => CellInk::Primary,
+    }
 }
 
-impl ColumnTypeFamily {
-    /// Classify a DuckDB-spelled storage type name (`BIGINT`, `DOUBLE`,
-    /// `VARCHAR`, `DATE`, `TIMESTAMP WITH TIME ZONE`, `DECIMAL(10,2)`, ...).
-    /// Returns [`Self::Other`] when `storage` is `None`, nested, or unknown.
-    #[must_use]
-    pub fn from_storage(storage: Option<&str>) -> Self {
-        let Some(raw) = storage else {
-            return Self::Other;
-        };
-        let upper = raw.trim().to_ascii_uppercase();
-        if upper.is_empty() || upper.ends_with(']') {
-            return Self::Other;
-        }
-        let base = upper.split('(').next().unwrap_or(&upper).trim();
-        match base {
-            "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT1" | "INT2" | "INT4" | "INT8"
-            | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT"
-            | "UHUGEINT" | "FLOAT" | "FLOAT4" | "FLOAT8" | "REAL" | "DOUBLE" | "DECIMAL"
-            | "NUMERIC" => Self::Numeric,
-            "DATE"
-            | "TIME"
-            | "TIME WITH TIME ZONE"
-            | "TIMETZ"
-            | "TIMESTAMP"
-            | "TIMESTAMP WITH TIME ZONE"
-            | "TIMESTAMPTZ"
-            | "TIMESTAMP_S"
-            | "TIMESTAMP_MS"
-            | "TIMESTAMP_NS"
-            | "INTERVAL" => Self::Temporal,
-            "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" | "UUID" | "ENUM" | "BOOLEAN"
-            | "BOOL" => Self::Text,
-            _ => Self::Other,
-        }
-    }
+/// The resting vertical column background wash token for `kind` in `mode`, or
+/// `None` for neutral columns (`kind == None`).
+#[must_use]
+pub const fn resting_wash_rgba(kind: Option<ColumnKind>, mode: Mode) -> Option<Rgba> {
+    ColumnInks::of(kind, mode).wash
+}
 
-    /// Classify an Arrow [`DataType`] into the same storage-type family.
-    #[must_use]
-    pub fn from_data_type(dt: &DataType) -> Self {
-        match dt {
-            DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float16
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Decimal32(..)
-            | DataType::Decimal64(..)
-            | DataType::Decimal128(..)
-            | DataType::Decimal256(..) => Self::Numeric,
-            DataType::Date32
-            | DataType::Date64
-            | DataType::Time32(_)
-            | DataType::Time64(_)
-            | DataType::Timestamp(_, _)
-            | DataType::Interval(_)
-            | DataType::Duration(_) => Self::Temporal,
-            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View | DataType::Boolean => {
-                Self::Text
-            }
-            DataType::Dictionary(_, value) => Self::from_data_type(value),
-            _ => Self::Other,
-        }
-    }
-
-    /// The foreground [`CellInk`] a non-null, non-sentinel cell of this family takes.
-    #[must_use]
-    pub const fn cell_ink(self) -> CellInk {
-        match self {
-            Self::Numeric => CellInk::Numeric,
-            Self::Text => CellInk::Text,
-            Self::Temporal => CellInk::Temporal,
-            Self::Other => CellInk::Primary,
-        }
-    }
-
-    /// The resting vertical column background wash token in `mode`, or `None`
-    /// for [`Self::Other`].
-    #[must_use]
-    pub const fn resting_wash_rgba(self, mode: Mode) -> Option<Rgba> {
-        let shade = semantic(mode.is_dark()).column_shading;
-        match self {
-            Self::Numeric => Some(shade.numeric_wash),
-            Self::Text => Some(shade.text_wash),
-            Self::Temporal => Some(shade.temporal_wash),
-            Self::Other => None,
-        }
-    }
-
-    /// The subtle resting vertical column background wash in `mode`, or `None`
-    /// for [`Self::Other`].
-    #[must_use]
-    pub fn resting_wash(self, mode: Mode) -> Option<egui::Color32> {
-        self.resting_wash_rgba(mode).map(chrome::colour)
-    }
-
-    /// The resting 2 pt header top accent rule colour in `mode`, or `None` for
-    /// [`Self::Other`].
-    #[must_use]
-    pub fn header_accent(self, mode: Mode) -> Option<egui::Color32> {
-        let shade = semantic(mode.is_dark()).column_shading;
-        match self {
-            Self::Numeric => Some(chrome::colour(shade.numeric_accent)),
-            Self::Text => Some(chrome::colour(shade.text_accent)),
-            Self::Temporal => Some(chrome::colour(shade.temporal_accent)),
-            Self::Other => None,
-        }
-    }
+/// The resting top accent rule colour for `kind` in `mode`, or `None` for
+/// neutral columns (`kind == None`).
+#[must_use]
+pub fn header_accent(kind: Option<ColumnKind>, mode: Mode) -> Option<egui::Color32> {
+    kind.map(|k| chrome::colour(ColumnInks::of(Some(k), mode).bar))
 }
 
 /// Active role highlight painted over a column, overriding its resting
@@ -172,7 +70,7 @@ impl ColumnRoleWash {
     /// The active vertical column wash token in `mode`, or `None` for [`Self::None`].
     #[must_use]
     pub const fn cell_wash_rgba(self, mode: Mode) -> Option<Rgba> {
-        let shade = semantic(mode.is_dark()).column_shading;
+        let shade = semantic::semantic(mode.is_dark()).column_shading;
         match self {
             Self::None => None,
             Self::Source | Self::Filtered => Some(shade.source_wash),
@@ -189,7 +87,7 @@ impl ColumnRoleWash {
     /// The active top header bar colour in `mode`, or `None` for [`Self::None`].
     #[must_use]
     pub fn header_bar(self, mode: Mode) -> Option<egui::Color32> {
-        let shade = semantic(mode.is_dark()).column_shading;
+        let shade = semantic::semantic(mode.is_dark()).column_shading;
         match self {
             Self::None => None,
             Self::Source | Self::Filtered => Some(chrome::colour(shade.source_bar)),
@@ -230,7 +128,7 @@ pub fn is_known_sentinel(s: &str) -> bool {
 /// Resolve a [`CellInk`] against `mode`'s semantic tokens.
 #[must_use]
 pub fn resolve_cell_ink(ink: CellInk, mode: Mode) -> egui::Color32 {
-    let sem = semantic(mode.is_dark());
+    let sem = semantic::semantic(mode.is_dark());
     let shade = sem.column_shading;
     let token = match ink {
         CellInk::Primary => sem.text.primary,
@@ -239,39 +137,40 @@ pub fn resolve_cell_ink(ink: CellInk, mode: Mode) -> egui::Color32 {
         CellInk::Numeric => shade.numeric_ink,
         CellInk::Text => shade.text_ink,
         CellInk::Temporal => shade.temporal_ink,
+        CellInk::Place => shade.place_ink,
         CellInk::Sentinel => shade.sentinel_ink,
     };
     chrome::colour(token)
 }
 
-/// Effective vertical column wash for `(family, role)` in `mode` on an even
+/// Effective vertical column wash for `(kind, role)` in `mode` on an even
 /// (plain) row or header cell: an active role wash overrides the resting
-/// storage-type wash.
+/// kind wash.
 #[must_use]
 pub fn resolve_column_wash(
-    family: ColumnTypeFamily,
+    kind: Option<ColumnKind>,
     role: ColumnRoleWash,
     mode: Mode,
 ) -> Option<egui::Color32> {
-    resolve_column_wash_for_row(family, role, false, mode)
+    resolve_column_wash_for_row(kind, role, false, mode)
 }
 
-/// Effective vertical column wash for `(family, role)` in `mode`, flattening a
+/// Effective vertical column wash for `(kind, role)` in `mode`, flattening a
 /// quiet [`STRIPE_TINT_ALPHA`] layer of `rows.hover_background` onto odd
 /// (`striped = true`) rows so zebra striping remains visible under opaque
 /// column washes (`striped_column_wash_differs_from_plain_wash_in_both_modes`).
 #[must_use]
 pub fn resolve_column_wash_for_row(
-    family: ColumnTypeFamily,
+    kind: Option<ColumnKind>,
     role: ColumnRoleWash,
     striped: bool,
     mode: Mode,
 ) -> Option<egui::Color32> {
     let base = role
         .cell_wash_rgba(mode)
-        .or_else(|| family.resting_wash_rgba(mode))?;
+        .or_else(|| resting_wash_rgba(kind, mode))?;
     let colour = if striped {
-        let sem = semantic(mode.is_dark());
+        let sem = semantic::semantic(mode.is_dark());
         sem.rows
             .hover_background
             .flattened_over(STRIPE_TINT_ALPHA, base)
@@ -281,27 +180,35 @@ pub fn resolve_column_wash_for_row(
     Some(chrome::colour(colour))
 }
 
-/// Effective top header accent or role bar colour for `(family, role)` in
-/// `mode`: an active role bar overrides the resting storage-type accent rule.
+/// Effective top header accent or role bar colour for `(kind, role)` in
+/// `mode`: an active role bar overrides the resting kind accent rule.
 #[must_use]
 pub fn resolve_header_bar(
-    family: ColumnTypeFamily,
+    kind: Option<ColumnKind>,
     role: ColumnRoleWash,
     mode: Mode,
 ) -> Option<egui::Color32> {
-    role.header_bar(mode).or_else(|| family.header_accent(mode))
+    role.header_bar(mode).or_else(|| header_accent(kind, mode))
 }
 
 /// Cell background wash for a value failing its FineType constraint in `mode`.
 #[must_use]
 pub fn invalid_cell_wash(mode: Mode) -> egui::Color32 {
-    chrome::colour(semantic(mode.is_dark()).column_shading.invalid_wash)
+    chrome::colour(
+        semantic::semantic(mode.is_dark())
+            .column_shading
+            .invalid_wash,
+    )
 }
 
 /// Pill background fill behind a literal sentinel token in `mode`.
 #[must_use]
 pub fn sentinel_pill_fill(mode: Mode) -> egui::Color32 {
-    chrome::colour(semantic(mode.is_dark()).column_shading.sentinel_fill)
+    chrome::colour(
+        semantic::semantic(mode.is_dark())
+            .column_shading
+            .sentinel_fill,
+    )
 }
 
 /// What shading a single column drew on the last frame.
@@ -311,8 +218,8 @@ pub struct ColumnShadingDrawn {
     pub column: usize,
     /// Column name.
     pub name: String,
-    /// Resolved storage-type family.
-    pub family: ColumnTypeFamily,
+    /// Resolved colour kind (`None` for neutral/nested/binary/untyped).
+    pub kind: Option<ColumnKind>,
     /// Active role wash applied to this column.
     pub role: ColumnRoleWash,
     /// Effective vertical wash colour painted behind plain cells.
@@ -676,42 +583,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn storage_types_classify_into_expected_families() {
-        for s in ["BIGINT", "INTEGER", "DOUBLE", "DECIMAL(18,4)", "FLOAT"] {
-            assert_eq!(
-                ColumnTypeFamily::from_storage(Some(s)),
-                ColumnTypeFamily::Numeric,
-                "{s}"
-            );
-        }
-        for s in ["VARCHAR", "TEXT", "UUID", "BOOLEAN"] {
-            assert_eq!(
-                ColumnTypeFamily::from_storage(Some(s)),
-                ColumnTypeFamily::Text,
-                "{s}"
-            );
-        }
-        for s in ["DATE", "TIME", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE"] {
-            assert_eq!(
-                ColumnTypeFamily::from_storage(Some(s)),
-                ColumnTypeFamily::Temporal,
-                "{s}"
-            );
-        }
-        for s in ["BLOB", "LIST", "STRUCT(a INT)", "VARCHAR[]"] {
-            assert_eq!(
-                ColumnTypeFamily::from_storage(Some(s)),
-                ColumnTypeFamily::Other,
-                "{s}"
-            );
-        }
-        assert_eq!(
-            ColumnTypeFamily::from_storage(None),
-            ColumnTypeFamily::Other
-        );
-    }
-
-    #[test]
     fn sentinel_detection_matches_exact_missing_tokens_only() {
         for s in ["\\N", "NA", "N/A", "NULL", "null", "None", "NaN"] {
             assert!(is_known_sentinel(s), "{s:?} should be a sentinel");
@@ -724,23 +595,19 @@ mod tests {
     #[test]
     fn striped_column_wash_differs_from_plain_wash_in_both_modes() {
         for mode in [Mode::Light, Mode::Dark] {
-            for family in [
-                ColumnTypeFamily::Numeric,
-                ColumnTypeFamily::Text,
-                ColumnTypeFamily::Temporal,
-            ] {
+            for kind in ColumnKind::ALL {
                 for role in [
                     ColumnRoleWash::None,
                     ColumnRoleWash::Source,
                     ColumnRoleWash::Preview,
                 ] {
-                    let plain =
-                        resolve_column_wash_for_row(family, role, false, mode).expect("plain wash");
-                    let striped = resolve_column_wash_for_row(family, role, true, mode)
+                    let plain = resolve_column_wash_for_row(Some(kind), role, false, mode)
+                        .expect("plain wash");
+                    let striped = resolve_column_wash_for_row(Some(kind), role, true, mode)
                         .expect("striped wash");
                     assert_ne!(
                         plain, striped,
-                        "{mode:?} {family:?} {role:?}: striped row must remain distinct from plain row"
+                        "{mode:?} {kind:?} {role:?}: striped row must remain distinct from plain row"
                     );
                 }
             }

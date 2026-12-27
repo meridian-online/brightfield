@@ -100,6 +100,12 @@ impl StepsSheet {
         &self.rows
     }
 
+    /// Mutable access to the rows in run order, for refreshing status labels
+    /// when view-local edit overlays overtake `up to date` rows.
+    pub fn rows_mut(&mut self) -> &mut [StepRow] {
+        &mut self.rows
+    }
+
     /// The number of steps.
     #[must_use]
     pub fn len(&self) -> usize {

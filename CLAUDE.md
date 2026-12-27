@@ -24,7 +24,7 @@ No push, pull request or schedule starts a hosted macOS job. `main`'s backstop i
 
 Before each commit, run `cargo xtask ci --step fmt` and `--step clippy`, and the tests the change touches. After each commit, run `--step comment-citations`. It reads the branch's commits rather than the staged work and checks the claims in changed comments at `HEAD`, so a bad comment is caught before the branch is pushed.
 
-Pixel baselines are drawn on the Mac Studio's Apple M5 Max, which holds every snapshot to `kittest.toml`'s floor. The hosted runner's paravirtual GPU is allowed the per-test failed-pixel counts its runs measured (`crates/brightfield-shell/tests/support/gpu_jitter.rs`). Never redraw a baseline from a hosted run's output.
+Pixel baselines are drawn on the Mac Studio's Apple M5 Max, which holds every snapshot to `kittest.toml`'s floor. On GitHub's hosted macOS runner (`Apple Paravirtual device`), pixel snapshot comparisons are skipped in `crates/brightfield-shell/tests/support/gpu_jitter.rs` (and `crates/brightfield-render/tests/model_scene.rs`) while rendering and structural assertions still run. Never redraw a baseline from a hosted run's output.
 
 A change someone using Brightfield would notice gets a changelog entry in a file of its own, `changelog.d/<short-name>.md`, and never a line in `CHANGELOG.md`, where pull requests clash. `changelog.d/README.md` says how to write one, `cargo xtask ci --step changelog-entries` checks it, and preparing a release gathers the files.
 

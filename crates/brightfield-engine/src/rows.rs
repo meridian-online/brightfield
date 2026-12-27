@@ -533,9 +533,7 @@ impl RegionReader {
     ///
     /// DuckDB's, including the error an [`Self::interrupt`] causes.
     pub fn query(&self, sql: &str) -> Result<Vec<RecordBatch>, duckdb::Error> {
-        let mut stmt = self.conn.prepare(sql)?;
-        let arrow = stmt.query_arrow(duckdb::params![])?;
-        Ok(arrow.collect())
+        crate::query_arrow_batches(&self.conn, sql).map(|(_, batches)| batches)
     }
 
     /// [`Self::query`], giving up before preparing, between `prepare` and
@@ -566,19 +564,21 @@ impl RegionReader {
         if stopped() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(sql)?;
-        if stopped() {
-            return Ok(None);
-        }
-        let arrow = stmt.query_arrow(duckdb::params![])?;
-        let mut batches = Vec::new();
-        for batch in arrow {
+        crate::with_read_transaction(&self.conn, || {
+            let mut stmt = self.conn.prepare(sql)?;
             if stopped() {
                 return Ok(None);
             }
-            batches.push(batch);
-        }
-        Ok(Some(batches))
+            let arrow = stmt.query_arrow(duckdb::params![])?;
+            let mut batches = Vec::new();
+            for batch in arrow {
+                if stopped() {
+                    return Ok(None);
+                }
+                batches.push(batch);
+            }
+            Ok(Some(batches))
+        })
     }
 
     /// [`Session::rebin_numeric_column`] on this reader's connection: the same
@@ -1917,12 +1917,10 @@ impl Session {
                     Some(cols) if !cols.is_empty() => cols.len(),
                     _ => {
                         let probe = format!("SELECT {projection} FROM {src_sql} WHERE FALSE");
-                        let mut probe_stmt =
-                            self.conn.prepare(&probe).map_err(|e| fail(e.to_string()))?;
-                        let probe_arrow = probe_stmt
-                            .query_arrow(duckdb::params![])
-                            .map_err(|e| fail(e.to_string()))?;
-                        probe_arrow.get_schema().fields().len()
+                        crate::query_arrow_schema(&self.conn, &probe)
+                            .map_err(|e| fail(e.to_string()))?
+                            .fields()
+                            .len()
                     }
                 };
                 let ties = (1..=ncols)
@@ -1970,15 +1968,8 @@ impl Session {
         // batches so zero-row filtered results still report column names and
         // numeric types (verified by `table_input_page_preserves_schema_when_filtered_empty`).
         self.record_scan(&data_sql);
-        let mut stmt = self
-            .conn
-            .prepare(&data_sql)
-            .map_err(|e| fail(e.to_string()))?;
-        let arrow = stmt
-            .query_arrow(duckdb::params![])
-            .map_err(|e| fail(e.to_string()))?;
-        let schema = arrow.get_schema();
-        let batches: Vec<RecordBatch> = arrow.collect();
+        let (schema, batches) =
+            crate::query_arrow_batches(&self.conn, &data_sql).map_err(|e| fail(e.to_string()))?;
         let cols_meta: Vec<TableInputColumn> = schema
             .fields()
             .iter()
@@ -2375,6 +2366,87 @@ plot:
         let missing_read = session.nearest_row(2, &probe).expect("missing nearest");
         assert_eq!(missing_read.rows, 0);
         assert!(missing_read.cells.is_empty());
+    }
+
+    #[test]
+    fn geometry_column_reads_through_session_window_and_region_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let pq = dir.path().join("geo.parquet");
+        {
+            let conn = duckdb::Connection::open_in_memory().unwrap();
+            conn.execute_batch("INSTALL spatial; LOAD spatial;")
+                .unwrap();
+            conn.execute_batch(&format!(
+                "COPY (SELECT 'Harbour' AS name, ST_Point(151.2093, -33.8688) AS geom) \
+                 TO '{}' (FORMAT parquet)",
+                pq.display()
+            ))
+            .unwrap();
+        }
+        let yaml = format!(
+            "data:\n  opened:\n    file: {}\nplot:\n  - mark: barX\n    data: {{ from: opened }}\n",
+            pq.file_name().unwrap().to_string_lossy()
+        );
+        let (spec, analysis) = parse_and_analyse(&yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, Some(dir.path()))
+            .expect("session loads GEOMETRY parquet")
+            .session;
+
+        let schema = session
+            .mark_schema(0)
+            .expect("mark_schema succeeds on GEOMETRY column");
+        assert_eq!(schema.fields().len(), 2);
+
+        let all_rows = session
+            .execute_step_rows(0, RowsAudience::Reader)
+            .expect("execute_step_rows succeeds on GEOMETRY column");
+        assert_eq!(all_rows.len(), 1);
+        assert_eq!(all_rows[0].num_columns(), 2);
+        assert_eq!(all_rows[0].num_rows(), 1);
+
+        let view = RowsView::default();
+        let batches = session
+            .execute_step_rows_window_view(0, 0, 10, RowsAudience::Reader, &view)
+            .expect("session window read succeeds on GEOMETRY column");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].num_columns(), 2);
+        assert_eq!(batches[0].num_rows(), 1);
+
+        let reader = session.region_reader().expect("region reader");
+        let sql = session
+            .step_rows_window_view_sql(0, 0, 10, RowsAudience::Reader, &view)
+            .expect("window sql");
+        let bg = reader
+            .query(&sql)
+            .expect("region reader succeeds on GEOMETRY column");
+        assert_eq!(bg.len(), 1);
+        assert_eq!(bg[0].num_columns(), 2);
+        assert_eq!(bg[0].num_rows(), 1);
+
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let bg_cancellable = reader
+            .query_unless(&sql, &cancelled)
+            .expect("cancellable region reader succeeds on GEOMETRY column")
+            .expect("not cancelled");
+        assert_eq!(bg_cancellable.len(), 1);
+        assert_eq!(bg_cancellable[0].num_columns(), 2);
+        assert_eq!(bg_cancellable[0].num_rows(), 1);
+
+        let table_page = session
+            .table_input_page(&TableInputQuery {
+                source: &TableSource::plain("opened"),
+                columns: None,
+                filter_by: None,
+                self_source: "root/input[table]",
+                sort: Some(("name", false)),
+                offset: 0,
+                limit: 10,
+            })
+            .expect("table_input_page succeeds on GEOMETRY column");
+        assert_eq!(table_page.total_rows, 1);
+        assert_eq!(table_page.columns.len(), 2);
+        assert_eq!(table_page.rows.len(), 1);
     }
 
     #[test]

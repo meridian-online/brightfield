@@ -1604,11 +1604,19 @@ fn profile_rows(
                 .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
                 .collect();
-            Some(TypedProfile::Read(
-                shown.iter().map(crate::one_step::facts_of_column).collect(),
-                shown,
-                Arc::new(taken),
-            ))
+            let pair = crate::dashboard::coordinate_pair(&shown);
+            let facts: Arc<[crate::one_step::ColumnFacts]> = shown
+                .iter()
+                .enumerate()
+                .map(|(i, col)| {
+                    let mut fact = crate::one_step::facts_of_column(col);
+                    if pair.is_some_and(|(lon, lat, _)| lon == i || lat == i) {
+                        fact.coordinate = true;
+                    }
+                    fact
+                })
+                .collect();
+            Some(TypedProfile::Read(facts, shown, Arc::new(taken)))
         }
         Err(PreviewRefusal::Superseded) => None,
         Err(refusal) => Some(TypedProfile::Failed(refusal.to_string())),

@@ -468,7 +468,7 @@ fn the_generated_dashboard_light_baseline() {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, "dashboard_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "dashboard_light");
 }
 
 /// Device-pixel count of exactly `token` in `image`.
@@ -539,7 +539,7 @@ fn the_generated_dashboard_dark_baseline() {
          the assertion above is passing for the wrong reason"
     );
 
-    egui_kittest::image_snapshot(&image, "dashboard_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "dashboard_dark");
 }
 
 /// **A data file whose columns are `DECIMAL` opens as the dashboard its
@@ -1167,7 +1167,7 @@ fn the_grid_view_light_baseline() {
     assert_grid_view_is_what_is_being_photographed(at);
     assert_one_grid_per_frame(&open_the_grid_view(at));
     let image = capture_grid_view(Mode::Light, at, "grid_view_light");
-    egui_kittest::image_snapshot(&image, "grid_view_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "grid_view_light");
 }
 
 /// **The dark twin of [`the_grid_view_light_baseline`]** — the same frame, the
@@ -1178,7 +1178,7 @@ fn the_grid_view_dark_baseline() {
     assert_grid_view_is_what_is_being_photographed(at);
     assert_one_grid_per_frame(&open_the_grid_view(at));
     let image = capture_grid_view(Mode::Dark, at, "grid_view_dark");
-    egui_kittest::image_snapshot(&image, "grid_view_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "grid_view_dark");
 }
 
 /// [`housing`] at [`SHORT_WINDOW`] with the grid put on the canvas, read back

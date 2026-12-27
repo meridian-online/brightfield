@@ -1,13 +1,3 @@
-- layer: 3
-  at: plot 1, mark 1 (dot), fillOpacity
-  mosaic: '0.7'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 2, mark 1 (barX), fillOpacity
-  mosaic: '0.2'
-  brightfield: not read
-  cause: mark-options
 - layer: 4
   at: plot 1, legend 1, click
   mosaic: $click is [[sun]]

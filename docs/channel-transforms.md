@@ -12,7 +12,7 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0).
 - **Windows.** The 11 window functions, and any aggregate with `orderby`, `partitionby`, `rows`, `range`, `groups` or `exclude`. A frame may be a `$param` and may hold intervals (`{ days: 15 }`).
 - **Nesting.** An argument, an `orderby` and a `partitionby` each take a column, a param, an expression or another transform.
 
-`crates/brightfield-spec/src/transform.rs` holds the list. A map that names a transform and cannot be read as one is reported by name and not computed. A hexbin, a raster and a map make their own groups, and take a value of each on `fill`, a number or a category. A mark that reads the rows themselves (a density, a heatmap, a contour, a regression) takes no value of a group of rows; `takes_aggregate` says which, and the load says so.
+`crates/brightfield-spec/src/transform.rs` holds the list. A map that names a transform and cannot be read as one is reported by name and not computed. A hexbin, a raster and a map make their own groups, and take a value of each on `fill`, a number or a category. A mark that reads the rows themselves (a density, a heatmap, a contour, a regression) takes no value of a group of rows; `takes_aggregate` says which, and the load says so. A calculated `opacity`, `fillOpacity`, `strokeOpacity` or `strokeWidth` needs a row to belong to, so a mark that draws a summary (`draws_a_summary`) takes none, and `MarkStyle::of` reads the rest from the column each is returned in.
 
 ## One typed form, one name
 

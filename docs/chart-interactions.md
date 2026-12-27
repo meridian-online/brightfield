@@ -32,7 +32,7 @@ How the interactions a chart's file declares choose rows or navigate views, what
 
 No query runs to find what is under the pointer. `PlotHandle.gestures` carries a `Pick` holding the rows its mark was drawn from. `brightfield-render` places those rows with the scales on screen and answers three questions: the element at a point, the elements a rectangle touches, and the row nearest a pointer. The values are read off the row, and `value_at` gives each a form DuckDB compares with the column's own type.
 
-- **Nearest.** `nearestX` counts the distance along y at a hundredth, and `nearestY` the distance along x. `maxRadius` is 40 pixels unless the file sets it. The last of several equally near rows wins.
+- **Nearest.** `nearestX` counts the distance along y at a hundredth, and `nearestY` the distance along x. `maxRadius` is 40 pixels unless the file sets it. The last of several equally near rows wins. The distance is to where the axes put the row, as Mosaic measures it, so a mark moved by `dx` or `dy` is still hovered at its data. The exception is a label placed by `frameAnchor` or at a number written in the file: the distance is to the middle of the label as it is printed. A click and a region follow the shape as it is drawn.
 - **Occlusion is ignored.** A click tries the interaction's own mark, whatever is painted over it.
 
 ## Clauses

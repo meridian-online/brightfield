@@ -38,7 +38,8 @@ use brightfield_render::scene::{
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
-    build_brushable_bindings, build_pan_zoom_bindings, rows_page, ChannelField, ComponentPath,
+    build_brushable_bindings, build_pan_zoom_bindings, computed_axis_column, rows_page,
+    ChannelField, ComponentPath,
 };
 use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
@@ -701,9 +702,9 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
-            // Index for index with `chart_data`: the colour channel a sampled
-            // mark names a number column on, and that column's unsampled ends.
-            let mut ramp_ends: Vec<Option<(Channel, Option<RampExtent>)>> = Vec::new();
+            // Index for index with `chart_data`: each colour channel a sampled
+            // mark names a number column on, with that column's unsampled ends.
+            let mut ramp_ends: Vec<Vec<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
@@ -773,7 +774,7 @@ pub(super) fn compose_from_results(
                     of: f.rows,
                 });
                 let at = ramp_ends.len();
-                ramp_ends.push(None);
+                ramp_ends.push(Vec::new());
                 if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
@@ -816,12 +817,14 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
-                    // The number column this mark puts on a colour ramp, with
+                    // Each number column this mark puts on a colour ramp, with
                     // its unsampled ends when they were measured. A text or
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
-                        .ramp_channel()
+                        .ramp_channels()
+                        .iter()
+                        .copied()
                         .filter(|&c| {
                             channel_maps[mi].colour(c).is_none()
                                 && channel_maps[mi]
@@ -839,7 +842,8 @@ pub(super) fn compose_from_results(
                                     least_positive: extent.least_positive,
                                 });
                             (channel, ends)
-                        });
+                        })
+                        .collect();
                 }
                 frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
@@ -1056,7 +1060,8 @@ pub(super) fn compose_from_results(
                 .map(|(&mi, &kind)| {
                     unselected.get(mi).is_none_or(Option::is_none)
                         && mark_counts_rows_past(kind)
-                        && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
+                        && plan_for_mark(spec, mi, None, None, None)
+                            .is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
@@ -1480,23 +1485,21 @@ pub(super) fn compose_from_results(
             // in it.
             if plot_sample.is_some() {
                 let unrestorable = unrestorable_under_sampling(&scales, &plot_domains);
-                let has_opacity_column = drawn
-                    .iter()
-                    .any(|&mi| channel_maps[mi].opacity_column().is_some());
-                if !unrestorable.is_empty() || has_opacity_column {
+                let opacity_columns =
+                    opacity_options_from_columns(drawn.iter().map(|&mi| &channel_maps[mi]));
+                if !unrestorable.is_empty() || !opacity_columns.is_empty() {
                     let mut names: Vec<&str> =
                         unrestorable.iter().map(|(c, _)| c.wire_name()).collect();
                     let mut faults: Vec<String> = unrestorable
                         .iter()
                         .map(|(c, why)| format!("{} is {}", c.wire_name(), why.reason()))
                         .collect();
-                    if has_opacity_column {
-                        names.push("opacity");
-                        faults.push(
-                            "opacity is an opacity column anchored to the drawn rows, which a \
+                    for option in opacity_columns {
+                        names.push(option);
+                        faults.push(format!(
+                            "{option} is an opacity column anchored to the drawn rows, which a \
                              sample would rescale"
-                                .to_string(),
-                        );
+                        ));
                     }
                     let names = names.join(", ");
                     return Err(format!(
@@ -1526,21 +1529,26 @@ pub(super) fn compose_from_results(
                 let Some(field) = field else {
                     return AxisBound::Number;
                 };
-                let col = field.name();
+                // What each mark's rows hold the field under.
+                let column = |mi: usize| {
+                    computed_axis_column(marks[mi], channel.wire_name(), field)
+                        .unwrap_or_else(|| field.name().to_string())
+                };
                 let at = plot_item_index(&plot.path, interactor_path);
                 let mut order: Vec<usize> = (0..drawn.len()).collect();
                 order.sort_by_key(|&k| {
                     interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[drawn[k]]))
                 });
                 for &k in &order {
-                    if channel_maps[drawn[k]].get(channel) == Some(col) {
-                        if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                    let col = column(drawn[k]);
+                    if channel_maps[drawn[k]].get(channel) == Some(col.as_str()) {
+                        if let Ok(f) = drawn_schemas[k].field_with_name(&col) {
                             return axis_bound_from_type(f.data_type());
                         }
                     }
                 }
                 for &k in &order {
-                    if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                    if let Ok(f) = drawn_schemas[k].field_with_name(&column(drawn[k])) {
                         return axis_bound_from_type(f.data_type());
                     }
                 }
@@ -1550,7 +1558,8 @@ pub(super) fn compose_from_results(
                         .iter()
                         .copied()
                         .filter(|mi| {
-                            !drawn.contains(mi) && channel_maps[*mi].get(channel) == Some(col)
+                            !drawn.contains(mi)
+                                && channel_maps[*mi].get(channel) == Some(column(*mi).as_str())
                         })
                         .collect();
                     undrawn.sort_by_key(|&mi| {
@@ -1558,7 +1567,7 @@ pub(super) fn compose_from_results(
                     });
                     for mi in undrawn {
                         if let Ok(schema) = session.mark_schema(mi) {
-                            if let Ok(f) = schema.field_with_name(col) {
+                            if let Ok(f) = schema.field_with_name(&column(mi)) {
                                 return axis_bound_from_type(f.data_type());
                             }
                         }
@@ -2416,6 +2425,33 @@ fn red_green_palette_checks(
             label_at(j),
         ),
     )]
+}
+
+/// The opacity options `maps` read from a column, by their names in the file.
+/// Each is scaled to the range of the rows drawn, so a sample would move it.
+fn opacity_options_from_columns<'a>(
+    maps: impl Iterator<Item = &'a ChannelMap> + Clone,
+) -> Vec<&'static str> {
+    let from_column = |option: &Option<brightfield_spec::layout::NumberOrColumn>| {
+        option.as_ref().is_some_and(|o| o.column().is_some())
+    };
+    let mut options = Vec::new();
+    if maps.clone().any(|map| map.opacity_column().is_some()) {
+        options.push("opacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().fill_opacity))
+    {
+        options.push("fillOpacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().stroke_opacity))
+    {
+        options.push("strokeOpacity");
+    }
+    options
 }
 
 #[cfg(test)]

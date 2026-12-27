@@ -62,7 +62,7 @@ use brightfield_spec::ast::SpecValue;
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::ir::ScalarValue;
-use brightfield_workbench::channel::{self as shelf_channel, ShelfChannel};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::item::{ChartModule, ModuleHost};
 use brightfield_workbench::subject::RunState;
 use brightfield_workbench::{
@@ -2098,22 +2098,19 @@ fn draw_axis_chrome(
             .then_some((hit, pointer_at, axis, shelf_ch, tint, bar))
     });
 
-    // Paint the hover tint first, then the opaque channel-hue bars on top so a
+    // Paint the hover tint first, then the opaque focus-ink bars on top so a
     // line hover keeps a crisp bar along the axis's outer edge.
-    if let Some((_, _, _, shelf_ch, tint, _)) = hover_parts {
-        painter.rect_filled(
-            tint,
-            0.0,
-            chrome::colour(shelf_channel::tint(shelf_ch, mode)),
-        );
+    let sem = semantic(mode.is_dark());
+    if let Some((_, _, _, _shelf_ch, tint, _)) = hover_parts {
+        painter.rect_filled(tint, 0.0, chrome::colour(sem.rows.selected_background));
     }
-    if let Some((open_ch, shelf_ch, bar)) = open_bar {
-        painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
+    if let Some((open_ch, _shelf_ch, bar)) = open_bar {
+        painter.rect_filled(bar, 0.0, chrome::colour(sem.borders.focus));
         doc.axis_chrome.open_marker = Some((open_ch, bar));
     }
-    if let Some((hit, pointer_at, axis, shelf_ch, tint, bar)) = hover_parts {
+    if let Some((hit, pointer_at, axis, _shelf_ch, tint, bar)) = hover_parts {
         if open_bar.is_none_or(|(open_ch, _, _)| open_ch != hit.channel) {
-            painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
+            painter.rect_filled(bar, 0.0, chrome::colour(sem.borders.focus));
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         if let Some((action, keys)) = axis_tooltip_text(
@@ -2717,7 +2714,7 @@ impl Item<ChartDoc> for ChartItem {
         }
 
         // **The ring round the hero's legend while colour's list is open**, in
-        // colour's hue, so the block the list is choosing for reads as the
+        // `borders.focus`, so the block the list is choosing for reads as the
         // list's. It is cut back at the plot's data area and drawn after both
         // placements, over the legend and clear of every mark. With no legend
         // there is no block, and nothing is drawn.
@@ -2735,10 +2732,7 @@ impl Item<ChartDoc> for ChartItem {
                     raster.min + egui::vec2(area.x as f32, area.y as f32),
                     egui::vec2(area.width as f32, area.height as f32),
                 );
-                let hue = chrome::colour(brightfield_workbench::channel::hue(
-                    brightfield_workbench::channel::ShelfChannel::Colour,
-                    mode,
-                ));
+                let ring_ink = chrome::colour(semantic(mode.is_dark()).borders.focus);
                 // The ring is cut back at the pane's edge as it is at the data
                 // area, so where the legend is the last thing in the pane the
                 // ring's outer side lies on the edge and is still drawn. On the
@@ -2750,7 +2744,7 @@ impl Item<ChartDoc> for ChartItem {
                 ui.painter().rect_stroke(
                     legend::ring_rect(block, data).intersect(pane),
                     0.0,
-                    egui::Stroke::new(legend::RING_WIDTH, hue),
+                    egui::Stroke::new(legend::RING_WIDTH, ring_ink),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -6075,7 +6069,11 @@ plot:
     /// offset.
     #[test]
     fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
-        let yaml = r#"
+        for x in [
+            "at",
+            "{ sql: '\"at\" + INTERVAL 1 HOUR - INTERVAL 1 HOUR' }",
+        ] {
+            let yaml = r#"
 params:
   brush: { select: crossfilter }
 data:
@@ -6083,7 +6081,7 @@ data:
     query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
 hconcat:
   - plot:
-      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { mark: dot, data: { from: t }, x: X_CHANNEL, y: v }
       - { select: intervalX, as: $brush }
     width: 480
     height: 240
@@ -6091,54 +6089,89 @@ hconcat:
       - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
     width: 480
     height: 240
-"#;
-        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
-        dash.coordinator()
-            .session_mut()
-            .set_time_zone("Australia/Sydney")
-            .expect("set Sydney time zone");
-        let composed = dash.present().expect("dashboard presents");
-        let plot0 = &composed.plots[0];
-        let binding = &plot0.gestures[0];
-        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+"#
+        .replace("X_CHANNEL", x);
+            let mut dash =
+                crate::pipeline::LiveDashboard::load_str(&yaml, None).expect("spec loads");
+            dash.coordinator()
+                .session_mut()
+                .set_time_zone("Australia/Sydney")
+                .expect("set Sydney time zone");
+            let composed = dash.present().expect("dashboard presents");
+            let plot0 = &composed.plots[0];
+            let binding = &plot0.gestures[0];
+            assert_eq!(binding.x_bound, AxisBound::Time { zoned: true }, "{x}");
 
-        let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
-        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
-        let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
-        let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+            let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+            let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+            let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
+            let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
 
-        let drag = Drag {
-            plot: 0,
-            start: kurbo::Point::new(px_of(10), mid_y),
-            current: kurbo::Point::new(px_of(14), mid_y),
-            by: egui::Vec2::ZERO,
-            move_from: None,
-        };
-        let interaction =
-            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
-        let Interaction::Select { ref predicate, .. } = interaction else {
-            panic!("expected Select interaction, got {interaction:?}");
-        };
-        let SqlPredicate::Interval { lo, hi, .. } = predicate else {
-            panic!("expected Interval predicate, got {predicate:?}");
-        };
-        assert!(
-            matches!(lo, ScalarValue::TimestampTzMicros(_))
-                && matches!(hi, ScalarValue::TimestampTzMicros(_)),
-            "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
-        );
+            let drag = Drag {
+                plot: 0,
+                start: kurbo::Point::new(px_of(10), mid_y),
+                current: kurbo::Point::new(px_of(14), mid_y),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+            let interaction =
+                resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+            let Interaction::Select { ref predicate, .. } = interaction else {
+                panic!("expected Select interaction, got {interaction:?}");
+            };
+            let SqlPredicate::Interval { lo, hi, .. } = predicate else {
+                panic!("expected Interval predicate, got {predicate:?}");
+            };
+            assert!(
+                matches!(lo, ScalarValue::TimestampTzMicros(_))
+                    && matches!(hi, ScalarValue::TimestampTzMicros(_)),
+                "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
+            );
 
-        let after = dash.apply(interaction).expect("brush applies");
-        assert!(
-            after.plots[0].committed_rect.is_some(),
-            "committed brush ink must draw for TimestampTzMicros bounds"
-        );
-        let filtered = dash
-            .coordinator()
-            .session_mut()
-            .execute_mark(1)
-            .expect("filtered mark executes");
-        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+            let after = dash.apply(interaction).expect("brush applies");
+            assert!(
+                after.plots[0].committed_rect.is_some(),
+                "committed brush ink must draw for TimestampTzMicros bounds"
+            );
+            let filtered = dash
+                .coordinator()
+                .session_mut()
+                .execute_mark(1)
+                .expect("filtered mark executes");
+            assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14], "{x}");
+        }
+    }
+
+    /// A calculated axis publishes in the type its rows are returned in, for a
+    /// brush and a pan alike. A date cut as a number is an axis of numbers.
+    #[test]
+    fn a_calculated_time_axis_is_published_as_the_time_it_is_drawn_in() {
+        let zoned = AxisBound::Time { zoned: true };
+        for (x, bound) in [
+            ("{ sql: '\"at\" + INTERVAL 1 HOUR' }", zoned),
+            ("{ bin: at, interval: day }", zoned),
+            ("{ bin: at, interval: number }", AxisBound::Number),
+        ] {
+            let yaml = r#"
+params:
+  brush: { select: crossfilter }
+  xs: { select: intersect }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: X_CHANNEL, y: { max: v } }
+  - { select: intervalX, as: $brush }
+  - { select: panZoomX, x: $xs }
+width: 400
+height: 240
+"#
+            .replace("X_CHANNEL", x);
+            let composed = crate::pipeline::compose_spec_str(&yaml, None).expect("spec composes");
+            let plot = &composed.plots[0];
+            assert_eq!(plot.gestures[0].x_bound, bound, "brush over {x}");
+            assert_eq!(plot.pan_zoom[0].x_bound, bound, "pan over {x}");
+        }
     }
 
     /// A `TIMESTAMPTZ` column on the y axis (`intervalY` and `intervalXY`)

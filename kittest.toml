@@ -17,13 +17,15 @@
 # rendering jitter it tolerates and the machine/driver where that jitter was
 # observed. A bare `.threshold(...)` with no such comment is a review blocker —
 # it silently buys back exactly the regressions this tier exists to catch.
-# The one machine allowed jitter is the hosted macOS runner that tests each merge
-# to `main`: its paravirtual GPU rounds a few pixels of some baselines
-# differently. Each test passes the failed-pixel count a hosted run measured for
-# it to `crates/brightfield-shell/tests/support/gpu_jitter.rs`, which applies it
-# on that runner's adapter alone, so every other machine, the reference machine
-# included, keeps the floor below. A baseline is drawn on the reference machine,
-# never from a hosted run's output.
+# On GitHub's hosted macOS runner, the paravirtual GPU (`Apple Paravirtual
+# device`) drifts from the reference Mac's baselines. Because the Mac Studio
+# nightly already holds every baseline to the floor below and hosted `test.yml`
+# runs exist for clean-Mac build and non-pixel checks,
+# `crates/brightfield-shell/tests/support/gpu_jitter.rs` skips pixel snapshot
+# comparisons on that paravirtual adapter alone while still running the render
+# pass and structural assertions. Every other machine, the reference machine
+# included, keeps the floor below. A baseline is drawn on the reference
+# machine, never from a hosted run's output.
 #
 # If a second platform ever renders the chrome slightly differently, prefer a
 # per-OS override here over raising the global floor. The table keys are

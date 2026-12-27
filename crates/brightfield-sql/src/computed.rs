@@ -637,11 +637,12 @@ fn ranked(mark: &Mark, ctx: &LowerCtx<'_>, plan: &QueryPlan) -> Option<QueryPlan
 fn names_a_column(key: &str, value: &str) -> bool {
     match key {
         "fill" | "stroke" => !is_colour_literal(value),
-        // A size or an opacity written as text is still a number.
+        // A size or an opacity written as text is still a number, and `2px` a width.
         _ if key.to_ascii_lowercase().ends_with("opacity")
             || matches!(key, "r" | "size" | "strokeWidth" | "rotate" | "length") =>
         {
-            value.trim().trim_end_matches('%').parse::<f64>().is_err()
+            let number = value.trim().trim_end_matches('%').trim_end_matches("px");
+            number.trim().parse::<f64>().is_err()
         }
         _ => true,
     }

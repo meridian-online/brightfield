@@ -1,24 +1,4 @@
 - layer: 3
-  at: plot 1, mark 1 (areaY), fillOpacity
-  mosaic: '0.25'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 1 (areaY), curve
-  mosaic: monotone-x
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (areaY), fillOpacity
-  mosaic: '0.75'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (areaY), curve
-  mosaic: monotone-x
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 3 (ruleY)
   mosaic: drawn
   brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
