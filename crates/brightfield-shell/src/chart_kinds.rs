@@ -1625,6 +1625,36 @@ mod tests {
         }
     }
 
+    /// A block that brushes or reads `$sel` declares it a crossfilter. Without
+    /// the entry it would load without a word and resolve as `intersect`, and a
+    /// brushed tile would filter itself.
+    #[test]
+    fn a_block_that_uses_the_selection_declares_it_a_crossfilter() {
+        use brightfield_spec::ast::ParamNode;
+        use brightfield_spec::vocab::SelectionResolution;
+        let mut using = 0;
+        for kind in registry().kinds() {
+            let source = document_of(kind, &inline_rows(kind));
+            if !source.contains(&format!("${SELECTION}")) {
+                continue;
+            }
+            using += 1;
+            let spec = brightfield_spec::parse_spec(&source, brightfield_spec::Format::Yaml)
+                .unwrap_or_else(|e| panic!("{}: {e}\n{source}", kind.id))
+                .spec;
+            assert!(
+                matches!(
+                    spec.params.get(SELECTION),
+                    Some(ParamNode::Selection(node))
+                        if node.select == SelectionResolution::Crossfilter
+                ),
+                "{}:\n{source}",
+                kind.id
+            );
+        }
+        assert!(using > 0, "no kind uses the selection, so nothing was held");
+    }
+
     /// Four rows carrying the columns [`document_of`] binds, under the name
     /// every kind reads, each holding what its slot accepts first: a number for
     /// a quantitative slot, a name for a categorical one, true or false for a

@@ -11,6 +11,7 @@ use brightfield_spec::analysis::{stacked_bar, StackedBar};
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
+use brightfield_spec::contributor::spares;
 use brightfield_spec::layout::{MarkFacets, PlotAxis, PlotScales, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 
@@ -2470,7 +2471,8 @@ pub const NO_SELF_EXCLUDE: &str = "\u{0}__bf_no_self_exclude";
 
 /// Compile a selection into a predicate.
 ///
-/// Crossfilter resolution drops predicates whose source matches `self_source`.
+/// Crossfilter resolution drops the predicates that spare `self_source`, the
+/// path of the mark being filtered ([`brightfield_spec::contributor::spares`]).
 /// So does any other resolution written with `cross: true`.
 /// Empty selections render as `Predicate::True` (WHERE TRUE), or as
 /// `Predicate::False` for a selection written with `empty: true`.
@@ -2495,7 +2497,7 @@ pub fn compile_selection(
     let leaves_out_own = selection.leaves_out_own_clause();
     let active: Vec<Predicate> = held
         .iter()
-        .filter(|(source, _)| !(leaves_out_own && source == self_source))
+        .filter(|(source, _)| !(leaves_out_own && spares(source, self_source)))
         .map(|(_, p)| p.clone())
         .collect();
 

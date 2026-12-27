@@ -41,7 +41,6 @@ An option is counted once for each mark that takes it, and those not supported a
 | `cell-size` | 9 | 27 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
 | `grid-colours` | 9 | 17 | The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for. |
 | `grouping-column` | 5 | 13 | The column `z` that splits a line or a stack, or `null` to keep it whole, is not read. |
-| `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
 | `legends` | 3 | 14 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
@@ -53,10 +52,10 @@ An option is counted once for each mark that takes it, and those not supported a
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
+| `interactions` | 1 | 1 | Brushing a split plot selects nothing. |
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
-| `one-gesture-per-plot` | 1 | 1 | A plot keeps one brush or click, and any other selects nothing. |
 | `raster-extent` | 1 | 10 | A raster spreads over every row, not the `xDomain` and `yDomain` its plot sets, so its cells are wider and it counts rows Mosaic leaves out. |
-| `rows-past-a-limit` | 1 | 3 | The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
+| `rows-past-a-limit` | 1 | 5 | The check cannot compare a chart sorted to its top few after a brush, or click a bar in it that is not drawn. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
 | `shared-counts` | 1 | 1 | A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges. |
 | `slider-density` | 1 | 1 | A slider that sets a mark's option does not change the mark. |
 
@@ -88,20 +87,20 @@ An option is counted once for each mark that takes it, and those not supported a
 | legends | 11 | 1 |
 | line | 0 | no interaction |
 | line-density | 1 | 1 |
-| line-multi-series | 10 | 1 |
+| line-multi-series | 10 | 0 |
 | linear-regression | 1 | 0 |
 | linear-regression-10m | 5 | 0 |
 | mark-types | 18 | no interaction |
 | moving-average | 2 | 1 |
-| normalize | 3 | 1 |
+| normalize | 3 | 0 |
 | nyc-taxi-rides | 10 | 4 |
-| observable-latency | 8 | 4 |
+| observable-latency | 8 | 5 |
 | overview-detail | 0 | 0 |
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |
 | presidential-opinion | 1 | 1 |
 | protein-design | 18 | 10 |
-| region-tests | 15 | 3 |
+| region-tests | 15 | 0 |
 | seattle-temp | 6 | no interaction |
 | seattle-weather-pivot | 1 | no interaction |
 | sketch-aggregates | 3 | 0 |

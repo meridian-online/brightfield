@@ -201,8 +201,9 @@ impl Session {
         contributor: ComponentPath,
         predicate: Predicate,
     ) {
+        let single = self.is_single(name);
         self.contributions
-            .retain(|(selection, path, _)| selection != name || path != &contributor);
+            .retain(|(selection, path, _)| selection != name || (!single && path != &contributor));
         self.contributions
             .push((name.to_string(), contributor, predicate));
         self.refresh_holders(name);
@@ -213,7 +214,7 @@ impl Session {
     /// One plot may hold a clause in two of them, and each is kept.
     fn refresh_holders(&mut self, name: &str) {
         for holder in selections_holding(&self.spec.params, name) {
-            let entries: Vec<(ComponentPath, Predicate)> = self
+            let mut entries: Vec<(ComponentPath, Predicate)> = self
                 .contributions
                 .iter()
                 .filter(|(origin, _, _)| {
@@ -221,8 +222,18 @@ impl Session {
                 })
                 .map(|(_, path, predicate)| (path.clone(), predicate.clone()))
                 .collect();
+            if self.is_single(&holder) {
+                entries.drain(..entries.len().saturating_sub(1));
+            }
             self.selection_state.insert(holder, entries);
         }
+    }
+
+    /// Whether the selection `name` holds one clause at a time, so that one
+    /// published replaces every other and a clear leaves none.
+    fn is_single(&self, name: &str) -> bool {
+        brightfield_sql::emit::selection_node(&self.spec, name)
+            .is_some_and(|node| node.select == brightfield_spec::vocab::SelectionResolution::Single)
     }
 
     /// Apply a selection update to `selection_state` and prepare pre-aggregation
@@ -241,10 +252,14 @@ impl Session {
 
     /// Retract a contributor's predicate from `selection_state[name]` without
     /// immediately executing subscriber marks.
+    ///
+    /// Under a `single` selection this clears the clause that stands, whichever
+    /// interaction published it.
     pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
+        let single = self.is_single(name);
         let before = self.contributions.len();
         self.contributions
-            .retain(|(selection, path, _)| selection != name || path != &contributor);
+            .retain(|(selection, path, _)| selection != name || (!single && path != &contributor));
         let held = self.contributions.len() < before;
         if held {
             self.refresh_holders(name);

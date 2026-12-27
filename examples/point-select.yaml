@@ -2,9 +2,8 @@
 #
 # Two linked scatter plots over one table. The LEFT plot carries a `toggleX`
 # point interactor writing `$pick`; the RIGHT plot is filtered by it. CLICK a
-# dot on the left — the gesture snaps to the nearest datum and selects its exact
-# x value, so the right plot collapses to the rows sharing that x. Click empty
-# space to clear.
+# dot on the left to select its exact x value, so the right plot collapses to the
+# rows sharing that x. Click empty space to clear.
 #
 #   cargo run -p brightfield-shell -- examples/point-select.yaml
 #

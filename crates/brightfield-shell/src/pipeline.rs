@@ -95,17 +95,20 @@ pub const COMPOSITION_FILE_READS: u32 = 0;
 pub struct GestureBinding {
     /// The selection name the gesture writes to (`as: $brush` → `"brush"`).
     pub selection: String,
-    /// The contributor identity (the parent plot's node path) — crossfilter
-    /// self-exclusion compares this, so it is carried, never re-derived.
+    /// The name the gesture's clause is held under, which also says what it
+    /// spares under a crossfilter ([`brightfield_spec::contributor`]). Carried,
+    /// never re-derived.
     pub contributor: ComponentPath,
     /// Which gesture the interactor declared (interval axes / point toggle).
     pub kind: BrushKind,
-    /// The x channel's field — a column, or a binned expression — from the
-    /// plot's first mark that names one on x, `geo` marks aside.
+    /// The x channel's field — a column, or a binned expression — when the
+    /// marks the interactor acts on name one.
     pub x_field: Option<ChannelField>,
-    /// The y channel's field, from the plot's first mark that names one on y,
-    /// `geo` marks aside.
+    /// The y channel's field, when those marks name one.
     pub y_field: Option<ChannelField>,
+    /// The drawn marks a click, a hover or a region picks from. `None` for a
+    /// brush and for a click on a shape.
+    pub pick: Option<crate::pick::Pick>,
 }
 
 /// One spec-declared scalar parameter with a slider widget behind it: what the

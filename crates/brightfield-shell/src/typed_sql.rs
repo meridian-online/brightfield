@@ -321,6 +321,12 @@ pub struct TypedStep {
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
+    /// Where a step that writes a file writes it, with the saved credential
+    /// set picked for it in the Destination modal: Save declares that set in
+    /// the Protocol file and names it on the step
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]). `None` for
+    /// a step picked with no set, and for one that writes no file.
+    pub destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl TypedStep {

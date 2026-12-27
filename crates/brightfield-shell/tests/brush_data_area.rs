@@ -65,7 +65,7 @@ fn first_plot(app: &MeridianApp) -> (egui::Rect, egui::Rect) {
         .expect("a settled frame presented the raster");
     let handle = &doc.composed.plots[0];
     assert_eq!(
-        handle.gesture.as_ref().map(|g| g.kind),
+        handle.gestures.first().map(|g| g.kind),
         Some(BrushKind::IntervalX),
         "the example's first plot carries an x-range brush"
     );

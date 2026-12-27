@@ -46,7 +46,8 @@ Mosaic's own code passes `number` and `date` on as time units, which DuckDB refu
 
 - **Brush and click.** A channel with a value for each row publishes its expression as the clause, with params written in when the query runs. One of a group of rows, or over a window, publishes nothing: another chart's `WHERE` could not work it out.
 - **Pan and zoom.** The rows are read again over the range in view, compared in the units the axis is drawn in: a time on an axis of time, and milliseconds on one of dates binned with `interval: number`. A brush compares the same units.
-- **Hover.** The nearest row is read from the mark's own query when a channel is computed, so the tip names the computed value. A bar over dates is found by time.
+- **Clicks, hovers and regions.** `docs/chart-interactions.md` says which computed channels they read.
+- **Readout.** The nearest row is read from the mark's own query when a channel is computed, so the tip names the computed value. A bar over dates is found by time.
 - **Highlight.** A mark with a transform that groups its rows is not dimmed: its rows are groups, with no row to dim.
 - **Pre-aggregation.** `count`, `sum`, `avg`, `min` and `max` decompose over an expression as over a column. Every other aggregate stays on the direct query: right, and slower.
 - **Shelf.** A computed cell reads as an expression. Editing another cell leaves it as written, and choosing a column in its own cell replaces it, which undo reverses. The shelf does not offer the new transforms.

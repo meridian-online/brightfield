@@ -51,15 +51,13 @@ fn columns_extent(cols: &[&[Option<f64>]]) -> Option<(f64, f64)> {
     (min.is_finite() && max.is_finite()).then_some((min, max))
 }
 
+/// Each row's two edges on one axis, one column for each edge.
+type Edges = (Vec<Option<f64>>, Vec<Option<f64>>);
+
 impl RectRenderer {
     /// Per-row data-space edges `(a, b)` for one axis. For a ranged axis these
     /// are the two interval columns; for a value axis they are the zero baseline
     /// and the value column. `None` when a required channel/column is absent.
-    // The return type IS the documentation here: two per-row columns of
-    // optional f64, one per edge. A `type` alias would name it something like
-    // `AxisEdges` and force the reader to jump to find out it means exactly
-    // what it already says. Single call site, private to the impl.
-    #[allow(clippy::type_complexity)]
     fn axis_edges(
         &self,
         ranged: bool,
@@ -68,7 +66,7 @@ impl RectRenderer {
         interval: (Channel, Channel),
         value: Channel,
         stack_lo: &str,
-    ) -> Option<(Vec<Option<f64>>, Vec<Option<f64>>)> {
+    ) -> Option<Edges> {
         // A STACKED value axis is read as a ranged one. `bind_stacked_value_axis`
         // binds the interval channels to the reserved running-total columns for a
         // binned rect split by a `fill:` column, and a segment there runs from the
@@ -86,6 +84,32 @@ impl RectRenderer {
             let baseline = vec![Some(0.0); v.len()];
             Some((baseline, v))
         }
+    }
+
+    /// Each row's edges on x and on y, in the data's units.
+    pub(super) fn edges(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<(Edges, Edges)> {
+        // X ranged for rect/rectY; a value (baseline→x) for rectX.
+        let x = self.axis_edges(
+            matches!(self.kind, RectKind::Xy | RectKind::Y),
+            batch,
+            channel_map,
+            (Channel::X1, Channel::X2),
+            Channel::X,
+            crate::channel::STACK_LO_X_COL,
+        )?;
+        let y = self.axis_edges(
+            matches!(self.kind, RectKind::Xy | RectKind::X),
+            batch,
+            channel_map,
+            (Channel::Y1, Channel::Y2),
+            Channel::Y,
+            crate::channel::STACK_LO_Y_COL,
+        )?;
+        Some((x, y))
     }
 }
 
@@ -115,30 +139,8 @@ impl MarkRenderer for RectRenderer {
             None => return,
         };
 
-        // X ranged for rect/rectY; a value (baseline→x) for rectX.
-        let x_ranged = matches!(self.kind, RectKind::Xy | RectKind::Y);
-        let y_ranged = matches!(self.kind, RectKind::Xy | RectKind::X);
-        let (xa, xb) = match self.axis_edges(
-            x_ranged,
-            batch,
-            channel_map,
-            (Channel::X1, Channel::X2),
-            Channel::X,
-            crate::channel::STACK_LO_X_COL,
-        ) {
-            Some(e) => e,
-            None => return,
-        };
-        let (ya, yb) = match self.axis_edges(
-            y_ranged,
-            batch,
-            channel_map,
-            (Channel::Y1, Channel::Y2),
-            Channel::Y,
-            crate::channel::STACK_LO_Y_COL,
-        ) {
-            Some(e) => e,
-            None => return,
+        let Some(((xa, xb), (ya, yb))) = self.edges(batch, channel_map) else {
+            return;
         };
 
         let counts = selected_counts(batch);
