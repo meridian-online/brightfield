@@ -1060,7 +1060,7 @@ impl RegionsWorker {
 }
 
 impl Drop for RegionsWorker {
-    /// Stop active runs and wait for tracked threads up to [`STOP_PATIENCE`],
+    /// Stop active runs and wait for tracked threads up to `STOP_PATIENCE`,
     /// so runs finish and join before the worker drops
     /// (`dropping_worker_joins_in_flight_duckdb_region_runs` in
     /// `tests/regions_overlay.rs`).
