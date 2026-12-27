@@ -16,10 +16,12 @@
 //! (`sql_without_either_word_may_not_write_a_file`).
 //!
 //! What arc cannot classify fails closed: a statement it could not read that says
-//! either word makes [`file_writes`] answer `None`, as SQL that does not read, and
-//! makes [`rebuilds`] answer no.
+//! either word sets [`FileWrites::may_write_more`] while [`file_writes`] still
+//! lists the writes arc could read (`None` means arc refused the whole SQL), so a
+//! caller that must leave out those writes refuses on that flag, and [`rebuilds`]
+//! answers no.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use arc::spec::{StatementForm, StatementReading};
@@ -203,16 +205,30 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
 /// reason, such as an `INSERT INTO` a table it has just replaced, is a no.
 #[must_use]
 pub fn rebuilds(sql: &str) -> bool {
+    if !brightfield_protocol::sql_assets::tokenises(sql) {
+        return false;
+    }
     let Some(statements) = statements(sql) else {
         return false;
     };
+    let dynamic_calls: BTreeSet<String> = ["query", "query_table", "json_execute_serialized_sql"]
+        .into_iter()
+        .map(String::from)
+        .collect();
     let mut mentioned: Vec<&str> = Vec::new();
+    let mut earlier_texts: Vec<&str> = Vec::new();
     // An `EXPORT DATABASE` reads each table and names none.
     let mut exported = false;
     for statement in statements.iter() {
         if statement.dynamic_table_calls {
             return false;
         }
+        let Some(stmt_text) = statement
+            .byte_range
+            .and_then(|(start, end)| sql.get(start..end))
+        else {
+            return false;
+        };
         let names = || {
             statement
                 .reads
@@ -226,27 +242,38 @@ pub fn rebuilds(sql: &str) -> bool {
             StatementForm::CopyTo | StatementForm::ExportDatabase => {
                 exported |= statement.form == StatementForm::ExportDatabase;
                 mentioned.extend(names());
+                earlier_texts.push(stmt_text);
                 continue;
             }
             StatementForm::Query | StatementForm::Session => {
                 mentioned.extend(names());
+                earlier_texts.push(stmt_text);
                 continue;
             }
             StatementForm::CreateOrReplace if !exported => {}
             _ => return false,
         }
         // A macro, function, type or secret makes no relation, and replacing it
-        // again leaves it as it was.
+        // again leaves it as it was, unless its body calls a dynamic table
+        // function that arc did not inspect inside it.
         if statement.creates.is_empty() && statement.read_by == "duckdb" {
+            if brightfield_protocol::sql_assets::mentions(stmt_text, &dynamic_calls) {
+                return false;
+            }
             mentioned.extend(names());
+            earlier_texts.push(stmt_text);
             continue;
         }
         let [made] = statement.creates.as_slice() else {
             return false;
         };
-        // A table function may name a table in an argument arc does not read: the
-        // name said again anywhere in the statement, beyond the one it makes, is a no.
-        if brightfield_protocol::sql_assets::word_or_string_count(text_of(sql, statement), made) > 1
+        // A macro body or table function may name a table arc did not list as a
+        // read: `made` said in an earlier statement, or more than once in its own
+        // statement, is a no.
+        if brightfield_protocol::sql_assets::word_or_string_count(stmt_text, made) != Some(1)
+            || earlier_texts.iter().any(|prev| {
+                brightfield_protocol::sql_assets::word_or_string_count(prev, made) != Some(0)
+            })
         {
             return false;
         }
@@ -266,6 +293,7 @@ pub fn rebuilds(sql: &str) -> bool {
             return false;
         }
         mentioned.extend(names());
+        earlier_texts.push(stmt_text);
     }
     true
 }
@@ -425,6 +453,22 @@ mod tests {
                 true,
             ),
             (
+                "CREATE OR REPLACE MACRO prior() AS TABLE SELECT * FROM totals; \
+                 CREATE OR REPLACE TABLE totals AS SELECT * FROM prior() UNION ALL SELECT * FROM new_rows; \
+                 COPY totals TO 'totals.csv'",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE MACRO dyn() AS TABLE SELECT * FROM query_table('a'); \
+                 CREATE OR REPLACE TABLE b AS FROM dyn()",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TEMP TABLE m AS FROM some_extension_fn(\"totals\"); \
+                 CREATE OR REPLACE TABLE totals AS FROM m",
+                false,
+            ),
+            (
                 "CREATE OR REPLACE TABLE a AS SELECT * FROM some_extension_fn(\"a\")",
                 false,
             ),
@@ -442,6 +486,13 @@ mod tests {
         let first = statements(sql).expect("arc reads it");
         let again = statements(sql).expect("arc reads it");
         assert!(Arc::ptr_eq(&first, &again));
+
+        // A text DuckDB did not answer for is not kept in the store, so a later
+        // call asks arc again.
+        let unread = "COPY kept_by_text TO 'unended";
+        let reading = statements(unread).expect("arc returns an unread entry");
+        assert!(reading.iter().all(|s| s.read_by != "duckdb"));
+        assert!(store().lock().unwrap().get(unread).is_none());
     }
 
     #[test]

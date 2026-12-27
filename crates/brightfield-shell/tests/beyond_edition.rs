@@ -360,7 +360,7 @@ fn the_full_edition_finds_nothing_beyond_it() {
 fn a_finetype_operator_is_within_the_managed_edition() {
     let dir = protocol(
         "finetype_operator",
-        "name: typed\nengine: duckdb\nsteps:\n  - name: validate\n    op: finetype_validate@1\n    with:\n      parquet: build/out.parquet\n      schema: schema.finetype.json\n  - name: describe\n    op: datapackage_describe@1\n    with:\n      parquet: build/out.parquet\n      overrides: datapackage.overrides.json\n      out: build/datapackage.json\n",
+        "name: typed\nengine: duckdb\nsteps:\n  - name: validate\n    op: finetype_validate@1\n    with:\n      parquet: build/out.parquet\n      schema: schema.finetype.json\n  - name: describe\n    op: datapackage_describe@1\n    with:\n      parquet: build/out.parquet\n      overrides: datapackage.overrides.json\n      out: build/datapackage.json\n  - name: dictionary\n    op: describe_write@1\n    with:\n      input: orders\n      dictionary: build/dictionary.md\n",
         &[],
     );
     assert_eq!(found(&dir, Edition::Managed), None);
