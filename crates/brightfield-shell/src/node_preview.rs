@@ -337,7 +337,7 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
 }
 
 /// The catalogue of the first `lake_descriptor` step of `manifest` the node
-/// standing on `needs` needs, or the step's name when it names none.
+/// standing on `needs` needs, or the step's name for a step with no catalogue.
 fn needed_descriptor(manifest: &arc::spec::Manifest, needs: &Upstream) -> Option<String> {
     manifest.top_level_steps().iter().find_map(|step| {
         let op = step.op.as_deref()?;
