@@ -338,7 +338,9 @@ impl ProtocolInputs {
             let disk_norm = disk_text.replace("\r\n", "\n");
             let ran_norm = ran_text.replace("\r\n", "\n");
             let without_writes = || {
-                crate::sql_reading::file_writes(&disk_norm).map(|found| found.cut_from(&disk_norm))
+                crate::sql_reading::file_writes(&disk_norm)
+                    .filter(|found| !found.may_write_more)
+                    .map(|found| found.cut_from(&disk_norm))
             };
             if disk_norm.trim_end() != ran_norm.trim_end()
                 && !(self.run_is_preview
@@ -1283,21 +1285,25 @@ fn replace_read_warning(reading: &mut arc::spec::ProtocolReading, model: &str, e
 /// Hand arc's reading of each SQL step of `reading` to [`crate::sql_reading`], by
 /// the step's text in `sql_by_step`, so the sink checks a frame asks
 /// ([`crate::protocol::ProtocolModel::is_sink_step`]) find the reading arc made on load rather
-/// than asking DuckDB again. A Protocol with connections is left out: arc reads
-/// its steps' tables against them, which a reading of the text alone does not.
+/// than asking DuckDB again. In a Protocol with connections arc reads its steps'
+/// tables against them, which a reading of the text alone does not, so each step
+/// whose SQL says `COPY` or `EXPORT` is read again here, on the load's thread,
+/// rather than on the window's first frame.
 fn remember_step_readings(
     reading: &arc::spec::ProtocolReading,
     sql_by_step: &BTreeMap<StepId, String>,
 ) {
-    if !reading.connections.is_empty() {
-        return;
-    }
     for step in &reading.steps {
-        if step.kind == arc::spec::StepKind::Hook || step.connection.is_some() {
+        if step.kind == arc::spec::StepKind::Hook {
             continue;
         }
-        if let Some(sql) = sql_by_step.get(&step.name) {
+        let Some(sql) = sql_by_step.get(&step.name) else {
+            continue;
+        };
+        if reading.connections.is_empty() && step.connection.is_none() {
             crate::sql_reading::remember(sql, &step.statements);
+        } else if crate::sql_reading::may_write_a_file(sql) {
+            let _ = crate::sql_reading::statements(sql);
         }
     }
 }

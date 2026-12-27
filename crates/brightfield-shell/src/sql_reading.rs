@@ -29,13 +29,20 @@ const KEPT: usize = 512;
 
 type Readings = Arc<[StatementReading]>;
 
-/// The readings kept, by the SQL text each is of. `None` for text arc refused.
-fn store() -> &'static Mutex<HashMap<String, Option<Readings>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Option<Readings>>>> = OnceLock::new();
+/// The readings kept, by the SQL text each is of.
+fn store() -> &'static Mutex<HashMap<String, Readings>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Readings>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn keep(sql: &str, reading: Option<Readings>) {
+/// Whether `statements` is a reading DuckDB answered for: one statement it read at
+/// least. A reading made without it, because its command line could not be started,
+/// is not kept, so the next call asks again.
+fn duckdb_answered(statements: &[StatementReading]) -> bool {
+    statements.iter().any(|s| s.read_by == "duckdb")
+}
+
+fn keep(sql: &str, reading: Readings) {
     let mut kept = store()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -46,8 +53,9 @@ fn keep(sql: &str, reading: Option<Readings>) {
 }
 
 /// arc's reading of each statement of `sql` as DuckDB SQL, or `None` when arc
-/// refuses to read it. Read once per text: a later call with the same text is
-/// answered from the store.
+/// refuses to read it. A reading DuckDB answered for is kept, and a later call with
+/// the same text is answered from the store; a refusal, or a reading made without
+/// DuckDB, is asked for again (`a_reading_is_kept_by_its_text`).
 #[must_use]
 pub fn statements(sql: &str) -> Option<Readings> {
     if let Some(kept) = store()
@@ -55,28 +63,27 @@ pub fn statements(sql: &str) -> Option<Readings> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(sql)
     {
-        return kept.clone();
+        return Some(kept.clone());
     }
     // Read outside the lock: a reading may wait on the DuckDB command line.
     let options = arc::spec::ReadOptions {
         duckdb: crate::run::reading_duckdb(),
     };
-    let reading = arc::spec::read_sql_statements(sql, "duckdb", &options)
-        .ok()
-        .map(Readings::from);
-    keep(sql, reading.clone());
-    reading
+    let reading = Readings::from(arc::spec::read_sql_statements(sql, "duckdb", &options).ok()?);
+    if duckdb_answered(&reading) {
+        keep(sql, reading.clone());
+    }
+    Some(reading)
 }
 
 /// Keep `statements`, arc's reading of a Protocol step whose SQL is `sql`, so a
 /// later [`statements`] of the same text is not read again. A reading is kept when
-/// DuckDB made it of every statement (`only_a_reading_duckdb_made_is_remembered`), since that is the reading [`statements`]
-/// would make.
+/// DuckDB answered for it (`only_a_reading_duckdb_made_is_remembered`), as
+/// [`statements`] keeps its own.
 pub fn remember(sql: &str, statements: &[StatementReading]) {
-    if statements.is_empty() || statements.iter().any(|s| s.read_by != "duckdb") {
-        return;
+    if duckdb_answered(statements) {
+        keep(sql, Readings::from(statements));
     }
-    keep(sql, Some(Readings::from(statements)));
 }
 
 /// Whether `sql` holds a word that writes a file, `COPY` or `EXPORT`, anywhere,
@@ -109,6 +116,11 @@ pub struct FileWrites {
     /// Whether another statement may change the database: one that is neither a
     /// query nor a session statement.
     pub makes_more: bool,
+    /// Whether a statement arc could not read, or could not place, says `COPY` or
+    /// `EXPORT`, so it may write a file `writes` does not list. A preview, which
+    /// must leave every file write out, refuses such SQL; a check of where SQL
+    /// writes still has the writes that are listed.
+    pub may_write_more: bool,
 }
 
 impl FileWrites {
@@ -142,9 +154,9 @@ fn text_of<'a>(sql: &'a str, statement: &StatementReading) -> &'a str {
         .unwrap_or(sql)
 }
 
-/// The statements of `sql` that write a file, as arc reads them. `None` when arc
-/// refuses `sql`, when it cannot place a statement that writes a file, or when a
-/// statement it could not read says `COPY` or `EXPORT`.
+/// The statements of `sql` that write a file, as arc reads them, or `None` when arc
+/// refuses `sql`. A statement that writes a file arc cannot place, or one it could
+/// not read that says `COPY` or `EXPORT`, sets [`FileWrites::may_write_more`].
 #[must_use]
 pub fn file_writes(sql: &str) -> Option<FileWrites> {
     let statements = statements(sql)?;
@@ -152,8 +164,13 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
     for statement in statements.iter() {
         match statement.form {
             StatementForm::CopyTo | StatementForm::ExportDatabase => {
-                let range = statement.byte_range?;
-                let text = sql.get(range.0..range.1)?;
+                let Some((range, text)) = statement
+                    .byte_range
+                    .and_then(|range| Some((range, sql.get(range.0..range.1)?)))
+                else {
+                    out.may_write_more = true;
+                    continue;
+                };
                 let to = statement.file_destination.clone();
                 let is_dir = statement.form == StatementForm::ExportDatabase
                     || to.as_deref().is_some_and(|to| to.ends_with('/'))
@@ -161,7 +178,10 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
                 out.writes.push(FileWrite { range, to, is_dir });
             }
             StatementForm::Query | StatementForm::Session => {}
-            StatementForm::Other if may_write_a_file(text_of(sql, statement)) => return None,
+            StatementForm::Other if may_write_a_file(text_of(sql, statement)) => {
+                out.may_write_more = true;
+                out.makes_more = true;
+            }
             StatementForm::Create
             | StatementForm::CreateOrReplace
             | StatementForm::Mutate
@@ -174,8 +194,9 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
 /// Whether `sql` rebuilds what it makes from scratch, so that a second run
 /// leaves the database as the first did: its statements other than those that
 /// write a file or leave nothing behind are each a `CREATE OR REPLACE` of one
-/// relation, over a name the SQL has not mentioned before, and none calls a table
-/// function that reads a table named in a string.
+/// relation, or of a macro, function or other object that is no relation, over a
+/// name the SQL has not mentioned before, said once in its own statement, and none
+/// calls a table function that reads a table named in a string.
 ///
 /// Blunt on purpose. A wrong yes adds rows twice with no error, and a wrong no
 /// only leaves a step to the analyst's Run, so SQL that is safe for a subtler
@@ -214,9 +235,21 @@ pub fn rebuilds(sql: &str) -> bool {
             StatementForm::CreateOrReplace if !exported => {}
             _ => return false,
         }
+        // A macro, function, type or secret makes no relation, and replacing it
+        // again leaves it as it was.
+        if statement.creates.is_empty() && statement.read_by == "duckdb" {
+            mentioned.extend(names());
+            continue;
+        }
         let [made] = statement.creates.as_slice() else {
             return false;
         };
+        // A table function may name a table in an argument arc does not read: the
+        // name said again anywhere in the statement, beyond the one it makes, is a no.
+        if brightfield_protocol::sql_assets::word_or_string_count(text_of(sql, statement), made) > 1
+        {
+            return false;
+        }
         // `t` and `main.t` may be one table; `raw.t` and `clean.t` are two.
         let same = |name: &&str| {
             *name == made
@@ -272,10 +305,15 @@ mod tests {
         ] {
             assert_eq!(targets(sql), expected, "{sql}");
         }
-        assert_eq!(file_writes("COPY t TO 'unended"), None);
+        assert!(file_writes("COPY t TO 'unended").is_some_and(|f| f.may_write_more));
         // arc does not read a copy between databases, and a statement it cannot
-        // read that says `COPY` is taken as one that may write a file.
-        assert_eq!(file_writes("COPY FROM DATABASE a TO b"), None);
+        // read that says `COPY` is taken as one that may write a file, beside the
+        // writes it can read.
+        let beside = file_writes("COPY FROM DATABASE a TO b; COPY t TO '/tmp/Out.csv';")
+            .expect("arc reads it");
+        assert!(beside.may_write_more);
+        assert_eq!(beside.writes.len(), 1);
+        assert_eq!(beside.writes[0].to.as_deref(), Some("/tmp/Out.csv"));
     }
 
     #[test]
@@ -325,6 +363,7 @@ mod tests {
         );
         let alone = file_writes("LOAD httpfs; SET VARIABLE x = 1; COPY a TO 'a.csv';").unwrap();
         assert!(!alone.makes_more);
+        assert!(!alone.may_write_more);
     }
 
     #[test]
@@ -378,6 +417,15 @@ mod tests {
             ),
             (
                 "EXPORT DATABASE 'all'; CREATE OR REPLACE TABLE a AS SELECT 1",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE MACRO f(x) AS x * 2; \
+                 CREATE OR REPLACE TABLE t AS SELECT f(n) AS n FROM b; COPY t TO 't.csv'",
+                true,
+            ),
+            (
+                "CREATE OR REPLACE TABLE a AS SELECT * FROM some_extension_fn(\"a\")",
                 false,
             ),
             ("CREATE OR REPLACE", false),

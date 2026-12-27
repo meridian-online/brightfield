@@ -357,7 +357,7 @@ fn point_sql_at(raw: &mut Value, dir: &Path, scratch: &Path) -> Vec<(String, Str
 /// path under `scratch`, where arc reads the manifest from: arc reads a hook's SQL only from
 /// inside the folder it reads. A path arc would refuse in `dir`, one that leaves it by name or
 /// is a link out of it, is named by its path in `dir` instead, so arc refuses it there too; a
-/// file that is not there is left for arc to say so. Answer each path so named with the file as
+/// file that is not there, or cannot be read, is left for arc to warn of. Answer each path so named with the file as
 /// written.
 pub(crate) fn stage_hook_sql(
     hooks: Vec<&mut Mapping>,
@@ -378,10 +378,16 @@ pub(crate) fn stage_hook_sql(
         let staged = by_name
             && match (source.canonicalize(), dir.canonicalize()) {
                 (Ok(found), Ok(folder)) if found.starts_with(&folder) => {
+                    // A file that cannot be copied is not there to arc, which warns
+                    // of it by the path as written, as it would in `dir`.
                     let copy = scratch.join(rel);
-                    copy.parent()
+                    if copy
+                        .parent()
                         .is_none_or(|parent| std::fs::create_dir_all(parent).is_ok())
-                        && std::fs::copy(&found, &copy).is_ok()
+                    {
+                        let _ = std::fs::copy(&found, &copy);
+                    }
+                    true
                 }
                 (Ok(_), _) => false,
                 // Not there: arc says so by the path as written.
@@ -502,6 +508,22 @@ mod tests {
             .find(|step| step.kind == StepKind::Hook)
             .expect("the hook is read");
         assert_eq!(hook.creates, vec!["seen".to_string()]);
+
+        // A hook file inside the folder that cannot be read is warned of, as arc does.
+        use std::os::unix::fs::PermissionsExt;
+        let init = dir.path().join("sql/init.sql");
+        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = read_protocol(dir.path(), &options);
+        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let unreadable = unreadable.expect("an unreadable hook file is warned of");
+        assert!(
+            unreadable
+                .warnings
+                .iter()
+                .any(|w| w.contains("sql/init.sql")),
+            "{:?}",
+            unreadable.warnings
+        );
 
         // A hook whose file leaves the folder is still refused.
         std::fs::write(

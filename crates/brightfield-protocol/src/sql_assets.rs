@@ -254,6 +254,23 @@ pub fn tokenises(sql: &str) -> bool {
     Tokenizer::new(&DuckDbDialect {}, sql).tokenize().is_ok()
 }
 
+/// How many times `sql` says the last part of `name` as a word, quoted or not, or
+/// as a whole string, in any case, outside its comments. `0` when it does not
+/// tokenise.
+#[must_use]
+pub fn word_or_string_count(sql: &str, name: &str) -> usize {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    Tokenizer::new(&DuckDbDialect {}, sql)
+        .tokenize()
+        .unwrap_or_default()
+        .iter()
+        .filter(|token| match token {
+            Token::Word(w) => w.value.eq_ignore_ascii_case(last),
+            other => string_of(other).is_some_and(|s| s.eq_ignore_ascii_case(last)),
+        })
+        .count()
+}
+
 /// Whether the `COPY ... TO` statement `statement` writes a directory: one whose
 /// options after its `TO` name `PARTITION_BY`, `PER_THREAD_OUTPUT`,
 /// `FILE_SIZE_BYTES` or `ROW_GROUPS_PER_FILE`, each of which makes DuckDB write
@@ -919,6 +936,13 @@ mod tests {
         ] {
             assert_eq!(copy_writes_a_directory(sql), expected, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_name_is_counted_as_a_word_or_a_string_and_not_in_a_comment() {
+        let sql = "CREATE TABLE A AS SELECT * FROM f(\"a\", 'a') -- a\n";
+        assert_eq!(word_or_string_count(sql, "main.a"), 3);
+        assert_eq!(word_or_string_count("SELECT 'unended", "a"), 0);
     }
 
     #[test]

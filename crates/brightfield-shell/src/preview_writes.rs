@@ -913,10 +913,13 @@ impl Without {
             let Ok(sql) = std::fs::read_to_string(dir.join(rel)) else {
                 return Ok(true);
             };
-            let found = file_writes(&sql).ok_or_else(|| WithoutErr::Structural {
-                why: format!("{rel} could not be read"),
-                writes_a_file: true,
-            });
+            // A statement arc could not read may write a file it does not list.
+            let found = file_writes(&sql)
+                .filter(|found| !found.may_write_more)
+                .ok_or_else(|| WithoutErr::Structural {
+                    why: format!("{rel} could not be read"),
+                    writes_a_file: true,
+                });
             let mut found = match found {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
