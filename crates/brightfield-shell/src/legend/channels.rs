@@ -9,6 +9,7 @@
 //! where that one has a swatch ([`LegendSpec::Symbols`]).
 
 use brightfield_render::ink::ChartInk;
+use brightfield_render::opacity::OpacityScale;
 use brightfield_render::scale::{
     apply_colour_override, diverging_scale, diverging_stops, ColourOverride, Scale, ScaleSet,
     SequentialScheme,
@@ -53,12 +54,13 @@ pub struct SymbolEntry {
 /// What a legend's own options ask of its block, beside its `label:`.
 ///
 /// `columns` lays a list of swatches or shapes out in that many columns,
-/// wherever the legend is drawn. The rest are read by a legend drawn along the
-/// page, under its plot or standing by itself: `width` and `height` are the
-/// box the legend is drawn in, the margins are taken off that box's sides, and
-/// `tick_size` is the length of the tick drawn from a ramp to each of its
-/// values. A legend at a plot's right is sized by its plot and reads `columns`
-/// alone.
+/// wherever the legend is drawn. `width` and `height` are the box the legend
+/// is drawn in, the margins are taken off that box's sides, and `tick_size`
+/// is the length of the tick drawn from a ramp or a row of steps to each of
+/// its values. A legend drawn along the page, under its plot or standing by
+/// itself, has its box centred on the band's height ([`Self::boxed`]); one at
+/// a plot's right has it at the top of its share of the band
+/// ([`Self::at_right`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
     /// `columns:`, at least one.
@@ -132,6 +134,40 @@ impl LegendOptions {
             egui::pos2(right.max(left), bottom.max(top_in)),
         )
     }
+
+    /// `share`, the part of the band at a plot's right a legend is offered,
+    /// as the box the options ask for: no wider than `width` and no taller
+    /// than `height`, kept at `share`'s top left, with each margin taken off
+    /// its side. With none of them written it is `share`.
+    #[must_use]
+    pub fn at_right(&self, share: egui::Rect) -> egui::Rect {
+        let sides = [
+            self.width,
+            self.height,
+            self.margin_left,
+            self.margin_right,
+            self.margin_top,
+            self.margin_bottom,
+        ];
+        if sides.iter().all(Option::is_none) {
+            return share;
+        }
+        let width = self.width.map_or(share.width(), |w| w.min(share.width()));
+        let height = self
+            .height
+            .map_or(share.height(), |h| h.min(share.height()));
+        let left = share.left() + self.margin_left.unwrap_or(0.0);
+        let top = share.top() + self.margin_top.unwrap_or(0.0);
+        let right = share.left() + width - self.margin_right.unwrap_or(0.0);
+        let bottom = share.top() + height - self.margin_bottom.unwrap_or(0.0);
+        egui::Rect::from_min_max(
+            egui::pos2(left.min(share.right()), top.min(share.bottom())),
+            egui::pos2(
+                right.max(left).min(share.right()),
+                bottom.max(top).min(share.bottom()),
+            ),
+        )
+    }
 }
 
 /// One legend a plot draws: the channel it is for, the legend of the file that
@@ -167,10 +203,12 @@ pub struct PlotLegends {
     /// order. Set by `declare_legends`, empty until then.
     pub others: Vec<PlotLegend>,
     /// The opacity column of the first mark drawn that has one, and the two
-    /// values its rows are clear and solid at.
+    /// values its marks are clear and solid at. Read when the file holds an
+    /// opacity legend that could be the plot's ([`could_govern`]).
     pub opacity_data: Option<(String, (f64, f64))>,
     /// The different values of the plot's symbol column over the rows drawn,
-    /// when the rows hold that column.
+    /// when the rows hold that column. Read when the file holds a symbol
+    /// legend that could be the plot's.
     pub symbol_data: Option<Vec<String>>,
 }
 
@@ -241,48 +279,14 @@ pub fn legend_ink(mode: Mode) -> [f32; 4] {
     [part(ink.r()), part(ink.g()), part(ink.b()), part(ink.a())]
 }
 
-/// The numbers a plot's attribute `key` lists, as it stands now.
-fn listed_numbers(
-    plot: &PlotNode,
-    params: &IndexMap<String, ParamNode>,
-    key: &str,
-) -> Option<Vec<f64>> {
-    let SpecValue::Array(items) = literal_attribute(plot, params, key)? else {
-        return None;
-    };
-    items
-        .iter()
-        .map(|item| match item {
-            SpecValue::Integer(n) => Some(*n as f64),
-            SpecValue::Float(f) if f.is_finite() => Some(*f),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The text a plot's attribute `key` holds, as it stands now.
-fn written_name<'a>(
-    plot: &'a PlotNode,
-    params: &'a IndexMap<String, ParamNode>,
-    key: &str,
-) -> Option<&'a str> {
-    match literal_attribute(plot, params, key)? {
-        SpecValue::String(name) => Some(name.as_str()),
-        _ => None,
-    }
-}
-
-/// How many steps an opacity scale that steps is cut into when its
-/// `opacityRange` lists no opacity for each.
-const OPACITY_STEPS: usize = 5;
-
 /// The opacity legend of `plot`: a ramp of `ink` from the opacity the domain's
 /// low end is drawn at to the one its high end is.
 ///
-/// The domain is the plot's `opacityDomain`, two numbers with the low one
-/// first, and otherwise `data`, the two values the rows drawn are clear and
-/// solid at. The opacities are the plot's `opacityRange`, and 0 to 1 without
-/// one. `opacityScale: log` gives a ramp with a label at each power of ten,
+/// The legend is the plot's own opacity scale ([`OpacityScale`]), which its
+/// marks are drawn through, over the plot's `opacityDomain` and otherwise
+/// over `data`, the two values the rows drawn are clear and solid at. The
+/// opacities are the plot's `opacityRange`, and 0 to 1 without one.
+/// `opacityScale: log` gives a ramp with a label at each power of ten,
 /// `quantize` gives steps, and any other scale gives the ramp with its two
 /// ends. `None` for a plot with neither a domain nor rows to read one from.
 #[must_use]
@@ -292,59 +296,27 @@ pub fn opacity_legend(
     data: Option<(f64, f64)>,
     ink: [f32; 4],
 ) -> Option<LegendSpec> {
-    let written = listed_numbers(plot, params, "opacityDomain")
-        .filter(|ends| ends.len() == 2 && ends[0] < ends[1])
-        .map(|ends| (ends[0], ends[1]));
-    let (min, max) = written.or(data)?;
-    let range = listed_numbers(plot, params, "opacityRange").filter(|range| range.len() >= 2);
-    let at = |opacity: f64| {
-        [
-            ink[0],
-            ink[1],
-            ink[2],
-            ink[3] * opacity.clamp(0.0, 1.0) as f32,
-        ]
-    };
-    let stops: Vec<[f32; 4]> = match &range {
-        Some(range) => range.iter().copied().map(at).collect(),
-        None => vec![at(0.0), at(1.0)],
-    };
-    Some(match written_name(plot, params, "opacityScale") {
-        Some("log") if min > 0.0 => {
-            let scale = Scale::LogSequential {
-                domain_min: min,
-                domain_max: max,
-                stops: stops.clone(),
-            };
-            LegendSpec::Log {
-                min,
-                max,
-                ticks: scale.log_decades(),
-                stops,
-            }
-        }
-        Some("quantize") => {
-            // A range that lists more than its two ends lists a step's
-            // opacity each; otherwise the steps are spread between the ends.
-            let scale = if stops.len() > 2 {
-                Scale::Quantized {
-                    domain_min: min,
-                    domain_max: max,
-                    colours: stops,
-                }
-            } else {
-                Scale::quantized(min, max, &stops, OPACITY_STEPS)
-            };
-            let Scale::Quantized { colours, .. } = &scale else {
-                return None;
-            };
-            LegendSpec::Steps {
-                colours: colours.clone(),
-                edges: scale.step_edges()?,
-            }
-        }
-        _ => LegendSpec::Sequential { min, max, stops },
-    })
+    let written = OpacityScale::of_plot(plot, params);
+    let (min, max) = written.domain().or(data)?;
+    let scale = written.over((min, max), ink);
+    match &scale {
+        Scale::LogSequential { stops, .. } => Some(LegendSpec::Log {
+            min,
+            max,
+            ticks: scale.log_decades(),
+            stops: stops.clone(),
+        }),
+        Scale::Quantized { colours, .. } => Some(LegendSpec::Steps {
+            colours: colours.clone(),
+            edges: scale.step_edges()?,
+        }),
+        Scale::Sequential { stops, .. } => Some(LegendSpec::Sequential {
+            min,
+            max,
+            stops: stops.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// Whether the dots of `plot` that take a shape are filled in: whether the
@@ -435,6 +407,30 @@ pub fn symbol_legend(
             })
             .collect(),
     })
+}
+
+/// Whether the file holds a legend on `channel` that could be `plot`'s: one in
+/// the plot's own list, or one standing by itself, which may name the plot by
+/// `for:` or mean the file's one plot. `standalone` is the file's legends that
+/// stand by themselves ([`collect_legend_nodes`]).
+///
+/// The composition asks before it reads a plot's rows for what a legend on
+/// the channel would show, and `declare_legends` then decides which legend,
+/// if any, is the plot's. A page that passes here and is given no legend has
+/// read rows it did not need; one that fails here has no legend to give.
+pub(crate) fn could_govern(
+    plot: Option<&PlotNode>,
+    standalone: &[(String, &LegendNode)],
+    channel: LegendChannel,
+) -> bool {
+    standalone
+        .iter()
+        .any(|(_, legend)| legend.channel == channel)
+        || plot.is_some_and(|plot| {
+            plot.items
+                .iter()
+                .any(|item| matches!(item, Component::Legend(legend) if legend.channel == channel))
+        })
 }
 
 /// The colour scale a plot's own keys describe, with no rows read: its
@@ -771,6 +767,90 @@ mod tests {
             panic!("a ramp");
         };
         assert_eq!(max, 50.0);
+    }
+
+    /// How solid `legend` shows `value`, 0 to 1: the alpha of its ramp or its
+    /// step there, over the ink's own.
+    fn legend_alpha(legend: &LegendSpec, value: f64) -> f32 {
+        let scale = match legend.clone() {
+            LegendSpec::Sequential { min, max, stops } => Scale::Sequential {
+                domain_min: min,
+                domain_max: max,
+                stops,
+            },
+            LegendSpec::Log {
+                min, max, stops, ..
+            } => Scale::LogSequential {
+                domain_min: min,
+                domain_max: max,
+                stops,
+            },
+            LegendSpec::Steps { colours, edges } => Scale::Quantized {
+                domain_min: edges[0],
+                domain_max: edges[edges.len() - 1],
+                colours,
+            },
+            other => panic!("not an opacity legend: {other:?}"),
+        };
+        scale.map_continuous(value)[3] / INK[3]
+    }
+
+    /// A plot's opacity legend and its marks read one scale: at each value a
+    /// row holds, the legend's ramp is as solid as the mark is drawn. That
+    /// holds with no key written, and with a domain that is not the rows'
+    /// own, a range, a logarithm and steps.
+    #[test]
+    fn an_opacity_legend_is_as_solid_at_a_value_as_the_mark_drawn_there() {
+        use arrow::array::Float64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use brightfield_render::channel::ChannelMap;
+        use std::sync::Arc;
+
+        let weights = [0.5, 5.0, 12.5, 25.0, 60.0, 100.0];
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("w", DataType::Float64, false)])),
+            vec![Arc::new(Float64Array::from(weights.to_vec()))],
+        )
+        .expect("a batch");
+        for keys in [
+            "",
+            "opacityDomain: [0, 25]\n",
+            "opacityDomain: [0, 200]\nopacityRange: [0.25, 0.75]\n",
+            "opacityRange: [0.1, 0.9]\n",
+            "opacityDomain: [0.1, 1000]\nopacityScale: log\n",
+            "opacityScale: log\n",
+            "opacityDomain: [0, 100]\nopacityScale: quantize\n",
+            "opacityDomain: [0, 100]\nopacityRange: [0.2, 0.5, 1]\nopacityScale: quantize\n",
+            "params:\n  ends: [0, 50]\nopacityDomain: $ends\n",
+        ] {
+            let spec = parse_spec(
+                &format!(
+                    "data:\n  t: {{ file: t.csv }}\nplot:\n  - mark: dot\n    data: {{ from: t }}\n    x: w\n    y: w\n    opacity: w\n  - legend: opacity\n{keys}"
+                ),
+                Format::Yaml,
+            )
+            .expect("the spec parses")
+            .spec;
+            let plot = brightfield_spec::layout::collect_plot_nodes(&spec)[0].1;
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+            // What the composition hands the legend, and what the dots wear.
+            let data = brightfield_render::mark::opacity_extent(&map, &batch);
+            let legend = opacity_legend(plot, &spec.params, data, INK).expect("an opacity legend");
+            let drawn = brightfield_render::mark::opacity_alphas(&map, &batch)
+                .expect("the dots read an opacity column");
+            for (value, alpha) in weights.iter().zip(drawn) {
+                let alpha = alpha.expect("a number");
+                let shown = legend_alpha(&legend, *value);
+                assert!(
+                    (shown - alpha).abs() < 1e-5,
+                    "{keys:?} at {value}: the legend shows {shown}, the dot is drawn at {alpha}"
+                );
+            }
+        }
     }
 
     fn shapes(legend: &Option<LegendSpec>) -> Vec<(&str, Symbol, bool)> {
@@ -1283,6 +1363,93 @@ vconcat:
         assert!(drawn[0].rect.bottom() < band.y as f32 + band.height as f32);
     }
 
+    /// The band a plot gave up at its right and the one legend drawn in it.
+    fn band_and_block(composed: &Composed) -> (egui::Rect, DrawnLegend) {
+        let band = composed.plots[0]
+            .legend_right
+            .expect("the plot gave up a band");
+        let band = egui::Rect::from_min_size(
+            egui::pos2(band.x as f32, band.y as f32),
+            egui::vec2(band.width as f32, band.height as f32),
+        );
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let _ = ctx.run_ui(frame(), |ui| {
+            drawn = draw_right_legends(ui, egui::Pos2::ZERO, composed);
+        });
+        assert_eq!(drawn.len(), 1);
+        (band, drawn.remove(0))
+    }
+
+    fn ramp_of(drawn: &DrawnLegend) -> egui::Rect {
+        match drawn.parts[..] {
+            [LegendPart::Ramp { rect, .. }] => rect,
+            ref other => panic!("not one ramp: {other:?}"),
+        }
+    }
+
+    /// A legend at a plot's right reads its own options, as one under a plot
+    /// does: `width:` is the width of its block and of the band, `height:` is
+    /// how far down the band it reaches and lets its ramp run that far, the
+    /// margins move it in from the band's sides and widen the band when no
+    /// width is written, and `tickSize:` stands its values that much further
+    /// from the ramp. A legend with none of them is drawn as it was.
+    #[test]
+    fn a_legend_at_a_plots_right_reads_its_own_size_ticks_and_margins() {
+        use meridian_design::spacing;
+        let (_dir, plain) = three_legends("  - legend: opacity\n");
+        let (plain_band, plain_block) = band_and_block(&plain);
+        let own = right_legends_of(&plain.plots[0])[0].spec.clone();
+        let natural = block_width_of(&own, Some("w"));
+        assert_eq!(plain_band.width(), natural);
+        assert_eq!(plain_block.rect.min, plain_band.min);
+        assert_eq!(plain_block.rect.width(), natural);
+        assert_eq!(ramp_of(&plain_block).height(), super::super::RAMP_HEIGHT);
+
+        // A width and a height: the band is the width, the block fills it,
+        // and the ramp runs past the height it stops at by default.
+        let (_dir, sized) = three_legends("  - legend: opacity\n    width: 150\n    height: 220\n");
+        let (band, block) = band_and_block(&sized);
+        assert_eq!(band.width(), 150.0);
+        assert_eq!(block.rect.min, band.min);
+        assert_eq!(block.rect.width(), 150.0);
+        let ramp = ramp_of(&block);
+        assert!(ramp.height() > super::super::RAMP_HEIGHT, "{ramp:?}");
+        assert!(
+            block.rect.bottom() <= band.top() + 220.0,
+            "{:?}",
+            block.rect
+        );
+
+        // A height under the default cuts the ramp short.
+        let (_dir, short) = three_legends("  - legend: opacity\n    height: 80\n");
+        let (band, block) = band_and_block(&short);
+        assert_eq!(band.width(), natural);
+        assert!(block.rect.bottom() <= band.top() + 80.0, "{:?}", block.rect);
+        assert!(ramp_of(&block).height() < super::super::RAMP_HEIGHT);
+
+        // Margins move the block in from the band's left and top, and the
+        // band is wider by the two at its sides.
+        let (_dir, inset) = three_legends(
+            "  - legend: opacity\n    marginLeft: 10\n    marginRight: 6\n    marginTop: 8\n    marginBottom: 4\n",
+        );
+        let (band, block) = band_and_block(&inset);
+        assert_eq!(band.width(), natural + 16.0);
+        assert_eq!(block.rect.min, band.min + egui::vec2(10.0, 8.0));
+        assert_eq!(block.rect.width(), natural);
+        assert!(block.rect.bottom() <= band.bottom() - 4.0);
+
+        // A tick stands the values further from the ramp, so the block and
+        // the band are wider by what the tick adds to the gap.
+        let (_dir, ticked) = three_legends("  - legend: opacity\n    tickSize: 12\n");
+        let (band, block) = band_and_block(&ticked);
+        let added = 12.0 + spacing::SPACE_1 - spacing::ICON_LABEL_GAP;
+        assert!(added > 0.0);
+        assert_eq!(band.width(), natural + added);
+        assert_eq!(block.rect.width(), natural + added);
+        assert_eq!(ramp_of(&block).size(), ramp_of(&plain_block).size());
+    }
+
     /// A legend the file does not put on the plot is not drawn, whatever the
     /// plot's rows could show: an opacity column with no `legend: opacity`
     /// gives up no band.
@@ -1295,6 +1462,53 @@ vconcat:
         let legends = right_legends_of(&composed.plots[0]);
         assert_eq!(legends.len(), 1);
         assert_eq!(legends[0].channel, LegendChannel::Opacity);
+        assert!(composed.plots[0].legend_right.is_some());
+    }
+
+    /// The rows are read for a channel only when the file holds a legend on
+    /// it that could be the plot's: with no legend nothing is read, with an
+    /// opacity legend in the plot the opacity column alone is, and a symbol
+    /// legend standing by itself has the symbol column read.
+    #[test]
+    fn a_plots_rows_are_read_only_for_a_channel_a_legend_is_on() {
+        let (_dir, composed) = three_legends("");
+        let read = &composed.plots[0].legends;
+        assert_eq!((&read.opacity_data, &read.symbol_data), (&None, &None));
+
+        let (_dir, composed) = three_legends("  - legend: color\n  - legend: opacity\n");
+        let read = &composed.plots[0].legends;
+        assert_eq!(read.opacity_data, Some(("w".to_string(), (0.0, 50.0))));
+        assert_eq!(read.symbol_data, None);
+
+        let dir = tempfile::tempdir().expect("a temp directory");
+        std::fs::write(dir.path().join("t.csv"), "k,x,y\na,1,2\nb,2,3\n").expect("the data");
+        let spec = "data:\n  t: { file: t.csv }\nhconcat:\n  - plot:\n    - mark: dot\n      data: { from: t }\n      x: x\n      y: y\n      symbol: k\n    width: 400\n    height: 300\n  - legend: symbol\n";
+        let composed = compose_spec_str(spec, Some(dir.path())).expect("the plot composes");
+        let read = &composed.plots[0].legends;
+        assert_eq!(read.opacity_data, None);
+        assert_eq!(
+            read.symbol_data,
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+    }
+
+    /// A symbol legend over a column of numbers lists a row for each
+    /// different number, lowest first.
+    #[test]
+    fn a_symbol_legend_over_a_number_column_lists_each_number() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let mut csv = String::from("cylinders,x,y\n");
+        for (i, cylinders) in [8, 4, 6, 4, 10, 8].iter().enumerate() {
+            csv.push_str(&format!("{cylinders},{i},{}\n", i * 2));
+        }
+        std::fs::write(dir.path().join("t.csv"), csv).expect("the data writes");
+        let spec = "data:\n  t: { file: t.csv }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    symbol: cylinders\n  - legend: symbol\nwidth: 640\nheight: 400\n";
+        let composed = compose_spec_str(spec, Some(dir.path())).expect("the plot composes");
+        let legends = right_legends_of(&composed.plots[0]);
+        assert_eq!(legends.len(), 1, "the symbol legend is drawn");
+        assert_eq!(legends[0].channel, LegendChannel::Symbol);
+        assert_eq!(legends[0].name.as_deref(), Some("cylinders"));
+        assert_eq!(legends[0].spec.labels(), ["4", "6", "8", "10"]);
         assert!(composed.plots[0].legend_right.is_some());
     }
 

@@ -529,6 +529,7 @@ pub(super) fn compose_from_results(
     };
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
+    let standalone_legends = brightfield_spec::layout::collect_legend_nodes(spec);
     let brushable = build_brushable_bindings(spec);
     let pan_zoom_all = build_pan_zoom_bindings(spec);
     let mark_paths: Vec<String> = collect_marks_with_paths(spec)
@@ -1651,14 +1652,24 @@ pub(super) fn compose_from_results(
             // What the rows drawn say of the opacity and symbol channels, for
             // a legend over either: the first opacity column and the values it
             // is clear and solid at, and the values of the symbol column when
-            // a mark's rows hold it.
-            let opacity_data = drawn.iter().find_map(|&mi| {
-                let column = channel_maps[mi].opacity_column()?;
-                let batch = batches.get(mi).and_then(Option::as_ref)?;
-                let ends = brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
-                Some((column.to_string(), ends))
-            });
+            // a mark's rows hold it. Read only for a plot the file could put
+            // such a legend on, so a page without one reads no rows for it.
+            let legend_on = |channel| {
+                crate::legend::could_govern(plot_node.copied(), &standalone_legends, channel)
+            };
+            let opacity_data = legend_on(brightfield_spec::vocab::LegendChannel::Opacity)
+                .then(|| {
+                    drawn.iter().find_map(|&mi| {
+                        let column = channel_maps[mi].opacity_column()?;
+                        let batch = batches.get(mi).and_then(Option::as_ref)?;
+                        let ends =
+                            brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
+                        Some((column.to_string(), ends))
+                    })
+                })
+                .flatten();
             let symbol_data = plot_node
+                .filter(|_| legend_on(brightfield_spec::vocab::LegendChannel::Symbol))
                 .and_then(|node| {
                     brightfield_spec::analysis::plot_legend_column(
                         node,

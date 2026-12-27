@@ -59,7 +59,7 @@ use crate::text_ink;
 
 mod channels;
 
-pub(crate) use channels::page_legends;
+pub(crate) use channels::{could_govern, page_legends};
 pub use channels::{
     declared_colour_legend, legend_ink, opacity_legend, symbol_legend, DrawnLegend, LegendOptions,
     LegendPart, PageLegend, PlotLegend, PlotLegends, SymbolEntry,
@@ -812,7 +812,7 @@ pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> 
             // its width is all of their names.
             let width = legends
                 .iter()
-                .map(|legend| right_band_width_of(&legend.spec, legend.name.as_deref()))
+                .map(|legend| spacing::CONTROL_GAP + right_block_width(legend))
                 .fold(0.0_f32, f32::max);
             let name = if legends.len() == 1 {
                 first.name.clone()
@@ -834,6 +834,41 @@ pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> 
         })
         .collect();
     keep_wider(fresh, before)
+}
+
+/// How far a ramp's or a stack of steps' values stand from it at a plot's
+/// right, in logical points: [`spacing::ICON_LABEL_GAP`], or for a legend that
+/// writes a `tickSize:` the tick and [`spacing::SPACE_1`] after it, as
+/// [`value_gap`] is under a plot.
+fn side_gap(tick: Option<f32>) -> f32 {
+    tick.map_or(spacing::ICON_LABEL_GAP, |tick| tick + spacing::SPACE_1)
+}
+
+/// The width of the block `legend` draws at a plot's right, in logical
+/// points: its own `width:` when it writes one, and otherwise
+/// [`block_width_of`] with the room its `tickSize:` and its left and right
+/// margins take beside it. A legend that writes none of them takes
+/// [`block_width_of`] alone
+/// (`a_plot_with_one_colour_legend_keeps_its_band_and_its_block`).
+fn right_block_width(legend: &PlotLegend) -> f32 {
+    let options = &legend.options;
+    if let Some(width) = options.width {
+        return width;
+    }
+    block_width_of(&legend.spec, legend.name.as_deref())
+        + tick_room(&legend.spec, options)
+        + options.margin_left.unwrap_or(0.0)
+        + options.margin_right.unwrap_or(0.0)
+}
+
+/// What a `tickSize:` adds to the width of a ramp's or a stack of steps' block
+/// at a plot's right: how much further its values stand from it
+/// ([`side_gap`]). Nothing for a list, which draws no tick.
+fn tick_room(legend: &LegendSpec, options: &LegendOptions) -> f32 {
+    match legend {
+        LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => 0.0,
+        _ => (side_gap(options.tick_size) - spacing::ICON_LABEL_GAP).max(0.0),
+    }
 }
 
 /// The bands `fresh` measured, each widened to the band `before` gave the same
@@ -947,6 +982,11 @@ pub fn right_blocks(composed: &Composed) -> Vec<(usize, LegendSpec, Rect)> {
 /// cut at the foot of its share, and one the band has no room left for is not
 /// drawn and not reported.
 ///
+/// A legend's own `width:`, `height:` and margins give it a box in its share
+/// ([`LegendOptions::at_right`]), a `height:` lets its ramp or steps run that
+/// box's height, and a `tickSize:` draws a tick from the ramp or steps to each
+/// value (`a_legend_at_a_plots_right_reads_its_own_size_ticks_and_margins`).
+///
 /// The ink is the page's ([`Composed::mode`]) rather than the chrome's, because
 /// the band is part of the page: the block is drawn on the page's background,
 /// beside the plot.
@@ -980,10 +1020,13 @@ pub fn draw_right_legends(
             } else {
                 top + (band.bottom() - top) / (count - k) as f32
             };
-            let room = egui::Rect::from_min_max(
+            let share = egui::Rect::from_min_max(
                 egui::pos2(band.left(), top),
                 egui::pos2(band.right(), bottom),
             );
+            // The legend's own box in its share: the share itself for a
+            // legend that writes no size and no margin.
+            let room = legend.options.at_right(share);
             let mut parts = Vec::new();
             let block = draw_block(
                 &ui.painter_at(room),
@@ -998,7 +1041,8 @@ pub fn draw_right_legends(
                 mode,
                 &mut parts,
             );
-            top = block.bottom() + spacing::CONTROL_GAP;
+            top =
+                block.bottom() + legend.options.margin_bottom.unwrap_or(0.0) + spacing::CONTROL_GAP;
             // The painter cuts the block at its room, and so does what it
             // reports, so the ring round it stands its gap off what the band
             // holds rather than off a whole block a narrow band could not hold.
@@ -1737,9 +1781,17 @@ fn draw_block(
     let swatch = control::ICON_XS;
     let row = swatch + spacing::SPACE_2;
     let block_origin = origin;
-    let block_width = block_width_of(legend, name).min(max_width.max(0.0));
+    // A legend that writes a `width:` is drawn as wide as the room it was
+    // given, which is that width where the band holds it.
+    let block_width = if options.width.is_some() {
+        max_width.max(0.0)
+    } else {
+        (block_width_of(legend, name) + tick_room(legend, options)).min(max_width.max(0.0))
+    };
     let label_room = (block_width - swatch - spacing::ICON_LABEL_GAP).max(0.0);
-    let value_room = label_room.min(LABEL_COLUMN);
+    let value_room = (block_width - swatch - side_gap(options.tick_size)).clamp(0.0, LABEL_COLUMN);
+    let tick = options.tick_size;
+    let tall = options.height.is_some();
     let mut origin = origin;
     let mut used_bottom = origin.y;
     if let Some(name) = name {
@@ -1838,6 +1890,8 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
             used_bottom = used_bottom.max(number_legend(
                 painter, origin, bottom, &values, &style, parts,
@@ -1864,6 +1918,8 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
             used_bottom = used_bottom.max(number_legend(
                 painter, origin, bottom, &values, &style, parts,
@@ -1886,6 +1942,8 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
             used_bottom = used_bottom.max(number_legend(
                 painter, origin, bottom, &values, &style, parts,
@@ -1896,6 +1954,8 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
             used_bottom = used_bottom.max(steps_legend(
                 painter, origin, bottom, colours, edges, &style, parts,
@@ -1930,6 +1990,12 @@ struct ValueStyle<'a> {
     font: &'a egui::FontId,
     ink: egui::Color32,
     label_room: f32,
+    /// The legend's `tickSize:`: the length of the tick drawn from the ramp
+    /// or steps to each value, which stands that much further off.
+    tick: Option<f32>,
+    /// Whether the legend writes a `height:`, so its ramp or steps run the
+    /// room's height and do not stop at [`RAMP_HEIGHT`].
+    tall: bool,
 }
 
 impl ValueStyle<'_> {
@@ -1941,6 +2007,30 @@ impl ValueStyle<'_> {
             self.label_room,
             self.ink,
         )
+    }
+
+    /// Where a value's label starts, beside a ramp or steps whose right edge
+    /// is at `edge`.
+    fn column(&self, edge: f32) -> f32 {
+        edge + side_gap(self.tick)
+    }
+
+    /// The tick from `edge`, the right edge of a ramp or steps, towards the
+    /// value level with `y`. A legend that writes no `tickSize:` draws none.
+    fn tick_at(&self, painter: &egui::Painter, edge: f32, y: f32) {
+        if let Some(tick) = self.tick.filter(|tick| *tick > 0.0) {
+            painter.hline(edge..=edge + tick, y, egui::Stroke::new(1.0, self.ink));
+        }
+    }
+
+    /// The most strips a ramp is drawn in: [`RAMP_STRIPS`], and as many as
+    /// the room holds for a legend that writes its own `height:`.
+    fn strip_cap(&self) -> usize {
+        if self.tall {
+            usize::MAX
+        } else {
+            RAMP_STRIPS
+        }
     }
 }
 
@@ -1967,24 +2057,29 @@ fn number_legend(
         style.fit(painter, values.min),
     );
     let label_height = high.size().y;
-    match number_fit(bottom - origin.y, label_height, values.pivot.is_some()) {
+    match number_fit(
+        bottom - origin.y,
+        label_height,
+        values.pivot.is_some(),
+        style.strip_cap(),
+    ) {
         NumberFit::Ramp { strips, pivot } => {
             let ramp = draw_ramp(painter, origin, values.stops, strips);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
                 horizontal: false,
             });
-            ramp_value(painter, ramp, egui::Align::Min, high.clone(), style.ink);
+            ramp_value(painter, ramp, egui::Align::Min, high.clone(), style);
             if let Some(pivot) = values.pivot.filter(|_| pivot) {
                 ramp_value(
                     painter,
                     ramp,
                     egui::Align::Center,
                     style.fit(painter, pivot),
-                    style.ink,
+                    style,
                 );
             }
-            ramp_value(painter, ramp, egui::Align::Max, low.clone(), style.ink);
+            ramp_value(painter, ramp, egui::Align::Max, low.clone(), style);
             // A power of ten is drawn when it stands clear of the ends and of
             // the other powers drawn, top to bottom.
             let mut spans = vec![(ramp.top(), ramp.top() + label_height)];
@@ -1999,8 +2094,9 @@ fn number_legend(
             galleys.push(low);
             for i in kept_labels(&spans, LABEL_GAP) {
                 if i != 0 && i != spans.len() - 1 {
+                    style.tick_at(painter, ramp.right(), spans[i].0 + label_height / 2.0);
                     painter.galley(
-                        egui::pos2(ramp.right() + spacing::ICON_LABEL_GAP, spans[i].0),
+                        egui::pos2(style.column(ramp.right()), spans[i].0),
                         galleys[i].clone(),
                         style.ink,
                     );
@@ -2062,7 +2158,7 @@ fn steps_legend(
         return origin.y;
     };
     let label_height = style.fit(painter, high).size().y;
-    let block = match number_fit(bottom - origin.y, label_height, false) {
+    let block = match number_fit(bottom - origin.y, label_height, false, style.strip_cap()) {
         NumberFit::Ramp { strips, .. } => step_block_size(strips as f32 * STRIP_HEIGHT, steps),
         NumberFit::Labels => None,
     };
@@ -2105,8 +2201,14 @@ fn steps_legend(
             (start, start + label_height)
         })
         .collect();
-    let column = origin.x + control::ICON_XS + spacing::ICON_LABEL_GAP;
+    let edge = origin.x + control::ICON_XS;
+    let column = style.column(edge);
     for i in kept_labels(&spans, LABEL_GAP) {
+        // The tick is level with the line between two blocks, and a point
+        // inside the stack at its two ends.
+        let line = (origin.y + i as f32 * block)
+            .clamp(origin.y + 0.5, origin.y + steps as f32 * block - 0.5);
+        style.tick_at(painter, edge, line);
         painter.galley(
             egui::pos2(column, spans[i].0),
             galleys[i].clone(),
@@ -2187,23 +2289,26 @@ fn draw_ramp(
 /// A domain value beside `ramp`, in the label column: level with the ramp's top
 /// for [`egui::Align::Min`], its middle for [`egui::Align::Center`], its foot
 /// for [`egui::Align::Max`]. `galley` is the value laid out and cut short inside
-/// [`LABEL_COLUMN`].
+/// [`LABEL_COLUMN`]. A legend that writes a `tickSize:` has a tick drawn from
+/// the ramp to the value: at the ramp's middle for the middle one, and a point
+/// inside the ramp's top or foot for the ends.
 fn ramp_value(
     painter: &egui::Painter,
     ramp: egui::Rect,
     at: egui::Align,
     galley: std::sync::Arc<egui::Galley>,
-    ink: egui::Color32,
+    style: &ValueStyle<'_>,
 ) {
-    let top = match at {
-        egui::Align::Min => ramp.top(),
-        egui::Align::Center => ramp.center().y - galley.size().y / 2.0,
-        egui::Align::Max => ramp.bottom() - galley.size().y,
+    let (top, tick) = match at {
+        egui::Align::Min => (ramp.top(), ramp.top() + 0.5),
+        egui::Align::Center => (ramp.center().y - galley.size().y / 2.0, ramp.center().y),
+        egui::Align::Max => (ramp.bottom() - galley.size().y, ramp.bottom() - 0.5),
     };
+    style.tick_at(painter, ramp.right(), tick);
     painter.galley(
-        egui::pos2(ramp.right() + spacing::ICON_LABEL_GAP, top),
+        egui::pos2(style.column(ramp.right()), top),
         galley,
-        ink,
+        style.ink,
     );
 }
 
@@ -2257,12 +2362,13 @@ pub fn ramp_floor(label: f32) -> f32 {
 /// What a number legend draws in `room` points under its name, for value labels
 /// `label` points tall, with a pivot's label to place when `has_pivot`.
 ///
-/// The ramp is as tall as the room allows up to [`RAMP_HEIGHT`], in whole odd
+/// The ramp is as tall as the room allows up to `cap` strips ([`RAMP_STRIPS`],
+/// which is [`RAMP_HEIGHT`], for a legend that writes no height), in whole odd
 /// strips; under [`ramp_floor`] it is not drawn. The pivot's label stays while
 /// the three labels stand [`LABEL_GAP`] apart along the ramp and is the first to
 /// go when they cannot; the labels at its ends stay at the font's size.
-fn number_fit(room: f32, label: f32, has_pivot: bool) -> NumberFit {
-    let whole = ((room / STRIP_HEIGHT).floor() as usize).min(RAMP_STRIPS);
+fn number_fit(room: f32, label: f32, has_pivot: bool, cap: usize) -> NumberFit {
+    let whole = ((room / STRIP_HEIGHT).floor() as usize).min(cap);
     let strips = if whole.is_multiple_of(2) {
         whole.saturating_sub(1)
     } else {
@@ -2573,7 +2679,7 @@ mod tests {
     fn a_room_that_holds_the_ramp_draws_it_whole() {
         for room in [RAMP_HEIGHT, RAMP_HEIGHT + 0.5, 400.0] {
             assert_eq!(
-                number_fit(room, LABEL, false),
+                number_fit(room, LABEL, false, RAMP_STRIPS),
                 NumberFit::Ramp {
                     strips: RAMP_STRIPS,
                     pivot: false
@@ -2581,7 +2687,7 @@ mod tests {
                 "a sequential legend in {room}"
             );
             assert_eq!(
-                number_fit(room, LABEL, true),
+                number_fit(room, LABEL, true, RAMP_STRIPS),
                 NumberFit::Ramp {
                     strips: RAMP_STRIPS,
                     pivot: true
@@ -2599,7 +2705,9 @@ mod tests {
     fn a_ramp_in_a_short_room_fits_it_and_clears_its_labels() {
         for room in rooms() {
             for has_pivot in [false, true] {
-                let NumberFit::Ramp { strips, pivot } = number_fit(room, LABEL, has_pivot) else {
+                let NumberFit::Ramp { strips, pivot } =
+                    number_fit(room, LABEL, has_pivot, RAMP_STRIPS)
+                else {
                     continue;
                 };
                 let height = strips as f32 * STRIP_HEIGHT;
@@ -2627,7 +2735,7 @@ mod tests {
         let floor = ramp_floor(LABEL);
         let mut pivot_gone_at = None;
         for room in rooms().collect::<Vec<_>>().into_iter().rev() {
-            match number_fit(room, LABEL, true) {
+            match number_fit(room, LABEL, true, RAMP_STRIPS) {
                 NumberFit::Ramp { pivot: true, .. } => {
                     assert!(pivot_gone_at.is_none(), "the pivot is back at {room}");
                 }
@@ -2650,7 +2758,7 @@ mod tests {
             "the pivot went at {gone}, with the ramp at {floor}"
         );
         assert_eq!(
-            number_fit(floor, LABEL, false),
+            number_fit(floor, LABEL, false, RAMP_STRIPS),
             NumberFit::Ramp {
                 strips: floor_strips(LABEL),
                 pivot: false
@@ -2658,7 +2766,7 @@ mod tests {
             "the floor itself draws the ramp"
         );
         assert_eq!(
-            number_fit(floor - 0.5, LABEL, false),
+            number_fit(floor - 0.5, LABEL, false, RAMP_STRIPS),
             NumberFit::Labels,
             "under the floor draws the labels alone"
         );
