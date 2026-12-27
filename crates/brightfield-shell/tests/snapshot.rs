@@ -16,12 +16,15 @@
 //! comment there before reaching for any per-test override.
 //!
 //! This tier needs a real wgpu adapter, so it is the one part of the suite a
-//! GPU-less machine cannot run. There is deliberately no skip switch: every
-//! machine that runs the suite today (the local loop and the macOS CI runner)
-//! has an adapter, and an env-var opt-out would render "no GPU here" as a
-//! passing test — the exact silently-green outcome this tier exists to prevent.
-//! If a GPU-less runner is ever added, mark these `#[ignore]` and opt in
-//! explicitly on the runners that can render, so a skip reads as a skip.
+//! GPU-less machine cannot run. There is deliberately no env-var skip switch:
+//! every machine that runs the suite today (the local loop and the macOS CI
+//! runner) has an adapter, and an env-var opt-out would render "no GPU here"
+//! as a passing test. On the hosted macOS runner's paravirtual GPU (`Apple
+//! Paravirtual device`), `gpu_jitter` still runs the real wgpu render pass and
+//! structural assertions, skipping the pixel diff against the reference
+//! Mac's committed PNGs. If a GPU-less runner is ever added, mark these
+//! `#[ignore]` and opt in explicitly on the runners that can render, so a skip
+//! reads as a skip.
 
 use crate::support::gpu_jitter;
 
@@ -78,19 +81,28 @@ fn chrome_sheet(ui: &mut egui::Ui, mode: Mode, demo: &mut f32, checked: &mut boo
 /// with zero differing pixels on the reference machine, so the slack bought
 /// nothing here and is gone.
 ///
-/// If the hosted runner jitters here, pass its measured count through
-/// `gpu_jitter::options`, which allows it on that runner's adapter alone, and
-/// say in the comment which jitter, and which run measured it.
+/// Pixel comparisons run at `kittest.toml`'s floor everywhere except the hosted
+/// macOS runner's paravirtual GPU, where `gpu_jitter` runs the render pass and
+/// skips the baseline diff against the reference Mac's PNGs.
 fn options() -> SnapshotOptions {
     SnapshotOptions::default()
 }
 
-/// Names the GPU this run renders on, so a run's log says which machine's
-/// pixel budget in `support/gpu_jitter.rs` applied: asking for the adapter's
-/// name writes it to stderr, past the test harness's capture.
+/// Names the GPU this run renders on, so a run's log says which adapter
+/// rendered the suite: asking for the adapter's name writes it to stderr, past
+/// the test harness's capture.
 #[test]
 fn the_adapter_is_named_in_the_log() {
     gpu_jitter::adapter_name();
+}
+
+/// Only the hosted macOS runner's paravirtual GPU adapter skips pixel baseline
+/// diffs; the reference Mac and any other adapter keep `kittest.toml`'s floor.
+#[test]
+fn hosted_runner_detection_matches_only_paravirtual_adapter() {
+    assert!(gpu_jitter::is_hosted_adapter(gpu_jitter::HOSTED_RUNNER));
+    assert!(!gpu_jitter::is_hosted_adapter("Apple M5 Max"));
+    assert!(!gpu_jitter::is_hosted_adapter(""));
 }
 
 #[test]
@@ -103,7 +115,7 @@ fn chrome_light_snapshot() {
         .wgpu()
         .build_ui(move |ui| chrome_sheet(ui, Mode::Light, &mut demo, &mut checked));
     harness.run();
-    harness.snapshot_options("chrome_light", &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, "chrome_light", &options());
 }
 
 #[test]
@@ -116,7 +128,7 @@ fn chrome_dark_snapshot() {
         .wgpu()
         .build_ui(move |ui| chrome_sheet(ui, Mode::Dark, &mut demo, &mut checked));
     harness.run();
-    harness.snapshot_options("chrome_dark", &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, "chrome_dark", &options());
 }
 
 /// The window the four-square's baselines are drawn in: the split open, so
@@ -185,13 +197,13 @@ fn capture_four_square(mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn four_square_light_snapshot() {
     let image = capture_four_square(Mode::Light, "four_square_light");
-    egui_kittest::image_snapshot(&image, "four_square_light");
+    gpu_jitter::image_snapshot(&image, "four_square_light");
 }
 
 #[test]
 fn four_square_dark_snapshot() {
     let image = capture_four_square(Mode::Dark, "four_square_dark");
-    egui_kittest::image_snapshot(&image, "four_square_dark");
+    gpu_jitter::image_snapshot(&image, "four_square_dark");
 }
 
 use crate::support::operations;
@@ -359,17 +371,17 @@ fn capture_step_values(mode: Mode, narrow: bool, name: &str) -> image::RgbaImage
 #[test]
 fn step_values_light_snapshot() {
     let image = capture_step_values(Mode::Light, false, "step_values_light");
-    egui_kittest::image_snapshot(&image, "step_values_light");
+    gpu_jitter::image_snapshot(&image, "step_values_light");
 }
 
 #[test]
 fn step_values_dark_snapshot() {
     let image = capture_step_values(Mode::Dark, false, "step_values_dark");
-    egui_kittest::image_snapshot(&image, "step_values_dark");
+    gpu_jitter::image_snapshot(&image, "step_values_dark");
 }
 
 #[test]
 fn step_values_narrow_snapshot() {
     let image = capture_step_values(Mode::Light, true, "step_values_narrow");
-    egui_kittest::image_snapshot(&image, "step_values_narrow");
+    gpu_jitter::image_snapshot(&image, "step_values_narrow");
 }

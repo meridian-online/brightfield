@@ -1440,7 +1440,7 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList) {
             list.show_card(ui.ctx(), cell, ui.ctx().content_rect(), mode);
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(SnapshotOptions::default(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &SnapshotOptions::default());
 }
 
 #[test]

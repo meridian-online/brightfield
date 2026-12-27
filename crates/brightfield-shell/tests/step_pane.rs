@@ -18,6 +18,12 @@ use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+/// Wait budget for async step-pane preview workers to settle. Hosted macOS
+/// runners running parallel nextest processes can exceed 10 s on a cold
+/// preview; returning early as soon as the predicate holds costs nothing on
+/// fast machines.
+const PREVIEW_WAIT: Duration = Duration::from_secs(30);
+
 fn scratch_root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -314,7 +320,7 @@ fn clicking_sql_step_opens_live_split_and_edits_preview_without_flashing_on_synt
             .map(|b| b.current.as_str()),
         Some(initial_sql)
     );
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(
@@ -333,7 +339,7 @@ fn clicking_sql_step_opens_live_split_and_edits_preview_without_flashing_on_synt
     // Valid edit updates row count live.
     let filtered = "CREATE OR REPLACE TABLE high_prices AS\nSELECT price, beds FROM prices WHERE price >= 30;\n";
     win.app.set_step_sql_text(&win.ctx, "high_prices", filtered);
-    let updated = win.wait_until(Duration::from_secs(10), |w| {
+    let updated = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready) && s.preview_rows == 2
     });
@@ -349,7 +355,7 @@ fn clicking_sql_step_opens_live_split_and_edits_preview_without_flashing_on_synt
         "high_prices",
         "CREATE OR REPLACE TABLE high_prices AS SELECT FROM prices WHERE ;",
     );
-    let errored = win.wait_until(Duration::from_secs(10), |w| {
+    let errored = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(
             w.app.step_pane_snapshot().status,
             StepPreviewStatus::ErrorStaleRows(_)
@@ -412,7 +418,7 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     win.click_step_row("rollup");
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready) && s.ctes.len() == 2
     });
@@ -429,7 +435,7 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
         .expect("filtered body byte offset");
     win.app
         .set_step_cursor_byte(&win.ctx, "rollup", filtered_body);
-    let cursor_cte_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let cursor_cte_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         s.active_cte.as_deref() == Some("filtered")
             && matches!(s.status, StepPreviewStatus::Ready)
@@ -455,7 +461,7 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
         .final_chip
         .expect("final SELECT chip drawn");
     win.click(final_chip.center());
-    let final_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let final_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         s.active_cte.is_none()
             && matches!(s.status, StepPreviewStatus::Ready)
@@ -477,7 +483,7 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
         .map(|(_, r)| *r)
         .expect("filtered chip drawn");
     win.click(filtered_chip.center());
-    let cte_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let cte_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         s.active_cte.as_deref() == Some("filtered")
             && matches!(s.status, StepPreviewStatus::Ready)
@@ -503,7 +509,7 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
         .final_chip
         .expect("final SELECT chip drawn");
     win.click(final_chip.center());
-    let final_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let final_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         s.active_cte.is_none()
             && matches!(s.status, StepPreviewStatus::Ready)
@@ -764,7 +770,7 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     win.click_step_row("doubled");
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(ready);
@@ -847,7 +853,7 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         .expect("items spine asset row");
     win.click(items_asset.rect.center());
     win.click_step_row("doubled");
-    let re_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let re_ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(
@@ -896,7 +902,7 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         win.said()
     );
     win.click_step_row("doubled");
-    let back_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let back_ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(
@@ -1197,7 +1203,7 @@ fn untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save() {
         Some(brightfield_keys::Availability::Available),
         "SAVE_PROTOCOL must become available after trusting and editing"
     );
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(
@@ -1257,7 +1263,7 @@ fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes(
     win.click_step_row("convert_items");
     let snap = win.app.step_pane_snapshot();
     assert!(snap.is_op_step);
-    let values_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let values_ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(
             w.app.step_values_view(),
             Some(brightfield_shell::protocol::StepValuesView::Ready(_))
@@ -1268,7 +1274,7 @@ fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes(
         "op step_values did not become Ready: {:?}",
         win.app.step_values_view()
     );
-    let grid_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let grid_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready)
             && s.preview_rows == 2
@@ -1281,7 +1287,7 @@ fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes(
     );
 
     win.click_step_row("chk_ok");
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         s.is_check_step && matches!(s.status, StepPreviewStatus::Ready)
     });
@@ -1407,7 +1413,7 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     win.click_step_row("report");
-    let saw_missing = win.wait_until(Duration::from_secs(10), |w| {
+    let saw_missing = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(
             w.app.step_pane_snapshot().status,
             StepPreviewStatus::MissingUpstream(ref steps) if steps == &vec!["enrich".to_owned()]
@@ -1425,7 +1431,7 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
 
     // Deleting `local.duckdb` externally after an earlier ready preview still reports MissingUpstream.
     win.click_step_row("enrich");
-    let enrich_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let enrich_ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(
@@ -1435,7 +1441,7 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
     );
     std::fs::remove_file(&db_path).expect("delete local.duckdb");
     win.app.step_pane_trigger_preview_now(&win.ctx, "enrich");
-    let saw_deleted_missing = win.wait_until(Duration::from_secs(10), |w| {
+    let saw_deleted_missing = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(
             w.app.step_pane_snapshot().status,
             StepPreviewStatus::MissingUpstream(ref steps) if steps == &vec!["load".to_owned()]
@@ -1475,7 +1481,7 @@ fn parameterised_step_substitutes_manifest_param_default() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     win.click_step_row("greet");
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
     assert!(
@@ -1652,7 +1658,7 @@ fn external_db_and_local_csv_updates_invalidate_warm_preview() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     win.click_step_row("read_both");
-    let first_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let first_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready)
             && s.preview_cell_sample == vec![vec!["10".to_owned(), "alpha".to_owned()]]
@@ -1667,7 +1673,7 @@ fn external_db_and_local_csv_updates_invalidate_warm_preview() {
     std::thread::sleep(Duration::from_millis(20));
     write_file(&dir, "items.csv", "label\nbeta-updated\n");
     win.app.step_pane_trigger_preview_now(&win.ctx, "read_both");
-    let csv_updated = win.wait_until(Duration::from_secs(10), |w| {
+    let csv_updated = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready)
             && s.preview_cell_sample == vec![vec!["10".to_owned(), "beta-updated".to_owned()]]
@@ -1686,7 +1692,7 @@ fn external_db_and_local_csv_updates_invalidate_warm_preview() {
             .expect("external update");
     }
     win.app.step_pane_trigger_preview_now(&win.ctx, "read_both");
-    let db_updated = win.wait_until(Duration::from_secs(10), |w| {
+    let db_updated = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready)
             && s.preview_cell_sample == vec![vec!["2025".to_owned(), "beta-updated".to_owned()]]
@@ -1736,7 +1742,7 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     win.click_step_row("doubled");
-    let first_ready = win.wait_until(Duration::from_secs(10), |w| {
+    let first_ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready)
             && s.preview_cell_sample == vec![vec!["20".to_owned()]]
@@ -1831,7 +1837,7 @@ fn upstream_create_view_step_previews_ready_without_missing_upstream() {
     assert!(ran, "view_proto run did not finish");
 
     win.click_step_row("summarise");
-    let ready = win.wait_until(Duration::from_secs(10), |w| {
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
         let s = w.app.step_pane_snapshot();
         matches!(s.status, StepPreviewStatus::Ready)
             && s.preview_cell_sample == vec![vec!["90".to_owned()]]

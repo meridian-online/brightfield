@@ -305,7 +305,7 @@ fn baseline(name: &str, mode: Mode) {
             "{name}: the {edge} side runs {found:?}, short of the band {band:?}"
         );
     }
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// **The ring round the legend under the plot — light.**
@@ -358,7 +358,7 @@ fn right_baseline(name: &str, mode: Mode) {
         ring.height() > 2.0 * RING_GAP && ring.width() > 2.0 * RING_GAP,
         "{name}: the ring {ring:?} is not round a block"
     );
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// **The ring round the legend at the hero's right, the grid on its rows —

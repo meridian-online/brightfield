@@ -1084,7 +1084,7 @@ fn baseline(name: &str, mode: Mode, open: Option<(ShelfChannel, &'static str)>) 
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 #[test]
@@ -1485,7 +1485,7 @@ fn marked_baseline(name: &str, mode: Mode) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 #[test]

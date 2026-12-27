@@ -544,7 +544,7 @@ fn a_ghost_and_the_dots_over_it_are_sized_together() {
 /// The chart as it is drawn, against its committed picture.
 fn matches_its_picture(win: &Window, name: &str) {
     let image = render_composed(&win.app.chart_doc().composed, 1.0).expect("the chart draws");
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// The pixels left between the end of the longest bar, `channel` its value, and
