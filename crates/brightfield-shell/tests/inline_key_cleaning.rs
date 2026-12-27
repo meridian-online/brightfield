@@ -266,8 +266,10 @@ impl TestWin {
 }
 
 /// The notice that a folder opened stays up over the window's bottom-right
-/// corner for a few seconds, and takes any click that lands on it. However long
-/// the folder's name and path, it must leave the workbench's left column free.
+/// corner for a few seconds. Even though toasts cap their width with wrapping
+/// and let clicks pass through, keeping the notice short avoids visually
+/// covering the workbench's left column, and Quick Normalise still takes
+/// clicks while the notice is showing.
 #[test]
 fn quick_normalise_takes_a_click_while_the_opened_notice_is_up_for_a_long_folder_path() {
     let dir = fresh_dir("long-path")
