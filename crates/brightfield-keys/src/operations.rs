@@ -1336,11 +1336,16 @@ const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
 const OP_YDF_BUILT: bool = false;
+const OP_STATSFORECAST_BUILT: bool = false;
+const OP_SURPRISE_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
-const OP_TEXT_EMBED_BUILT: bool = false;
+const OP_IMAGE_EMBED_BUILT: bool = false;
+const OP_ANALYSE_TEXT_BUILT: bool = false;
+const OP_FIND_TOPICS_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = true;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
+const OP_DESCRIBE_WRITE_BUILT: bool = false;
 const OP_OPENDAL_LIST_BUILT: bool = true;
 const OP_STATISTICS_READ_BUILT: bool = true;
 const OP_PDF_READ_BUILT: bool = true;
@@ -1477,6 +1482,24 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
+            OP_STATSFORECAST_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-statsforecast",
+                "Forecast a time series with statsforecast",
+                "Forecast the next periods of each time series in a Parquet file with ARIMA, ETS, Theta or a baseline, with prediction intervals",
+            ),
+        ),
+        (
+            OP_SURPRISE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-surprise",
+                "Recommend items to users with Surprise",
+                "Recommend the top items for each user from a Parquet file of their ratings, and write predicted ratings when asked",
+            ),
+        ),
+        (
             OP_UMAP_PROJECT_BUILT,
             Stage::Model,
             protocol_operator(
@@ -1486,12 +1509,30 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
-            OP_TEXT_EMBED_BUILT,
+            OP_IMAGE_EMBED_BUILT,
             Stage::Model,
             protocol_operator(
-                "op-text-embed",
-                "Embed text as vectors",
-                "Compute vector embeddings for a text column of a Parquet file with a DuckDB embedding extension",
+                "op-image-embed",
+                "Turn images into vectors",
+                "Turn the image files a column names into vectors that place each by what it shows, with a model downloaded once",
+            ),
+        ),
+        (
+            OP_ANALYSE_TEXT_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-analyse-text",
+                "Score sentiment and detect language",
+                "Add VADER sentiment scores and detected language columns for each row of a text column",
+            ),
+        ),
+        (
+            OP_FIND_TOPICS_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-find-topics",
+                "Find topics in text",
+                "Discover topics across a Parquet file's text column with latent Dirichlet allocation, writing the topics and each document's topic weights",
             ),
         ),
         (
@@ -1519,6 +1560,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-datapackage-describe",
                 "Describe a Data Package",
                 "Generate a Frictionless Data Package descriptor for a Parquet file using FineType profiling",
+            ),
+        ),
+        (
+            OP_DESCRIBE_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-describe-write",
+                "Write a data dictionary, schema or lineage",
+                "Write what each column of a table holds, a JSON Schema its rows pass, and which tables and files each step reads and makes",
             ),
         ),
         (

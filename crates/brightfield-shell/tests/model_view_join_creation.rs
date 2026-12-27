@@ -537,7 +537,10 @@ fn model_view_cards_add_join_profile_and_materialise_to_first_class_spine_step()
     );
     let manifest = arc::spec::Manifest::load(&proto_dir).expect("load manifest");
     assert!(
-        manifest.steps.iter().any(|s| s.name == step_name),
+        manifest
+            .top_level_steps()
+            .iter()
+            .any(|s| s.name == step_name),
         "materialised join step {step_name} recorded in arcform.yaml"
     );
 
@@ -565,12 +568,12 @@ fn model_view_cards_add_join_profile_and_materialise_to_first_class_spine_step()
         arc::spec::Manifest::load(&proto_dir).expect("load manifest after filter");
     assert!(
         manifest_after_filter
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name == format!("{step_name}_filtered_by_population")),
         "downstream filter over materialised join step recorded in arcform.yaml: {:?}",
         manifest_after_filter
-            .steps
+            .top_level_steps()
             .iter()
             .map(|s| &s.name)
             .collect::<Vec<_>>()
@@ -845,7 +848,7 @@ fn dropping_materialised_join_with_saved_table_dashboard_keeps_step_and_sql() {
 
     let manifest_before = arc::spec::Manifest::load(&proto_dir).expect("manifest before drop");
     let sql_rel = manifest_before
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == step_name)
         .and_then(|s| s.sql.clone())
@@ -873,7 +876,7 @@ fn dropping_materialised_join_with_saved_table_dashboard_keeps_step_and_sql() {
     // 2. Materialised step remains in arcform.yaml and its SQL file stays intact.
     let manifest_after = arc::spec::Manifest::load(&proto_dir).expect("manifest after drop");
     assert!(
-        manifest_after.steps.iter().any(|s| s.name == step_name),
+        manifest_after.top_level_steps().iter().any(|s| s.name == step_name),
         "materialised join step {step_name} must remain in arcform.yaml when a saved dashboard reads it"
     );
     assert!(
@@ -967,7 +970,7 @@ fn drop_relationship_and_step_refused_by_fold_leaves_protocol_step_intact() {
     // 1. Protocol step and SQL file are untouched because DropJoin refused first.
     let manifest = arc::spec::Manifest::load(&proto_dir).expect("manifest after refused drop");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == step_name)
         .expect("materialised join step must remain in arcform.yaml when DropJoin is refused");
@@ -1055,7 +1058,7 @@ fn dropping_materialised_join_from_model_action_keeps_protocol_step() {
 
     let manifest = arc::spec::Manifest::load(&proto_dir).expect("manifest after drop");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == step_name)
         .expect("materialised step must remain in arcform.yaml on non-workbench Drop");

@@ -141,8 +141,11 @@ pub fn page(dir: &Path, block: &str) -> String {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
     let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let mut out = String::from("data:\n");
-    for step in manifest.steps {
-        let file = step.sql.expect("every step of this Protocol is SQL");
+    for step in manifest.top_level_steps() {
+        let file = step
+            .sql
+            .clone()
+            .expect("every step of this Protocol is SQL");
         let sql = std::fs::read_to_string(dir.join(&file)).expect("the step's statement reads");
         let sql = match sql.find(" AS\n") {
             Some(at) if sql.starts_with("CREATE") => sql[at + 4..].to_string(),

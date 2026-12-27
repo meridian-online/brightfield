@@ -228,7 +228,11 @@ impl StepSettings {
     /// Why the text does not load as a manifest.
     pub fn read(text: &str, step: &str) -> Result<Option<Self>, String> {
         let manifest = brightfield_protocol::parse_manifest_str(text).map_err(|e| e.to_string())?;
-        let Some(at) = manifest.steps.iter().position(|s| s.name == step) else {
+        let Some(at) = manifest
+            .top_level_steps()
+            .iter()
+            .position(|s| s.name == step)
+        else {
             return Ok(None);
         };
         let written: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
@@ -240,7 +244,7 @@ impl StepSettings {
             .iter()
             .filter_map(|key| Some((Value::from(*key), written?.get(*key)?.clone())))
             .collect();
-        let held = &manifest.steps[at];
+        let held = &manifest.top_level_steps()[at];
         let retry = held.retry.as_ref();
         Ok(Some(Self {
             step: step.to_string(),

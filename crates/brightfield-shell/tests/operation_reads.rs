@@ -150,7 +150,7 @@ fn recorded_model(name: &str, request: &StepRequest) -> String {
     let text = std::fs::read_to_string(dir.path().join("arcform.yaml")).expect("the manifest");
     let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == name)
         .expect("the step is in the manifest");

@@ -160,6 +160,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc accepts write-html-table request");
         assert!(crate::generated::is_sink_model(&built.model));

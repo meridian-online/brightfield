@@ -355,9 +355,9 @@ fn existing_steps(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
     let manifest = brightfield_protocol::parse_manifest_str(&text)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(manifest
-        .steps
-        .into_iter()
-        .map(|s| (s.name, s.sql))
+        .top_level_steps()
+        .iter()
+        .map(|s| (s.name.clone(), s.sql.clone()))
         .collect())
 }
 
