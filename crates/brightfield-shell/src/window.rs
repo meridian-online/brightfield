@@ -288,6 +288,8 @@ struct ChartView {
     /// The format drop-down the inspector's Column section draws for the selected column
     /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
     inspector_format: crate::column_format::FormatHandle,
+    /// Reference-dataset join suggestions drawn in the inspector's Column section.
+    inspector_reference_joins: crate::inspector::ReferenceSuggestionsHandle,
     /// Cached column preferences for the file the dashboard or chart reads, validated against the
     /// backing `datapackage.json`'s `(modified, len)` metadata stamp and cleared on document swap
     /// or preference write.
@@ -792,6 +794,9 @@ pub struct MeridianApp {
     report_worker: crate::report_view::ReportPreviewWorker,
     /// Async Join Profile workbench state, diagnostic sub-grid worker, and Spine warnings.
     join_workbench: Box<join_workbench::JoinWorkbenchHost>,
+    /// Local-first reference-dataset discovery index, background matcher, and
+    /// accepted-join Undo state.
+    reference_joins: Box<reference_joins::ReferenceJoinsHost>,
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
@@ -1421,6 +1426,7 @@ impl Drop for MeridianApp {
             typed.stop_all();
         }
         self.operation.stop_preview_workers();
+        self.reference_joins.stop_all();
         self.step_pane.stop_preview_worker();
         if let Some(descriptions) = &mut self.descriptions {
             descriptions.cancel();
@@ -1729,6 +1735,7 @@ impl MeridianApp {
         let inspector_commands = CommandsHandle::default();
         let inspector_retype = RetypeHandle::default();
         let inspector_format = crate::column_format::FormatHandle::default();
+        let inspector_reference_joins = crate::inspector::ReferenceSuggestionsHandle::default();
         let inspector_sections = SectionHandle::default();
         let mut chart_items = charts.instantiate();
         chart_items.insert(
@@ -1739,6 +1746,7 @@ impl MeridianApp {
                     .with_commands(inspector_commands.clone())
                     .with_retype(inspector_retype.clone())
                     .with_format(inspector_format.clone())
+                    .with_reference_joins(inspector_reference_joins.clone())
                     .with_sections(inspector_sections.clone()),
             ),
         );
@@ -1764,6 +1772,7 @@ impl MeridianApp {
                 inspector_commands,
                 inspector_retype,
                 inspector_format,
+                inspector_reference_joins,
                 format_record: None,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
@@ -1878,6 +1887,7 @@ impl MeridianApp {
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
             join_workbench: Box::new(join_workbench::JoinWorkbenchHost::default()),
+            reference_joins: Box::new(reference_joins::ReferenceJoinsHost::default()),
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             report_view_revision: 0,
@@ -2530,6 +2540,12 @@ impl MeridianApp {
         }
         self.drop_destination();
         self.refresh_credentials_protocol_context();
+        if matches!(self.overlay, Some(Overlay::ReferenceJoinConfirm(_))) {
+            self.overlay = None;
+        }
+        let active_ref_dir = self.active_reference_protocol_dir();
+        self.reference_joins
+            .on_document_changed(active_ref_dir.as_deref());
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
                 self.overlay = None;
@@ -3973,6 +3989,7 @@ mod preview_run;
 mod protocol_folder;
 mod rails;
 mod recents;
+mod reference_joins;
 mod ribbon;
 mod run;
 mod save;

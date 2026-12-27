@@ -285,6 +285,7 @@ impl MeridianApp {
         // run they let go starts on this frame.
         self.poll_asset_runs(&ctx);
         self.poll_downloaded_assets(&ctx);
+        self.poll_reference_joins(&ctx);
         self.check_assets_on_open(&ctx);
         // The secrets the Protocol it holds needs and nothing supplies, read in-process for the
         // canvas banner, and any held run waiting on its secrets check or sheet.
@@ -1287,11 +1288,33 @@ impl MeridianApp {
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
-            let adding = self
-                .model
-                .as_ref()
-                .is_some_and(|m| self.adding_to(&m.doc.protocol.dir));
+            let adding = self.model.as_ref().is_some_and(|m| {
+                self.adding_to(&m.doc.protocol.dir)
+                    || self.reference_joins.preview_runs_in(&m.doc.protocol.dir)
+            });
+            let model_ref_suggestions = {
+                let target = self.model.as_ref().and_then(|m| {
+                    let brightfield_render::model_scene::Selection::Dataset(name) =
+                        m.doc.focus.selected.as_ref()?
+                    else {
+                        return None;
+                    };
+                    let ds = m
+                        .doc
+                        .model
+                        .datasets
+                        .iter()
+                        .find(|d| d.name == *name)?
+                        .clone();
+                    Some((m.doc.protocol.dir.clone(), ds))
+                });
+                match target {
+                    Some((dir, ds)) => self.reference_suggestions_for_model_table(&ctx, &dir, &ds),
+                    None => crate::reference_joins::TableReferenceSuggestions::default(),
+                }
+            };
             let model = self.model.as_mut().expect("checked shown above");
+            model.doc.set_reference_joins(model_ref_suggestions);
             model.doc.suppress_join_inspector = true;
             let (rail_strip, rail_rect, rail_clicked) = draw_model_navigator_rail(
                 ui,
@@ -1493,6 +1516,7 @@ impl MeridianApp {
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
             self.declare_format_offer();
+            let held_ref_joins = self.declare_column_reference_joins(&ctx);
             let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
@@ -2012,6 +2036,9 @@ impl MeridianApp {
                 && matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
                 && matches!(explorer_feed, explorer_rail::ExplorerFeed::Columns { .. })
                 && self.charts.doc.has_auto_hero();
+            let show_held_ref_joins =
+                matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
+                    && !held_ref_joins.is_empty();
             let mini_map_state = self.explorer.mini_map;
             let mini_map_active = show_mini_map
                 && !inspector_collapsed
@@ -2360,6 +2387,7 @@ impl MeridianApp {
                                     mini_map,
                                     mode,
                                     takes_keys: explorer_takes_keys,
+                                    reference_joins: show_held_ref_joins.then_some(&held_ref_joins),
                                 },
                             ));
                         }
@@ -3132,6 +3160,8 @@ impl MeridianApp {
         // A format chosen in the Column section's format drop-down: kept in the column's record, and
         // the file read again so every surface is drawn from it.
         self.take_inspector_format(&ctx);
+        // A reference join Join or Undo clicked in the Column section of Inspector.
+        self.take_inspector_reference_join(&ctx);
         // Cmd+S, after the panes have drawn: the YAML editor takes the chord while its text holds
         // the keyboard, saves its buffer and raises the window's Save, applied just above, so
         // what reaches here is a press from anywhere else.
@@ -3425,6 +3455,7 @@ impl MeridianApp {
         if !self.telemetry_first_frame_done {
             self.telemetry_first_frame_done = true;
             self.telemetry.start_after_first_frame();
+            self.maybe_start_reference_index_refresh(&ctx);
         }
     }
 

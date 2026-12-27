@@ -167,7 +167,7 @@ impl MeridianApp {
                     .to_owned(),
             ));
         }
-        if self.node_preview.runs_in(&dir) {
+        if self.node_preview.runs_in(&dir) || self.reference_joins.preview_runs_in(&dir) {
             return Err(StepBackError::Refused(
                 "A step's preview is still running in this Protocol. Step the Protocol back once \
                  it finishes."

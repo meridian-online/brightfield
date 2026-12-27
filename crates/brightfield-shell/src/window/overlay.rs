@@ -111,6 +111,9 @@ pub(super) enum Overlay {
     /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
     AssetConfirm(crate::asset_confirm::AssetConfirmSheet),
+    /// Calm confirmation sheet raised when accepting a reference join for an
+    /// uncached hosted dataset of 100 MB or larger.
+    ReferenceJoinConfirm(super::reference_joins::ReferenceJoinConfirmSheet),
     /// The Downloaded assets sheet: Operator packs, Cached datasets, and Runtime
     /// artefacts ([`crate::downloaded_assets`]).
     DownloadedAssets(Box<crate::downloaded_assets::DownloadedAssetsSheet>),
@@ -671,6 +674,7 @@ impl MeridianApp {
         let mut organise_inspect = None;
         let mut default_app_answer = None;
         let mut asset_answer = None;
+        let mut reference_join_confirm_answer = None;
         let mut downloaded_assets_action = None;
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
@@ -1068,6 +1072,7 @@ impl MeridianApp {
                     trusted: &trusted_folders,
                     telemetry: telemetry_pref,
                     credentials_count: self.credentials_vault.entries().len(),
+                    reference_index: Some(self.reference_index_preference()),
                 };
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
                     crate::preferences::body(ui, &inputs)
@@ -1090,9 +1095,16 @@ impl MeridianApp {
                     .then_some(crate::asset_confirm::AssetConfirmAction::Cancel));
                 close = false;
             }
+            Overlay::ReferenceJoinConfirm(sheet) => {
+                reference_join_confirm_answer =
+                    super::reference_joins::draw_reference_join_confirm_overlay(ctx, sheet);
+                close = false;
+            }
             Overlay::DownloadedAssets(sheet) => {
                 let active_transfers = self.all_active_asset_downloads();
-                let run_in_progress = self.run_outstanding() || self.asset_run_outstanding();
+                let run_in_progress = self.run_outstanding()
+                    || self.asset_run_outstanding()
+                    || self.reference_preview_under_way();
                 let (out, dismissed) = downloaded_assets_state::draw_downloaded_assets_overlay(
                     ctx,
                     sheet,
@@ -1355,6 +1367,9 @@ impl MeridianApp {
         if let Some(answer) = asset_answer {
             self.answer_asset_confirm(ctx, answer);
         }
+        if let Some(answer) = reference_join_confirm_answer {
+            self.answer_reference_join_confirm(ctx, answer);
+        }
         if let Some(answer) = secrets_run_answer {
             self.answer_secrets_for_run(ctx, answer);
         }
@@ -1420,6 +1435,7 @@ impl MeridianApp {
             Overlay::ShareProtocol(_) => "share-protocol",
             Overlay::ShareMenu(_) => "share-menu",
             Overlay::AssetConfirm(_) => "asset-confirm",
+            Overlay::ReferenceJoinConfirm(_) => "reference-join-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
             Overlay::Credentials(_) => "credentials",
             Overlay::Destination(_) => "destination",

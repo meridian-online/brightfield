@@ -295,6 +295,7 @@ mod protocol_versions;
 mod protocols_dir;
 mod quick_open;
 mod rail_entry_ids;
+mod reference_joins;
 mod region_baseline;
 mod regions_overlay;
 mod regions_select;

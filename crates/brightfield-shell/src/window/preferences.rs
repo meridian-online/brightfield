@@ -175,6 +175,13 @@ impl MeridianApp {
             crate::preferences::PreferencesAction::OpenCredentials => {
                 self.open_credentials(ctx);
             }
+            crate::preferences::PreferencesAction::SetReferenceIndexOnline(online) => {
+                self.set_reference_index_online(ctx, online);
+            }
+            crate::preferences::PreferencesAction::RefreshReferenceIndex => {
+                self.start_reference_index_refresh(ctx);
+                ctx.request_repaint();
+            }
         }
     }
 

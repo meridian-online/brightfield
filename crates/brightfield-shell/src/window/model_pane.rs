@@ -809,7 +809,20 @@ impl MeridianApp {
         let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
             return true;
         };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("save-model"),
+                    Severity::Warning,
+                    "Could not save the model yet",
+                )
+                .body("A reference-join preview is running in this Protocol. Try again once it finishes."),
+            );
+            ctx.request_repaint();
+            return false;
+        }
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return true;
         };
@@ -903,7 +916,15 @@ impl MeridianApp {
             .then(|| model.doc.protocol.dir.clone());
         let writes_db = drain_dir.is_some();
         if let Some(dir) = drain_dir {
+            if self.reference_joins.preview_runs_in(&dir) {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    "Wait for the reference-join preview to finish, then try again.",
+                ));
+                return;
+            }
             self.join_workbench.worker.drain_dir(&dir);
+            self.reference_joins.drain_dir(&dir);
         }
         let Some(model) = self.model.as_mut() else {
             return;
@@ -1056,6 +1077,7 @@ impl MeridianApp {
         self.restricted = None;
         let dir = doc.protocol.dir.clone();
         doc.set_before_run(self.join_workbench.worker.drain_handle());
+        doc.set_before_run_reference(self.reference_joins.drain_handle());
         // The open wrote the sample pass's model; the full pass lands while it shows.
         if full_pass {
             let discoverer = crate::discovery::Dovetail::new(doc.runner());
@@ -1217,6 +1239,7 @@ impl MeridianApp {
             .as_ref()
             .map(|m| (m.known_stages.clone(), m.known_groups.clone()));
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         // A reload is no new open: the ribbon keeps the tab the analyst left it on.
         let ribbon = self.ribbon;
         let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
@@ -1353,7 +1376,16 @@ impl MeridianApp {
         let writes_db = action.writes_protocol_db();
         if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
                 self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
         }
         let Some(model) = self.model.as_mut() else {
@@ -1382,7 +1414,16 @@ impl MeridianApp {
             .any(crate::model_inspector::ModelAction::writes_protocol_db);
         if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
                 self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
         }
         let Some(model) = self.model.as_mut() else {
@@ -1455,6 +1496,16 @@ impl MeridianApp {
                 );
                 return;
             }
+            crate::model_pane::Dispatched::AcceptReferenceJoin(req) => {
+                if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                    self.request_reference_join(ctx, dir, *req);
+                }
+                return;
+            }
+            crate::model_pane::Dispatched::UndoReferenceJoin => {
+                self.undo_last_reference_join(ctx);
+                return;
+            }
         };
         self.toasts.push(Toast::new(severity, said));
         ctx.request_repaint();
@@ -1487,6 +1538,21 @@ impl MeridianApp {
         ctx: &egui::Context,
         target: &brightfield_render::model_scene::Selection,
     ) -> bool {
+        if matches!(
+            target,
+            brightfield_render::model_scene::Selection::Relationship(_)
+        ) && self
+            .model
+            .as_ref()
+            .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return false;
+        }
         let Some(mut model) = self.model.take() else {
             return false;
         };
@@ -1497,6 +1563,7 @@ impl MeridianApp {
             self.join_workbench
                 .worker
                 .drain_dir(&model.doc.protocol.dir);
+            self.reference_joins.drain_dir(&model.doc.protocol.dir);
         }
         let resolved_table: Result<String, String> = match target {
             brightfield_render::model_scene::Selection::Dataset(name) => Ok(name.clone()),
@@ -2008,6 +2075,7 @@ impl MeridianApp {
                 .any(|n| n.id == NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER))
         });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
+        let preserved_ref_undo = self.reference_joins.take_undo_for(&model.doc.protocol.dir);
         self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
@@ -2020,6 +2088,7 @@ impl MeridianApp {
         model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);
+        self.reference_joins.restore_undo(preserved_ref_undo);
         self.last_possible_copies = dismissed_possible_copies;
         self.say_possible_copies();
         self.ribbon
@@ -2061,10 +2130,22 @@ impl MeridianApp {
     /// banner says how it went.
     pub(super) fn run_model_protocol(&mut self, ctx: &egui::Context) -> bool {
         let banner = NotificationId::new("run-protocol");
+        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
+            return false;
+        };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return true;
+        }
+        self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return false;
         };
-        let dir = model.doc.protocol.dir.clone();
         let name = arc::spec::Manifest::load(&dir).map_or_else(|_| display_name(&dir), |m| m.name);
         let finished = match model.doc.run_whole() {
             Ok(finished) => finished,

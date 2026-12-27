@@ -685,7 +685,9 @@ impl MeridianApp {
         }
         // A preview of a step no run has reached runs it in the folder, over the database the add
         // runs the Protocol in.
-        if self.node_preview.runs_in(&protocol.dir) {
+        if self.node_preview.runs_in(&protocol.dir)
+            || self.reference_joins.preview_runs_in(&protocol.dir)
+        {
             self.say_open_failed(
                 ctx,
                 &chosen,

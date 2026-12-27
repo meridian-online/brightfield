@@ -1877,6 +1877,7 @@ fn main() -> Result<(), String> {
                 } else {
                     brightfield_shell::telemetry::Telemetry::inactive()
                 })
+                .with_reference_index_auto_refresh(shot_after.is_none() && !exit_after_first_frame)
                 .restoring_at_launch(spec.as_deref())
                 .running_with(brightfield_shell::run::Runner::this_binary())
                 .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),

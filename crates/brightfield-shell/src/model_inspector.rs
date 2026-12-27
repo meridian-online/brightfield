@@ -90,6 +90,10 @@ pub enum ModelAction {
     Rediscover,
     /// Make one edit, as a picker answers once its choices are made.
     Edit(Edit),
+    /// Accept a suggested join to a hosted or bundled reference dataset.
+    AcceptReferenceJoin(Box<crate::reference_joins::ReferenceJoinRequest>),
+    /// Undo the last accepted reference join in this Protocol.
+    UndoReferenceJoin,
 }
 
 impl ModelAction {
@@ -117,6 +121,8 @@ impl ModelAction {
             ModelAction::OpenAddJoin { .. } => "+ Add join".into(),
             ModelAction::Rediscover => "Rediscover".into(),
             ModelAction::Edit(_) => "Apply".into(),
+            ModelAction::AcceptReferenceJoin(_) => "Join".into(),
+            ModelAction::UndoReferenceJoin => "Undo reference join".into(),
         }
     }
 
@@ -956,6 +962,8 @@ pub struct TableDetails {
     /// The first of its failed values, with their lineage, or why they could not be read. `None`
     /// for a table with no tables of its own.
     pub failed: Option<Result<Rows, String>>,
+    /// Suggested joins from this table's columns to hosted/bundled reference datasets.
+    pub reference_joins: crate::reference_joins::TableReferenceSuggestions,
 }
 
 /// What a join's inspector shows.
@@ -1203,6 +1211,7 @@ pub fn inspect(
                     .map(|f| f.name.clone())
                     .collect(),
                 failed,
+                reference_joins: crate::reference_joins::TableReferenceSuggestions::default(),
             }))
         }
     }
@@ -1326,6 +1335,7 @@ pub fn ui(
                 for c in &t.columns {
                     column_row(ui, c, mode, drawn);
                 }
+                reference_joins_section(ui, &t.reference_joins, mode, chosen, drawn);
                 ui.add_space(spacing::SPACE_2);
                 buttons(ui, actions, chosen, drawn);
                 open_picker(ui, picker, chosen, drawn);
@@ -1338,6 +1348,144 @@ pub fn ui(
                         primary,
                     );
                     rows_ui(ui, "failed-rows", failed, mode, drawn);
+                }
+            }
+        });
+}
+
+/// Bounded Reference joins section drawn inside a table's Model inspector.
+fn reference_joins_section(
+    ui: &mut egui::Ui,
+    refs: &crate::reference_joins::TableReferenceSuggestions,
+    mode: Mode,
+    chosen: &mut Vec<ModelAction>,
+    drawn: &mut InspectorDrawn,
+) {
+    if !refs.checking && refs.items.is_empty() && refs.undo_label.is_none() {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let primary = chrome::colour(sem.text.primary);
+    let secondary = chrome::colour(sem.text.secondary);
+    let muted = chrome::colour(sem.text.muted);
+
+    ui.add_space(spacing::SPACE_3);
+    heading(ui, "Reference joins", primary);
+    drawn.lines.push("Reference joins".to_string());
+
+    if let Some(undo_label) = &refs.undo_label {
+        let btn_text = format!("Undo {undo_label}");
+        let resp = ui.button(&btn_text);
+        if resp.clicked() {
+            chosen.push(ModelAction::UndoReferenceJoin);
+        }
+        drawn.actions.push(btn_text);
+        drawn.button_rects.push(resp.rect);
+        ui.add_space(spacing::SPACE_1);
+    }
+
+    if refs.checking && refs.items.is_empty() {
+        let msg = "Checking reference datasets\u{2026}".to_string();
+        ui.label(egui::RichText::new(&msg).font(ui_font()).color(secondary));
+        drawn.lines.push(msg);
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("model-inspector-reference-joins")
+        .max_height(180.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (idx, item) in refs.items.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(spacing::SPACE_2);
+                    ui.separator();
+                    ui.add_space(spacing::SPACE_1);
+                }
+                let s = &item.suggestion;
+                let title_line = format!(
+                    "{} ({}) \u{b7} {}",
+                    s.dataset_title,
+                    s.dataset_id,
+                    s.grade.label()
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&title_line)
+                            .font(ui_font())
+                            .strong()
+                            .color(primary),
+                    )
+                    .wrap(),
+                );
+                drawn.lines.push(title_line);
+
+                let matched = item.matched_column_line();
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&matched)
+                            .font(mono_font())
+                            .color(primary),
+                    )
+                    .wrap(),
+                );
+                drawn.lines.push(matched);
+
+                let share = s.match_share_line();
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&share).font(ui_font()).color(secondary))
+                        .wrap(),
+                )
+                .on_hover_text(s.verification.tooltip());
+                drawn.lines.push(share);
+
+                let gained = s.columns_gained_line(4);
+                let full_cols = s.enrichment_columns.join(", ");
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&gained)
+                            .font(ui_font())
+                            .color(secondary),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(full_cols);
+                drawn.lines.push(gained);
+
+                let lic_size = item.licence_and_size_line();
+                let lic_resp = ui.add(
+                    egui::Label::new(egui::RichText::new(&lic_size).font(ui_font()).color(muted))
+                        .wrap(),
+                );
+                if !s.attribution.is_empty() {
+                    lic_resp.on_hover_text(&s.attribution);
+                }
+                drawn.lines.push(lic_size);
+
+                if item.already_joined {
+                    let msg = "Already joined".to_string();
+                    ui.label(egui::RichText::new(&msg).font(ui_font()).color(muted));
+                    drawn.lines.push(msg);
+                } else {
+                    let btn_label = if crate::reference_joins::needs_download_confirmation(s) {
+                        "Download & join"
+                    } else {
+                        "Join"
+                    };
+                    let enabled = item.unavailable.is_none();
+                    let btn = ui.add_enabled(enabled, egui::Button::new(btn_label));
+                    let btn = if let Some(why) = &item.unavailable {
+                        btn.on_disabled_hover_text(why.as_str())
+                    } else {
+                        btn
+                    };
+                    if btn.clicked() {
+                        chosen.push(ModelAction::AcceptReferenceJoin(Box::new(
+                            item.into_request(),
+                        )));
+                    }
+                    drawn.actions.push(format!("{btn_label} {}", s.dataset_id));
+                    drawn.button_rects.push(btn.rect);
                 }
             }
         });
