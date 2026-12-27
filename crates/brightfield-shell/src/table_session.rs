@@ -1493,7 +1493,7 @@ mod tests {
         let probe = Arc::new(());
         let wake_probe = Arc::clone(&probe);
         // Records whether `snapshot_dir` still existed when the last `wake`
-        // clone was released (after `RegionsWorker::drop` joined every worker
+        // clone was released (after `RegionsWorker::drop` joined the worker
         // thread and dropped `self.wake`). Removing `self.entries.clear()`
         // from `TableSessions::drop` deletes `snapshot_dir` first and fails
         // the assertion below.
