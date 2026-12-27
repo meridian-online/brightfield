@@ -1092,8 +1092,15 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
     // never drops it, and a mark of the legend's own plot is checked too.
     // `build_legend_bindings` pushes binding warnings; they are already emitted
     // by the `analyse_spec` call, so a throwaway sink is correct here.
+    //
+    // A legend over a plot with no marks compares a placeholder name no
+    // source is asked to hold, so it is left out: the file opens as it does
+    // in Mosaic, where the clause is refused only once it is published.
     let mut sink: Vec<ParseWarning> = Vec::new();
     for lb in build_legend_bindings(spec, &mut sink) {
+        if lb.is_placeholder(spec) {
+            continue;
+        }
         producers
             .entry(lb.selection.clone())
             .or_default()
@@ -2747,8 +2754,9 @@ fn collect_pan_zoom_bindings(
 /// is a declared selection of any resolution, or a name `params:` does not
 /// declare, which the legend makes by naming it as an interaction does. A
 /// legend without `as:`, one whose target is a plain value, one whose plot
-/// cannot be found, and one whose plot draws no plain column on its channel
-/// yield no binding.
+/// cannot be found, and one whose plot has marks and draws no plain column on
+/// its channel yield no binding. One whose plot has no marks and sets the
+/// domain the legend shows is bound to [`LEGEND_PLACEHOLDER_COLUMN`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegendBinding {
     /// Component path of the legend node: `root/hconcat[1]` for one that
@@ -2763,11 +2771,46 @@ pub struct LegendBinding {
     /// Selection name the legend writes to (`as: $sel` → `"sel"`).
     pub selection: String,
     /// The column the legend's clause compares, read from the first mark of
-    /// its plot that draws a plain column on the legend's channel.
+    /// its plot that draws a plain column on the legend's channel, or
+    /// [`LEGEND_PLACEHOLDER_COLUMN`] for a plot with no marks.
     pub column: String,
     /// The name the legend's clause is held under. It spares nothing, so the
     /// legend's own plot is filtered too.
     pub contributor: ComponentPath,
+}
+
+/// The name the clause of a legend over a plot with no marks compares. Such a
+/// plot draws no column for the legend to read, and Mosaic publishes its
+/// clause on a field of this name (`"value" IN ('foo')`), so the same file
+/// publishes the same clause here.
+pub const LEGEND_PLACEHOLDER_COLUMN: &str = "value";
+
+impl LegendBinding {
+    /// Whether the binding is over a plot with no marks, whose clause compares
+    /// [`LEGEND_PLACEHOLDER_COLUMN`] and not a column a mark draws. `spec` is
+    /// the file the binding was built from.
+    #[must_use]
+    pub fn is_placeholder(&self, spec: &Spec) -> bool {
+        crate::edit::plot_at_path(spec, &self.plot_path.0).is_some_and(|plot| !plot_has_marks(plot))
+    }
+}
+
+/// Whether `plot` holds a mark.
+fn plot_has_marks(plot: &PlotNode) -> bool {
+    plot.items
+        .iter()
+        .any(|item| matches!(item, Component::Mark(_)))
+}
+
+/// The plot attribute that sets the domain of the scale a legend on `channel`
+/// shows.
+fn legend_domain_key(channel: crate::vocab::LegendChannel) -> &'static str {
+    use crate::vocab::LegendChannel;
+    match channel {
+        LegendChannel::Color => "colorDomain",
+        LegendChannel::Opacity => "opacityDomain",
+        LegendChannel::Symbol => "symbolDomain",
+    }
 }
 
 /// The mark channels a legend channel reads, in the order they are tried on
@@ -2851,6 +2894,105 @@ fn collect_legends<'a>(component: &'a Component, path: &str, out: &mut Vec<Found
     }
 }
 
+/// The plot a legend reads, with its path, and the column the legend filters
+/// by when that plot draws one on the legend's channel. `own_plot` is the plot
+/// whose list the legend sits in, and `plots` every plot of the file.
+fn legend_plot<'a>(
+    plots: &'a [(String, &'a PlotNode)],
+    node: &crate::ast::LegendNode,
+    own_plot: Option<(&'a str, &'a PlotNode)>,
+) -> (Option<(&'a str, &'a PlotNode)>, Option<String>) {
+    let channel = node.channel;
+    let has_marks = plot_has_marks;
+    match own_plot {
+        Some((path, plot)) => (Some((path, plot)), plot_legend_column(plot, channel)),
+        None => match node.options.get("for") {
+            Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
+                let named = || {
+                    plots.iter().rev().filter(|(_, plot)| {
+                        matches!(
+                            plot.attributes.get("name"),
+                            Some(SpecValue::String(n)) if n == name
+                        )
+                    })
+                };
+                // The last plot of that name that draws the channel, and
+                // failing one, the last of that name.
+                named()
+                    .find_map(|(path, plot)| {
+                        plot_legend_column(plot, channel)
+                            .map(|column| (Some((path.as_str(), *plot)), Some(column)))
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            named().next().map(|(path, plot)| (path.as_str(), *plot)),
+                            None,
+                        )
+                    })
+            }
+            None => {
+                let mut drawn = plots.iter().filter_map(|(path, plot)| {
+                    plot_legend_column(plot, channel).map(|column| (path.as_str(), *plot, column))
+                });
+                match (drawn.next(), drawn.next()) {
+                    (Some((path, plot, column)), None) => (Some((path, plot)), Some(column)),
+                    // No plot draws the channel. The window gives such a
+                    // legend to the file's one plot whose scales call for
+                    // it, so the one plot with marks is the plot it reads,
+                    // and is told that a click selects nothing.
+                    (None, _) => {
+                        let mut marked = plots.iter().filter(|(_, plot)| has_marks(plot));
+                        match (marked.next(), marked.next()) {
+                            (Some((path, plot)), None) => (Some((path.as_str(), *plot)), None),
+                            _ => (None, None),
+                        }
+                    }
+                    _ => (None, None),
+                }
+            }
+            Some(_) => (None, None),
+        },
+    }
+}
+
+/// Where one legend of a file is and which plot it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegendPlace {
+    /// The legend's component path, as [`LegendBinding::legend_path`] spells it.
+    pub legend_path: String,
+    /// The path of the plot the legend reads, when it reads one.
+    pub plot_path: Option<String>,
+    /// The channel the legend shows.
+    pub channel: crate::vocab::LegendChannel,
+}
+
+/// Every legend of `spec` with the plot it reads, whether or not it names a
+/// selection: those in a plot's own list first, in file order, then those that
+/// stand alone, in file order. It is the order Mosaic lists a plot's legends
+/// in, so the legends of one plot are numbered here as they are there.
+#[must_use]
+pub fn legend_places(spec: &Spec) -> Vec<LegendPlace> {
+    let plots = crate::layout::collect_plot_nodes(spec);
+    let mut legends = Vec::new();
+    if let Some(root) = &spec.root {
+        collect_legends(root, "root", &mut legends);
+    }
+    let place = |found: &FoundLegend<'_>| {
+        let own = found
+            .own_plot
+            .as_ref()
+            .map(|(path, plot)| (path.as_str(), *plot));
+        let (plot, _) = legend_plot(&plots, found.node, own);
+        LegendPlace {
+            legend_path: found.path.clone(),
+            plot_path: plot.map(|(path, _)| path.to_string()),
+            channel: found.node.channel,
+        }
+    };
+    let (inside, apart): (Vec<_>, Vec<_>) = legends.iter().partition(|l| l.own_plot.is_some());
+    inside.into_iter().chain(apart).map(place).collect()
+}
+
 /// Walk the spec and build the legend producer bindings.
 ///
 /// A legend in a plot's own list belongs to that plot. For one that stands
@@ -2866,19 +3008,17 @@ fn collect_legends<'a>(component: &'a Component, path: &str, out: &mut Vec<Found
 /// resolution, or a name it does not declare. A target declared as a plain
 /// value skips the legend with `LegendBindingNonSelection`. A legend whose
 /// plot has marks but no plain column on its channel is skipped with
-/// `LegendChannelMissing`, and one whose plot has no marks, and only sets a
-/// scale's domain for the legend to show, is skipped with nothing said
+/// `LegendChannelMissing`. One whose plot has no marks, and sets the domain of
+/// the legend's scale for it to show, is bound to [`LEGEND_PLACEHOLDER_COLUMN`]
+/// with nothing said, and one whose plot has no marks and sets no such domain
+/// is skipped with nothing said
 /// (`a_legend_over_no_column_warns_only_when_its_plot_has_marks`).
 pub fn build_legend_bindings(spec: &Spec, warnings: &mut Vec<ParseWarning>) -> Vec<LegendBinding> {
     use crate::contributor::{contributor, Spares};
     use crate::layout::collect_plot_nodes;
 
     let plots = collect_plot_nodes(spec);
-    let has_marks = |plot: &PlotNode| {
-        plot.items
-            .iter()
-            .any(|item| matches!(item, Component::Mark(_)))
-    };
+    let has_marks = plot_has_marks;
     let mut legends = Vec::new();
     if let Some(root) = &spec.root {
         collect_legends(root, "root", &mut legends);
@@ -2901,61 +3041,8 @@ pub fn build_legend_bindings(spec: &Spec, warnings: &mut Vec<ParseWarning>) -> V
             continue;
         }
         let channel = node.channel;
-        // The plot the legend reads, and the column it filters by when that
-        // plot draws one on the channel.
-        let (plot, column): (Option<(&str, &PlotNode)>, Option<String>) = match &own_plot {
-            Some((path, plot)) => (
-                Some((path.as_str(), *plot)),
-                plot_legend_column(plot, channel),
-            ),
-            None => match node.options.get("for") {
-                Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
-                    let named = || {
-                        plots.iter().rev().filter(|(_, plot)| {
-                            matches!(
-                                plot.attributes.get("name"),
-                                Some(SpecValue::String(n)) if n == name
-                            )
-                        })
-                    };
-                    // The last plot of that name that draws the channel, and
-                    // failing one, the last of that name.
-                    named()
-                        .find_map(|(path, plot)| {
-                            plot_legend_column(plot, channel)
-                                .map(|column| (Some((path.as_str(), *plot)), Some(column)))
-                        })
-                        .unwrap_or_else(|| {
-                            (
-                                named().next().map(|(path, plot)| (path.as_str(), *plot)),
-                                None,
-                            )
-                        })
-                }
-                None => {
-                    let mut drawn = plots.iter().filter_map(|(path, plot)| {
-                        plot_legend_column(plot, channel)
-                            .map(|column| (path.as_str(), *plot, column))
-                    });
-                    match (drawn.next(), drawn.next()) {
-                        (Some((path, plot, column)), None) => (Some((path, plot)), Some(column)),
-                        // No plot draws the channel. The window gives such a
-                        // legend to the file's one plot whose scales call for
-                        // it, so the one plot with marks is the plot it reads,
-                        // and is told that a click selects nothing.
-                        (None, _) => {
-                            let mut marked = plots.iter().filter(|(_, plot)| has_marks(plot));
-                            match (marked.next(), marked.next()) {
-                                (Some((path, plot)), None) => (Some((path.as_str(), *plot)), None),
-                                _ => (None, None),
-                            }
-                        }
-                        _ => (None, None),
-                    }
-                }
-                Some(_) => (None, None),
-            },
-        };
+        let own = own_plot.as_ref().map(|(path, plot)| (path.as_str(), *plot));
+        let (plot, column) = legend_plot(&plots, node, own);
         match (plot, column) {
             (Some((plot_path, _)), Some(column)) => bindings.push(LegendBinding {
                 contributor: contributor(&legend_path, &Spares::Nothing),
@@ -2968,6 +3055,18 @@ pub fn build_legend_bindings(spec: &Spec, warnings: &mut Vec<ParseWarning>) -> V
             (Some((_, plot)), None) if has_marks(plot) => {
                 warnings.push(ParseWarning::LegendChannelMissing {
                     channel: channel.wire_name().to_string(),
+                });
+            }
+            (Some((plot_path, plot)), None)
+                if plot.attributes.contains_key(legend_domain_key(channel)) =>
+            {
+                bindings.push(LegendBinding {
+                    contributor: contributor(&legend_path, &Spares::Nothing),
+                    legend_path: ComponentPath(legend_path),
+                    plot_path: ComponentPath(plot_path.to_string()),
+                    channel,
+                    selection: selection.0.clone(),
+                    column: LEGEND_PLACEHOLDER_COLUMN.to_string(),
                 });
             }
             _ => {}
@@ -5583,9 +5682,9 @@ hconcat:
     }
 
     /// A legend whose plot has marks, none drawing a plain column on its
-    /// channel, binds nothing and says so. One whose plot has no marks, and
-    /// only sets a domain for the legend to show, binds nothing and says
-    /// nothing.
+    /// channel, binds nothing and says so. One whose plot has no marks says
+    /// nothing: it is bound to the placeholder name when the plot sets a
+    /// domain for the legend to show, and to nothing otherwise.
     #[test]
     fn a_legend_over_no_column_warns_only_when_its_plot_has_marks() {
         let missing = |analysis: &SpecAnalysis| {
@@ -5669,29 +5768,133 @@ hconcat:
         assert!(analysis.legend_bindings.is_empty());
         assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
 
-        // No marks at all: nothing bound, nothing said.
-        let markless = r#"
+        // No marks at all, and a domain for the legend to show: each legend is
+        // bound to the placeholder name, under its own path, and nothing is
+        // said. Without the domain there is nothing to show or to bind.
+        let markless = |domains: bool| {
+            let (colour, symbol) = if domains {
+                ("    colorDomain: $domain\n", "    symbolDomain: $domain\n")
+            } else {
+                ("", "")
+            };
+            format!(
+                r#"
 params:
-  toggle: { select: single }
+  toggle: {{ select: single }}
   domain: [foo, bar]
 hconcat:
   - plot:
     - legend: color
       as: $toggle
     name: swatches
-    colorDomain: $domain
-  - legend: color
+{colour}  - legend: color
     for: swatches
     as: $toggle
   - plot:
     - legend: symbol
       as: $toggle
-    symbolDomain: $domain
-"#;
-        let out = parse_spec(markless, Format::Yaml).expect("parses");
+{symbol}"#
+            )
+        };
+        let out = parse_spec(&markless(true), Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        let bound: Vec<(&str, &str, &str)> = analysis
+            .legend_bindings
+            .iter()
+            .map(|b| {
+                (
+                    b.legend_path.0.as_str(),
+                    b.plot_path.0.as_str(),
+                    b.column.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            bound,
+            vec![
+                ("root/hconcat[0]/plot[0]", "root/hconcat[0]", "value"),
+                ("root/hconcat[1]", "root/hconcat[0]", "value"),
+                ("root/hconcat[2]/plot[0]", "root/hconcat[2]", "value"),
+            ]
+        );
+        assert!(analysis
+            .legend_bindings
+            .iter()
+            .all(|b| b.is_placeholder(&out.spec) && b.contributor.0 != b.plot_path.0));
+        assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+
+        let out = parse_spec(&markless(false), Format::Yaml).expect("parses");
         let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
         assert!(analysis.legend_bindings.is_empty());
         assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+    }
+
+    /// A mark that filters by a selection a legend over a plot with no marks
+    /// writes is not asked to hold the placeholder name, so the file opens.
+    #[test]
+    fn a_placeholder_legend_does_not_refuse_a_mark_that_filters_by_its_selection() {
+        let yaml = r#"
+params:
+  toggle: { select: single }
+data:
+  t:
+    - { a: 1, b: 2 }
+hconcat:
+  - plot:
+    - legend: color
+      as: $toggle
+    colorDomain: [foo, bar]
+  - plot:
+    - mark: dot
+      data: { from: t, filterBy: $toggle }
+      x: a
+      y: b
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("the file opens");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(
+            analysis.legend_bindings[0].column,
+            LEGEND_PLACEHOLDER_COLUMN
+        );
+    }
+
+    /// The legends of one plot are listed with those in its own list first,
+    /// then those that stand alone, each in file order, with or without `as:`.
+    #[test]
+    fn legend_places_lists_a_plots_own_legends_before_those_that_stand_alone() {
+        let yaml = r#"
+hconcat:
+  - legend: color
+    for: p
+    as: $sel
+  - name: p
+    plot:
+    - mark: dot
+      data: { from: t }
+      x: a
+      y: b
+      fill: grp
+      symbol: grp
+    - legend: symbol
+    - legend: color
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let places: Vec<(String, Option<String>, crate::vocab::LegendChannel)> =
+            legend_places(&out.spec)
+                .into_iter()
+                .map(|l| (l.legend_path, l.plot_path, l.channel))
+                .collect();
+        use crate::vocab::LegendChannel::{Color, Symbol};
+        let plot = Some("root/hconcat[1]".to_string());
+        assert_eq!(
+            places,
+            vec![
+                ("root/hconcat[1]/plot[1]".to_string(), plot.clone(), Symbol),
+                ("root/hconcat[1]/plot[2]".to_string(), plot.clone(), Color),
+                ("root/hconcat[0]".to_string(), plot, Color),
+            ]
+        );
     }
 
     /// A legend spares nothing, so its column is checked against a mark of its
