@@ -147,7 +147,7 @@ pub struct PlotLegend {
     pub path: Option<String>,
     /// What the legend shows.
     pub spec: LegendSpec,
-    /// The name drawn over or beside it, `None` for none.
+    /// The name drawn over or beside it, when it has one.
     pub name: Option<String>,
     /// The legend's own options.
     pub options: LegendOptions,
@@ -511,7 +511,7 @@ pub fn declared_colour_legend(
 /// keys. A legend whose plot sets no domain for its channel shows nothing and
 /// is left out.
 ///
-/// A legend's name is its `label:`, and for a colour legend with none the
+/// A legend's name is its `label:`, and for a colour legend without one the
 /// plot's `colorLabel`. There is no column to name it after.
 #[must_use]
 pub(crate) fn page_legends(

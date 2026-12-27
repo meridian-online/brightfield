@@ -787,8 +787,8 @@ pub fn is_legend_host(plot: &PlotNode) -> bool {
 }
 
 /// The size of a plot that holds legends and no mark ([`is_legend_host`]):
-/// as wide as its widest legend and as tall as all of them, one under the
-/// other. `None` for any other plot.
+/// as wide as its widest legend and as tall as its legends stacked one under
+/// the other. `None` for any other plot.
 fn legend_host_size(plot: &PlotNode) -> Option<(f64, f64)> {
     is_legend_host(plot).then(|| {
         plot.items

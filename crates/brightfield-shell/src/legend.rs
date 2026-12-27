@@ -1118,7 +1118,7 @@ pub fn draw_below(
         .collect()
 }
 
-/// Draw every legend that stands on the page by itself
+/// Draw the legends that stand on the page by themselves
 /// ([`Composed::page_legends`]), each into its own box, as a legend under a
 /// plot is drawn: its name, then its ramp, its steps or its row of swatches or
 /// shapes. The painter is clipped to the box.
@@ -1299,7 +1299,7 @@ fn below_tick(painter: &egui::Painter, x: f32, foot: f32, tick: Option<f32>, ink
 /// the rows, ramp or steps it draws in `parts`.
 ///
 /// The block is drawn in the box the options ask for
-/// ([`LegendOptions::boxed`]): `band` for a legend that writes none. A list
+/// ([`LegendOptions::boxed`]): `band` itself for a legend with no size or margin of its own. A list
 /// that writes `columns:` is laid out in that many columns, filled one after
 /// the other, each as wide as its share of the room after the name. A ramp
 /// under a `width:` runs the box's width and not [`BELOW_RAMP_MAX_WIDTH`].
