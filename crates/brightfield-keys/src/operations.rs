@@ -24,7 +24,7 @@
 use std::cell::RefCell;
 
 use crate::altitude::Altitude;
-use crate::availability::{Condition, Need, Requirement, Selected};
+use crate::availability::{Condition, Grant, Need, Requirement, Selected};
 use crate::registry::{
     BindingContext, BindingSpec, CommandTier, Drives, Scores, VerbEntry, VerbStatus,
 };
@@ -69,6 +69,22 @@ pub const OPERATOR_NEEDS_SPINE: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::AnotherTable)),
 ];
 
+/// The full edition, which an operator that starts a program from outside the
+/// app needs. It is said first, since nothing the window holds changes it.
+const FULL_EDITION: Requirement = Requirement::of(Need::Grant(Grant::FullEdition));
+/// As [`OPERATOR_NEEDS_PROTOCOL`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_PROTOCOL_FULL_EDITION: &[Requirement] = &[FULL_EDITION, EDITABLE_PROTOCOL];
+/// As [`OPERATOR_NEEDS_TABLE`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_TABLE_FULL_EDITION: &[Requirement] =
+    &[FULL_EDITION, EDITABLE_PROTOCOL, ROWS, RECORDED];
+/// As [`OPERATOR_NEEDS_SPINE`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_SPINE_FULL_EDITION: &[Requirement] = &[
+    FULL_EDITION,
+    EDITABLE_PROTOCOL,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
 /// Build a [`VerbEntry`] for a packaged operator slot.
 ///
 /// Operator slots are palette-, ribbon-, and menu-first (`binding_specs` is
@@ -104,6 +120,20 @@ fn protocol_operator(longname: &'static str, label: &'static str, help: &'static
         longname,
         label,
         OPERATOR_NEEDS_PROTOCOL,
+        Vec::new(),
+        vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        help,
+        None,
+    )
+}
+
+/// A `Protocol`-scoped operator that starts a program from outside the app,
+/// as one that runs a script the Protocol carries does.
+fn script_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
         Vec::new(),
         vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         help,
@@ -1328,10 +1358,10 @@ const OP_OPENDAL_FETCH_BUILT: bool = true;
 const OP_DLT_BUILT: bool = true;
 const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
-const OP_UV_BUILT: bool = false;
+const OP_UV_BUILT: bool = true;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
-const OP_RUN_PROTOCOL_BUILT: bool = false;
+const OP_RUN_PROTOCOL_BUILT: bool = true;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
@@ -1350,8 +1380,8 @@ const OP_OPENDAL_LIST_BUILT: bool = true;
 const OP_STATISTICS_READ_BUILT: bool = true;
 const OP_PDF_READ_BUILT: bool = true;
 const OP_EVTX_READ_BUILT: bool = true;
-const OP_BUN_BUILT: bool = false;
-const OP_UVR_BUILT: bool = false;
+const OP_BUN_BUILT: bool = true;
+const OP_UVR_BUILT: bool = true;
 const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
@@ -1385,7 +1415,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_DLT_BUILT,
             Stage::Connect,
-            protocol_operator(
+            script_operator(
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
@@ -1412,7 +1442,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UV_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uv",
                 "Run a Python script",
                 "Execute a digest-pinned Python script in an isolated uv environment with declared dependencies and assets",
@@ -1484,7 +1514,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_STATSFORECAST_BUILT,
             Stage::Model,
-            protocol_operator(
+            script_operator(
                 "op-statsforecast",
                 "Forecast a time series with statsforecast",
                 "Forecast the next periods of each time series in a Parquet file with ARIMA, ETS, Theta or a baseline, with prediction intervals",
@@ -1493,7 +1523,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_SURPRISE_BUILT,
             Stage::Model,
-            protocol_operator(
+            script_operator(
                 "op-surprise",
                 "Recommend items to users with Surprise",
                 "Recommend the top items for each user from a Parquet file of their ratings, and write predicted ratings when asked",
@@ -1610,7 +1640,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_BUN_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-bun",
                 "Run a JavaScript or TypeScript script",
                 "Execute a digest-pinned JavaScript or TypeScript file with Bun, its npm packages pinned and its assets declared",
@@ -1619,7 +1649,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UVR_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uvr",
                 "Run an R script",
                 "Execute a digest-pinned R script with uvr, its R version and CRAN packages pinned and its assets declared",

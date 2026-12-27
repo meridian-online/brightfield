@@ -1338,6 +1338,8 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// What the banner about undrawn pictures last said.
+    last_pictures_note: Option<String>,
     /// The `(run_id, files)` the possible-copies warning banner was last raised
     /// for, so in-place reloads over the same run keep a dismissed banner
     /// dismissed while a newer run or newly opened Protocol raises it again.
@@ -2155,6 +2157,7 @@ impl MeridianApp {
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_pictures_note: None,
             last_possible_copies: None,
             toasts: ToastLayer::new(),
             refusal_title: None,
@@ -2573,6 +2576,7 @@ impl MeridianApp {
         self.typed_front = None;
         self.charts.doc.take_making_check();
         self.operation.clear_check_state();
+        self.charts.doc.take_making_command();
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
@@ -3955,6 +3959,7 @@ mod chart_choice;
 mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
+mod command_host;
 mod credentials_state;
 mod cte_measure;
 mod dashboard_add_sheet;
@@ -4057,7 +4062,7 @@ pub use grants::{
 use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
     unheld_grid_headline, HeaderButtonDrawn, HeaderButtonsDrawn, QuarantineBadgeDrawn,
-    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
+    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION, UNHELD_HELD_BACK,
     UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{

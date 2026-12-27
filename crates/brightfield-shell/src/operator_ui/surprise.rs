@@ -37,6 +37,8 @@ pub static UI: OperatorUi = OperatorUi {
     field_widget: None,
     name_rule: step_name,
     follow: None,
+    check: None,
+    full_edition: true,
 };
 
 /// Slot reader registered in [`super::OPERATORS`].

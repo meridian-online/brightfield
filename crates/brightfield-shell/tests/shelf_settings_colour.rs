@@ -2470,13 +2470,17 @@ fn colour_scales_are_offered_only_where_a_mark_draws_them() {
 /// leaves the scheme row sequential.
 #[test]
 fn undrawn_colour_scales_warn_where_no_mark_draws_them() {
+    // A pixel grid's cells are coloured along their density by a dot's rule.
+    let grid = |mark| matches!(mark, MarkKind::DenseLine | MarkKind::RasterTile);
     let drawn_by = |mark: MarkKind, scale: &str| match scale {
-        "diverging" => mark == MarkKind::Dot,
+        "diverging" => mark == MarkKind::Dot || grid(mark),
         "quantize" => matches!(mark, MarkKind::Dot | MarkKind::Hexbin),
-        "quantile" | "log" => matches!(mark, MarkKind::Dot | MarkKind::Geo),
+        "quantile" | "log" => matches!(mark, MarkKind::Dot | MarkKind::Geo) || grid(mark),
         _ => false,
     };
     for mark in [
+        MarkKind::DenseLine,
+        MarkKind::RasterTile,
         MarkKind::Dot,
         MarkKind::Geo,
         MarkKind::Hexbin,

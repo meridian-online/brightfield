@@ -480,8 +480,12 @@ pub struct MakingOperator {
     /// Client-side parse errors (invalid YAML, non-mapping YAML, invalid number,
     /// duplicate/empty map keys), keyed by `"with.<path>"`.
     pub parse_errors: BTreeMap<String, String>,
-    /// Latest live validation result from [`arc::spec::check_operator_with`].
+    /// Latest live validation result from [`arc::spec::check_operator_with`],
+    /// with the faults of the slot's own check ([`Self::slot_faults`]) added.
     pub check: Result<arc::spec::CheckWithResult, String>,
+    /// What the slot's own check ([`OperatorUi::check`]) found when the draft
+    /// was last validated, as `with:` key and sentence.
+    pub slot_faults: Vec<(String, String)>,
     /// Whether the *"Optional settings (N)"* disclosure is expanded.
     pub optional_expanded: bool,
     /// Collapsible fixed-property object groups currently expanded, by path.
@@ -560,6 +564,7 @@ impl MakingOperator {
             headers_env_rows: None,
             parse_errors: BTreeMap::new(),
             check: Err("not validated yet".to_string()),
+            slot_faults: Vec::new(),
             optional_expanded: false,
             expanded_groups: BTreeSet::new(),
             step_name_edited: false,
@@ -684,6 +689,70 @@ impl MakingOperator {
         self.revalidate();
     }
 
+    /// Bring the shared table's rows for the top-level mapping `key` back to
+    /// what the draft holds, after something other than that table wrote the
+    /// draft. With `keep_unwritten`, rows that already give the draft's
+    /// mapping are left as they are, so a row whose name is still being typed
+    /// stays in a table that is still drawn. Without it the rows become the
+    /// draft's, and a fault the table raised over a row is dropped with the
+    /// row.
+    fn resync_map_rows(&mut self, key: &str, keep_unwritten: bool) {
+        let Some(rows) = self.map_rows.get(key) else {
+            return;
+        };
+        let text = |v: &serde_json::Value| {
+            v.as_str()
+                .map_or_else(|| v.to_string(), std::string::ToString::to_string)
+        };
+        let held: Vec<(String, String)> = self
+            .draft
+            .with
+            .get(key)
+            .and_then(serde_json::Value::as_object)
+            .map(|obj| obj.iter().map(|(k, v)| (k.clone(), text(v))).collect())
+            .unwrap_or_default();
+        if keep_unwritten {
+            let written: BTreeMap<&str, &str> = rows
+                .iter()
+                .filter(|(k, _)| !k.trim().is_empty())
+                .map(|(k, v)| (k.trim(), v.as_str()))
+                .collect();
+            let wanted: BTreeMap<&str, &str> =
+                held.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            if written == wanted {
+                return;
+            }
+        }
+        if held.is_empty() {
+            self.map_rows.remove(key);
+        } else {
+            self.map_rows.insert(key.to_string(), held);
+        }
+        let with_path = format!("with.{key}");
+        if self
+            .parse_errors
+            .get(&with_path)
+            .is_some_and(|why| is_map_rows_fault(why))
+        {
+            self.parse_errors.remove(&with_path);
+        }
+    }
+
+    /// [`Self::resync_map_rows`] for each top-level mapping but `key`, keeping
+    /// rows still being typed: what a slot's own widget for `key` wrote to
+    /// another field reaches that field's table.
+    fn resync_other_map_rows(&mut self, key: &str) {
+        let others: Vec<String> = self
+            .map_rows
+            .keys()
+            .filter(|path| *path != key && !path.contains(['.', '[']))
+            .cloned()
+            .collect();
+        for other in others {
+            self.resync_map_rows(&other, true);
+        }
+    }
+
     /// Populate YAML, numeric, and key-value buffers from the current values in
     /// `self.draft.with`.
     fn seed_buffers_from_draft(&mut self) {
@@ -728,6 +797,11 @@ impl MakingOperator {
                         })
                         .collect();
                     self.map_rows.insert(path.to_string(), rows);
+                } else {
+                    // A mapping taken out of the draft leaves no rows behind to
+                    // come back when the shared table draws it again
+                    // (`a_mapping_taken_out_of_the_draft_leaves_no_rows`).
+                    self.map_rows.remove(path);
                 }
             }
             SchemaWidgetKind::FreeFormYaml => {
@@ -857,11 +931,44 @@ impl MakingOperator {
         }
     }
 
-    /// Re-run live in-process validation via [`arc::spec::check_operator_with`].
+    /// Re-run live in-process validation via [`arc::spec::check_operator_with`],
+    /// then the slot's own check, whose faults join arc's under their keys and
+    /// make the result invalid.
     pub fn revalidate(&mut self) {
         let with = self.draft.with_object();
         self.check =
             arc::spec::check_operator_with(&self.draft.op_ref, &with).map_err(|e| e.to_string());
+        self.slot_faults = self.run_slot_check();
+        if let Ok(res) = &mut self.check {
+            for (key, sentence) in &self.slot_faults {
+                res.valid = false;
+                res.faults.push(arc::spec::WithFault {
+                    path: Some(format!("with.{key}")),
+                    message: sentence.clone(),
+                });
+            }
+        }
+    }
+
+    /// What the slot's own check finds in the draft now.
+    fn run_slot_check(&self) -> Vec<(String, String)> {
+        self.slot
+            .and_then(|slot| slot.check)
+            .map(|check| check(&self.draft, self.protocol_dir.as_deref()))
+            .unwrap_or_default()
+    }
+
+    /// Validate again when the slot's own check answers differently from the
+    /// last validation with no edit between, as it does when a file it reads
+    /// has changed on disk. Returns whether it validated.
+    pub fn revalidate_if_slot_check_moved(&mut self) -> bool {
+        if self.slot.and_then(|slot| slot.check).is_none()
+            || self.run_slot_check() == self.slot_faults
+        {
+            return false;
+        }
+        self.revalidate();
+        true
     }
 
     /// Refresh non-secret saved credential metadata and current Protocol
@@ -1445,6 +1552,8 @@ pub fn draw_operator_form(
 ) -> OperatorFormEvent {
     let style = DrawStyle::new(mode);
     making.multiline_ids.clear();
+    // A slot's check may read a file, which can change with no edit here.
+    making.revalidate_if_slot_check_moved();
 
     let mut changed = false;
     let mut event = OperatorFormEvent::None;
@@ -1760,7 +1869,15 @@ fn draw_top_level_field(
         };
         if hook(&field.key, &mut cx, ui) {
             let (mutated, refused) = (cx.changed, cx.refused);
+            // The slot drew this field itself, so rows the shared table held
+            // for it are not on screen: they follow the draft, and a fault over
+            // one of them goes with it
+            // (`a_fault_over_a_row_nobody_can_see_does_not_stop_keep`).
+            making.resync_map_rows(&field.key, false);
             if mutated {
+                // What the widget wrote to another field reaches that field's
+                // table (`choosing_a_protocol_moves_the_outputs_tables_rows`).
+                making.resync_other_map_rows(&field.key);
                 // Keep text/YAML/map caches aligned if the bespoke widget wrote
                 // into `draft.with`.
                 let val = making.draft.with.get(&field.key).cloned();
@@ -2394,6 +2511,17 @@ fn list_rows_value(
     (serde_json::Value::Array(rows), fault)
 }
 
+/// Whether `why` is a fault the shared key and value table raises over its
+/// own rows: a value with no key, or a key given twice.
+fn is_map_rows_fault(why: &str) -> bool {
+    why == MAP_KEY_EMPTY || why.starts_with(MAP_KEY_TWICE)
+}
+
+/// What the shared key and value table says of a value with no key.
+const MAP_KEY_EMPTY: &str = "Key cannot be empty.";
+/// How the table's sentence for a key given twice begins.
+const MAP_KEY_TWICE: &str = "Duplicate key '";
+
 fn draw_string_map_widget(
     ui: &mut egui::Ui,
     meta: &PropMeta<'_>,
@@ -2493,12 +2621,12 @@ fn draw_string_map_widget(
             let kt = k.trim();
             if kt.is_empty() {
                 if !v.is_empty() {
-                    err = Some("Key cannot be empty.".to_string());
+                    err = Some(MAP_KEY_EMPTY.to_string());
                 }
                 continue;
             }
             if map.contains_key(kt) {
-                err = Some(format!("Duplicate key '{kt}'."));
+                err = Some(format!("{MAP_KEY_TWICE}{kt}'."));
             }
             map.insert(kt.to_string(), serde_json::Value::String(v.clone()));
         }
@@ -3252,6 +3380,8 @@ mod tests {
             binding_specs: &[],
             defaults: empty_defaults,
             field_widget: Some(custom_dest),
+            check: None,
+            full_edition: false,
             name_rule: export_name,
             follow: None,
         };
@@ -3335,6 +3465,8 @@ mod tests {
             binding_specs: &[],
             defaults: empty_defaults,
             field_widget: Some(mutate_dest),
+            check: None,
+            full_edition: false,
             name_rule: export_name,
             follow: None,
         };
@@ -3692,5 +3824,292 @@ mod tests {
         assert_eq!(with_str(&making, "output"), Some("report"));
         assert_eq!(making.draft.step_name, "read_report");
         assert!(making.can_keep(), "{:?}", making.first_fault());
+    }
+
+    fn run_protocol_description() -> OperatorDescription {
+        let names = serde_json::json!({
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+        });
+        OperatorDescription {
+            long_name: "run_protocol".to_string(),
+            kind: "operator".to_string(),
+            stage: "shape".to_string(),
+            version: "1".to_string(),
+            title: "Run a reusable Protocol".to_string(),
+            sentence: "Runs another Protocol.".to_string(),
+            aliases: Vec::new(),
+            summary: "Run a Protocol.".to_string(),
+            reads: Vec::new(),
+            writes: Vec::new(),
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "protocol": { "type": "string" },
+                    "params": names.clone(),
+                    "inputs": names.clone(),
+                    "outputs": names
+                },
+                "required": ["protocol"]
+            }),
+            wraps: Vec::new(),
+            example: String::new(),
+        }
+    }
+
+    /// A parent Protocol's folder with a Protocol beside it at `../child`
+    /// that takes a parameter and hands back one file.
+    fn parent_beside_a_child(tmp: &std::path::Path) -> std::path::PathBuf {
+        let parent = tmp.join("parent");
+        let child = tmp.join("child");
+        for dir in [&parent, &child] {
+            std::fs::create_dir_all(dir).expect("the folder");
+        }
+        std::fs::write(parent.join("arcform.yaml"), "name: parent\nsteps: []\n")
+            .expect("the parent's file");
+        std::fs::write(
+            child.join("arcform.yaml"),
+            "name: child\nparams:\n  year: {}\noutputs:\n  - build/out.csv\n\
+             steps:\n  - name: load\n    sql: models/load.sql\n",
+        )
+        .expect("the child's file");
+        parent
+    }
+
+    fn making_run_protocol(dir: &std::path::Path, draft: OperatorDraft) -> MakingOperator {
+        MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: Some(&operator_ui::run_protocol::UI),
+            description: run_protocol_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: Some(dir.to_path_buf()),
+            tables: Vec::new(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        })
+    }
+
+    fn draw_once(making: &mut MakingOperator, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = draw_operator_form(making, ui, Mode::Light);
+            },
+        );
+    }
+
+    #[test]
+    fn a_mapping_taken_out_of_the_draft_leaves_no_rows() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = parent_beside_a_child(tmp.path());
+        let mut draft = OperatorDraft::empty("run_protocol", "run_protocol@1");
+        operator_ui::run_protocol::choose_protocol(&mut draft, &dir, "../child");
+        let mut making = making_run_protocol(&dir, draft);
+        assert_eq!(
+            making.map_rows.get("outputs"),
+            Some(&vec![(
+                "build/out.csv".to_string(),
+                "build/out.csv".to_string()
+            )])
+        );
+
+        // The last row is cleared in the rows the slot draws, which takes the
+        // mapping out of the draft.
+        operator_ui::run_protocol::set_entry(&mut making.draft, "outputs", "build/out.csv", "");
+        assert!(!making.draft.with.contains_key("outputs"));
+        let ctx = egui::Context::default();
+        draw_once(&mut making, &ctx, Vec::new());
+        assert_eq!(making.map_rows.get("outputs"), None);
+
+        // The same when the mapping's own seeding is asked with nothing held.
+        making.map_rows.insert(
+            "outputs".to_string(),
+            vec![("build/out.csv".to_string(), "build/out.csv".to_string())],
+        );
+        let names = serde_json::json!({
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+        });
+        making.seed_buffers_for_value("outputs", &names, None, false);
+        assert_eq!(making.map_rows.get("outputs"), None);
+    }
+
+    #[test]
+    fn choosing_a_protocol_moves_the_outputs_tables_rows() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = parent_beside_a_child(tmp.path());
+        let draft = OperatorDraft::empty("run_protocol", "run_protocol@1");
+        let mut making = making_run_protocol(&dir, draft);
+        let ctx = egui::Context::default();
+        // With no Protocol chosen the shared table draws each mapping, and
+        // holds rows for it: none for the outputs, and a parameter whose name
+        // is still to be typed.
+        draw_once(&mut making, &ctx, Vec::new());
+        making.map_rows.insert("outputs".to_string(), Vec::new());
+        let unnamed = vec![(String::new(), "2026".to_string())];
+        making
+            .map_rows
+            .insert("params".to_string(), unnamed.clone());
+        making
+            .parse_errors
+            .insert("with.params".to_string(), MAP_KEY_EMPTY.to_string());
+
+        // A reference the form cannot read leaves the tables as they are.
+        ctx.memory_mut(|m| m.request_focus(field_id("protocol")));
+        draw_once(
+            &mut making,
+            &ctx,
+            vec![egui::Event::Text("../chil".to_string())],
+        );
+        assert_eq!(with_str(&making, "protocol"), Some("../chil"));
+        assert_eq!(making.map_rows.get("params"), Some(&unnamed));
+        assert!(making.parse_errors.contains_key("with.params"));
+
+        // One more letter names the Protocol, whose output the draft takes
+        // and the outputs' rows with it.
+        draw_once(&mut making, &ctx, vec![egui::Event::Text("d".to_string())]);
+        assert_eq!(with_str(&making, "protocol"), Some("../child"));
+        let declared = vec![("build/out.csv".to_string(), "build/out.csv".to_string())];
+        assert_eq!(
+            making
+                .draft
+                .with
+                .get("outputs")
+                .and_then(serde_json::Value::as_object)
+                .map(|held| held.len()),
+            Some(1)
+        );
+        assert_eq!(making.map_rows.get("outputs"), Some(&declared));
+    }
+
+    #[test]
+    fn a_fault_over_a_row_nobody_can_see_does_not_stop_keep() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = parent_beside_a_child(tmp.path());
+        let mut draft = OperatorDraft::empty("run_protocol", "run_protocol@1");
+        operator_ui::run_protocol::choose_protocol(&mut draft, &dir, "../child");
+        draft.step_name = "run_child".to_string();
+        let mut making = making_run_protocol(&dir, draft);
+        // What the shared table left behind from before the Protocol was
+        // chosen: a value with no name, and the fault over it.
+        making.map_rows.insert(
+            "params".to_string(),
+            vec![(String::new(), "2026".to_string())],
+        );
+        making
+            .parse_errors
+            .insert("with.params".to_string(), MAP_KEY_EMPTY.to_string());
+        assert!(!making.can_keep());
+
+        // The slot draws the parameters as the rows the Protocol declares.
+        let ctx = egui::Context::default();
+        draw_once(&mut making, &ctx, Vec::new());
+        assert_eq!(making.map_rows.get("params"), None);
+        assert!(!making.parse_errors.contains_key("with.params"));
+        assert_eq!(
+            making.faults_for_path("params"),
+            vec!["The Protocol child needs a value for year, which has no default.".to_string()]
+        );
+
+        operator_ui::run_protocol::set_entry(&mut making.draft, "params", "year", "2026");
+        making.revalidate();
+        assert!(making.can_keep(), "{:?}", making.first_fault());
+    }
+
+    #[test]
+    fn a_slots_own_fault_is_drawn_under_its_key_stops_keep_and_follows_what_it_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        fn empty_defaults(
+            _: &operator_ui::OperatorBegin<'_>,
+        ) -> BTreeMap<String, serde_json::Value> {
+            BTreeMap::new()
+        }
+        fn export_name(_: &OperatorDraft) -> String {
+            "export_orders".to_string()
+        }
+        // Stands for something outside the draft that the check reads.
+        static DEST_IS_TAKEN: AtomicBool = AtomicBool::new(true);
+        fn dest_is_free(
+            draft: &OperatorDraft,
+            _: Option<&std::path::Path>,
+        ) -> Vec<(String, String)> {
+            if DEST_IS_TAKEN.load(Ordering::SeqCst) && draft.with.contains_key("dest") {
+                vec![("dest".to_string(), "That file is taken.".to_string())]
+            } else {
+                Vec::new()
+            }
+        }
+        static SLOT: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export-slot-check-test",
+            stage: operator_ui::Stage::Publish,
+            icon: "download",
+            start: operator_ui::OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: None,
+            check: Some(dest_is_free),
+            full_edition: false,
+            name_rule: export_name,
+            follow: None,
+        };
+
+        let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
+        draft.step_name = "export_orders".to_string();
+        draft
+            .with
+            .insert("input".to_string(), serde_json::json!("orders"));
+        draft.with.insert(
+            "dest".to_string(),
+            serde_json::json!("build/orders.parquet"),
+        );
+        let init = |slot: Option<&'static OperatorUi>, draft: OperatorDraft| OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot,
+            description: parquet_export_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        };
+
+        // arc alone passes this draft, so every fault below is the slot's.
+        assert!(MakingOperator::new(init(None, draft.clone())).can_keep());
+
+        let mut making = MakingOperator::new(init(Some(&SLOT), draft));
+        assert_eq!(
+            making.faults_for_path("dest"),
+            vec!["That file is taken.".to_string()]
+        );
+        assert!(!making.can_keep());
+        assert_eq!(making.fault_count(), 1);
+        assert_eq!(
+            making.first_fault().as_deref(),
+            Some("with.dest: That file is taken.")
+        );
+        assert!(making.to_operator_step().is_err());
+
+        // Nothing moved: no second validation.
+        assert!(!making.revalidate_if_slot_check_moved());
+
+        // What the check reads changes with no edit to the draft.
+        DEST_IS_TAKEN.store(false, Ordering::SeqCst);
+        assert!(making.revalidate_if_slot_check_moved());
+        assert!(making.faults_for_path("dest").is_empty());
+        assert!(making.can_keep(), "{:?}", making.first_fault());
+        assert!(making.to_operator_step().is_ok());
     }
 }

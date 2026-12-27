@@ -1516,7 +1516,8 @@ impl ScaleSet {
 
     /// The plot's inner frame `(left, right, top, bottom)` in plot-local logical
     /// pixels, set when scales are inferred from a layout. Used by marks anchored
-    /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale.
+    /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale,
+    /// and by a mark with one axis to place itself on the other.
     #[must_use]
     pub fn plot_frame(&self) -> Option<(f64, f64, f64, f64)> {
         self.plot_frame

@@ -650,6 +650,18 @@ pub enum ParseWarning {
         interactor: String,
     },
 
+    /// An `image` mark names pictures that could not be drawn: the address
+    /// answered with none, it is not a kind this build reads, or it is past a
+    /// limit. **The rest of the chart is drawn without them.**
+    PicturesLeftOut {
+        /// The pictures left out.
+        missing: usize,
+        /// The pictures the chart names.
+        total: usize,
+        /// Whether the web was not asked, as the chart's Protocol is not trusted.
+        untrusted: bool,
+    },
+
     /// A mark carried an option key that **no lowerer and no renderer reads**
     /// — see [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`]. The key is parsed,
     /// held in the AST and serialised back out faithfully, and then dropped:
@@ -1208,6 +1220,25 @@ impl fmt::Display for ParseWarning {
                 "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
                  split it by a column with fewer values."
             ),
+            Self::PicturesLeftOut {
+                missing,
+                total,
+                untrusted: true,
+            } => write!(
+                f,
+                "{missing} of the chart's {total} pictures could not be drawn. Brightfield does \
+                 not fetch pictures from the web until you trust the Protocol."
+            ),
+            Self::PicturesLeftOut {
+                missing,
+                total,
+                untrusted: false,
+            } => write!(
+                f,
+                "{missing} of the chart's {total} pictures could not be drawn. Check that each \
+                 address opens a PNG, JPEG, GIF, WebP or SVG picture under 10 MB. A \
+                 chart draws up to 2,000 pictures."
+            ),
             Self::UnconsumedMarkOption { mark, key } => write!(
                 f,
                 "The `{key}` option on `{mark}` is not supported yet, so it had no effect."
@@ -1290,7 +1321,7 @@ mod tests {
                 key: s("where"),
             },
             W::Unimplemented {
-                name: s("voronoi"),
+                name: s("rule"),
                 surface: NameSurface::Mark,
                 status: ImplStatus::Unimplemented,
             },
@@ -1426,6 +1457,11 @@ mod tests {
             W::BrushOnSplitPlot {
                 interactor: s("intervalXY"),
             },
+            W::PicturesLeftOut {
+                missing: 3,
+                total: 40,
+                untrusted: false,
+            },
             W::SmallChartsLeftOut {
                 drawn: 12,
                 total: 40,
@@ -1468,7 +1504,14 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 51, "one of each variant");
+        assert_eq!(all.len(), 52, "one of each variant");
+        // A sentence of its own, for the same variant.
+        let untrusted = ParseWarning::PicturesLeftOut {
+            missing: 40,
+            total: 40,
+            untrusted: true,
+        };
+        all.push(untrusted);
         // Said in other words when it is `channels:` itself that is missing.
         all.push(ParseWarning::InteractorChannelMissing {
             interactor: "toggle".to_string(),

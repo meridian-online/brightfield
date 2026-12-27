@@ -93,8 +93,8 @@ pub(crate) use filter_bar::{
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
     condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
-    ASKING_STEP_VALUES, CHECKS_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, MEASURES_LABEL,
-    REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    ASKING_STEP_VALUES, CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI,
+    EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
 };
 #[cfg(test)]
 pub(crate) use load::load_manifest;

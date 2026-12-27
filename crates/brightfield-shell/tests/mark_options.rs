@@ -748,64 +748,68 @@ yDomain: [0, 100]
     );
 }
 
-/// A standalone raster whose rows lie outside its declared `xDomain`/`yDomain`
-/// still composes cleanly, keeps its X/Y scales, and does not claim to be empty
-/// from navigation.
+/// A standalone raster, raster tile or line density whose rows lie outside its
+/// declared `xDomain`/`yDomain` still composes cleanly, keeps its X/Y scales, and
+/// does not claim to be empty from navigation.
 #[test]
 fn standalone_raster_emptied_by_written_domain_keeps_frame_and_scales() {
     use brightfield_shell::pipeline::LiveDashboard;
 
-    let yaml = r#"
+    for mark in ["raster", "rasterTile", "denseLine"] {
+        let yaml = format!(
+            r#"
 data:
   pts:
-    - { px: 500.0, py: 500.0 }
+    - {{ px: 500.0, py: 500.0 }}
 plot:
-  - mark: raster
-    data: { from: pts }
+  - mark: {mark}
+    data: {{ from: pts }}
     x: px
     y: py
 width: 300
 height: 300
 xDomain: [0, 100]
 yDomain: [0, 100]
-"#;
+"#
+        );
 
-    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
-    dash.set_sample(None);
-    let composed = dash
-        .present()
-        .expect("empty written-domain raster composes");
-    assert_eq!(composed.plots.len(), 1);
-    assert!(
-        !composed.plots[0].navigated_empty,
-        "unnavigated empty written-domain raster must not set navigated_empty"
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::X)
-            .and_then(|s| s.domain_min()),
-        Some(0.0)
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::X)
-            .and_then(|s| s.domain_max()),
-        Some(100.0)
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::Y)
-            .and_then(|s| s.domain_min()),
-        Some(0.0)
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::Y)
-            .and_then(|s| s.domain_max()),
-        Some(100.0)
-    );
+        let mut dash = LiveDashboard::load_str(&yaml, None).expect("loads");
+        dash.set_sample(None);
+        let composed = dash
+            .present()
+            .expect("empty written-domain raster composes");
+        assert_eq!(composed.plots.len(), 1);
+        assert!(
+            !composed.plots[0].navigated_empty,
+            "unnavigated empty written-domain raster must not set navigated_empty"
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::X)
+                .and_then(|s| s.domain_min()),
+            Some(0.0)
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::X)
+                .and_then(|s| s.domain_max()),
+            Some(100.0)
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::Y)
+                .and_then(|s| s.domain_min()),
+            Some(0.0)
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::Y)
+                .and_then(|s| s.domain_max()),
+            Some(100.0)
+        );
+    }
 }
