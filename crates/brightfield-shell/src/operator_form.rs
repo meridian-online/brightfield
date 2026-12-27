@@ -2331,6 +2331,8 @@ const ROW_NOT_WHOLE: &str = "Expected a whole number in each row.";
 const ROW_NOT_NUMBER: &str = "Expected a number in each row.";
 /// A list row that reads as a number but is not written the way it would be saved.
 const ROW_NOT_SHORTEST: &str = "Write each number in its shortest form, such as 1.5.";
+/// A list row that reads as a whole number but is not written the way it would be saved.
+const ROW_NOT_SHORTEST_WHOLE: &str = "Write each whole number in its shortest form, such as 5.";
 
 /// The value a list's rows are written as, in the type the schema's `items` declares, and the
 /// fault to draw under the field when a row does not read as that type.
@@ -2362,6 +2364,10 @@ fn list_rows_value(
             if let Ok(n) = trimmed.parse::<i64>() {
                 if n.to_string() == trimmed {
                     return serde_json::json!(n);
+                }
+                if integer {
+                    fault.get_or_insert(ROW_NOT_SHORTEST_WHOLE);
+                    return serde_json::Value::String(item);
                 }
             }
             if integer {
@@ -3454,7 +3460,10 @@ mod tests {
         );
         assert_eq!(
             list_rows_value(rows(&["-0", "+1"]), Some("integer")),
-            (serde_json::json!(["-0", "+1"]), Some(ROW_NOT_WHOLE))
+            (
+                serde_json::json!(["-0", "+1"]),
+                Some(ROW_NOT_SHORTEST_WHOLE)
+            )
         );
         assert_eq!(
             list_rows_value(rows(&["x"]), Some("number")),
