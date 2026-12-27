@@ -555,8 +555,8 @@ fn turned_side(rest: &str, value: &SpecValue) -> SpecValue {
     SpecValue::String(turned.to_string())
 }
 
-/// What `axis` has with nothing written for it, where a null would hide it
-/// instead: the title `binding` gives it, or the side it is drawn on.
+/// What `axis` has where the chart does not write it: the title `binding` gives
+/// it, or the side it is drawn on. A null in its place would hide it.
 fn own_value(axis: char, rest: &str, binding: &Binding) -> Option<SpecValue> {
     let own = match rest {
         "Label" => binding.derived_title()?,
