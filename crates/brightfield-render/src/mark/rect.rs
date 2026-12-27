@@ -288,35 +288,38 @@ impl MarkRenderer for RectRenderer {
         if scales.navigated() {
             return;
         }
-        // A ranged axis has x1/x2 (or y1/y2) columns but no bare x/y column, so
-        // `infer_scales` never builds Channel::X/Y — which axes and grid key off.
-        // Synthesise one shared Channel::X (Y) Linear scale spanning both edges,
-        // so both endpoints map through the SAME scale (not their own X1/X2).
-        //
-        // KNOWN LIMITATION (inherited from `merge_linear_scale`, shared with the
-        // regression/density synthesis; see the rect-marks follow-up memo):
-        //   * If a sibling mark in the same plot already set a NON-linear
-        //     Channel::X/Y (a line over a Timestamp → Time, a bar over a Band),
-        //     `merge_linear_scale` leaves it untouched, so this rect's extent
-        //     never widens that axis and bins past the sibling's domain clip.
-        //   * A standalone time-binned rect synthesises a plain Linear scale over
-        //     raw-microsecond edges (`column_as_f64` casts Timestamp → µs), so the
-        //     axis shows microsecond integers rather than a Time scale.
-        // Both await time/band-aware ranged-axis synthesis; geometry is correct.
-        if let (Some(x1c), Some(x2c)) = (channel_map.get(Channel::X1), channel_map.get(Channel::X2))
-        {
-            if let (Some(x1), Some(x2)) = (column_as_f64(batch, x1c), column_as_f64(batch, x2c)) {
-                if let Some((min, max)) = columns_extent(&[&x1, &x2]) {
-                    merge_linear_scale(scales, Channel::X, min, max, x_range);
-                }
+        merge_ends(scales, batch, channel_map, x_range, y_range);
+    }
+}
+
+/// Widen the plot's x and y scales over a mark's `x1..x2` and `y1..y2`.
+///
+/// An axis written as two ends has no bare `x` or `y` column, so `infer_scales`
+/// builds no `Channel::X` or `Channel::Y` for the axes and the grid to read. One
+/// linear scale is made here over both ends, so that both are placed by it.
+///
+/// Two limits come from `merge_linear_scale`. An axis another mark has already
+/// made something other than linear (times, categories) is left as it is, so an
+/// interval past its ends is cut off. And ends that are times, on a plot with no
+/// other mark, are drawn on a linear axis of microseconds.
+pub(super) fn merge_ends(
+    scales: &mut ScaleSet,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+) {
+    if let (Some(x1c), Some(x2c)) = (channel_map.get(Channel::X1), channel_map.get(Channel::X2)) {
+        if let (Some(x1), Some(x2)) = (column_as_f64(batch, x1c), column_as_f64(batch, x2c)) {
+            if let Some((min, max)) = columns_extent(&[&x1, &x2]) {
+                merge_linear_scale(scales, Channel::X, min, max, x_range);
             }
         }
-        if let (Some(y1c), Some(y2c)) = (channel_map.get(Channel::Y1), channel_map.get(Channel::Y2))
-        {
-            if let (Some(y1), Some(y2)) = (column_as_f64(batch, y1c), column_as_f64(batch, y2c)) {
-                if let Some((min, max)) = columns_extent(&[&y1, &y2]) {
-                    merge_linear_scale(scales, Channel::Y, min, max, y_range);
-                }
+    }
+    if let (Some(y1c), Some(y2c)) = (channel_map.get(Channel::Y1), channel_map.get(Channel::Y2)) {
+        if let (Some(y1), Some(y2)) = (column_as_f64(batch, y1c), column_as_f64(batch, y2c)) {
+            if let Some((min, max)) = columns_extent(&[&y1, &y2]) {
+                merge_linear_scale(scales, Channel::Y, min, max, y_range);
             }
         }
     }

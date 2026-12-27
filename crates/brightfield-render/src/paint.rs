@@ -244,13 +244,32 @@ impl Paint {
     /// that it blends with what is under it once and not cell by cell. `bounds`
     /// covers the picture. End it with [`Paint::end_picture`].
     pub(crate) fn begin_picture(&mut self, scene: &mut Scene, bounds: Rect) -> Picture {
-        let blend = self.blend.take();
-        if let Some(blend) = blend {
+        let picture = self.begin_layer(scene, bounds);
+        self.blend = None;
+        picture
+    }
+
+    /// This paint for use inside a picture already begun, which does the
+    /// blending.
+    pub(crate) fn within_picture(mut self) -> Self {
+        self.blend = None;
+        self
+    }
+
+    /// Start one of several pictures a mark draws, each blended with what is
+    /// under it. `bounds` covers it. End it with [`Paint::end_picture`].
+    pub(crate) fn begin_layer(&self, scene: &mut Scene, bounds: Rect) -> Picture {
+        if let Some(blend) = self.blend {
             scene.push_layer(Fill::NonZero, blend, 1.0, self.place, &bounds);
         }
         Picture {
-            layered: blend.is_some(),
+            layered: self.blend.is_some(),
         }
+    }
+
+    /// The move `dx` and `dy` ask for.
+    pub(crate) fn place(&self) -> Affine {
+        self.place
     }
 
     /// End what [`Paint::begin_picture`] started.

@@ -70,7 +70,7 @@ pub enum Route {
 }
 
 /// The manifest that makes a folder a Protocol.
-const MANIFEST: &str = "arcform.yaml";
+pub(crate) const MANIFEST: &str = "arcform.yaml";
 
 /// Resolve `path` to an absolute path with `.` and `..` folded, following symlinks only when
 /// `..` traverses a symlink (so an absolute path without `.` or `..` keeps its spelled name).

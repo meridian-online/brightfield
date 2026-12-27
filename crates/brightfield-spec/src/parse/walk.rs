@@ -627,8 +627,9 @@ impl Walker {
             if PLOT_COLOUR_KEYS.contains(&key.as_str()) {
                 self.warn_colour_key(&key, &value);
             }
-            // `log` and `quantile` are drawn by a dot or a geo mark only; a plot
-            // whose marks are others (a raster, a heatmap, a cell, a hexbin) keeps
+            // `log` and `quantile` are drawn by a dot, a geo mark and the
+            // specialist marks that take a dot's colours; a plot whose marks are
+            // others (a raster, a heatmap, a cell, a hexbin) keeps
             // its linear ramp, so name the value there as before it was drawn.
             if key == "colorScale"
                 && matches!(&value, SpecValue::String(name) if name == "log" || name == "quantile")
@@ -648,6 +649,20 @@ impl Walker {
                             | MarkKind::DotY
                             | MarkKind::Circle
                             | MarkKind::Geo
+                            | MarkKind::Hexagon
+                            | MarkKind::WaffleX
+                            | MarkKind::WaffleY
+                            | MarkKind::Vector
+                            | MarkKind::VectorX
+                            | MarkKind::VectorY
+                            | MarkKind::Spike
+                            | MarkKind::Voronoi
+                            | MarkKind::VoronoiMesh
+                            | MarkKind::DelaunayMesh
+                            | MarkKind::DelaunayLink
+                            | MarkKind::Hull
+                            | MarkKind::DenseLine
+                            | MarkKind::RasterTile
                     )
                 });
                 if !marks.is_empty() && !draws {
