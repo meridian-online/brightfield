@@ -13,7 +13,8 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{Pick, SpineRole};
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp, StepPreviewStatus, TrustScope};
-use brightfield_shell::{data_grid, own_files, protocols_dir, startup, trust};
+use brightfield_shell::{data_grid, own_files, protocols_dir, run_params, startup, trust};
+use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -71,9 +72,17 @@ impl TestWin {
 
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 1.0 / 60.0;
+        let modifiers = events
+            .iter()
+            .find_map(|e| match e {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default();
         let raw = egui::RawInput {
             screen_rect: Some(self.screen),
             time: Some(self.time),
+            modifiers,
             events,
             ..Default::default()
         };
@@ -149,6 +158,49 @@ impl TestWin {
             .step_rect
             .unwrap_or_else(|| panic!("no step open target for {step}: {row:?}"));
         self.click(target.center());
+    }
+
+    fn open_inspector_rail(&mut self) {
+        if self.app.rail_is_collapsed(INSPECTOR_RAIL) {
+            let chevron = self
+                .app
+                .rail_collapse_rect(INSPECTOR_RAIL)
+                .expect("closed inspector rail has a chevron");
+            self.click(chevron.center());
+        }
+    }
+
+    fn type_into(&mut self, id: egui::Id, text: &str) {
+        let field = self
+            .ctx
+            .read_response(id)
+            .unwrap_or_else(|| panic!("field {id:?} is not drawn: {:?}", self.drawn));
+        self.click(field.rect.center());
+        self.chord(egui::Modifiers::COMMAND, egui::Key::A);
+        self.frame(vec![if text.is_empty() {
+            egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }
+        } else {
+            egui::Event::Text(text.to_owned())
+        }]);
+        self.settle();
+    }
+
+    fn run_protocol_and_wait(&mut self) {
+        let ctx = self.ctx.clone();
+        assert!(
+            self.app.run_protocol(&ctx),
+            "run_protocol refused: {:?}",
+            self.app.operation_said()
+        );
+        let finished = self.wait_until(Duration::from_secs(60), |w| !w.app.run_in_progress());
+        assert!(finished, "protocol run did not finish in time");
+        self.settle();
     }
 
     fn open_trusted(&mut self, dir: &Path) {
@@ -1417,7 +1469,7 @@ fn parameterised_step_substitutes_manifest_param_default() {
     write_file(
         &dir,
         "models/greet.sql",
-        "CREATE OR REPLACE TABLE greeted AS SELECT getenv('ARC_PARAM_greeting') AS msg;\n",
+        "CREATE OR REPLACE TABLE greeted AS SELECT getenv('ARC_PARAM_GREETING') AS msg;\n",
     );
 
     let mut win = TestWin::new();
@@ -1437,6 +1489,128 @@ fn parameterised_step_substitutes_manifest_param_default() {
         snap.preview_cell_sample,
         vec![vec!["hello-preview".to_owned()]]
     );
+}
+
+#[test]
+fn step_pane_preview_follows_run_parameters_typed_in_inspector() {
+    let (_g, dir) = isolate("param_inspector_live");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: param_live\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         params:\n  \
+           region:\n    \
+             default: north\n\
+         steps:\n  \
+         - name: seed\n    \
+           sql: models/seed.sql\n    \
+           produces:\n      \
+           - sales\n  \
+         - name: picked\n    \
+           sql: models/picked.sql\n    \
+           depends_on:\n      \
+           - seed\n    \
+           produces:\n      \
+           - picked\n",
+    );
+    write_file(
+        &dir,
+        "models/seed.sql",
+        "CREATE OR REPLACE TABLE sales AS\n\
+         SELECT * FROM (VALUES ('north', 10), ('north', 20), ('south', 99)) t(region, amount);\n",
+    );
+    write_file(
+        &dir,
+        "models/picked.sql",
+        "CREATE OR REPLACE TABLE picked AS\n\
+         SELECT region, amount FROM sales\n\
+         WHERE region = getenv('ARC_PARAM_REGION')\n\
+         ORDER BY amount;\n",
+    );
+
+    // Run once with the manifest default (`region=north`) so the last run
+    // records `region=north` and the upstream table `sales` exists in DuckDB.
+    run_arc_now(&dir);
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    let settled = win.wait_until(Duration::from_secs(60), |w| !w.app.run_in_progress());
+    assert!(settled, "initial protocol open did not finish in time");
+    win.open_inspector_rail();
+    win.click_step_row("picked");
+
+    let north_rows = vec![
+        vec!["north".to_owned(), "10".to_owned()],
+        vec!["north".to_owned(), "20".to_owned()],
+    ];
+    let south_rows = vec![vec!["south".to_owned(), "99".to_owned()]];
+
+    let ready_north = win.wait_until(Duration::from_secs(60), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready) && s.preview_cell_sample == north_rows
+    });
+    assert!(
+        ready_north,
+        "initial step preview did not show north rows: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Type `south` in the Inspector's Run parameters field while `StepPane` is
+    // open: the preview must re-run with `ARC_PARAM_REGION=south` without
+    // needing a Protocol Run.
+    win.type_into(run_params::field_id("region"), "south");
+    let ready_south = win.wait_until(Duration::from_secs(60), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready) && s.preview_cell_sample == south_rows
+    });
+    assert!(
+        ready_south,
+        "typing south in Run parameters did not refresh step preview: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Run the Protocol with `south` so the last run records `region=south`
+    // (`cli`), then clear the field back to empty: preview must revert to
+    // `north` (the manifest default that the next Run will use).
+    win.run_protocol_and_wait();
+    win.open_inspector_rail();
+    win.type_into(run_params::field_id("region"), "");
+    let reverted_north = win.wait_until(Duration::from_secs(60), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready) && s.preview_cell_sample == north_rows
+    });
+    assert!(
+        reverted_north,
+        "clearing Run parameters after a cli run did not revert step preview to default: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Leave `StepPane` for the Graph, type `south` while away, then return to
+    // the same step: `StepPane` must re-query and show `south` rather than
+    // keeping `north`'s stale rows.
+    win.chord(egui::Modifiers::COMMAND, egui::Key::W);
+    assert!(
+        !matches!(win.app.canvas_holds(), CanvasHolds::Step { .. }),
+        "expected Cmd+W to leave StepPane: {:?}",
+        win.app.canvas_holds()
+    );
+    win.open_inspector_rail();
+    win.type_into(run_params::field_id("region"), "south");
+    win.click_step_row("picked");
+    let refreshed_after_return = win.wait_until(Duration::from_secs(60), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready) && s.preview_cell_sample == south_rows
+    });
+    assert!(
+        refreshed_after_return,
+        "returning to StepPane after editing Run parameters off-pane did not refresh preview: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Clean process-wide param store for this temp directory.
+    run_params::give(&dir, "region", "");
 }
 
 #[test]

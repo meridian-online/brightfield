@@ -257,3 +257,111 @@ fn each_window_a_scroll_reaches_was_read_ahead_of_it() {
         "a step reached rows that had not been read ahead of it"
     );
 }
+
+/// Steady frames drawn from the same held window reuse cached natural column
+/// widths instead of re-measuring every held cell each frame; toggling stored
+/// values, changing display scale, or moving to a new held window invalidates
+/// the cache and re-measures once.
+#[test]
+fn natural_column_widths_are_cached_per_held_window_and_invalidated_on_changes() {
+    let mut doc = live_doc(&housing_spec());
+    let mut item = DataGridItem::new();
+    let ctx = egui::Context::default();
+    brightfield_shell::design::apply(&ctx, Mode::Light);
+
+    // Frame 1 seeds the initial window and measures its widths once; frame 2
+    // may fetch the first viewport-padded window if prepare expanded it.
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    let after_settle = item.width_measures();
+    assert!(
+        after_settle >= 1,
+        "initial held window must measure natural column widths"
+    );
+
+    // Drawing ten more frames over the unchanged held window must not
+    // re-measure natural widths.
+    for _ in 0..10 {
+        frame(&mut doc, &mut item, &ctx, Vec::new());
+    }
+    assert_eq!(
+        item.width_measures(),
+        after_settle,
+        "steady frames over the same held window must reuse cached natural widths"
+    );
+
+    // Toggling stored-values mode invalidates the cached widths and re-measures once.
+    brightfield_shell::data_grid::set_showing_stored(&ctx, true);
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    let after_stored = item.width_measures();
+    assert_eq!(
+        after_stored,
+        after_settle + 1,
+        "toggling stored-values mode must invalidate cached natural widths"
+    );
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    assert_eq!(
+        item.width_measures(),
+        after_stored,
+        "subsequent frames in stored-values mode must reuse cached natural widths"
+    );
+    brightfield_shell::data_grid::set_showing_stored(&ctx, false);
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    let after_restore = item.width_measures();
+    assert_eq!(after_restore, after_stored + 1);
+
+    // Changing display scale (`pixels_per_point`) invalidates cached widths.
+    ctx.set_pixels_per_point(2.0);
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    let after_dpi = item.width_measures();
+    assert_eq!(
+        after_dpi,
+        after_restore + 1,
+        "changing pixels_per_point must invalidate cached natural widths"
+    );
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    assert_eq!(item.width_measures(), after_dpi);
+
+    // Jumping past the held window fetches a new window and invalidates the
+    // cached widths so the new held rows are measured once.
+    let drawn = doc.grid_drawn().expect("grid drawn");
+    let over = drawn
+        .row_cells
+        .iter()
+        .find(|(_, rect, clip)| clip.intersect(*rect).area() > 0.0)
+        .expect("visible row")
+        .1
+        .center();
+    frame(
+        &mut doc,
+        &mut item,
+        &ctx,
+        vec![egui::Event::PointerMoved(over)],
+    );
+    let before_jump = item.width_measures();
+    let waits_before = item.waits();
+    let mut events = wheel(egui::MouseWheelUnit::Page, 200.0);
+    for _ in 0..30 {
+        frame(&mut doc, &mut item, &ctx, std::mem::take(&mut events));
+    }
+    assert!(
+        item.waits() > waits_before,
+        "the page jump must outrun the held window and load a new one"
+    );
+    // One settled frame after the jump ensures any window loaded during the
+    // last frame's `prepare` has been measured and cached.
+    frame(&mut doc, &mut item, &ctx, Vec::new());
+    let after_jump = item.width_measures();
+    assert!(
+        after_jump > before_jump,
+        "loading a new held window must invalidate cached natural widths"
+    );
+    for _ in 0..5 {
+        frame(&mut doc, &mut item, &ctx, Vec::new());
+    }
+    assert_eq!(
+        item.width_measures(),
+        after_jump,
+        "frames after the jump settles must reuse the new window's cached widths"
+    );
+}

@@ -83,7 +83,7 @@ use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
 use crate::pick::{as_value, Pick};
 use crate::pipeline::{
-    AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
+    AxisBound, AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
 use crate::starts;
 use crate::window::HERO_PLOT;
@@ -347,8 +347,10 @@ impl Drag {
     }
 }
 
-/// An in-progress secondary-button pan: the plot it started on, where the
-/// pointer was last frame, and the page origin the press latched.
+/// An in-progress pan: the plot it started on, where the press landed, where
+/// the pointer was last frame, the page origin the press latched, and whether
+/// it is driven by the primary button (declared pan/zoom with no brush) or the
+/// secondary button.
 ///
 /// The latch is here for the same reason it is on [`Drag`] — the pan's step is
 /// `p - last`, and `last` was read a frame ago.
@@ -356,10 +358,17 @@ impl Drag {
 struct Pan {
     /// The plot index the pan is moving.
     plot: usize,
+    /// Where the button went down, in the latched origin.
+    start: kurbo::Point,
     /// Where the pointer was last frame, in the latched origin.
     last: kurbo::Point,
     /// The offset [`crate::app::page_offset`] answered at the press edge.
     by: egui::Vec2,
+    /// Whether the primary button owns this pan (declared pan/zoom without a
+    /// brush on the same plot).
+    primary: bool,
+    /// Whether the hand has stepped the frame at least once during this pan.
+    moved: bool,
 }
 
 /// The chart pane. See the module docs for what this one type replaces.
@@ -785,6 +794,7 @@ impl ChartItem {
             doc.scale_switches.iter().any(|s| s.rect.contains(at))
                 || doc.normalise_switches.iter().any(|s| s.rect.contains(at))
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
+                || doc.page_inputs.contains_pointer(at)
         });
 
         // **A press on something drawn over the canvas is not the canvas's**,
@@ -826,42 +836,101 @@ impl ChartItem {
                     let axis = axis_target_under(doc, plot, p);
                     self.axis_press = axis;
                     let handle = &doc.composed.plots[plot];
+                    let has_pan = !handle.pan_zoom.is_empty();
+                    let has_brush = brush_of(handle).is_some();
                     let pressed = handle
                         .gestures
                         .iter()
                         .any(|g| gesture_for(g.kind) != GestureClass::Rest);
-                    if axis.is_none() && pressed && doc.is_live() {
-                        // A press inside the plot's own committed rectangle
-                        // moves it instead of starting a fresh sweep. Gated on
-                        // the plot having a brush, so a point toggle alone,
-                        // whose commitment is a set of categories rather than
-                        // a rectangle a press can land inside, takes the
-                        // ordinary draw path below unchanged.
-                        let move_from = brush_of(handle)
-                            .and_then(|brush| match gesture_for(brush.kind) {
-                                GestureClass::Region => Self::region_on(doc, brush, handle),
-                                _ => handle.committed_rect.map(surface_rect_corners),
-                            })
-                            .filter(|r| holds(*r, p));
-                        self.drag = Some(Drag {
-                            plot,
-                            start: p,
-                            current: p,
-                            by,
-                            move_from,
-                        });
+                    if axis.is_none() && doc.is_live() {
+                        if has_pan && !has_brush {
+                            // A plot that declares pan/zoom and no brush pans
+                            // on a plain primary drag. If it also declares a
+                            // click toggle, keep a pending drag until the hand
+                            // travels past click slop so clicks still toggle.
+                            self.pan = Some(Pan {
+                                plot,
+                                start: p,
+                                last: p,
+                                by,
+                                primary: true,
+                                moved: false,
+                            });
+                            if pressed {
+                                self.drag = Some(Drag {
+                                    plot,
+                                    start: p,
+                                    current: p,
+                                    by,
+                                    move_from: None,
+                                });
+                            }
+                        } else if pressed {
+                            // A press inside the plot's own committed rectangle
+                            // moves it instead of starting a fresh sweep. Gated on
+                            // the plot having a brush, so a point toggle alone,
+                            // whose commitment is a set of categories rather than
+                            // a rectangle a press can land inside, takes the
+                            // ordinary draw path below unchanged.
+                            let move_from = brush_of(handle)
+                                .and_then(|brush| match gesture_for(brush.kind) {
+                                    GestureClass::Region => Self::region_on(doc, brush, handle),
+                                    _ => handle.committed_rect.map(surface_rect_corners),
+                                })
+                                .filter(|r| holds(*r, p));
+                            self.drag = Some(Drag {
+                                plot,
+                                start: p,
+                                current: p,
+                                by,
+                                move_from,
+                            });
+                        }
                     }
                 }
             }
         } else if down {
-            // The origin the press latched, not this frame's: a sweep that
-            // crosses into the other view is still the sweep the hand made.
-            if let (Some(drag), Some(p)) = (self.drag.as_mut(), drag_pointer) {
+            if let Some(mut pan) = self.pan.filter(|p| p.primary) {
+                if let Some(p) = pan_pointer {
+                    let past_slop = pan.moved
+                        || self.drag.is_none()
+                        || (p.x - pan.start.x).abs() > 3.0
+                        || (p.y - pan.start.y).abs() > 3.0;
+                    let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
+                    if past_slop && (dx.abs() > f64::EPSILON || dy.abs() > f64::EPSILON) {
+                        self.drag = None;
+                        let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
+                            let lock = handle.declared_pan_lock()?;
+                            let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
+                                || (lock.moves_y() && dy.abs() > f64::EPSILON);
+                            moves_allowed.then(|| navigation::pan(&handle.scales, lock, dx, dy))
+                        });
+                        if let Some(outcome) = outcome {
+                            if doc.note_navigation(pan.plot, &outcome) {
+                                pan.moved = true;
+                            }
+                        }
+                        pan.last = p;
+                    } else if let Some(drag) = self.drag.as_mut() {
+                        drag.current = p;
+                    }
+                    self.pan = Some(pan);
+                }
+            } else if let (Some(drag), Some(p)) = (self.drag.as_mut(), drag_pointer) {
+                // The origin the press latched, not this frame's: a sweep that
+                // crosses into the other view is still the sweep the hand made.
                 drag.current = p;
             }
         }
         let released = !down && self.was_down;
         self.was_down = down;
+        if released && self.pan.is_some_and(|p| p.primary) {
+            if let Some(pan) = self.pan.take() {
+                if pan.moved {
+                    doc.settle_navigation();
+                }
+            }
+        }
         // **The click on an axis part is the release**, as a button's is, and
         // it is asked of the window then rather than on the press: the list it
         // opens is drawn as a card that backs out
@@ -893,38 +962,58 @@ impl ChartItem {
         // has no wheel to turn.
         let mut scrolled = false;
         if doc.is_live() {
-            // A secondary-button drag pans the plot it started on. The
-            // delta is measured against the pointer's own previous
-            // position rather than against the gesture's origin, so each
-            // step moves the frame by exactly what the hand moved.
-            // A press on a layer over the chart starts no pan, for the reason
-            // it selects no tile; a pan already under way is still followed
-            // and settled wherever the hand goes.
-            if secondary_down && !self.was_secondary_down && covered {
-                self.pan = None;
-            } else if secondary_down && !self.was_secondary_down {
-                self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
-                    plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
-                });
-            } else if secondary_down {
-                // Both points in the origin the press latched, so a pan that
-                // leaves the hero pane keeps stepping by the hand's travel
-                // rather than stopping where the page is not drawn.
-                if let (Some(pan), Some(p)) = (self.pan, pan_pointer) {
-                    let lock = doc.axis_lock;
-                    let outcome = doc.composed.plots.get(pan.plot).map(|handle| {
-                        navigation::pan(&handle.scales, lock, p.x - pan.last.x, p.y - pan.last.y)
+            // A secondary-button drag pans the plot it started on (used for
+            // plots with no declared pan/zoom, and for plots that declare both
+            // a brush and a pan). A primary-button pan already in progress is
+            // left undisturbed.
+            if !self.pan.is_some_and(|p| p.primary) {
+                if secondary_down && !self.was_secondary_down && covered {
+                    self.pan = None;
+                } else if secondary_down && !self.was_secondary_down {
+                    self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
+                        plot_at(&doc.composed.plots, p).map(|plot| Pan {
+                            plot,
+                            start: p,
+                            last: p,
+                            by,
+                            primary: false,
+                            moved: false,
+                        })
                     });
-                    if let Some(outcome) = outcome {
-                        doc.note_navigation(pan.plot, &outcome);
+                } else if secondary_down {
+                    // Both points in the origin the press latched, so a pan that
+                    // leaves the hero pane keeps stepping by the hand's travel
+                    // rather than stopping where the page is not drawn.
+                    if let (Some(mut pan), Some(p)) = (self.pan.filter(|p| !p.primary), pan_pointer)
+                    {
+                        let fallback = doc.axis_lock;
+                        let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
+                        let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
+                            let lock = if !handle.pan_zoom.is_empty() {
+                                handle.declared_pan_lock()?
+                            } else {
+                                fallback
+                            };
+                            let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
+                                || (lock.moves_y() && dy.abs() > f64::EPSILON);
+                            moves_allowed.then(|| navigation::pan(&handle.scales, lock, dx, dy))
+                        });
+                        if let Some(outcome) = outcome {
+                            if doc.note_navigation(pan.plot, &outcome) {
+                                pan.moved = true;
+                            }
+                        }
+                        self.pan = Some(Pan { last: p, ..pan });
                     }
-                    self.pan = Some(Pan { last: p, ..pan });
                 }
-            }
-            if !secondary_down && self.was_secondary_down {
-                // Release IS the settle.
-                self.pan = None;
-                doc.settle_navigation();
+                if !secondary_down && self.was_secondary_down {
+                    // Release IS the settle.
+                    if let Some(pan) = self.pan.take() {
+                        if pan.moved {
+                            doc.settle_navigation();
+                        }
+                    }
+                }
             }
 
             // The wheel zooms about the pointer. Read from THIS frame's wheel
@@ -949,31 +1038,40 @@ impl ChartItem {
             // layer settles on that frame, as on one with no wheel event.
             let scroll = wheel_travel(ctx);
             let scrolling = !covered && scroll.abs() > f64::EPSILON;
+            let mut zoomed = false;
             if scrolling {
                 if let Some(p) = pointer {
                     if let Some(plot) = plot_at(&doc.composed.plots, p) {
-                        let lock = doc.axis_lock;
-                        let outcome = doc.composed.plots.get(plot).map(|handle| {
+                        let fallback = doc.axis_lock;
+                        let outcome = doc.composed.plots.get(plot).and_then(|handle| {
+                            let lock = if !handle.pan_zoom.is_empty() {
+                                handle.declared_zoom_lock()?
+                            } else {
+                                fallback
+                            };
                             let local = (p.x - handle.rect.x, p.y - handle.rect.y);
-                            navigation::zoom(
+                            Some(navigation::zoom(
                                 &handle.scales,
                                 lock,
                                 Some(local),
                                 (scroll / WHEEL_ZOOM_PIXELS).exp(),
-                            )
+                            ))
                         });
                         if let Some(outcome) = outcome {
-                            doc.note_navigation(plot, &outcome);
+                            if doc.note_navigation(plot, &outcome) {
+                                zoomed = true;
+                            }
                         }
                     }
                 }
-            } else if self.was_scrolling {
+            }
+            if !zoomed && self.was_scrolling {
                 // A frame with no wheel travel after one that had some is
                 // the end of the gesture — no clock in it.
                 doc.settle_navigation();
             }
-            self.was_scrolling = scrolling;
-            scrolled = scrolling;
+            self.was_scrolling = zoomed;
+            scrolled = zoomed;
         }
         self.was_secondary_down = secondary_down;
         // Release: resolve the gesture to a structured predicate and push
@@ -1340,15 +1438,17 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
             let facts = doc.column_facts();
+            let generated_scale = doc.generated_scale(&read.source_column);
             Some(HoverReadout {
                 at,
                 lines: bin_hover_lines(
                     facts.shown(),
+                    generated_scale,
                     &layer.tick_formats,
-                    axis,
-                    expression.as_deref(),
-                    BinReading {
-                        nonlinear: nonlinear_bin,
+                    BinHoverAxis {
+                        axis,
+                        expression: expression.as_deref(),
+                        nonlinear_bin,
                         normalised_stack,
                         on_time,
                     },
@@ -1392,12 +1492,11 @@ fn moment(micros: f64) -> String {
     .to_string()
 }
 
-/// How a hovered bar's bin is cut and stacked.
-#[derive(Clone, Copy)]
-struct BinReading {
-    /// The bins are even on a scale that is not linear, such as a log one.
-    nonlinear: bool,
-    /// The bar is a share of its stack, not a count.
+/// Axis geometry of a hovered histogram bin.
+struct BinHoverAxis<'a> {
+    axis: Channel,
+    expression: Option<&'a str>,
+    nonlinear_bin: bool,
     normalised_stack: bool,
     /// The bin is a stretch of time.
     on_time: bool,
@@ -1408,12 +1507,18 @@ struct BinReading {
 /// category.
 fn bin_hover_lines(
     shown: &crate::data_grid::Shown,
+    generated_scale: Option<crate::representation::Scale>,
     tick_formats: &brightfield_spec::layout::TickFormats,
-    axis: Channel,
-    expression: Option<&str>,
-    bin: BinReading,
+    bin_axis: BinHoverAxis<'_>,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
+    let BinHoverAxis {
+        axis,
+        expression,
+        nonlinear_bin,
+        normalised_stack,
+        on_time,
+    } = bin_axis;
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
         Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
         _ => None,
@@ -1421,32 +1526,41 @@ fn bin_hover_lines(
     let (bin_axis_fmt, count_axis_fmt) = match axis {
         Channel::X => (
             number_format(tick_formats.x.as_ref()),
-            (!bin.normalised_stack)
+            (!normalised_stack)
                 .then(|| number_format(tick_formats.y.as_ref()))
                 .flatten(),
         ),
         _ => (
             number_format(tick_formats.y.as_ref()),
-            (!bin.normalised_stack)
+            (!normalised_stack)
                 .then(|| number_format(tick_formats.x.as_ref()))
                 .flatten(),
         ),
     };
     let raw_rep = shown.get(&read.source_column);
+    let mut restored_scaled_rep = None;
     let (rep, scaled_bin) = match expression {
         None => (raw_rep, false),
         Some(expr) => {
-            let matches_scale = raw_rep.and_then(|r| r.scale).is_some_and(|scale| {
+            let active_scale = raw_rep.and_then(|r| r.scale).or(generated_scale);
+            let matched = active_scale.filter(|scale| {
                 crate::representation::matches_scale_expression(
                     expr,
                     &read.source_column,
                     scale.divisor,
                 )
             });
-            if matches_scale {
-                (raw_rep, true)
-            } else {
-                (None, false)
+            match (matched, raw_rep) {
+                (Some(scale), Some(rep)) if rep.scale == Some(scale) => (Some(rep), true),
+                (Some(scale), Some(rep)) => {
+                    let restored =
+                        restored_scaled_rep.insert(crate::representation::Representation {
+                            scale: Some(scale),
+                            ..rep.clone()
+                        });
+                    (Some(&*restored), true)
+                }
+                _ => (None, false),
             }
         }
     };
@@ -1454,12 +1568,12 @@ fn bin_hover_lines(
         rep,
         bin_axis_fmt.as_ref(),
         scaled_bin,
-        bin.nonlinear,
+        nonlinear_bin,
         read.low,
         read.high,
         read.step,
     );
-    let range = if bin.on_time {
+    let range = if on_time {
         format!("{} to {}", moment(read.low), moment(read.high))
     } else {
         range
@@ -1726,7 +1840,6 @@ fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
 /// The tinted rect for `part` on `channel`'s axis in window space, clamped
 /// strictly outside `data` so the axis line's 8 px hit reach into the data area
 /// draws no ink there.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_part_tint_rect(
     channel: Channel,
     part: AxisPart,
@@ -1843,7 +1956,6 @@ fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: Option<&str>) -
 
 /// Place the axis action tooltip hanging from `pointer`, clear of the axis's
 /// tick labels and strictly outside `data`.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_tooltip_anchor(
     channel: Channel,
     pointer: egui::Pos2,
@@ -1945,7 +2057,6 @@ fn axis_tooltip(
 /// Returns early when [`ChartDoc::axis_targets_live`] is false (presentation,
 /// captures, bandless and published dashboards; held by
 /// `no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard`).
-#[allow(clippy::cast_possible_truncation)]
 fn draw_axis_chrome(
     doc: &mut ChartDoc,
     ui: &mut egui::Ui,
@@ -2273,14 +2384,21 @@ impl Item<ChartDoc> for ChartItem {
         // went on filtering the picture, which is the one dismissal a readout
         // like this must not have.
         if let Some(text) = doc.selection_sql() {
+            let dismiss = if !doc.selection_active()
+                && doc
+                    .live_dashboard()
+                    .is_some_and(crate::pipeline::LiveDashboard::has_pan_zoom_selection)
+            {
+                Verb::new(RESET_EXTENT)
+            } else {
+                Verb::new("clear-selection")
+            };
             subject = subject.with_status(brightfield_workbench::subject::StatusEntry {
                 id: PREDICATE_READOUT,
                 side: brightfield_workbench::subject::StatusSide::Leading,
                 text,
                 tone: brightfield_workbench::subject::Tone::Neutral,
-                hide: brightfield_workbench::subject::HideAffordance::Verb(Verb::new(
-                    "clear-selection",
-                )),
+                hide: brightfield_workbench::subject::HideAffordance::Verb(dismiss),
             });
         }
         subject
@@ -2419,6 +2537,14 @@ impl Item<ChartDoc> for ChartItem {
             // The note under each keyed map, at the left of the row the
             // regions switch takes the right of.
             doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
+
+            // Spec-declared inputs (`menu`, `slider`, `search`, `table`) drawn
+            // at the rects layout placed them in on the page. Drawn before
+            // `drive_gestures` so pointer presses on a page input register as
+            // `on_chrome` rather than starting a plot brush underneath.
+            if crate::inputs::draw_page_inputs(doc, ui, rect, mode) {
+                cx.request_repaint();
+            }
 
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
@@ -2740,7 +2866,6 @@ struct HeadBounds {
 }
 
 impl HeadBounds {
-    #[allow(clippy::cast_possible_truncation)]
     fn for_plot(tile: egui::Rect, plot: &PlotHandle) -> Self {
         Self {
             tile,
@@ -2761,7 +2886,6 @@ impl HeadBounds {
 /// span, drops below the title's measured ink box (`title_box.y1 + inset`) so
 /// the control sits in the clear top margin above the plot frame rather than
 /// painting over the heading.
-#[allow(clippy::cast_possible_truncation)]
 fn head_control_top(
     bounds: HeadBounds,
     left: f32,
@@ -3308,7 +3432,6 @@ fn draw_regions_switches(
         }
         // The axes report their parts in the plot's own pixels from its
         // top-left corner, which is where the tile's rect starts.
-        #[allow(clippy::cast_possible_truncation)]
         let placed = |r: kurbo::Rect| {
             egui::Rect::from_min_max(
                 tile.min + egui::vec2(r.x0 as f32, r.y0 as f32),
@@ -3317,7 +3440,6 @@ fn draw_regions_switches(
         };
         // Below the tick labels the axis reports, or, on a map, which reports
         // none, below its graticule labels, which sit where tick labels do.
-        #[allow(clippy::cast_possible_truncation)]
         let labels_bottom =
             tile.top() + brightfield_render::axis::x_tick_labels_bottom(&plot.layout) as f32;
         let x_axis = plot.axes.x;
@@ -3329,7 +3451,6 @@ fn draw_regions_switches(
         let title = x_axis.and_then(|axis| axis.title).map(placed);
         // A sampled plot paints its notice band across the tile's foot, below
         // the tick labels and any x title, so the switch stops at its top.
-        #[allow(clippy::cast_possible_truncation)]
         let floor = if plot.sample.is_some() {
             let band = brightfield_render::sample_notice::NOTICE_BAND;
             tile.bottom()
@@ -3871,27 +3992,23 @@ fn interval_predicate(
     let mut clauses = Vec::new();
     if matches!(binding.kind, BrushKind::IntervalX | BrushKind::IntervalXY) {
         let field = binding.x_field.as_ref()?;
-        let scale = plot.scales.get(Channel::X)?;
         clauses.push(axis_interval(
             field,
-            scale,
-            plot.scales.projection(),
+            binding.x_bound,
+            plot,
             Channel::X,
-            a.x - plot.rect.x,
-            b.x - plot.rect.x,
+            (a.x - plot.rect.x, b.x - plot.rect.x),
             cut,
         )?);
     }
     if matches!(binding.kind, BrushKind::IntervalY | BrushKind::IntervalXY) {
         let field = binding.y_field.as_ref()?;
-        let scale = plot.scales.get(Channel::Y)?;
         clauses.push(axis_interval(
             field,
-            scale,
-            plot.scales.projection(),
+            binding.y_bound,
+            plot,
             Channel::Y,
-            a.y - plot.rect.y,
-            b.y - plot.rect.y,
+            (a.y - plot.rect.y, b.y - plot.rect.y),
             cut,
         )?);
     }
@@ -3951,13 +4068,14 @@ fn interval_predicate(
 /// string DuckDB runs, only without the sixteen digits no pointer chose.
 fn axis_interval(
     field: &ChannelField,
-    scale: &Scale,
-    projection: Option<Projection>,
+    kind: AxisBound,
+    plot: &PlotHandle,
     axis: Channel,
-    p0: f64,
-    p1: f64,
+    (p0, p1): (f64, f64),
     cut: Cut,
 ) -> Option<SqlPredicate> {
+    let scale = plot.scales.get(axis)?;
+    let projection = plot.scales.projection();
     let globe = match (projection, axis) {
         (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
             Some((-90.0, 90.0))
@@ -3986,9 +4104,12 @@ fn axis_interval(
         (Some(a), Some(b)) => (b - a).abs(),
         _ => f64::NAN,
     };
-    let bound = |v: f64, px: f64, toward: Toward| match scale {
-        Scale::Time { .. } => ScalarValue::TimestampMicros(v.round() as i64),
-        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
+    let bound = |v: f64, px: f64, toward: Toward| match (kind, scale) {
+        (AxisBound::Time { zoned: true }, _) => ScalarValue::TimestampTzMicros(v.round() as i64),
+        (AxisBound::Time { zoned: false }, _) | (_, Scale::Time { .. }) => {
+            ScalarValue::TimestampMicros(v.round() as i64)
+        }
+        (AxisBound::Number, _) => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
     };
     let (down, up) = match cut {
         Cut::Outward => (Toward::Down, Toward::Up),
@@ -4124,8 +4245,11 @@ mod tests {
                 kind,
                 x_field: Some(ChannelField::Column("x".to_string())),
                 y_field: Some(ChannelField::Column("y".to_string())),
+                x_bound: AxisBound::Number,
+                y_bound: AxisBound::Number,
                 pick: None,
             }],
+            pan_zoom: Vec::new(),
             x_column: Some("x".to_string()),
             y_column: Some("y".to_string()),
             group_column: None,
@@ -5111,6 +5235,8 @@ mod tests {
             kind,
             x_field: Some(ChannelField::Column("temp".to_string())),
             y_field: Some(ChannelField::Column("power".to_string())),
+            x_bound: AxisBound::Number,
+            y_bound: AxisBound::Number,
             pick: None,
         }];
         plot
@@ -5276,19 +5402,25 @@ mod tests {
     }
 
     /// **A plot placed smaller than its margins paints no band.** The parse
-    /// refuses a spec that declares such a plot, but the window can still
-    /// place one smaller than it declared, and then the data area is inverted.
-    /// No kind may panic there, and none may turn its locked axis into a band
-    /// across the margins — the axis-locked rectangle has no data area to span.
+    /// refuses a spec that declares such a plot, and [`ChartLayout`] collapses
+    /// a tile smaller than its margins to zero width and height inside the tile
+    /// rather than inverting it. No kind may panic there, and none may turn its
+    /// locked axis into a band across the margins — the axis-locked rectangle
+    /// has no data area to span. `within` also stays panic-free if handed an
+    /// inverted `(lo, hi)` directly.
     #[test]
     fn an_inverted_data_area_paints_nothing_and_does_not_panic() {
+        assert_eq!(within(-10.0, 60.0, 40.0, 30.0), (30.0, 30.0));
         for kind in ALL_BRUSH_KINDS {
             let mut plot = plot(ScaleSet::new(), kind);
             // Default margins are 40 + 20 across and 20 + 30 down.
             plot.rect = Rect::new(0.0, 0.0, 50.0, 40.0);
             plot.layout = ChartLayout::new(50.0, 40.0);
             let area = plot.data_area();
-            assert!(area.width < 0.0 && area.height < 0.0, "inverted: {area:?}");
+            assert!(
+                area.width == 0.0 && area.height == 0.0,
+                "collapsed: {area:?}"
+            );
             let painted = drag_rect(
                 &plot,
                 sweep(
@@ -5298,7 +5430,7 @@ mod tests {
             );
             assert!(
                 painted.width == 0.0 && painted.height == 0.0,
-                "{kind:?}: an inverted data area {area:?} painted {painted:?}"
+                "{kind:?}: a collapsed data area {area:?} painted {painted:?}"
             );
         }
     }
@@ -5572,6 +5704,71 @@ plot:
         assert!(
             (band.x - swept.0).abs() < 1.0 && (band.x + band.width - swept.1).abs() < 1.0,
             "the band spans the swept x range {swept:?}, got {band:?}"
+        );
+    }
+
+    /// A vertical brush on a second layer whose y column shares its name with
+    /// the first layer's x column draws its committed band horizontally along y
+    /// rather than stealing x.
+    #[test]
+    fn a_y_brush_whose_column_matches_an_earlier_layers_x_draws_on_y() {
+        const SPEC: &str = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    - { price: 1.0, score: 10.0, target: 100.0 }
+    - { price: 5.0, score: 50.0, target: 200.0 }
+    - { price: 9.0, score: 90.0, target: 300.0 }
+width: 400
+height: 300
+plot:
+  - { mark: dot, data: { from: t }, x: price, y: score }
+  - { mark: dot, data: { from: t }, x: target, y: price }
+  - { select: intervalY, as: $brush }
+"#;
+        let mut live = crate::pipeline::LiveDashboard::load_str(SPEC, None).expect("loads");
+        let composed = live.present().expect("presents");
+        let plot = &composed.plots[0];
+        let binding = plot
+            .gestures
+            .first()
+            .cloned()
+            .expect("the plot carries the y brush");
+        assert_eq!(binding.kind, BrushKind::IntervalY);
+        assert_eq!(
+            binding.y_field.as_ref().and_then(ChannelField::column),
+            Some("price")
+        );
+        assert_eq!(plot.x_column.as_deref(), Some("price"));
+        assert_eq!(plot.y_column.as_deref(), Some("score"));
+
+        let y_scale = plot.scales.get(Channel::Y).expect("a y scale");
+        let at_y = |v: f64| kurbo::Point::new(plot.rect.x, plot.rect.y + y_scale.map_f64(v));
+        let predicate = interval_predicate(&binding, plot, at_y(2.0), at_y(8.0), Cut::Outward)
+            .expect("a y sweep inverts");
+        let y_lo = at_y(8.0).y.min(at_y(2.0).y);
+        let y_hi = at_y(8.0).y.max(at_y(2.0).y);
+        let data_area = plot.data_area();
+
+        let composed = live
+            .apply(Interaction::Select {
+                name: binding.selection.clone(),
+                contributor: binding.contributor.clone(),
+                predicate,
+            })
+            .expect("the plot re-presents under the y brush");
+        let band = composed.plots[0]
+            .committed_rect
+            .expect("the committed y band is drawn");
+        assert!(
+            (band.x - data_area.x).abs() < 1.0 && (band.width - data_area.width).abs() < 1.0,
+            "a y brush spans the full plot width ({:?}), not a slice of x: {band:?}",
+            data_area
+        );
+        assert!(
+            (band.y - y_lo).abs() < 1.0 && (band.y + band.height - y_hi).abs() < 1.0,
+            "the band spans the swept y range ({y_lo}, {y_hi}), got {band:?}"
         );
     }
 
@@ -5853,5 +6050,288 @@ plot:
             ),
             None
         );
+    }
+
+    fn int_column(batches: &[arrow::record_batch::RecordBatch], name: &str) -> Vec<i64> {
+        use arrow::array::Int64Array;
+        let mut out = Vec::new();
+        for batch in batches {
+            let col = batch
+                .column_by_name(name)
+                .expect("column present")
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("i64 column");
+            out.extend(col.values().iter().copied());
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// A brush over a `TIMESTAMPTZ` axis writes UTC bounds
+    /// (`make_timestamp(us) AT TIME ZONE 'UTC'`), so under a non-UTC session
+    /// `TimeZone` (here `Australia/Sydney`, UTC+11 in January) the filtered
+    /// chart keeps the exact brushed hours rather than shifting by the UTC
+    /// offset.
+    #[test]
+    fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { select: intervalX, as: $brush }
+    width: 480
+    height: 240
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
+    width: 480
+    height: 240
+"#;
+        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("dashboard presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+
+        let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+        let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
+        let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+
+        let drag = Drag {
+            plot: 0,
+            start: kurbo::Point::new(px_of(10), mid_y),
+            current: kurbo::Point::new(px_of(14), mid_y),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        let interaction =
+            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+        let Interaction::Select { ref predicate, .. } = interaction else {
+            panic!("expected Select interaction, got {interaction:?}");
+        };
+        let SqlPredicate::Interval { lo, hi, .. } = predicate else {
+            panic!("expected Interval predicate, got {predicate:?}");
+        };
+        assert!(
+            matches!(lo, ScalarValue::TimestampTzMicros(_))
+                && matches!(hi, ScalarValue::TimestampTzMicros(_)),
+            "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
+        );
+
+        let after = dash.apply(interaction).expect("brush applies");
+        assert!(
+            after.plots[0].committed_rect.is_some(),
+            "committed brush ink must draw for TimestampTzMicros bounds"
+        );
+        let filtered = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark executes");
+        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+    }
+
+    /// A `TIMESTAMPTZ` column on the y axis (`intervalY` and `intervalXY`)
+    /// writes UTC bounds too, so filtering under `Australia/Sydney` keeps the
+    /// exact brushed hours.
+    #[test]
+    fn a_y_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT i AS v, make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: at }
+      - { select: intervalY, as: $brush }
+    width: 300
+    height: 480
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: at }
+    width: 300
+    height: 480
+"#;
+        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("dashboard presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.y_bound, AxisBound::Time { zoned: true });
+
+        let y_scale = plot0.scales.get(Channel::Y).expect("y time scale");
+        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+        let py_of = |h: i64| plot0.rect.y + y_scale.map_f64(hour_us(h) as f64);
+        let mid_x = plot0.data_area().x + plot0.data_area().width / 2.0;
+
+        let drag = Drag {
+            plot: 0,
+            start: kurbo::Point::new(mid_x, py_of(10)),
+            current: kurbo::Point::new(mid_x, py_of(14)),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        let interaction =
+            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+        let Interaction::Select { ref predicate, .. } = interaction else {
+            panic!("expected Select interaction");
+        };
+        assert!(
+            matches!(
+                predicate,
+                SqlPredicate::Interval {
+                    lo: ScalarValue::TimestampTzMicros(_),
+                    hi: ScalarValue::TimestampTzMicros(_),
+                    ..
+                }
+            ),
+            "y brush on TIMESTAMPTZ must emit TimestampTzMicros, got {predicate:?}"
+        );
+
+        dash.apply(interaction).expect("brush applies");
+        let filtered = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark executes");
+        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+    }
+
+    /// Naive `TIMESTAMP` and `DATE` columns stay unzoned (`make_timestamp(us)`),
+    /// so under `Australia/Sydney` DuckDB does not shift them by the local UTC
+    /// offset either.
+    #[test]
+    fn a_brush_over_naive_times_and_dates_stays_unzoned_under_another_zone() {
+        let cases = [
+            (
+                "naive TIMESTAMP",
+                "SELECT make_timestamp(1704067200000000 + i * 3600000000) AS at, i AS v FROM range(48) r(i)",
+                3_600_000_000_i64,
+                10_i64,
+                14_i64,
+                vec![10, 11, 12, 13, 14],
+            ),
+            (
+                "DATE",
+                "SELECT DATE '2024-01-01' + i::INTEGER AS at, i AS v FROM range(30) r(i)",
+                86_400_000_000_i64,
+                5_i64,
+                9_i64,
+                vec![5, 6, 7, 8, 9],
+            ),
+        ];
+        for (label, query, step_us, lo_i, hi_i, expected) in cases {
+            let yaml = format!(
+                "params:\n\
+                 \x20 brush: {{ select: crossfilter }}\n\
+                 data:\n\
+                 \x20 t:\n\
+                 \x20   query: {query}\n\
+                 hconcat:\n\
+                 \x20 - plot:\n\
+                 \x20     - {{ mark: dot, data: {{ from: t }}, x: at, y: v }}\n\
+                 \x20     - {{ select: intervalX, as: $brush }}\n\
+                 \x20   width: 480\n\
+                 \x20   height: 240\n\
+                 \x20 - plot:\n\
+                 \x20     - {{ mark: dot, data: {{ from: t, filterBy: $brush }}, x: at, y: v }}\n\
+                 \x20   width: 480\n\
+                 \x20   height: 240\n"
+            );
+            let mut dash =
+                crate::pipeline::LiveDashboard::load_str(&yaml, None).expect("spec loads");
+            dash.coordinator()
+                .session_mut()
+                .set_time_zone("Australia/Sydney")
+                .expect("set Sydney time zone");
+            let composed = dash.present().expect("dashboard presents");
+            let plot0 = &composed.plots[0];
+            let binding = &plot0.gestures[0];
+            assert_eq!(
+                binding.x_bound,
+                AxisBound::Time { zoned: false },
+                "{label} must be unzoned"
+            );
+
+            let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+            let at_us = |k: i64| 1_704_067_200_000_000_i64 + k * step_us;
+            let px_of = |k: i64| plot0.rect.x + x_scale.map_f64(at_us(k) as f64);
+            let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+
+            let drag = Drag {
+                plot: 0,
+                start: kurbo::Point::new(px_of(lo_i), mid_y),
+                current: kurbo::Point::new(px_of(hi_i), mid_y),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+            let interaction =
+                resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+            let Interaction::Select { ref predicate, .. } = interaction else {
+                panic!("{label}: expected Select");
+            };
+            assert!(
+                matches!(
+                    predicate,
+                    SqlPredicate::Interval {
+                        lo: ScalarValue::TimestampMicros(_),
+                        hi: ScalarValue::TimestampMicros(_),
+                        ..
+                    }
+                ),
+                "{label}: expected naive TimestampMicros, got {predicate:?}"
+            );
+
+            dash.apply(interaction).expect("brush applies");
+            let filtered = dash
+                .coordinator()
+                .session_mut()
+                .execute_mark(1)
+                .expect("filtered mark executes");
+            assert_eq!(
+                int_column(&filtered, "v"),
+                expected,
+                "{label}: wrong filtered rows under Australia/Sydney"
+            );
+        }
+    }
+
+    /// When a plot layers two marks with the same column name and different
+    /// time types, the interactor reads the type of the mark nearest before it,
+    /// matching `interactor_channels`.
+    #[test]
+    fn a_brush_over_zoned_times_uses_the_mark_before_the_interactor() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  naive:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AS at, i AS v FROM range(6) r(i)
+  zoned:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(6) r(i)
+plot:
+  - { mark: dot, data: { from: naive }, x: at, y: v }
+  - { mark: dot, data: { from: zoned }, x: at, y: v }
+  - { select: intervalX, as: $brush }
+width: 400
+height: 240
+"#;
+        let composed = crate::pipeline::compose_spec_str(yaml, None).expect("spec composes");
+        let binding = &composed.plots[0].gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
     }
 }

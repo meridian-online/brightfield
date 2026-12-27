@@ -7,7 +7,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::ScaleSet;
 
-use super::density::build_kde_grid;
+use super::density::{build_kde_grid_with_steps, kde_cell_steps};
 use super::{constant_ink, HighlightState, MarkOpacity, MarkRenderer, LINE_STROKE_WIDTH};
 
 /// Default iso-level count when the mark declares no `thresholds` (Mosaic's
@@ -50,7 +50,9 @@ impl MarkRenderer for ContourRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 

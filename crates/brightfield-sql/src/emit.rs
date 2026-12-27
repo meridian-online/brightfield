@@ -379,6 +379,104 @@ fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotSc
     out
 }
 
+/// The explicit positional domains (`xDomain`, `yDomain`, `xyDomain`) the
+/// mark's enclosing plot declared, resolved against runtime `param_values` and
+/// `facts.domain_params`, and overridden per axis by any active settled
+/// navigation extent in `facts.nav_domains` when that axis wrote numeric ends.
+fn enclosing_plot_domains(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    facts: &SourceFacts,
+) -> brightfield_spec::layout::DomainReadings {
+    let params_overlay: Option<IndexMap<String, ParamNode>> = if facts.domain_params.is_empty()
+        && param_values.is_none_or(IndexMap::is_empty)
+    {
+        None
+    } else {
+        let mut merged = spec.params.clone();
+        for (k, bounds) in &facts.domain_params {
+            let value = match bounds {
+                Some(b) => SpecValue::Array(vec![SpecValue::Float(b.lo), SpecValue::Float(b.hi)]),
+                None => SpecValue::Null,
+            };
+            merged.insert(k.clone(), ParamNode::Value(value));
+        }
+        if let Some(pv) = param_values {
+            for (k, v) in pv {
+                merged.insert(k.clone(), ParamNode::Value(v.clone()));
+            }
+        }
+        Some(merged)
+    };
+    let params = params_overlay.as_ref().unwrap_or(&spec.params);
+    let mut domains = collect_mark_plot_domains(spec, params)
+        .get(mark_index)
+        .cloned()
+        .unwrap_or_default();
+    if let Some((nav_x, nav_y)) = facts.nav_domains.get(&mark_index) {
+        if let (Some(bounds), brightfield_spec::layout::DomainReading::Ends { key, .. }) =
+            (nav_x, &domains.x)
+        {
+            domains.x = brightfield_spec::layout::DomainReading::Ends {
+                key,
+                lo: bounds.lo,
+                hi: bounds.hi,
+            };
+        }
+        if let (Some(bounds), brightfield_spec::layout::DomainReading::Ends { key, .. }) =
+            (nav_y, &domains.y)
+        {
+            domains.y = brightfield_spec::layout::DomainReading::Ends {
+                key,
+                lo: bounds.lo,
+                hi: bounds.hi,
+            };
+        }
+    }
+    domains
+}
+
+/// [`brightfield_spec::layout::read_domains_in`] for each mark, in depth-first
+/// mark order — mirroring [`collect_mark_plot_scales`].
+fn collect_mark_plot_domains(
+    spec: &Spec,
+    params: &IndexMap<String, ParamNode>,
+) -> Vec<brightfield_spec::layout::DomainReadings> {
+    fn walk(
+        component: &Component,
+        params: &IndexMap<String, ParamNode>,
+        current: &brightfield_spec::layout::DomainReadings,
+        out: &mut Vec<brightfield_spec::layout::DomainReadings>,
+    ) {
+        match component {
+            Component::Plot(plot) => {
+                let here = brightfield_spec::layout::read_domains_in(plot, params);
+                for item in &plot.items {
+                    walk(item, params, &here, out);
+                }
+            }
+            Component::HConcat(concat) | Component::VConcat(concat) => {
+                for item in &concat.items {
+                    walk(item, params, current, out);
+                }
+            }
+            Component::Mark(_) => out.push(current.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = &spec.root {
+        walk(
+            root,
+            params,
+            &brightfield_spec::layout::DomainReadings::default(),
+            &mut out,
+        );
+    }
+    out
+}
+
 /// The stack offset the mark's enclosing plot declared, or
 /// [`brightfield_spec::layout::StackOffset::None`] for a mark with no
 /// enclosing plot.
@@ -787,6 +885,15 @@ pub fn lower_mark_plan_keyed(
     mark_index: usize,
     facts: &SourceFacts,
 ) -> Result<(QueryPlan, String), EmitError> {
+    lower_mark_plan_with_params(spec, mark_index, None, facts)
+}
+
+fn lower_mark_plan_with_params(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    facts: &SourceFacts,
+) -> Result<(QueryPlan, String), EmitError> {
     // Use the path-aware mark walker so we can compute the parent plot
     // identity for selection self-exclusion (v2 decision 4).
     let marks_with_paths = collect_marks_with_paths(spec);
@@ -807,6 +914,7 @@ pub fn lower_mark_plan_keyed(
         params: &spec.params,
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
+        domains: enclosing_plot_domains(spec, mark_index, param_values, facts),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys: &facts.geometry_keys,
@@ -996,7 +1104,9 @@ fn holds_window(plan: &QueryPlan) -> bool {
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. }
         | QueryPlan::AttachShapes { input, .. } => holds_window(input),
-        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {
+            false
+        }
     }
 }
 
@@ -1039,7 +1149,7 @@ fn filter_beneath_window(mut plan: QueryPlan, predicate: &Predicate) -> QueryPla
             );
             **input = filter_beneath_window(rows, predicate);
         }
-        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => {}
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {}
     }
     plan
 }
@@ -1169,7 +1279,14 @@ pub fn emit_query_keyed(
     sample: Option<SampleRate>,
     facts: &SourceFacts,
 ) -> Result<EmittedQuery, EmitError> {
-    let plan = plan_for_mark_keyed(spec, mark_index, selection_predicates, sample, facts)?;
+    let plan = plan_for_mark_with_params(
+        spec,
+        mark_index,
+        param_values,
+        selection_predicates,
+        sample,
+        facts,
+    )?;
 
     // Apply optimisation passes (built-in + caller-provided).
     let plan = apply_passes(plan, extra_passes);
@@ -1249,17 +1366,30 @@ pub fn plan_for_mark_keyed(
     sample: Option<SampleRate>,
     facts: &SourceFacts,
 ) -> Result<QueryPlan, EmitError> {
-    let (mut plan, mark_path) = lower_mark_plan_keyed(spec, mark_index, facts)?;
+    plan_for_mark_with_params(spec, mark_index, None, selection_predicates, sample, facts)
+}
+
+fn plan_for_mark_with_params(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    selection_predicates: Option<&[SelectionPredicate]>,
+    sample: Option<SampleRate>,
+    facts: &SourceFacts,
+) -> Result<QueryPlan, EmitError> {
+    let (mut plan, mark_path) = lower_mark_plan_with_params(spec, mark_index, param_values, facts)?;
     let marks_with_paths = collect_marks_with_paths(spec);
     let (mark, _) = marks_with_paths
         .get(mark_index)
         .expect("bounds checked by lower_mark_plan");
 
     // The sample, at the one position that is above the mark's projection and
-    // below the highlight projection. An aggregating plan is guarded out: its
-    // rows are bins, and sampling bins is not sampling data.
+    // below the highlight projection. Guarded by `plan_returns_rows` so
+    // aggregating plans (bins) and literal mark plans (`InlineRows`,
+    // `Singleton`, checked in `inline_rows_mark_is_not_sampled_or_highlight_projected`)
+    // stay unsampled.
     if let Some(rate) = sample {
-        if !plan_aggregates(&plan) {
+        if plan_returns_rows(&plan) {
             plan = QueryPlan::Sample {
                 input: Box::new(plan),
                 modulus: rate.modulus(),
@@ -1339,7 +1469,7 @@ pub fn plan_for_mark_keyed(
                     } else {
                         plan
                     }
-                } else {
+                } else if plan_returns_rows(&plan) {
                     QueryPlan::Projection {
                         input: Box::new(plan),
                         columns: vec![
@@ -1347,6 +1477,8 @@ pub fn plan_for_mark_keyed(
                             format!("({predicate}) AS {SELECTED_COLUMN}"),
                         ],
                     }
+                } else {
+                    plan
                 };
             }
         }
@@ -1926,7 +2058,9 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Limit { input, .. }
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
-        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {
+            false
+        }
     }
 }
 
@@ -1947,6 +2081,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
         | QueryPlan::Singleton { .. }
+        | QueryPlan::InlineRows { .. }
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -2047,6 +2182,7 @@ mod query_tests {
             params: &spec.params,
             plot_px: None,
             scales: brightfield_spec::layout::PlotScales::default(),
+            domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
@@ -3222,5 +3358,117 @@ plot:
                 "structured Point and its string form emit byte-identical SQL"
             );
         }
+    }
+
+    #[test]
+    fn inline_rows_mark_is_not_sampled_or_highlight_projected() {
+        let yaml = r#"
+params:
+  hl: { select: crossfilter }
+data:
+  pts:
+    - { x: 1, y: 2 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+  - mark: text
+    data: [{ label: Taxi Pickups }]
+    text: label
+    frameAnchor: top-left
+  - mark: hexgrid
+  - select: highlight
+    by: $hl
+"#;
+        let spec = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+        let rate = SampleRate::from_modulus(8).expect("power of two");
+        let sels: Vec<SelectionPredicate> = vec![(
+            "hl".to_string(),
+            vec![("root".to_string(), Predicate::Expr("\"x\" > 0".to_string()))],
+        )];
+
+        // Mark 0 (source-backed dot) IS sampled and highlight-projected.
+        let dot =
+            emit_query_sampled(&spec, 0, None, Some(&sels), &[], Some(rate)).expect("emit dot");
+        assert!(
+            dot.sql.contains("hash(_s) % 8 = 0"),
+            "dot sampled: {}",
+            dot.sql
+        );
+        assert!(
+            dot.sql.contains("__bf_selected"),
+            "dot highlighted: {}",
+            dot.sql
+        );
+
+        // Mark 1 (inline-row text) is NEITHER sampled NOR highlight-projected.
+        let text = emit_query_sampled(&spec, 1, None, Some(&sels), &[], Some(rate))
+            .expect("emit inline text");
+        assert_eq!(
+            text.sql,
+            "SELECT * FROM (VALUES ('Taxi Pickups')) AS _i(\"label\")"
+        );
+
+        // Mark 2 (singleton hexgrid) is NEITHER sampled NOR highlight-projected.
+        let hexgrid =
+            emit_query_sampled(&spec, 2, None, Some(&sels), &[], Some(rate)).expect("emit hexgrid");
+        assert_eq!(hexgrid.sql, "SELECT 1 AS __bf_hexgrid");
+    }
+
+    #[test]
+    fn runtime_param_and_navigated_domain_override_raster_bounds() {
+        use crate::lower::DomainBounds;
+
+        let yaml = r#"
+params:
+  ends: [0, 100]
+plot:
+  - mark: raster
+    data: { from: trips }
+    x: px
+    y: py
+xDomain: $ends
+yDomain: [0, 50]
+"#;
+        let spec = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+
+        // Runtime ParamValues move xDomain from [0, 100] to [100, 200].
+        let mut params = ParamValues::new();
+        params.insert(
+            "ends".to_string(),
+            SpecValue::Array(vec![SpecValue::Float(100.0), SpecValue::Float(200.0)]),
+        );
+        let moved = emit_query(&spec, 0, Some(&params), None).expect("emit moved");
+        assert!(
+            moved
+                .sql
+                .contains("\"px\" >= CAST(100.0 AS DOUBLE) AND \"px\" <= CAST(200.0 AS DOUBLE)"),
+            "runtime param domain must replace initial spec.params: {}",
+            moved.sql
+        );
+
+        // Settled navigation extent overrides the navigated axis while keeping
+        // the untouched axis on its written domain.
+        let mut facts = SourceFacts::default();
+        facts
+            .nav_domains
+            .insert(0, (DomainBounds::new(50.0, 150.0), None));
+        let panned =
+            emit_query_keyed(&spec, 0, None, None, &[], None, &facts).expect("emit panned");
+        assert!(
+            panned
+                .sql
+                .contains("\"px\" >= CAST(50.0 AS DOUBLE) AND \"px\" <= CAST(150.0 AS DOUBLE)"),
+            "navigated x extent must override written xDomain: {}",
+            panned.sql
+        );
+        assert!(
+            panned
+                .sql
+                .contains("\"py\" >= CAST(0.0 AS DOUBLE) AND \"py\" <= CAST(50.0 AS DOUBLE)"),
+            "untouched yDomain must stay in place: {}",
+            panned.sql
+        );
     }
 }

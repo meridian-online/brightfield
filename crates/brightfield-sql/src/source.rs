@@ -227,6 +227,97 @@ fn emit_ducklake_attach(name: &str, resolved_path: &str) -> SourceDdl {
     }
 }
 
+/// Convert inline row data (`[{ ... }]` or `[[...]]`) into column names and
+/// per-row SQL literal lists for a DuckDB `VALUES` clause.
+///
+/// Enforces the 1,000-row inline limit and requires non-empty, non-scalar,
+/// shape-consistent rows with at least one column.
+pub(crate) fn inline_rows_table(
+    owner: &str,
+    rows: &[SpecValue],
+) -> Result<(Vec<String>, Vec<Vec<String>>), EmitError> {
+    if rows.len() > 1000 {
+        return Err(EmitError::InlineRowLimit { count: rows.len() });
+    }
+
+    if rows.is_empty() {
+        return Err(EmitError::InvariantViolation {
+            detail: format!("{owner} has zero inline rows"),
+        });
+    }
+
+    match &rows[0] {
+        SpecValue::Object(_) => {
+            // Object-per-row: union of column names in first-seen insertion order.
+            let mut names: Vec<String> = Vec::new();
+            for row in rows {
+                let SpecValue::Object(obj) = row else {
+                    return Err(EmitError::InvariantViolation {
+                        detail: format!("{owner}: mixed row shapes (expected object, got other)"),
+                    });
+                };
+                for k in obj.keys() {
+                    if !names.iter().any(|existing| existing == k) {
+                        names.push(k.clone());
+                    }
+                }
+            }
+            if names.is_empty() {
+                return Err(EmitError::InvariantViolation {
+                    detail: format!("{owner}: inline row objects have no columns"),
+                });
+            }
+            let mut value_rows = Vec::with_capacity(rows.len());
+            for row in rows {
+                let SpecValue::Object(obj) = row else {
+                    unreachable!("checked above");
+                };
+                let vals: Vec<String> = names
+                    .iter()
+                    .map(|k| {
+                        obj.get(k)
+                            .map(emit::spec_value_to_sql_literal)
+                            .unwrap_or_else(|| "NULL".to_string())
+                    })
+                    .collect();
+                value_rows.push(vals);
+            }
+            Ok((names, value_rows))
+        }
+        SpecValue::Array(first_arr) => {
+            if first_arr.is_empty() {
+                return Err(EmitError::InvariantViolation {
+                    detail: format!("{owner}: inline row arrays have no columns"),
+                });
+            }
+            let width = first_arr.len();
+            let names: Vec<String> = (0..width).map(|i| format!("c{i}")).collect();
+            let mut value_rows = Vec::with_capacity(rows.len());
+            for row in rows {
+                let SpecValue::Array(arr) = row else {
+                    return Err(EmitError::InvariantViolation {
+                        detail: format!("{owner}: mixed row shapes (expected array, got other)"),
+                    });
+                };
+                if arr.len() != width {
+                    return Err(EmitError::InvariantViolation {
+                        detail: format!(
+                            "{owner}: inline row array width mismatch (expected {width}, got {})",
+                            arr.len()
+                        ),
+                    });
+                }
+                let vals: Vec<String> = arr.iter().map(emit::spec_value_to_sql_literal).collect();
+                value_rows.push(vals);
+            }
+            Ok((names, value_rows))
+        }
+        _ => Err(EmitError::InvariantViolation {
+            detail: format!("{owner}: inline rows must be objects or arrays, got scalar"),
+        }),
+    }
+}
+
 /// Emit DDL for inline row data via a VALUES clause, with the source's
 /// `select:` applied. Mosaic reads no `where:` here, and nor does this: the
 /// analysis reports one.
@@ -236,77 +327,12 @@ pub(crate) fn emit_inline_rows(
     extras: &IndexMap<String, SpecValue>,
 ) -> Result<SourceDdl, EmitError> {
     let select = select_list(name, extras)?;
-
-    if rows.len() > 1000 {
-        return Err(EmitError::InlineRowLimit { count: rows.len() });
-    }
-
-    if rows.is_empty() {
-        return Err(EmitError::InvariantViolation {
-            detail: format!("data source '{name}' has zero inline rows"),
-        });
-    }
-
-    // Determine column names from the first row
-    let (col_names, value_rows) = match &rows[0] {
-        SpecValue::Object(first_row) => {
-            // Object-per-row: column names from first row's keys (insertion order)
-            let names: Vec<String> = first_row.keys().cloned().collect();
-            let mut value_rows = Vec::with_capacity(rows.len());
-
-            for row in rows {
-                if let SpecValue::Object(obj) = row {
-                    let vals: Vec<String> = names
-                        .iter()
-                        .map(|k| {
-                            obj.get(k)
-                                .map(emit::spec_value_to_sql_literal)
-                                .unwrap_or_else(|| "NULL".to_string())
-                        })
-                        .collect();
-                    value_rows.push(format!("({})", vals.join(", ")));
-                } else {
-                    return Err(EmitError::InvariantViolation {
-                        detail: format!(
-                            "data source '{name}': mixed row shapes (expected object, got other)"
-                        ),
-                    });
-                }
-            }
-
-            (names, value_rows)
-        }
-        SpecValue::Array(first_arr) => {
-            // Array-per-row: synthesise column names c0, c1, …
-            let names: Vec<String> = (0..first_arr.len()).map(|i| format!("c{i}")).collect();
-            let mut value_rows = Vec::with_capacity(rows.len());
-
-            for row in rows {
-                if let SpecValue::Array(arr) = row {
-                    let vals: Vec<String> =
-                        arr.iter().map(emit::spec_value_to_sql_literal).collect();
-                    value_rows.push(format!("({})", vals.join(", ")));
-                } else {
-                    return Err(EmitError::InvariantViolation {
-                        detail: format!(
-                            "data source '{name}': mixed row shapes (expected array, got other)"
-                        ),
-                    });
-                }
-            }
-
-            (names, value_rows)
-        }
-        _ => {
-            return Err(EmitError::InvariantViolation {
-                detail: format!(
-                    "data source '{name}': inline rows must be objects or arrays, got scalar"
-                ),
-            });
-        }
-    };
-
+    let (col_names, rows_literals) = inline_rows_table(&format!("data source '{name}'"), rows)?;
     let quoted_cols: Vec<String> = col_names.iter().map(|c| quoted_name(c)).collect();
+    let value_rows: Vec<String> = rows_literals
+        .iter()
+        .map(|vals| format!("({})", vals.join(", ")))
+        .collect();
     let values_clause = value_rows.join(", ");
 
     Ok(SourceDdl {

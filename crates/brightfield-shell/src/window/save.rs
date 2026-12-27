@@ -163,13 +163,20 @@ impl MeridianApp {
     /// Refuse a Save while sources are being added, whose worker is rewriting the files a Save
     /// writes, and say so. Answers why, when it refused.
     pub(super) fn refuse_save_while_adding(&mut self, ctx: &egui::Context) -> Option<String> {
-        if !self
+        let adding = self
             .open_protocol_dir()
-            .is_some_and(|dir| self.adding_to(&dir))
-        {
+            .is_some_and(|dir| self.adding_to(&dir));
+        let ref_preview = self
+            .active_reference_protocol_dir()
+            .is_some_and(|dir| self.reference_joins.preview_runs_in(&dir));
+        if !adding && !ref_preview {
             return None;
         }
-        let why = "Sources are still being added to this Protocol. Save again once they are in.";
+        let why = if adding {
+            "Sources are still being added to this Protocol. Save again once they are in."
+        } else {
+            "A reference-join preview is running in this Protocol. Save again once it finishes."
+        };
         self.notifications.raise(
             Notification::new(
                 NotificationId::new("save-protocol"),
@@ -1228,12 +1235,14 @@ impl MeridianApp {
                         )
                     });
                 self.protocol.doc.open_for_reload(inputs, false);
+                self.charts.doc.versions_mut().invalidate();
                 self.restore_step_pick_after_open();
                 self.refresh_clean_step_buffers();
                 if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
                     model.invalidate_spine();
                 }
                 self.bump_step_values_revision();
+                self.sink_output_dir_cache = None;
                 self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.hold_moved_node(false);
                 if let Some((step_name, produced)) = &newest {
@@ -1296,6 +1305,7 @@ impl MeridianApp {
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Not);
+                self.say_possible_copies();
                 self.wire_chart_columns();
             }
             Err(e) => eprintln!("the saved Protocol could not be taken on: {e}"),

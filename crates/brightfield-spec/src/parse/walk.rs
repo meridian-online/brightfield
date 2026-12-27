@@ -479,7 +479,9 @@ impl Walker {
         };
 
         // Discriminator precedence per Mosaic: plot | vconcat | hconcat |
-        // hspace | vspace | legend | mark | select (interactor) | input.
+        // hspace | vspace | legend | mark | input | select (interactor).
+        // `input` precedes `select` so a slider carrying `select: interval`
+        // or `select: point` parses as an input widget with a page placement.
         let has = |k: &str| -> Option<&serde_yaml::Value> {
             map.get(serde_yaml::Value::String(k.into()))
         };
@@ -509,13 +511,13 @@ impl Walker {
         if let Some(mark_name) = has("mark") {
             return Ok(Component::Mark(self.walk_mark(mark_name, map)?));
         }
+        if let Some(input_name) = has("input") {
+            return Ok(Component::Input(self.walk_input(input_name, map)?));
+        }
         if let Some(select_name) = has("select") {
             return Ok(Component::Interactor(
                 self.walk_interactor(select_name, map)?,
             ));
-        }
-        if let Some(input_name) = has("input") {
-            return Ok(Component::Input(self.walk_input(input_name, map)?));
         }
 
         Err(ParseError::SchemaViolation {
@@ -1103,19 +1105,20 @@ impl Walker {
             }
             options.insert(key.clone(), lifted);
         }
+        let mark = Mark {
+            kind,
+            status,
+            data,
+            options,
+        };
         if status == ImplStatus::Implemented {
-            self.warn_unconsumed_mark_options(name, parent, &options);
+            self.warn_unconsumed_mark_options(&mark, name, parent);
             if sort.is_none() && parent.contains_key(serde_yaml::Value::String("sort".into())) {
                 self.warnings
                     .push(ParseWarning::UnconsumedSort { mark: name.into() });
             }
         }
-        Ok(Mark {
-            kind,
-            status,
-            data,
-            options,
-        })
+        Ok(mark)
     }
 
     /// Name a map on a drawn channel that nothing computes, so an author looking
@@ -1302,13 +1305,13 @@ impl Walker {
     /// said here for one that does not.
     fn warn_unconsumed_mark_options(
         &mut self,
+        mark: &Mark,
         mark_name: &str,
         parent: &serde_yaml::Mapping,
-        options: &IndexMap<String, ValueOrParamRef<SpecValue>>,
     ) {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
-            let aggregates = matches!(options.get(key),
+            let aggregates = matches!(mark.options.get(key),
                 Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.expr.aggregates());
             let grouped =
                 MarkKind::from_wire(mark_name).is_none_or(|kind| takes_aggregate(kind, key));
@@ -1324,11 +1327,16 @@ impl Walker {
             // renderer drops (for example `dot` `r: {radius: 4}`, `fontSize: large`,
             // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
             // (`dot_r_reads_transforms_and_still_warns_on_a_map_that_names_none`).
-            if key == "mark"
-                || key == "data"
-                || (crate::vocab::mark_option_is_consumed_by(mark_name, key)
-                    && consumed_option_shape_is_readable(mark_name, key, val))
-            {
+            // For `filter:`, ask `resolve_mark_filter` directly so parser warnings
+            // and downstream lowering/rendering stay aligned
+            // (`aggregating_marks_and_unreadable_filter_shapes_still_warn`).
+            let consumed = if key == crate::layout::MARK_FILTER_KEY {
+                crate::layout::resolve_mark_filter(mark).is_some()
+            } else {
+                crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                    && consumed_option_shape_is_readable(mark_name, key, val)
+            };
+            if key == "mark" || key == "data" || consumed {
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {

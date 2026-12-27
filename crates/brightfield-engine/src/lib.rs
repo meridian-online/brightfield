@@ -21,6 +21,14 @@ pub mod semantic;
 pub mod sources;
 pub mod sql_ast;
 
+/// Stack size for worker threads that execute DuckDB queries, parse SQL, open or
+/// preview Protocols, compose dashboards, or render reports (8 MiB, matching the
+/// macOS main thread's default instead of Rust's 2 MiB worker default). Untouched
+/// virtual stack pages consume no resident memory, and matching the main thread
+/// prevents worker-only stack overflows on deeply nested queries or debug frames.
+pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+mod column_sources;
 mod execute;
 mod load;
 mod materialise;
@@ -51,6 +59,8 @@ pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
+pub use brightfield_spec::ast::TableSource;
+pub use column_sources::ColumnSources;
 pub use extensions::Extensions;
 pub use join_profile::{
     compute_join_profile_in_db, compute_join_profile_on_conn,
@@ -66,19 +76,22 @@ pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
 pub use preview::{
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
-    preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
-    preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
-    sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
-    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds,
-    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
-    SinkOutputKind, VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE,
-    PREVIEW_FILE_LIMIT_BYTES,
+    preview_first_page_traced, preview_first_page_with_limit, preview_first_page_within,
+    preview_local_model_stoppable, preview_profile_stoppable, preview_row_count_stoppable,
+    preview_standalone_model_stoppable, sample_join_candidates_in_db, write_patch_parquet,
+    DdlPreview, FileReader, JoinColumnStats, JoinPairOverlap, JoinSampleRequest, JoinSampleStats,
+    JoinStorageFamily, LocalReader, PreviewBounds, PreviewExtensionRequest, PreviewExtensions,
+    PreviewOp, PreviewRefusal, PreviewStop, SinkOutputKind, VettedPolicy, VettedSource, WarmPage,
+    WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
     ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
 };
-pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
+pub use rows::{
+    CellLiteral, DistinctValues, RegionReader, RowsView, TableInputColumn, TableInputPage,
+    TableInputQuery, TableInputRow, Unmatched, UNMATCHED_BLANK,
+};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
 pub use sql_ast::{
     analyse_cursor, complete_sql, complete_sql_for_cursor, complete_sql_in_context, lex_sql,
@@ -91,7 +104,7 @@ pub use sql_gate::{
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
-    ProtocolRunGuard, StepPreviewResult, WarmSchema,
+    ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
 };
 
 use crate::error::EngineError;
@@ -247,6 +260,9 @@ fn escape_ident(name: &str) -> String {
 /// they are the same thing.
 pub type DispatchResult = (usize, Result<Vec<RecordBatch>, EngineError>);
 
+/// Cache key for [`Session::column_min_max`]: `(sql_source, column, compiled_filter)`.
+type ColumnMinMaxKey = (String, String, Option<String>);
+
 /// An active execution session. Owns a DuckDB connection, the loaded spec,
 /// analysis, and prepared statement cache.
 ///
@@ -320,6 +336,11 @@ pub struct Session {
     axis_kinds: RefCell<
         HashMap<(String, String), Option<brightfield_sql::navigation_filter_pass::AxisKind>>,
     >,
+    /// Cached `(min, max)` bounds for data-derived input sliders, keyed by
+    /// `(sql_source, column, compiled_filter_sql)` so repeated compositions and
+    /// slider drags do not re-scan the base table when source and filter are
+    /// unchanged (`column_min_max_cache_skips_repeat_scans_during_slider_drag`).
+    column_min_max_cache: std::cell::RefCell<HashMap<ColumnMinMaxKey, Option<(f64, f64)>>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -688,8 +709,24 @@ impl Session {
         self.axis_kinds.get_mut().clear();
         self.facts_cache.clear();
         self.bar_sums.borrow_mut().clear();
+        self.column_min_max_cache.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
+    }
+
+    /// Set DuckDB's session `TimeZone` (for example `'Australia/Sydney'`) and
+    /// invalidate cached query results so subsequent mark reads run under the
+    /// new zone.
+    ///
+    /// # Errors
+    ///
+    /// Returns DuckDB's error if `zone` is not a recognised time zone name.
+    pub fn set_time_zone(&mut self, zone: &str) -> Result<(), duckdb::Error> {
+        let escaped = zone.replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("SET TimeZone = '{escaped}'"))?;
+        self.invalidate_derived_state();
+        Ok(())
     }
 
     /// Clear accumulated per-mark query durations before an interaction or
@@ -910,8 +947,16 @@ impl Session {
     pub(crate) fn read_source_facts(&mut self) {
         let mut facts = SourceFacts {
             geometry_keys: self.source_facts.geometry_keys.clone(),
+            nav_domains: self.compute_nav_domains(),
             ..SourceFacts::default()
         };
+        for (name, val) in &self.param_state {
+            if let Some(bounds) = Self::domain_bounds_from_value(val) {
+                facts.domain_params.insert(name.clone(), Some(bounds));
+            } else if self.spec.params.contains_key(name) {
+                facts.domain_params.insert(name.clone(), None);
+            }
+        }
         for mark in collect_marks(&self.spec) {
             let Some(MarkData::From { source, .. }) = &mark.data else {
                 continue;
@@ -962,6 +1007,16 @@ impl Session {
     #[must_use]
     pub fn brushable_bindings(&self) -> Vec<brightfield_spec::analysis::BrushableBinding> {
         brightfield_spec::analysis::build_brushable_bindings_over(&self.spec, &|from, value| {
+            let read = (self.table_read(from).to_string(), value.to_string());
+            self.source_facts.dates.contains(&read)
+        })
+    }
+
+    /// The spec's declared pans and zooms, each with what it compares on its
+    /// plot's axes in the units those axes are drawn in.
+    #[must_use]
+    pub fn pan_zoom_bindings(&self) -> Vec<brightfield_spec::analysis::PanZoomBinding> {
+        brightfield_spec::analysis::build_pan_zoom_bindings_over(&self.spec, &|from, value| {
             let read = (self.table_read(from).to_string(), value.to_string());
             self.source_facts.dates.contains(&read)
         })

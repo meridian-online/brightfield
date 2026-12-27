@@ -308,6 +308,8 @@ const NEEDS_UNTRUST: &[Requirement] = &[
         "This Protocol is not trusted.",
     ),
 ];
+const NEEDS_PROTOCOL_FOLDER: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ProtocolFolder))];
 const NEEDS_FILE_TO_RELOAD: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::FileToReload))];
 const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
@@ -649,7 +651,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "open-help",
-            label: "Keyboard shortcuts",
+            label: "Keys",
             needs: &[],
             tier: CommandTier::View,
             binding_specs: vec![ws("?")],
@@ -657,7 +659,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::PaletteMeta,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Show the keyboard help sheet",
+            help: "Show the Keys sheet, with every keyboard shortcut",
             scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 5, motor_note: "? = help (near-universal convention)" }),
         },
         // ---- runtime verbs ----
@@ -2403,8 +2405,8 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-backslash splits an editor in two in VS Code and Zed" }),
         },
         // The console, the bottom rail: the run log, the problems, the chart's
-        // versions and its editor. Closed, it is one line holding the latest
-        // entry; cmd-j opens it and puts it away again. It writes nothing.
+        // versions and its editor. Closed, it draws nothing; cmd-j opens it
+        // and puts it away again. It writes nothing.
         VerbEntry {
             longname: "toggle-console",
             label: "Console",
@@ -2415,7 +2417,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Open the console, or put it away to its one line",
+            help: "Open the console, or put it away",
             scores: Some(Scores { frequency: 4, mnemonic: 2, convention: 5, motor_note: "cmd-j is the bottom panel in VS Code (workbench.action.togglePanel) and Zed" }),
         },
         // The open places above the spine. A browser's keys for its tabs: the
@@ -2477,6 +2479,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Open the console on the chart's versions, what the store keeps of it",
             scores: Some(Scores { frequency: 2, mnemonic: 2, convention: 3, motor_note: "cmd-y is history in Safari and Chrome; shift keeps it off redo" }),
+        },
+        VerbEntry {
+            longname: "open-protocol-versions",
+            label: "Protocol versions",
+            needs: NEEDS_PROTOCOL_FOLDER,
+            tier: CommandTier::View,
+            binding_specs: vec![versions("p")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "List the Protocol's own versions in the console, to step back to one; again lists the chart's",
+            scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "p = Protocol, in the Versions panel's own context" }),
         },
         VerbEntry {
             longname: "open-run-log",
@@ -3020,6 +3035,8 @@ pub fn palette_corpus(reg: &[VerbEntry]) -> Vec<PaletteEntry> {
 pub struct HelpRow {
     /// The verb.
     pub longname: &'static str,
+    /// The command's name, as a menu and the palette write it.
+    pub label: &'static str,
     /// The verb's bound keystrokes, its primary key first.
     pub keys: Vec<&'static str>,
     /// One-line help.
@@ -3040,6 +3057,7 @@ pub fn help_sheet(reg: &[VerbEntry]) -> Vec<HelpRow> {
         .filter(|v| !v.is_reserved() && v.is_bound())
         .map(|v| HelpRow {
             longname: v.longname,
+            label: v.label,
             keys: v.binding_specs.iter().map(|b| b.keystrokes).collect(),
             help: v.help,
             altitudes: v.scope_applicability.clone(),
@@ -3415,6 +3433,7 @@ mod tests {
             "prev-place",
             "close-place",
             "open-chart-versions",
+            "open-protocol-versions",
             "open-run-log",
             "open-run-quality",
             "toggle-gallery",
@@ -3776,6 +3795,7 @@ mod tests {
             ("up", "move-version-cursor-up"),
             ("enter", "step-back-to-version"),
             ("escape", "return-to-now"),
+            ("p", "open-protocol-versions"),
         ];
         for (keys, longname) in expected {
             assert_eq!(
@@ -4111,8 +4131,11 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, CSV, JSON, Parquet, PDF, XML,
+            // YAML, a Google Sheet, OpenDocument, SAS, SPSS, Stata, Windows) and
+            // no other word.
             for word in v.label.split(' ').skip(1) {
+                let word = word.trim_end_matches(',');
                 assert!(
                     !word.starts_with(char::is_uppercase)
                         || [
@@ -4121,8 +4144,22 @@ mod tests {
                             "Ossie",
                             "Excel",
                             "CSV",
+                            "JSON",
+                            "Parquet",
                             "PDF",
-                            "XML"
+                            "XML",
+                            "HTML",
+                            "YAML",
+                            "Google",
+                            "Sheet",
+                            "OpenDocument",
+                            "SAS",
+                            "SPSS",
+                            "Stata",
+                            "Windows",
+                            "HTTP",
+                            "REST",
+                            "API"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

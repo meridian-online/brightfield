@@ -439,6 +439,78 @@ pub fn declared_table<'a>(from: &'a str, params: &'a IndexMap<String, ParamNode>
     })
 }
 
+/// Table reference for an input widget's `from:` option: either a single table
+/// name (which may contain a literal dot or start with `$` to resolve via a
+/// parameter) or a schema-qualified path such as `["my_schema", "my_table"]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableSource {
+    /// Plain table name or `$param` reference, quoted as one identifier.
+    Plain(String),
+    /// Schema/catalog-qualified path, with each segment quoted separately and
+    /// joined by `.`.
+    Qualified(Vec<String>),
+}
+
+impl TableSource {
+    /// Construct a plain (single-identifier or `$param`) table source.
+    #[must_use]
+    pub fn plain(name: impl Into<String>) -> Self {
+        Self::Plain(name.into())
+    }
+
+    /// Construct a schema-qualified table source from path segments. A
+    /// single-segment path becomes [`Self::Plain`].
+    #[must_use]
+    pub fn qualified(parts: Vec<String>) -> Option<Self> {
+        match parts.len() {
+            0 => None,
+            1 => parts.into_iter().next().map(Self::Plain),
+            _ => Some(Self::Qualified(parts)),
+        }
+    }
+
+    /// Resolve the `from:` data source of an [`Input`] node, handling plain
+    /// table names, `$param` references, and schema-qualified `[schema, table]`
+    /// arrays.
+    #[must_use]
+    pub fn from_input(input: &Input) -> Option<Self> {
+        if let Some(ref src) = input.from_source {
+            return Some(Self::plain(src.clone()));
+        }
+        match input.options.get("from") {
+            Some(ValueOrParamRef::Param(p)) => Some(Self::plain(format!("${}", p.0))),
+            Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(Self::plain(s.clone())),
+            Some(ValueOrParamRef::Value(SpecValue::Array(parts))) => {
+                let names: Vec<String> = parts
+                    .iter()
+                    .filter_map(|v| match v {
+                        SpecValue::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                Self::qualified(names)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this source names a `$param` table reference whose target can
+    /// change at runtime when the parameter is updated.
+    #[must_use]
+    pub fn is_param_ref(&self) -> bool {
+        matches!(self, Self::Plain(name) if table_param(name).is_some())
+    }
+
+    /// Human-readable table label for logs, errors, and accessibility names.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Plain(name) => name.clone(),
+            Self::Qualified(parts) => parts.join("."),
+        }
+    }
+}
+
 /// A tokenised SQL expression: interleaved literal spans and param refs.
 ///
 /// For input `"x > $lo AND x < $hi"` the result is

@@ -19,12 +19,22 @@
   brightfield: none
   cause: scale-types
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $y is body_mass
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (dot), symbol
+  mosaic: '342 values, 3 different: Adelie x151, Gentoo x123, Chinstrap x68'
+  brightfield: not read
+  cause: scale-types
 - layer: 4
-  at: input 2 (menu), choose
-  mosaic: $x is flipper_length
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 2 mark 1 (dot), symbol
+  mosaic: '342 values, 3 different: Adelie x151, Gentoo x123, Chinstrap x68'
+  brightfield: not read
+  cause: scale-types
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (dot), symbol
+  mosaic: '342 values, 3 different: Adelie x151, Gentoo x123, Chinstrap x68'
+  brightfield: not read
+  cause: scale-types
+- layer: 4
+  at: input 2 (menu), choose, plot 2 mark 1 (dot), symbol
+  mosaic: '342 values, 3 different: Adelie x151, Gentoo x123, Chinstrap x68'
+  brightfield: not read
+  cause: scale-types

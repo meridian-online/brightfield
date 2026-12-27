@@ -110,11 +110,6 @@ pub fn invalid_values(profile: &ColumnProfile) -> u64 {
     if checked == 0 || failed == 0 {
         return 0;
     }
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
     let scaled =
         (profile.non_null as f64 * failed.min(checked) as f64 / checked as f64).round() as u64;
     scaled.max(1).min(profile.non_null)
@@ -151,7 +146,6 @@ pub fn share_text(valid: u64, rows: u64) -> String {
     if valid == 0 {
         return "0%".to_owned();
     }
-    #[allow(clippy::cast_precision_loss)]
     let pct = ((valid as f64 / rows as f64) * 100.0).clamp(0.1, 99.9);
     let rounded = pct.round();
     if (pct - rounded).abs() < 0.05 && (1.0..=99.0).contains(&rounded) {

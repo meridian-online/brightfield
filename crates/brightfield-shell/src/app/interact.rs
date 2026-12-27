@@ -361,8 +361,54 @@ impl ChartDoc {
         // The explorer's condition is one of the gestures retired here.
         self.explorer_filter.clear();
         for (name, contributor) in to_clear {
+            self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
+    }
+
+    /// Reconcile a retracted selection slider's UI handle back to its resting
+    /// default without arming a fresh dispatch.
+    fn reconcile_retracted_slider(&mut self, contributor: &ComponentPath) {
+        if let Some(model) = self
+            .page_inputs
+            .sliders
+            .values_mut()
+            .find(|m| &m.contributor == contributor)
+        {
+            let resting = model.resting_default();
+            model.value = resting;
+            self.interval_drags.seed_settled(model.key(), resting);
+        } else if let Some(ctrl) = self
+            .composed
+            .intervals
+            .iter()
+            .find(|c| &c.contributor == contributor)
+        {
+            self.interval_drags
+                .seed_settled(ctrl.key(), ctrl.resting_default());
+        }
+    }
+
+    /// Dispatch a framework-free [`brightfield_model::inputs::InputAction`]
+    /// emitted by a page input widget through the coordinator seam.
+    pub fn apply_input_action(&mut self, action: brightfield_model::inputs::InputAction) -> bool {
+        use brightfield_model::inputs::InputAction;
+        let interaction = match action {
+            InputAction::SetParam { name, value } => Interaction::SetParam { name, value },
+            InputAction::Select {
+                name,
+                contributor,
+                predicate,
+            } => Interaction::Select {
+                name,
+                contributor,
+                predicate,
+            },
+            InputAction::ClearSelect { name, contributor } => {
+                Interaction::ClearSelect { name, contributor }
+            }
+        };
+        self.apply_interaction(interaction)
     }
 
     /// Push one interaction through the coordinator seam and present the
@@ -477,6 +523,7 @@ impl ChartDoc {
         self.active_selections = grid;
         self.explorer_filter.clear();
         for (name, contributor) in gestures {
+            self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
     }
@@ -498,6 +545,24 @@ impl ChartDoc {
     /// stopped by the next. The first frame it is `false` again asks once.
     pub fn set_input_dragging(&mut self, dragging: bool) {
         self.input_dragging = dragging;
+    }
+
+    /// Whether an input widget (controls rail or on-page slider) is currently
+    /// being dragged.
+    #[must_use]
+    pub fn is_input_dragging(&self) -> bool {
+        self.input_dragging || self.page_inputs.dragging
+    }
+
+    /// Surface a chart-level interaction diagnostic banner.
+    pub(crate) fn set_interaction_fault(&mut self, fault: crate::app::ChartFault) {
+        self.interaction_fault = Some(fault);
+    }
+
+    /// Current chart-level interaction diagnostic, if any.
+    #[must_use]
+    pub fn interaction_fault(&self) -> Option<&crate::app::ChartFault> {
+        self.interaction_fault.as_ref()
     }
 
     /// Dispatch at most one owed value per interval slider, newest only.

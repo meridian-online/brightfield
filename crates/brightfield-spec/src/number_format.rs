@@ -243,6 +243,13 @@ impl NumberFormat {
         self.precision.is_some()
     }
 
+    /// Whether this specifier names a type letter (`f`, `d`, `s`, `e`, `g`, …)
+    /// rather than leaving it empty (`,`, ``).
+    #[must_use]
+    pub fn has_type(&self) -> bool {
+        self.ty.is_some()
+    }
+
     /// Format `value` as d3-format does.
     #[must_use]
     pub fn format(&self, value: f64) -> String {
@@ -958,6 +965,14 @@ mod tests {
     fn a_specifier_that_names_a_precision_is_told_from_one_that_does_not() {
         assert!(NumberFormat::parse(".2s").unwrap().has_precision());
         assert!(!NumberFormat::parse("s").unwrap().has_precision());
+    }
+
+    #[test]
+    fn a_specifier_that_names_a_type_is_told_from_one_that_does_not() {
+        assert!(NumberFormat::parse(",~f").unwrap().has_type());
+        assert!(NumberFormat::parse("d").unwrap().has_type());
+        assert!(!NumberFormat::parse(",").unwrap().has_type());
+        assert!(!NumberFormat::parse("").unwrap().has_type());
     }
 
     /// Every number, however large the width or precision, formats without a

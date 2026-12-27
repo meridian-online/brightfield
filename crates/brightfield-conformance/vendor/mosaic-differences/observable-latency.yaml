@@ -16,7 +16,7 @@
 - layer: 3
   at: plot 1, mark 2 (raster), y cells
   mosaic: 19.999 wide
-  brightfield: 98.0334 wide
+  brightfield: 99.995 wide
   cause: cell-size
 - layer: 3
   at: plot 1, x scale
@@ -26,7 +26,7 @@
 - layer: 3
   at: plot 1, color scale
   mosaic: 'ordinal, / first, nothing last, 92 values, 91 different: / x1, /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, 1 empty (#a400a06c)'
-  brightfield: 'ordinal, /@{login}/{slug}.js first, /{redacted} last, 48 values, 48 different: /@{login}/{slug}.js x1, /@{login}/{slug}@{version}.js x1, /@{login}/{slug}@{version}.tgz x1 (#1aac7406)'
+  brightfield: 'ordinal, /@{login}/{slug}.js first, /{redacted} last, 48 values, 48 different: /@{login}/{slug}.js x1, /@{login}/{slug}@{version}.js x1, /@{login}/{slug}@{version}.tgz x1 (#708dee26)'
   cause: cell-size
 - layer: 3
   at: plot 1, opacity scale

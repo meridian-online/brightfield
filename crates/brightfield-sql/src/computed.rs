@@ -254,6 +254,7 @@ fn row_by_row(
         params: ctx.params,
         plot_px: ctx.plot_px,
         scales: ctx.scales,
+        domains: ctx.domains.clone(),
         stack_offset: ctx.stack_offset,
         facets: ctx.facets.clone(),
         geometry_keys: &geometry_keys,

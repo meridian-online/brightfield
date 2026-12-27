@@ -294,6 +294,9 @@ fn an_aggregate_on_a_mark_that_reads_the_rows_still_speaks() {
         "mark: heatmap\n  x: v\n  y: w\n  fill: { count: }",
         "mark: text\n  x: { sum: gold }\n  y: nationality",
         "mark: barX\n  x: { sum: gold }\n  y: nationality\n  fill: sport",
+        // A column measured against itself is a group and its own measure.
+        "mark: dot\n  x: wind\n  y: { sum: wind }",
+        "mark: dot\n  x: wind\n  y: { count: wind }",
     ] {
         let found = over(mark);
         assert!(found.is_empty(), "{mark}: {found:?}");

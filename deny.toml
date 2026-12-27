@@ -82,6 +82,24 @@ ignore = [
   # report's prose is escaped, so no report can call a function, and the world
   # it compiles in serves no file but the chart pictures. citationberg 0.7 asks
   # for quick-xml 0.38, so the fixed 0.41 cannot be chosen from here.
+  #
+  # The same two advisories cover quick-xml 0.31.0, which arrives with evtx
+  # 0.8.2, the crate arcform's `evtx_read` operator parses a Windows event log
+  # with. evtx reads the log's binary XML with its own parser and uses
+  # quick-xml to write only: its event types and `Writer` turn the parsed
+  # records into text. Its one use of quick-xml's reader is in a test module,
+  # and it never names `NsReader`. So no XML a stranger wrote is parsed by this
+  # copy. evtx 0.8 asks for quick-xml 0.31; drop this part when evtx moves to a
+  # fixed release.
+  #
+  # They also cover quick-xml 0.39.4, which arrives with object_store under
+  # polars-io, by way of polars-readstat-rs, the crate arcform's
+  # `statistics_read` and `stata_write` operators read and write statistics
+  # files with. object_store uses quick-xml to parse the answers of a remote
+  # object store. Those two operators hand polars-readstat-rs a path on this
+  # computer, which it opens as a file; they build no object store, so no
+  # store's answer is parsed. object_store 0.13 asks for quick-xml 0.39; drop
+  # this part when polars moves to an object_store on a fixed release.
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
   # bincode 1.3.3 and yaml-rust 0.4.5 — unmaintained-crate NOTICES, not
@@ -94,38 +112,30 @@ ignore = [
   # fonts bundled with meridian-design. No safe upgrade exists.
   "RUSTSEC-2026-0206",
   "RUSTSEC-2026-0192",
-  # zip 6.0.0 — four advisories in `ZipArchive::extract` and
+  # zip 6.0.0: four advisories in `ZipArchive::extract` and
   # `ZipStreamReader::extract`: SUID/SGID bits kept on extraction, symbolic
   # links whose targets leave the destination, permissions applied through
   # such links, and a symbolic link's declared size reserved before it is read,
-  # which aborts the process on a size no memory holds. Fixed in zip 9, which
-  # nothing in this graph can take yet: zip 6 is required by libduckdb-sys's build script and by arcform's `arc` crate.
-  # Neither reaches the affected code with untrusted input. libduckdb-sys calls
-  # `extract` only when built without its `bundled` feature and with
-  # DUCKDB_DOWNLOAD_LIB set, on a prebuilt libduckdb zip it downloads; this
-  # workspace builds DuckDB with `bundled`, from the crate's own tarball
-  # (unpacked with `tar`), so that call is never compiled. The managed edition
-  # keeps `bundled` on, since other crates ask for it, and turns on the vendored
-  # crate's `managed-linked` (vendor/libduckdb-sys), which overrides it: the
-  # linked path, download code included, is compiled, and is handed
-  # DUCKDB_LIB_DIR, the library scripts/build-duckdb.sh built. The crate takes
-  # that directory before it would download anything, so the call is compiled
-  # there but never reached. arc's archive_extract operator
-  # opens a `ZipArchive` and reads the members it selects one at a time; it
-  # never calls `extract`. Drop these waivers when libduckdb-sys and arcform
-  # move to zip 9 or later.
+  # which aborts the process on a size no memory holds. Fixed in zip 9.
+  # brightfield-shell is the one package in this graph still on zip 6, through
+  # this workspace's own `zip = "6"`; moving it is its own change, since the
+  # reading and writing calls changed between the two. It does not reach the
+  # affected code: Brightfield's readers (protocol_archive, open_queue,
+  # housing and earlier_examples) open a `ZipArchive` and read the members they select one at a
+  # time, and none calls `extract`. Drop these waivers when this workspace
+  # moves to zip 9 or later.
   "RUSTSEC-2026-0367",
   "RUSTSEC-2026-0368",
   "RUSTSEC-2026-0369",
   "RUSTSEC-2026-0429",
   # zip 6.0.0 — three more advisories, each in a part of the crate this graph
-  # does not build or call. Fixed in zip 9, which nothing here can take yet, for
-  # the reason above.
+  # does not build or call. Fixed in zip 9, which this workspace has not moved
+  # to yet, for the reason above.
   #
   # RUSTSEC-2026-0545: AES-encrypted entries returned without checking their
   # authentication code. Only with the `aes-crypto` feature, which no crate here
-  # enables: Brightfield and arcform both ask for zip with default features off
-  # and `deflate-flate2` alone.
+  # enables: Brightfield asks for zip with default features off and
+  # `deflate-flate2` alone.
   "RUSTSEC-2026-0545",
   # RUSTSEC-2026-0547: the Shrink, Reduce and Implode decoders reserve an
   # entry's declared size before decoding. Only with the `legacy-zip` feature,
@@ -133,9 +143,9 @@ ignore = [
   "RUSTSEC-2026-0547",
   # RUSTSEC-2026-0548: `ZipStreamReader` extracts entries under their local
   # header names, which can differ from the central directory's. Every reader
-  # here (Brightfield's protocol_archive, open_queue and housing, and arc's
-  # archive_extract operator) opens a `ZipArchive`, which lists and opens entries
-  # by their central-directory names; none uses `ZipStreamReader`.
+  # here (Brightfield's protocol_archive, open_queue, housing and
+  # earlier_examples) opens a `ZipArchive`, which lists and opens entries by their central-directory
+  # names; none uses `ZipStreamReader`.
   "RUSTSEC-2026-0548",
   # atomic-polyfill 1.0.3: an unmaintained-crate NOTICE, not a vulnerability,
   # with no safe upgrade. Arrives with dovetail through finetype-core's
@@ -143,7 +153,7 @@ ignore = [
   # phone-number metadata into a table at build time. Drop when finetype-core
   # moves off the crate.
   "RUSTSEC-2023-0089",
-  # chrono 0.4.44, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
+  # chrono 0.4.41, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
   # NOTICES, not vulnerabilities, published together when chrono's maintainers
   # stopped; the humantime advisory says it wraps chrono, though the humantime
   # in Cargo.lock depends on nothing, so here it is chrono's notice only. No safe upgrade
@@ -168,4 +178,37 @@ ignore = [
   # in the analyst's own process, on a key they supplied, and answers no
   # stranger's request. Drop this waiver when reqsign moves to rsa 0.10.
   "RUSTSEC-2023-0071",
+  # encoding 0.2.33: an unmaintained-crate NOTICE, not a vulnerability, with no
+  # safe upgrade. It arrives with evtx 0.8.2, which arcform's `evtx_read`
+  # operator reads a Windows event log with, and which uses it to decode the
+  # log's ANSI strings. Drop this waiver when evtx moves off the crate.
+  "RUSTSEC-2021-0153",
+  # suppaftp 8.0.5: a VULNERABILITY. A carriage return or line feed in a user
+  # name, password or path ends the FTP command it is sent in and starts
+  # another, so whoever chooses those strings can send the server commands of
+  # their own inside the signed-in session. It arrives with arcform, which
+  # moves files to and from an FTP server through it, and with opendal's FTP
+  # service, which arcform lists a server's folders through. Both ask for
+  # suppaftp 8, so the fixed 10.0.2 cannot be chosen from here. The pinned
+  # arcform refuses a control character in the address a step gives for a
+  # store (`parse_store_url`), which every FTP step is read through, so a
+  # Protocol's author cannot put a line break in the server or path a step
+  # names, and a file is sent under the name in that address, not its own. What
+  # still reaches the client unchecked is the user name and password, and the
+  # names a server returns in a listing. A returned name is only sent back to
+  # that server. The user name and password come from the analyst's
+  # environment or saved credentials, or from a `dotenv:` file in the
+  # Protocol's folder, which its author can write; an author who supplies the
+  # sign-in that way sends commands in a session of their own and not the
+  # analyst's. Drop this waiver when arcform and opendal move to suppaftp
+  # 10.0.2 or later.
+  "RUSTSEC-2026-0271",
+  # async-std 1.13.2 and pin-utils 0.1.1: unmaintained-crate NOTICES, not
+  # vulnerabilities. async-std is discontinued, and pin-utils arrives under
+  # it. Both come with suppaftp 8.0.5, the FTP client above, whose async
+  # client is built on async-std. arcform and opendal's FTP service ask for
+  # suppaftp 8, so neither can be moved from here. Drop these with the waiver
+  # above, when arcform and opendal move to a suppaftp that is off async-std.
+  "RUSTSEC-2025-0052",
+  "RUSTSEC-2026-0441",
 ]

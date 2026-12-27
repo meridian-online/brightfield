@@ -131,6 +131,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
             .map(|c| ("opacity".to_string(), c.to_string())),
     );
     names.extend(
+        map.filter_column()
+            .map(|c| ("filter".to_string(), c.to_string())),
+    );
+    names.extend(
         map.facets()
             .fx
             .iter()
@@ -215,6 +219,12 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
         if let Some(v) = value {
             out.constants.insert(name.to_string(), json!(v));
         }
+    }
+    if let Some(anchor) = map.frame_anchor() {
+        out.constants.insert(
+            "frameAnchor".to_string(),
+            Value::String(anchor.wire_name().to_string()),
+        );
     }
 }
 

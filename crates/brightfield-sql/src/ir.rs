@@ -61,6 +61,9 @@ pub enum ScalarValue {
     Float(f64),
     /// An exact integer value — bare literal.
     Int(i64),
+    /// An exact numeric SQL literal (e.g. high-precision `DECIMAL` or
+    /// `UBIGINT` exceeding `i64::MAX`) emitted verbatim without `f64` rounding.
+    RawNumber(String),
     /// A string / categorical value — single-quoted, embedded quotes doubled.
     Text(String),
     /// A naive-`TIMESTAMP` microsecond epoch — `make_timestamp(us)`.
@@ -86,6 +89,7 @@ impl ScalarValue {
         match self {
             Self::Float(n) => n.to_string(),
             Self::Int(i) => i.to_string(),
+            Self::RawNumber(s) => s.clone(),
             Self::Text(s) => format!("'{}'", s.replace('\'', "''")),
             Self::TimestampMicros(us) => format!("make_timestamp({us})"),
             Self::TimestampTzMicros(us) => zoned_instant(&us.to_string()),
@@ -99,6 +103,7 @@ impl PartialEq for ScalarValue {
         match (self, other) {
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::RawNumber(a), Self::RawNumber(b)) => a == b,
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::TimestampMicros(a), Self::TimestampMicros(b)) => a == b,
             (Self::TimestampTzMicros(a), Self::TimestampTzMicros(b)) => a == b,
@@ -116,7 +121,7 @@ impl Hash for ScalarValue {
         match self {
             Self::Float(n) => n.to_bits().hash(state),
             Self::Int(i) | Self::TimestampMicros(i) | Self::TimestampTzMicros(i) => i.hash(state),
-            Self::Text(s) => s.hash(state),
+            Self::RawNumber(s) | Self::Text(s) => s.hash(state),
             Self::Bool(b) => b.hash(state),
         }
     }
@@ -556,6 +561,17 @@ pub enum QueryPlan {
         columns: Vec<String>,
     },
 
+    /// Inline row literals carried directly on a mark (`data: [{ ... }]`).
+    /// Renders `SELECT * FROM (VALUES (...), ...) AS _i("col1", ...)`, so a
+    /// mark carrying its own literal rows (such as annotation labels) executes
+    /// through the same batch and channel pipeline as a named table.
+    InlineRows {
+        /// Unquoted column names, in table order.
+        columns: Vec<String>,
+        /// Pre-formatted SQL literal expressions for each row, matching `columns`.
+        rows: Vec<Vec<String>>,
+    },
+
     /// `WHERE` clause with a predicate tree.
     Filter {
         input: Box<QueryPlan>,
@@ -739,6 +755,8 @@ impl QueryPlan {
             Self::Singleton { columns } => Self::Singleton {
                 columns: all(columns),
             },
+            // Literals written in the spec: they read no table and no column.
+            Self::InlineRows { .. } => self,
             Self::Filter { input, predicate } => Self::Filter {
                 input: inner(input),
                 predicate: match predicate {

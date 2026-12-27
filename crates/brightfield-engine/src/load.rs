@@ -749,6 +749,7 @@ impl Engine {
             facts_cache: HashMap::new(),
             bar_sums: std::cell::RefCell::default(),
             axis_kinds: std::cell::RefCell::default(),
+            column_min_max_cache: std::cell::RefCell::default(),
             type_source,
             type_source_error,
             given_labels: options.given_labels.clone(),

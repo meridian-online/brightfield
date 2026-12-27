@@ -3,12 +3,19 @@
 
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{AxisExtent, NavigationExtent, SqlPredicate};
+use brightfield_model::inputs::menu::PageMenuModel;
+use brightfield_model::inputs::search::PageSearchModel;
+use brightfield_model::inputs::slider::PageSliderModel;
+use brightfield_model::inputs::table::PageTableModel;
+use brightfield_model::inputs::{resolve_from_source, InputAction};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::pick::{as_value, Pick};
-use brightfield_shell::pipeline::{Composed, GestureBinding, LiveDashboard, PlotHandle};
+use brightfield_shell::pipeline::{AxisBound, Composed, GestureBinding, LiveDashboard, PlotHandle};
 use brightfield_spec::analysis::{build_legend_bindings, BrushKind, ChannelField, ComponentPath};
 use brightfield_spec::ast::{declared_table, MarkData, SpecValue};
+use brightfield_spec::layout::collect_input_nodes;
+use brightfield_spec::vocab::InputKind;
 use brightfield_sql::collect_marks;
 use brightfield_sql::ir::ScalarValue;
 use serde_json::Value;
@@ -49,7 +56,7 @@ pub fn interactions(
                     .find(|h| Some(&h.path) == plots.get(p).map(|x| &x.0)),
             ),
             (Some(p), _, Some(_), _) => legend(action, dash, plots.get(p).map(|x| x.0.as_str())),
-            (_, _, _, Some(_)) => input(action, composed),
+            (_, _, _, Some(_)) => input(action, dash, composed),
             _ => Doing::Unable("no such place".to_string()),
         };
         let (doing, counted) = match doing {
@@ -65,7 +72,22 @@ pub fn interactions(
             let source = action
                 .plot
                 .and_then(|p| plots.get(p))
-                .and_then(|(_, marks)| table(dash, marks, action.interactor.is_some()));
+                .and_then(|(_, marks)| table(dash, marks, action.interactor.is_some()))
+                .map(|t| quote(&t))
+                .or_else(|| {
+                    action.input.and_then(|idx| {
+                        let nodes = collect_input_nodes(dash.spec());
+                        let (_, inp) = nodes.get(idx)?;
+                        let from = resolve_from_source(inp)?;
+                        Some(dash.session().format_table_source(&from).0)
+                    })
+                })
+                .or_else(|| {
+                    plots
+                        .first()
+                        .and_then(|(_, marks)| table(dash, marks, false))
+                        .map(|t| quote(&t))
+                });
             match source
                 .ok_or_else(|| "no table to count".to_string())
                 .and_then(|t| count(dash, &t, predicate))
@@ -269,9 +291,14 @@ fn numbers(v: &Value) -> Option<[f64; 2]> {
 }
 
 /// A bound in the units an axis's column holds.
-fn bound(scale: Option<&Scale>, v: f64) -> ScalarValue {
-    match scale {
-        Some(Scale::Time { .. }) => ScalarValue::TimestampMicros((v * 1000.0).round() as i64),
+fn bound(scale: Option<&Scale>, kind: AxisBound, v: f64) -> ScalarValue {
+    match (kind, scale) {
+        (AxisBound::Time { zoned: true }, _) => {
+            ScalarValue::TimestampTzMicros((v * 1000.0).round() as i64)
+        }
+        (AxisBound::Time { zoned: false }, _) | (_, Some(Scale::Time { .. })) => {
+            ScalarValue::TimestampMicros((v * 1000.0).round() as i64)
+        }
         _ => ScalarValue::Float(v),
     }
 }
@@ -283,14 +310,15 @@ fn quote(name: &str) -> String {
 fn interval(
     plot: &PlotHandle,
     field: Option<&ChannelField>,
+    kind: AxisBound,
     axis: Channel,
     ends: [f64; 2],
 ) -> Option<SqlPredicate> {
     let scale = plot.scales.get(axis);
     Some(SqlPredicate::Interval {
         column: field?.clause(quote),
-        lo: bound(scale, ends[0].min(ends[1])),
-        hi: bound(scale, ends[0].max(ends[1])),
+        lo: bound(scale, kind, ends[0].min(ends[1])),
+        hi: bound(scale, kind, ends[0].max(ends[1])),
         meta: None,
     })
 }
@@ -398,22 +426,32 @@ fn select(name: &str, contributor: &ComponentPath, predicate: SqlPredicate) -> D
 
 fn predicate(binding: &GestureBinding, plot: &PlotHandle, value: &Value) -> Option<SqlPredicate> {
     match binding.kind {
-        BrushKind::IntervalX => {
-            interval(plot, binding.x_field.as_ref(), Channel::X, numbers(value)?)
-        }
-        BrushKind::IntervalY => {
-            interval(plot, binding.y_field.as_ref(), Channel::Y, numbers(value)?)
-        }
+        BrushKind::IntervalX => interval(
+            plot,
+            binding.x_field.as_ref(),
+            binding.x_bound,
+            Channel::X,
+            numbers(value)?,
+        ),
+        BrushKind::IntervalY => interval(
+            plot,
+            binding.y_field.as_ref(),
+            binding.y_bound,
+            Channel::Y,
+            numbers(value)?,
+        ),
         BrushKind::IntervalXY => Some(SqlPredicate::And(vec![
             interval(
                 plot,
                 binding.x_field.as_ref(),
+                binding.x_bound,
                 Channel::X,
                 numbers(value.get(0)?)?,
             )?,
             interval(
                 plot,
                 binding.y_field.as_ref(),
+                binding.y_bound,
                 Channel::Y,
                 numbers(value.get(1)?)?,
             )?,
@@ -440,6 +478,51 @@ fn point(field: Option<&ChannelField>, value: &Value) -> Option<SqlPredicate> {
 
 /// A pan or a zoom, as the frame it leaves in view.
 fn navigate(action: &Action, plot: &PlotHandle) -> Doing {
+    if !plot.pan_zoom.is_empty() {
+        let mut steps = Vec::new();
+        let mut counted = None;
+        for selection in &action.selections {
+            let Some(name) = selection.name.as_deref() else {
+                continue;
+            };
+            let Some(ends) = numbers(&selection.value) else {
+                continue;
+            };
+            for pz in &plot.pan_zoom {
+                if pz.x_selection.as_deref() == Some(name) {
+                    if let Some(pred) =
+                        interval(plot, pz.x_field.as_ref(), pz.x_bound, Channel::X, ends)
+                    {
+                        if counted.is_none() {
+                            counted = Some(pred.clone());
+                        }
+                        steps.push(Interaction::Select {
+                            name: name.to_string(),
+                            contributor: pz.contributor.clone(),
+                            predicate: pred,
+                        });
+                    }
+                }
+                if pz.y_selection.as_deref() == Some(name) {
+                    if let Some(pred) =
+                        interval(plot, pz.y_field.as_ref(), pz.y_bound, Channel::Y, ends)
+                    {
+                        if counted.is_none() {
+                            counted = Some(pred.clone());
+                        }
+                        steps.push(Interaction::Select {
+                            name: name.to_string(),
+                            contributor: pz.contributor.clone(),
+                            predicate: pred,
+                        });
+                    }
+                }
+            }
+        }
+        if !steps.is_empty() {
+            return Doing::Apply(steps, counted);
+        }
+    }
     let mut ends = action.selections.iter().filter_map(|s| numbers(&s.value));
     let axis = |channel: Channel, column: Option<&String>, ends: Option<[f64; 2]>| {
         // The capture holds a time in milliseconds, and an axis in microseconds.
@@ -487,11 +570,67 @@ fn legend(action: &Action, dash: &LiveDashboard, plot: Option<&str>) -> Doing {
     }
 }
 
-/// A widget, when the window draws a control for what it writes.
-fn input(action: &Action, composed: &Composed) -> Doing {
+/// A widget, driven through the same `brightfield_model::inputs` models the
+/// window draws on the page.
+fn input(action: &Action, dash: &LiveDashboard, composed: &Composed) -> Doing {
     let Some(selection) = action.selections.first() else {
         return Doing::Unable("nothing selected".to_string());
     };
+    let nodes = collect_input_nodes(dash.spec());
+    if let Some((path, inp)) = action.input.and_then(|i| nodes.get(i)) {
+        match inp.kind {
+            InputKind::Menu => {
+                if let Some(mut model) = PageMenuModel::from_input(dash.spec(), path, inp) {
+                    if let Err(err) = model.refresh(dash.session()) {
+                        return Doing::Unable(format!("menu refresh failed: {err}"));
+                    }
+                    let sv = json_to_spec_value(&selection.value);
+                    let Some(act) = model.choose_value(&sv) else {
+                        return Doing::Unable(format!("menu option not found: {sv:?}"));
+                    };
+                    return input_action_to_doing(act);
+                }
+            }
+            InputKind::Slider => {
+                if let Some(mut model) = PageSliderModel::from_input(dash.spec(), path, inp) {
+                    if let Err(err) = model.refresh(dash.session()) {
+                        return Doing::Unable(format!("slider refresh failed: {err}"));
+                    }
+                    let value = numbers(&selection.value)
+                        .map(|[_, hi]| hi)
+                        .or_else(|| selection.value.as_f64());
+                    let Some(v) = value else {
+                        return Doing::Unable("the slider takes a number".to_string());
+                    };
+                    if let Some(act) = model.action_for(v) {
+                        return input_action_to_doing(act);
+                    }
+                }
+            }
+            InputKind::Search => {
+                if let Some(model) = PageSearchModel::from_input(dash.spec(), path, inp) {
+                    let text = match &selection.value {
+                        Value::String(s) => s.clone(),
+                        other => text(other),
+                    };
+                    if let Some(act) = model.action_for_text(&text) {
+                        return input_action_to_doing(act);
+                    }
+                }
+            }
+            InputKind::Table => {
+                if let Some(mut model) = PageTableModel::from_input(dash.spec(), path, inp) {
+                    if let Err(err) = model.refresh(dash.session()) {
+                        return Doing::Unable(format!("table refresh failed: {err}"));
+                    }
+                    let Some(act) = model.action_for_row(0) else {
+                        return Doing::Unable("table has no row 0 to hover".to_string());
+                    };
+                    return input_action_to_doing(act);
+                }
+            }
+        }
+    }
     let name = selection.name.clone().unwrap_or_default();
     if composed.params.iter().any(|c| c.name == name) {
         let Some(v) = selection.value.as_f64() else {
@@ -512,6 +651,50 @@ fn input(action: &Action, composed: &Composed) -> Doing {
         }
     }
     Doing::Unable("no control drawn".to_string())
+}
+
+fn input_action_to_doing(action: InputAction) -> Doing {
+    match action {
+        InputAction::SetParam { name, value } => {
+            Doing::Apply(vec![Interaction::SetParam { name, value }], None)
+        }
+        InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        } => Doing::Apply(
+            vec![Interaction::Select {
+                name,
+                contributor,
+                predicate: predicate.clone(),
+            }],
+            Some(predicate),
+        ),
+        InputAction::ClearSelect { name, contributor } => {
+            Doing::Apply(vec![Interaction::ClearSelect { name, contributor }], None)
+        }
+    }
+}
+
+fn json_to_spec_value(v: &Value) -> SpecValue {
+    match v {
+        Value::Null => SpecValue::Null,
+        Value::Bool(b) => SpecValue::Bool(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                SpecValue::Integer(i)
+            } else {
+                SpecValue::Float(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Value::String(s) => SpecValue::String(s.clone()),
+        Value::Array(items) => SpecValue::Array(items.iter().map(json_to_spec_value).collect()),
+        Value::Object(map) => SpecValue::Object(
+            map.iter()
+                .map(|(k, val)| (k.clone(), json_to_spec_value(val)))
+                .collect(),
+        ),
+    }
 }
 
 /// What puts an interaction back.
@@ -556,11 +739,8 @@ fn table(dash: &LiveDashboard, marks: &[usize], by_interactor: bool) -> Option<S
     }
 }
 
-fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<u64, String> {
-    let sql = format!(
-        "SELECT count(*) AS n FROM {} WHERE {predicate}",
-        quote(table)
-    );
+fn count(dash: &LiveDashboard, table_sql: &str, predicate: &SqlPredicate) -> Result<u64, String> {
+    let sql = format!("SELECT count(*) AS n FROM {table_sql} WHERE {predicate}");
     let batches = dash
         .region_reader()?
         .query(&sql)
@@ -572,4 +752,77 @@ fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<
     n.and_then(|v| v.first().and_then(Value::as_f64))
         .map(|n| n as u64)
         .ok_or_else(|| "no count".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_action_over_timestamptz_writes_utc_bounds_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { select: intervalX, as: $brush }
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
+"#;
+        let mut dash = LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+
+        let hour_ms = |h: i64| (1_704_067_200_000_i64 + h * 3_600_000) as f64;
+        let value = serde_json::json!([hour_ms(10), hour_ms(14)]);
+        let pred = predicate(binding, plot0, &value).expect("predicate built");
+        assert!(
+            matches!(
+                pred,
+                SqlPredicate::Interval {
+                    lo: ScalarValue::TimestampTzMicros(_),
+                    hi: ScalarValue::TimestampTzMicros(_),
+                    ..
+                }
+            ),
+            "expected TimestampTzMicros, got {pred:?}"
+        );
+
+        dash.apply(Interaction::Select {
+            name: binding.selection.clone(),
+            contributor: binding.contributor.clone(),
+            predicate: pred,
+        })
+        .expect("apply brush");
+        let batches = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark runs");
+        let mut hours: Vec<i64> = batches
+            .iter()
+            .flat_map(|b| {
+                b.column_by_name("v")
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<arrow::array::Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        hours.sort_unstable();
+        assert_eq!(hours, vec![10, 11, 12, 13, 14]);
+    }
 }

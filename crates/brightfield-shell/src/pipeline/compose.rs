@@ -32,13 +32,15 @@ use brightfield_render::scale::{
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
     colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
-    plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
+    layer_has_rows_to_draw, plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
     unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
-use brightfield_spec::analysis::{build_brushable_bindings, rows_page, ComponentPath};
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::analysis::{
+    build_brushable_bindings, build_pan_zoom_bindings, rows_page, ChannelField, ComponentPath,
+};
+use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
@@ -61,11 +63,42 @@ use vello::Scene;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
-    interval_controls, param_controls, unkeyed_outline_fault, ComposeTimings, Composed,
-    GestureBinding, MarkFault, TileTiming,
+    interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
+    GestureBinding, MarkFault, PanZoomBinding, TileTiming,
 };
 use crate::design::Mode;
 use crate::pick::{DrawnMark, Pick};
+
+/// How an Arrow column type writes its brushed interval bounds.
+fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
+    use arrow::datatypes::DataType;
+    match dt {
+        DataType::Date32 | DataType::Date64 => AxisBound::Time { zoned: false },
+        DataType::Timestamp(_, zone) => AxisBound::Time {
+            zoned: zone.is_some(),
+        },
+        _ => AxisBound::Number,
+    }
+}
+
+/// The item index `i` of `{plot_path}/plot[{i}]/...`, matching the order
+/// `brightfield_spec::analysis::interactor_channels` walks a plot's items.
+fn plot_item_index(plot_path: &str, child_path: &str) -> Option<usize> {
+    let rest = child_path.strip_prefix(plot_path)?.strip_prefix("/plot[")?;
+    let end = rest.find(']')?;
+    rest[..end].parse().ok()
+}
+
+/// Sort key placing marks before `at` nearest-first, then marks from `at`
+/// onward nearest-first, and unparsed indices last.
+fn interactor_mark_order(at: Option<usize>, mark: Option<usize>) -> (u8, usize) {
+    match (at, mark) {
+        (Some(at), Some(m)) if m < at => (0, at - m),
+        (Some(at), Some(m)) => (1, m - at),
+        (_, Some(m)) => (2, m),
+        (_, None) => (3, 0),
+    }
+}
 
 /// **Whether `spec` is a page of rows alone** ([`rows_page`]): the dashboard
 /// written for a table with no column to chart
@@ -209,6 +242,7 @@ fn skipped_plot_handle(
         layout: ChartLayout::new(0.0, 0.0),
         marks: plot_marks,
         gestures: Vec::new(),
+        pan_zoom: Vec::new(),
         committed_rect: None,
         x_column,
         y_column,
@@ -311,13 +345,23 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
     })
 }
 
+/// Whether `mark` is a decorative backdrop or literal annotation (countries
+/// map backdrop, `hexgrid` mesh, or inline-row mark carried on `data: [...]`)
+/// that keeps returning rows even when every source-backed data mark on the
+/// same plot has been emptied by a selection or navigation viewport.
+fn is_frame_backdrop(mark: &Mark) -> bool {
+    super::is_countries_backdrop(mark)
+        || mark.kind == MarkKind::Hexgrid
+        || matches!(mark.data, Some(MarkData::Inline(_)))
+}
+
 /// For each mark, what it draws without its selection, where that selection is
 /// what left its plot's data marks with no rows. `None` where the plot has
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// `hexgrid` draws a mesh over no data, so neither keeps a plot from counting
-/// as emptied.
+/// backdrops, `hexgrid`, and inline-row annotation marks carry no filtered
+/// table rows, so none of them keeps a plot from counting as emptied.
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -337,9 +381,7 @@ pub(super) fn rows_without_selection(
         let answered: Vec<(usize, &Vec<RecordBatch>)> = group
             .mark_indices
             .iter()
-            .filter(|&&mi| {
-                !super::is_countries_backdrop(marks[mi]) && marks[mi].kind != MarkKind::Hexgrid
-            })
+            .filter(|&&mi| !is_frame_backdrop(marks[mi]))
             .filter_map(|&mi| Some((mi, results.get(mi)?.as_ref().ok()?)))
             .collect();
         if !answered
@@ -440,8 +482,7 @@ pub(super) fn compose_from_results(
                 // rides out on the composition so the window can say which
                 // mark the engine refused and why. See [`Composed::mark_faults`].
                 eprintln!("warning: skipping mark {i}: {e}");
-                let keys = session.map(Session::geometry_keys);
-                let own = unkeyed_outline_fault(marks[i], keys, &e.to_string());
+                let own = unkeyed_outline_fault(marks[i], &spec.params, session, &e.to_string());
                 mark_faults.push(MarkFault {
                     mark: i,
                     own: own.is_some(),
@@ -502,6 +543,8 @@ pub(super) fn compose_from_results(
         || build_brushable_bindings(spec),
         Session::brushable_bindings,
     );
+    let pan_zoom_all =
+        session.map_or_else(|| build_pan_zoom_bindings(spec), Session::pan_zoom_bindings);
     let mark_paths: Vec<String> = collect_marks_with_paths(spec)
         .into_iter()
         .map(|(_, path)| path)
@@ -813,29 +856,45 @@ pub(super) fn compose_from_results(
             let has_non_backdrop = group
                 .mark_indices
                 .iter()
-                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
-            let non_backdrop_drawn = drawn
-                .iter()
-                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
+                .any(|&mi| !is_frame_backdrop(marks[mi]));
+            let non_backdrop_drawn = drawn.iter().any(|&mi| !is_frame_backdrop(marks[mi]));
             if chart_data.is_empty() || (has_non_backdrop && !non_backdrop_drawn) {
                 // A plot whose data marks each queried clean and came back with no
                 // rows — no engine refusal touched this group (`mark_faults`
-                // carries no entry for any of its marks) and the plot itself has
-                // a navigated extent in force. A countries backdrop (`geo` over
-                // the bundled countries source) still returns polygons when every
-                // data mark returns zero rows, so a map whose non-backdrop marks
-                // all came back empty takes this same path while keeping the
-                // drawn backdrop underneath. That second condition is what makes
-                // this the empty-under-NAVIGATION case rather than an ordinary
-                // empty result: an unnavigated plot with no marks to draw keeps
-                // today's behaviour (dropped below), because there is no "held
-                // frame" for it to stay honest about.
+                // carries no entry for any of its marks) — keeps its frame when
+                // either a navigated extent is in force or a grid mark in the
+                // plot declared explicit numeric `xDomain`/`yDomain` ends that
+                // left zero rows (`standalone_raster_emptied_by_written_domain_keeps_frame_and_scales`).
+                // A countries backdrop (`geo` over the bundled countries source)
+                // still returns polygons when the data marks return zero rows,
+                // so a map whose non-backdrop marks came back empty takes this
+                // same path while keeping the drawn backdrop underneath. An
+                // unnavigated plot with no explicit grid domain and no marks to
+                // draw keeps today's behaviour (dropped below), because there
+                // is no held frame for it to stay honest about.
                 let no_faults = !group
                     .mark_indices
                     .iter()
                     .any(|mi| mark_faults.iter().any(|f| f.mark == *mi));
+                let grid_has_written_domains = plot_node.is_some_and(|node| {
+                    let domains = read_domains_in(node, &spec.params);
+                    (domains.x.ends().is_some() || domains.y.ends().is_some())
+                        && group.mark_indices.iter().any(|&mi| {
+                            matches!(
+                                marks[mi].kind,
+                                MarkKind::Density
+                                    | MarkKind::DensityX
+                                    | MarkKind::DensityY
+                                    | MarkKind::Raster
+                                    | MarkKind::Heatmap
+                                    | MarkKind::Contour
+                            )
+                        })
+                });
                 if let (true, Some(session)) = (
-                    plot_extent.is_some() && no_faults && any_real_batch,
+                    ((plot_extent.is_some() && any_real_batch)
+                        || (plot_extent.is_none() && grid_has_written_domains))
+                        && no_faults,
                     session,
                 ) {
                     // Fetch each missing mark's real column types first, with no
@@ -899,7 +958,7 @@ pub(super) fn compose_from_results(
                                     beyond_frame: beyond_frame.get(mi).copied().unwrap_or(false),
                                 });
                             }
-                            navigated_empty = true;
+                            navigated_empty = plot_extent.is_some();
                         } else {
                             synthetic_batches.clear();
                         }
@@ -1056,6 +1115,7 @@ pub(super) fn compose_from_results(
                     bottom: 4.0,
                     left: 4.0,
                 }
+                .fit_in(rect.width, rect.height, 0.0, 0.0)
             } else {
                 sample_band_margins(
                     {
@@ -1075,8 +1135,8 @@ pub(super) fn compose_from_results(
                     base_bottom_floor,
                 )
             };
-            let base_layout =
-                ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
+            let mut base_layout = ChartLayout::with_margins(rect.width, rect.height, base_margins);
+            base_layout.insets = insets.fit_in(base_layout.plot_width(), base_layout.plot_height());
             for d in &mut chart_data {
                 d.layout = base_layout;
             }
@@ -1121,8 +1181,9 @@ pub(super) fn compose_from_results(
             let layout = if pre_pinned.is_some() || !untitled_fixed {
                 base_layout
             } else {
-                let grown_layout =
-                    ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
+                let mut grown_layout = ChartLayout::with_margins(rect.width, rect.height, margins);
+                grown_layout.insets =
+                    insets.fit_in(grown_layout.plot_width(), grown_layout.plot_height());
                 for d in &mut chart_data {
                     d.layout = grown_layout;
                 }
@@ -1246,7 +1307,8 @@ pub(super) fn compose_from_results(
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
                 .and_then(|node| {
-                    if colour_override_applies(&plot_marks) {
+                    let coloured = crate::shelf::coloured_marks_of(node, Some(&plot_marks));
+                    if colour_override_applies(&coloured) {
                         Some(ColourOverride::of_plot(node, &spec.params))
                     } else if colour_categories_apply(&plot_marks) {
                         Some(ColourOverride::of_plot(node, &spec.params).categorical_only())
@@ -1294,7 +1356,7 @@ pub(super) fn compose_from_results(
             // and why, on the tile and on an export's stderr alike.
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
-                .filter(|&&k| refs[k].batch.num_rows() > 0)
+                .filter(|&&k| layer_has_rows_to_draw(refs[k]))
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
@@ -1338,6 +1400,7 @@ pub(super) fn compose_from_results(
                     .map(|l| (l.text, l.rect))
                 })
                 .collect();
+            let drawn_schemas: Vec<_> = chart_data.iter().map(|d| d.batch.schema()).collect();
             drop(refs);
             drop(chart_data);
 
@@ -1457,6 +1520,52 @@ pub(super) fn compose_from_results(
                     channels: channel_maps[mi].clone(),
                 })
             };
+            let axis_bound = |interactor_path: &str,
+                              channel: Channel,
+                              field: Option<&ChannelField>| {
+                let Some(field) = field else {
+                    return AxisBound::Number;
+                };
+                let col = field.name();
+                let at = plot_item_index(&plot.path, interactor_path);
+                let mut order: Vec<usize> = (0..drawn.len()).collect();
+                order.sort_by_key(|&k| {
+                    interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[drawn[k]]))
+                });
+                for &k in &order {
+                    if channel_maps[drawn[k]].get(channel) == Some(col) {
+                        if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                            return axis_bound_from_type(f.data_type());
+                        }
+                    }
+                }
+                for &k in &order {
+                    if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                        return axis_bound_from_type(f.data_type());
+                    }
+                }
+                if let Some(session) = session {
+                    let mut undrawn: Vec<usize> = group
+                        .mark_indices
+                        .iter()
+                        .copied()
+                        .filter(|mi| {
+                            !drawn.contains(mi) && channel_maps[*mi].get(channel) == Some(col)
+                        })
+                        .collect();
+                    undrawn.sort_by_key(|&mi| {
+                        interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[mi]))
+                    });
+                    for mi in undrawn {
+                        if let Ok(schema) = session.mark_schema(mi) {
+                            if let Ok(f) = schema.field_with_name(col) {
+                                return axis_bound_from_type(f.data_type());
+                            }
+                        }
+                    }
+                }
+                AxisBound::Number
+            };
             let gestures = brushable
                 .iter()
                 .filter(|b| b.parent_plot.0 == plot.path)
@@ -1466,11 +1575,30 @@ pub(super) fn compose_from_results(
                     kind: b.kind,
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
+                    x_bound: axis_bound(&b.interactor_path.0, Channel::X, b.channels.x.as_ref()),
+                    y_bound: axis_bound(&b.interactor_path.0, Channel::Y, b.channels.y.as_ref()),
                     pick: b.pick.as_ref().map(|source| Pick {
                         mark: drawn_mark(&source.mark),
                         behind: source.behind.iter().filter_map(drawn_mark).collect(),
                         source: source.clone(),
                     }),
+                })
+                .collect();
+            let pan_zoom: Vec<PanZoomBinding> = pan_zoom_all
+                .iter()
+                .filter(|b| b.parent_plot.0 == plot.path)
+                .map(|b| PanZoomBinding {
+                    contributor: b.contributor.clone(),
+                    axes: b.axes,
+                    zoom: b.zoom,
+                    x_selection: b.x_selection.clone(),
+                    y_selection: b.y_selection.clone(),
+                    x_field: b.x_field.clone(),
+                    y_field: b.y_field.clone(),
+                    x_bound: axis_bound(&b.interactor_path.0, Channel::X, b.x_field.as_ref()),
+                    y_bound: axis_bound(&b.interactor_path.0, Channel::Y, b.y_field.as_ref()),
+                    plot_x_column: b.plot_x_column.clone(),
+                    plot_y_column: b.plot_y_column.clone(),
                 })
                 .collect();
             let (undrawn_splits, on_screen): (Vec<usize>, Vec<usize>) =
@@ -1479,13 +1607,22 @@ pub(super) fn compose_from_results(
                         missing_split_column(batch, channel_maps[mi].facets()).is_some()
                     })
                 });
+            let hover_marks: Vec<usize> = on_screen
+                .iter()
+                .copied()
+                .filter(|&mi| {
+                    batches[mi].as_ref().is_some_and(|batch| {
+                        brightfield_render::mark::mark_draws_any_row(batch, &channel_maps[mi])
+                    })
+                })
+                .collect();
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
             let hover = (!scales.is_split())
                 .then(|| {
                     hover_layer(
                         &group.mark_indices,
-                        &on_screen,
+                        &hover_marks,
                         &marks,
                         &channel_maps,
                         &scales,
@@ -1500,7 +1637,8 @@ pub(super) fn compose_from_results(
                 &batches,
                 &channel_maps,
                 &scales,
-                session.map(Session::geometry_keys),
+                &spec.params,
+                session,
             );
             // A map keeps its shape, so in a box taller than it needs it sits
             // lower than the box's top, and the band at its right starts level
@@ -1540,6 +1678,7 @@ pub(super) fn compose_from_results(
                 layout,
                 marks: plot_marks,
                 gestures,
+                pan_zoom,
                 x_column: plot_x_column,
                 y_column: plot_y_column,
                 group_column: plot_group_column,
@@ -1600,7 +1739,10 @@ pub(super) fn compose_from_results(
     };
 
     let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
-    let no_charts = page_has_no_charts(spec);
+    let page_inputs =
+        brightfield_spec::layout::placed_inputs_with(spec, viewport, &concat_title_height);
+    let inputs_only = collect_marks(spec).is_empty() && !page_inputs.is_empty();
+    let no_charts = page_has_no_charts(spec) || inputs_only;
     if placements.is_empty() && any_active && !no_charts {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
@@ -1626,12 +1768,14 @@ pub(super) fn compose_from_results(
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.x + p.rect.width)
+            .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         let h = plots
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.y + p.rect.height)
+            .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         (w, h)
@@ -1639,12 +1783,14 @@ pub(super) fn compose_from_results(
         let w = placed
             .iter()
             .map(|p| p.rect.x + p.rect.width)
+            .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
             .chain(concat_titles.iter().map(|ct| ct.rect.x + ct.rect.width))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
         let h = placed
             .iter()
             .map(|p| p.rect.y + p.rect.height)
+            .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
             .chain(concat_titles.iter().map(|ct| ct.rect.y + ct.rect.height))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1686,8 +1832,9 @@ pub(super) fn compose_from_results(
         height,
         title,
         plots,
-        params: param_controls(spec),
-        intervals: interval_controls(spec),
+        params: param_controls(spec, inputs.session),
+        intervals: interval_controls(spec, inputs.session),
+        page_inputs,
         // Attached by the load path, which is the only place that holds the
         // ParseOutput. `compose_from_results` is also reached on every
         // re-present after an interaction, where re-deriving diagnostics from
@@ -1977,12 +2124,7 @@ fn format_check_end(v: f64) -> String {
 
 /// Format an RGBA colour as `#rrggbb` when a written colour string is absent.
 fn rgba_hex(c: [f32; 4]) -> String {
-    let ch = |v: f32| -> u8 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            (v.clamp(0.0, 1.0) * 255.0).round() as u8
-        }
-    };
+    let ch = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     format!("#{:02x}{:02x}{:02x}", ch(c[0]), ch(c[1]), ch(c[2]))
 }
 

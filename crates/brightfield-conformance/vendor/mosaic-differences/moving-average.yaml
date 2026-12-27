@@ -8,8 +8,3 @@
   mosaic: currentColor
   brightfield: the mark's default colour
   cause: inherited-colour
-- layer: 4
-  at: input 1 (menu), choose
-  mosaic: $frame is [-3, 3]
-  brightfield: no control drawn
-  cause: inputs

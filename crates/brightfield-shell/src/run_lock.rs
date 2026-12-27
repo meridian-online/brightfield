@@ -20,6 +20,8 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// The file a run locks, in the folder arc keeps its own records in.
 const LOCK_FILE: &str = "brightfield-run.lock";
@@ -85,6 +87,28 @@ pub fn wait(dir: &Path) -> RunLock {
     match file.lock() {
         Ok(()) => RunLock { _file: Some(file) },
         Err(e) => unlocked(dir, &e),
+    }
+}
+
+/// [`wait`], returning `None` if `cancelled` is raised before the lock becomes
+/// available.
+pub(crate) fn wait_unless_cancelled(dir: &Path, cancelled: &AtomicBool) -> Option<RunLock> {
+    let mut logged = false;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(lock) = try_take(dir) {
+            return Some(lock);
+        }
+        if !logged {
+            eprintln!(
+                "waiting for another run of {} to finish before running it",
+                dir.display()
+            );
+            logged = true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

@@ -53,6 +53,25 @@ pub(super) enum AfterOpen {
 /// opened.
 const OPEN_PROTOCOL_BANNER: &str = "open-protocol";
 
+/// Stack size for worker threads that open or preview Protocols, reload panels, parse SQL,
+/// execute DuckDB queries, compose dashboards, check secrets, or render reports (8 MiB, matching
+/// the macOS main thread's default instead of Rust's 2 MiB worker default).
+pub(crate) use brightfield_engine::WORKER_STACK_BYTES;
+
+/// Spawn a named background worker with [`WORKER_STACK_BYTES`] (8 MiB), matching
+/// `std::thread::spawn`'s contract for callers that do not fall back to the UI thread.
+pub(crate) fn spawn_worker<F, T>(name: &str, f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(f)
+        .expect("failed to spawn worker thread")
+}
+
 /// A saved Protocol's open under way on a worker: reading its data file, typing its columns and
 /// running its chart's marks, or running a Protocol of the analyst's own files through arc, none
 /// of which the window waits for.
@@ -126,10 +145,10 @@ pub(super) enum MadeRead {
 /// that needs no window, done before the window takes it.
 pub(super) enum OpenRead {
     /// A saved Protocol read back as its document ([`Boot::open`]).
-    Saved(Result<Boot, String>),
+    Saved(Result<Box<Boot>, String>),
     /// A Protocol of the analyst's own files of one source in the folder named, run through arc, its table's grid
     /// copy opened and its saved chart drawn over it.
-    OneSource(PathBuf, Result<OneSourceRead, String>),
+    OneSource(PathBuf, Result<Box<OneSourceRead>, String>),
     /// A Protocol of the analyst's own files of several tables in the folder named, run through arc for the model its
     /// folder holds, and the runner it ran with, which the model pane keeps.
     Model(
@@ -183,6 +202,28 @@ fn archive_handed_over(
     }
 }
 
+/// An open held one frame while the "Fetching an extension" banner draws.
+pub(super) enum PendingOpen {
+    Paths {
+        paths: Vec<PathBuf>,
+        how: crate::telemetry::events::OpenHow,
+    },
+    Selected {
+        paths: Vec<PathBuf>,
+        joins: Vec<crate::own_files::AcceptedJoin>,
+        name_as: Option<PathBuf>,
+        how: crate::telemetry::events::OpenHow,
+    },
+}
+
+impl PendingOpen {
+    pub(super) fn first_path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Paths { paths, .. } | Self::Selected { paths, .. } => paths.first(),
+        }
+    }
+}
+
 /// The files and folders `request` names, none for a link.
 pub(super) fn request_paths(request: &crate::open_queue::OpenRequest) -> Vec<PathBuf> {
     use crate::open_queue::OpenRequest;
@@ -190,7 +231,9 @@ pub(super) fn request_paths(request: &crate::open_queue::OpenRequest) -> Vec<Pat
         OpenRequest::Path(path) | OpenRequest::AddSource(path) => vec![path.clone()],
         OpenRequest::Paths(paths)
         | OpenRequest::AddSources(paths)
-        | OpenRequest::AddJoined(paths, _) => paths.clone(),
+        | OpenRequest::AddJoined(paths, _)
+        | OpenRequest::AddFromFolder { paths, .. }
+        | OpenRequest::MakeFromSources { paths, .. } => paths.clone(),
         // A pasted table's file is not written yet, and goes in the Protocol's own folder.
         OpenRequest::Link(_) | OpenRequest::AddPasted(..) => Vec::new(),
     }
@@ -362,7 +405,7 @@ impl MeridianApp {
         let dir = protocol.dir.to_string_lossy().into_owned();
         match Boot::of_one_source(opened, protocol, None, self.mode) {
             Ok(read) => {
-                self.adopt_one_source_boot_inner(ctx, read, OneSourceOpenKind::Reload, true);
+                self.adopt_one_source_boot_inner(ctx, *read, OneSourceOpenKind::Reload, true);
             }
             Err(e) => self.say_protocol_open_failed(ctx, &dir, e),
         }
@@ -466,7 +509,7 @@ impl MeridianApp {
                     crate::data_file::open_one_table_in_mode(&protocol, self.mode)?
                 };
                 let read = Boot::of_one_source(opened, protocol, None, self.mode)?;
-                self.adopt_one_source_boot(ctx, read, OneSourceOpenKind::New);
+                self.adopt_one_source_boot(ctx, *read, OneSourceOpenKind::New);
                 Ok(())
             }
             _ => {
@@ -551,7 +594,7 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         dir: &std::path::Path,
-        read: Result<OneSourceRead, String>,
+        read: Result<Box<OneSourceRead>, String>,
         telemetry: ProtocolOpenTelemetry,
     ) {
         match read {
@@ -563,7 +606,7 @@ impl MeridianApp {
                     }
                     ProtocolOpenTelemetry::Internal => OneSourceOpenKind::Reload,
                 };
-                self.adopt_one_source_boot(ctx, read, kind);
+                self.adopt_one_source_boot(ctx, *read, kind);
             }
             Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }
@@ -593,9 +636,11 @@ impl MeridianApp {
         self.own_protocol = own_protocol;
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
-        let label = opened_name.unwrap_or_else(|| self.title());
-        self.toasts
-            .push(Toast::new(Severity::Success, format!("Opened {label}")));
+        if !self.suppress_open_toast {
+            let label = opened_name.unwrap_or_else(|| self.title());
+            self.toasts
+                .push(Toast::new(Severity::Success, format!("Opened {label}")));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }
@@ -679,12 +724,112 @@ impl MeridianApp {
                 )
                 .body(message),
             );
-            self.pending_open = Some((paths, how));
+            self.pending_open = Some(PendingOpen::Paths { paths, how });
             ctx.request_repaint();
             return;
         }
         self.telemetry_open_how = how;
         self.open_paths_now(ctx, &paths);
+    }
+
+    /// Open files explicitly selected in the sources browser as a new Protocol,
+    /// fetching any DuckDB extension they need first.
+    pub(super) fn open_selected_knowing_how(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<std::path::PathBuf>,
+        joins: Vec<crate::own_files::AcceptedJoin>,
+        name_as: Option<std::path::PathBuf>,
+        installed: &[String],
+        how: crate::telemetry::events::OpenHow,
+    ) {
+        let mut needed: Vec<&'static str> = Vec::new();
+        for path in &paths {
+            for ext in crate::data_file::extensions_likely_needed(path) {
+                if !needed.contains(&ext) {
+                    needed.push(ext);
+                }
+            }
+        }
+        if let Some(message) = crate::data_file::fetch_message(&needed, installed) {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("open-fetching-extension"),
+                    Severity::Warning,
+                    "Fetching an extension",
+                )
+                .body(message),
+            );
+            self.pending_open = Some(PendingOpen::Selected {
+                paths,
+                joins,
+                name_as,
+                how,
+            });
+            ctx.request_repaint();
+            return;
+        }
+        self.telemetry_open_how = how;
+        self.open_selected_now(ctx, paths, joins, name_as);
+    }
+
+    pub(super) fn open_selected_now(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<std::path::PathBuf>,
+        joins: Vec<crate::own_files::AcceptedJoin>,
+        name_as: Option<std::path::PathBuf>,
+    ) {
+        let Some(first) = paths.first() else {
+            return;
+        };
+        self.notifications
+            .dismiss(NotificationId::new(REST_NOT_OPENED_BANNER));
+        self.notifications
+            .dismiss(NotificationId::new("open-skipped"));
+        self.notifications
+            .dismiss(NotificationId::new("open-fetching-extension"));
+        let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
+            self.say_open_failed(
+                ctx,
+                &first.to_string_lossy(),
+                "Brightfield cannot run Protocols in this window.".to_string(),
+            );
+            return;
+        };
+        let mode = self.mode;
+        if self.opens_on_a_worker && !self.carries_unsaved_mark() {
+            let banner_path = name_as
+                .as_deref()
+                .unwrap_or(first.as_path())
+                .to_string_lossy()
+                .into_owned();
+            let how = self.telemetry_open_how;
+            let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
+                let read = Boot::make_protocol_of_selected_cancellable(
+                    &paths,
+                    &joins,
+                    name_as.as_deref(),
+                    &runner,
+                    mode,
+                    cancel,
+                );
+                OpenRead::Made(paths, read, runner)
+            });
+            self.begin_opening(
+                ctx,
+                &banner_path,
+                read,
+                true,
+                ProtocolOpenTelemetry::User(how),
+                AfterOpen::Nothing,
+            );
+            return;
+        }
+        self.drop_opening();
+        let read =
+            Boot::make_protocol_of_selected(&paths, &joins, name_as.as_deref(), &runner, mode);
+        self.land_made(ctx, &paths, read, runner);
     }
 
     /// What one gesture handed over, opened without the wait for a frame. One path opens as
@@ -741,13 +886,19 @@ impl MeridianApp {
             // What opens, named as the route found it: a file inside a Protocol is that
             // Protocol's, not a Protocol itself.
             let (dir, what) = match &route {
-                Route::Existing(dir) if dir == handed => (
-                    dir,
-                    format!(
-                        "{} is a Protocol, so it opened on its own",
-                        display_name(dir)
-                    ),
-                ),
+                Route::Existing(dir)
+                    if dir == handed
+                        || (handed.is_dir()
+                            && handed.join(arc::spec::MANIFEST_FILENAME).is_file()) =>
+                {
+                    (
+                        dir,
+                        format!(
+                            "{} is a Protocol, so it opened on its own",
+                            display_name(dir)
+                        ),
+                    )
+                }
                 Route::Existing(dir) => (
                     dir,
                     format!(
@@ -796,8 +947,8 @@ impl MeridianApp {
             };
             let first = first.to_string_lossy().into_owned();
             let how = self.telemetry_open_how;
-            let read = Box::new(move || {
-                let read = Boot::make_protocol_of(&paths, &runner, mode);
+            let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
+                let read = Boot::make_protocol_of_cancellable(&paths, &runner, mode, cancel);
                 OpenRead::Made(paths, read, runner)
             });
             self.begin_opening(
@@ -848,13 +999,6 @@ impl MeridianApp {
             }
             Ok(MadeRead::Model(protocol)) => {
                 self.open_model_pane(ctx, protocol, runner, true);
-                // A folder whose tables dovetail proposes joins between opens the browser on its
-                // canvas, by every way in, so its joins are accepted before the analyst works on
-                // the model, unless the browser cannot show the folder; a workbook or database
-                // opens on the model.
-                if rest.is_empty() && first.is_dir() {
-                    self.offer_folder_joins(ctx, first);
-                }
             }
             // A database that needs a file beside it, such as its write-ahead log, asks for its
             // folder in the managed edition, and opens once that is granted.
@@ -957,12 +1101,24 @@ impl MeridianApp {
         // its files are checked as they are; an open is checked as `admit` routes it.
         let paths = request_paths(&request);
         let held = match request {
-            OpenRequest::AddSource(_) | OpenRequest::AddSources(_) | OpenRequest::AddJoined(..) => {
+            OpenRequest::AddSource(_)
+            | OpenRequest::AddSources(_)
+            | OpenRequest::AddJoined(..)
+            | OpenRequest::AddFromFolder { .. } => {
                 let needed = crate::grants::store().needs(&paths);
                 self.hold_for_grants(
                     ctx,
                     needed,
                     crate::ask_grant::why_source,
+                    GrantThen::Request(request.clone(), how),
+                )
+            }
+            OpenRequest::MakeFromSources { .. } => {
+                let needed = crate::grants::store().needs(&paths);
+                self.hold_for_grants(
+                    ctx,
+                    needed,
+                    crate::ask_grant::why_open,
                     GrantThen::Request(request.clone(), how),
                 )
             }
@@ -989,6 +1145,57 @@ impl MeridianApp {
             }
         }
         match request {
+            // A dropped or opened folder with two or more top-level data files
+            // (not counting .json files) opens the Add sources sheet first so
+            // only the ticked files load. A folder with one such file skips the
+            // list. Both editions list the folder itself rather than its parent.
+            OpenRequest::Path(path)
+                if !self.close_after_runs
+                    && path.is_dir()
+                    && matches!(
+                        crate::open_queue::route(&path),
+                        crate::open_queue::Route::New(_)
+                    )
+                    && crate::sources_browser::folder_opens_sources_list(
+                        &path,
+                        &crate::sources_browser::Disk,
+                    ) =>
+            {
+                let folder = path.clone();
+                self.show_folder_sources_browser(
+                    ctx,
+                    &path,
+                    super::BrowserTarget::NewProtocol { folder, how },
+                );
+            }
+            OpenRequest::AddSource(path)
+                if !self.close_after_runs
+                    && path.is_dir()
+                    && crate::sources_browser::folder_opens_sources_list(
+                        &path,
+                        &crate::sources_browser::Disk,
+                    ) =>
+            {
+                let folder = path.clone();
+                if self.front_door_is_live() {
+                    self.show_folder_sources_browser(
+                        ctx,
+                        &path,
+                        super::BrowserTarget::NewProtocol { folder, how },
+                    );
+                } else if self.protocol_taking_sources().is_some() {
+                    self.show_folder_sources_browser(
+                        ctx,
+                        &path,
+                        super::BrowserTarget::AddToProtocol {
+                            folder: Some(folder),
+                            how,
+                        },
+                    );
+                } else {
+                    self.say_sources_refused(ctx);
+                }
+            }
             // A lone data file reopens the Protocol it already has, or asks which of several,
             // before anything is left: a Protocol is made of it only when none reads it.
             OpenRequest::Path(path) if self.lone_data_file(&path) => {
@@ -1016,6 +1223,10 @@ impl MeridianApp {
                     }
                 }
             }
+            // Files confirmed from the folder picker make a new Protocol in the Protocols folder.
+            OpenRequest::MakeFromSources { .. } => {
+                self.leave_to_make_a_protocol(ctx, request, how);
+            }
             // Adding a source keeps the Protocol open, but replaces what the canvas shows, so a
             // draft is asked about first, as before a rename.
             // Data with no Protocol of its own has one made of it in the Protocols folder.
@@ -1034,6 +1245,7 @@ impl MeridianApp {
             | OpenRequest::AddSource(_)
             | OpenRequest::AddSources(_)
             | OpenRequest::AddJoined(..)
+            | OpenRequest::AddFromFolder { .. }
             | OpenRequest::AddPasted(..) => {
                 self.leave_open(ctx, request, how);
             }
@@ -1146,6 +1358,24 @@ impl MeridianApp {
             OpenRequest::AddJoined(paths, joins) => {
                 self.add_sources(ctx, &paths, Some(&joins), how);
             }
+            OpenRequest::AddFromFolder {
+                paths,
+                joins,
+                name_as,
+            } => {
+                self.add_sources_named(ctx, &paths, Some(&joins), name_as, how);
+            }
+            OpenRequest::MakeFromSources {
+                paths,
+                joins,
+                name_as,
+            } => {
+                let installed = self
+                    .installed_extensions
+                    .clone()
+                    .unwrap_or_else(crate::data_file::installed_extensions);
+                self.open_selected_knowing_how(ctx, paths, joins, name_as, &installed, how);
+            }
             OpenRequest::AddPasted(table, name) => self.add_pasted(ctx, &table, &name, how),
         }
     }
@@ -1237,8 +1467,8 @@ impl MeridianApp {
     /// onto `queue`, behind anything waiting there.
     #[must_use]
     pub fn opening_from(mut self, queue: crate::open_queue::OpenQueue) -> Self {
-        for request in self.open_queue.drain() {
-            queue.push(request);
+        while let Some((request, how)) = self.open_queue.pop_with_how() {
+            queue.push_with_how(request, how);
         }
         self.open_queue = queue;
         self
@@ -1357,6 +1587,120 @@ impl MeridianApp {
         telemetry: ProtocolOpenTelemetry,
     ) {
         self.open_protocol_path_then(ctx, path, telemetry, None);
+    }
+
+    /// **Open the Protocol in `dir` again after it was stepped back to an
+    /// earlier version**, synchronously, and report whether it actually opened.
+    ///
+    /// Returns `Err` without mutating the window's open document or pushing any
+    /// success toast when reopening (including the preview run of an own-files
+    /// Protocol) fails, so [`Self::step_protocol_back`] can roll the folder
+    /// back and report the failure plainly.
+    pub(super) fn reopen_stepped_back(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+    ) -> Result<(), String> {
+        let prev_suppress = std::mem::replace(&mut self.suppress_open_toast, true);
+        let result = self.reopen_stepped_back_inner(ctx, dir);
+        self.suppress_open_toast = prev_suppress;
+        result
+    }
+
+    fn reopen_stepped_back_inner(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+    ) -> Result<(), String> {
+        self.drop_opening();
+        self.join_workbench.worker.drain_dir(dir);
+        self.reference_joins.drain_dir(dir);
+        if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
+            self.try_open_restricted(ctx, dir, Some(beyond))?;
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        let path = manifest.to_string_lossy().into_owned();
+        if crate::own_files::empty_protocol_dir(dir).is_some() {
+            let protocol = crate::own_files::OwnProtocol {
+                dir: dir.to_path_buf(),
+                sources: Default::default(),
+                profiles: Vec::new(),
+            };
+            let said = format!("Opened {}", display_name(&protocol.dir));
+            self.adopt_empty_protocol(ctx, protocol, said);
+            return Ok(());
+        }
+        if crate::own_files::one_source_protocol_dir(dir).is_some() {
+            let runner = self
+                .runner
+                .clone()
+                .or_else(crate::run::Runner::this_binary)
+                .ok_or_else(|| "Brightfield cannot run Protocols in this window.".to_string())?;
+            let read = Boot::reopen_one_source(dir, &runner, self.mode)?;
+            self.adopt_one_source_boot(ctx, *read, OneSourceOpenKind::Reload);
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
+        if crate::own_files::own_protocol_dir(dir).is_some() {
+            let runner = self
+                .runner
+                .clone()
+                .or_else(crate::run::Runner::this_binary)
+                .ok_or_else(|| "Brightfield cannot run Protocols in this window.".to_string())?;
+            let prev_grid = self
+                .model
+                .as_ref()
+                .filter(|m| !m.shown())
+                .map(|m| m.grid_table.clone());
+            let crate::own_files::Reopened { protocol, refused } =
+                crate::own_files::reopen_preserving_tables(dir, &runner)?;
+            let doc = crate::model_pane::ModelPane::open(protocol, runner)?;
+            let fallback_table = doc
+                .model
+                .datasets
+                .iter()
+                .find(|d| crate::model_inspector::materialised(&doc.model, &d.name))
+                .map(|d| d.name.clone());
+            self.adopt_model_pane(ctx, doc, false, false);
+            if let Some(refused_path) = refused {
+                self.note_refused_step_file(refused_path);
+            }
+            if let Some(prev_table) = prev_grid {
+                let declared_in_manifest = |name: &str| {
+                    arc::spec::Manifest::load(dir).is_ok_and(|manifest| {
+                        manifest.steps.iter().any(|s| {
+                            s.name.eq_ignore_ascii_case(name)
+                                || s.produces.iter().any(|p| p.eq_ignore_ascii_case(name))
+                        })
+                    })
+                };
+                let target = prev_table
+                    .filter(|name| {
+                        self.model.as_ref().is_some_and(|m| {
+                            crate::model_inspector::materialised(&m.doc.model, name)
+                                || (declared_in_manifest(name)
+                                    && crate::model_inspector::table_exists(dir, name)
+                                        .unwrap_or(false))
+                        })
+                    })
+                    .or(fallback_table);
+                if let Some(table) = target {
+                    let _ = self.open_model_in_grid(
+                        ctx,
+                        &brightfield_render::model_scene::Selection::Dataset(table),
+                    );
+                }
+            }
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
+        let flow = self.protocol.doc.model.flow();
+        let boot = Boot::open_in_mode(&path, flow, None, self.mode)?;
+        self.land_protocol_open(ctx, &path, ProtocolOpenTelemetry::Internal, Ok(boot));
+        self.join_workbench.invalidate_dir(dir);
+        Ok(())
     }
 
     /// [`Self::open_protocol_path`], with the read of a Protocol's data file and chart on a
@@ -1498,25 +1842,29 @@ impl MeridianApp {
                 return false;
             };
             let mode = self.mode;
-            let read: Box<dyn FnOnce() -> OpenRead + Send> = if one_source {
-                Box::new(move || {
-                    let read = Boot::reopen_one_source(&dir, &runner, mode);
-                    OpenRead::OneSource(dir, read)
-                })
-            } else {
-                Box::new(move || {
-                    let read = crate::own_files::reopen(&dir, &runner);
-                    OpenRead::Model(dir, read, runner)
-                })
-            };
+            let read: Box<dyn FnOnce(&crate::own_files::OpenCancel) -> OpenRead + Send> =
+                if one_source {
+                    Box::new(move |cancel| {
+                        let read = Boot::reopen_one_source_cancellable(&dir, &runner, mode, cancel);
+                        OpenRead::OneSource(dir, read)
+                    })
+                } else {
+                    Box::new(move |cancel| {
+                        let read = crate::own_files::reopen_cancellable(&dir, &runner, cancel);
+                        OpenRead::Model(dir, read, runner)
+                    })
+                };
             return self.begin_opening(ctx, path, read, true, telemetry, then);
         }
         let flow = self.protocol.doc.model.flow();
         let mode = self.mode;
         if let Some(then) = then {
             let asked = path.to_string();
-            let read =
-                Box::new(move || OpenRead::Saved(Boot::open_in_mode(&asked, flow, None, mode)));
+            let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
+                OpenRead::Saved(
+                    Boot::open_in_mode_cancellable(&asked, flow, None, mode, cancel).map(Box::new),
+                )
+            });
             return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
         let opened = Boot::open_in_mode(path, flow, None, mode);
@@ -1532,7 +1880,7 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         path: &str,
-        read: Box<dyn FnOnce() -> OpenRead + Send>,
+        read: Box<dyn FnOnce(&crate::own_files::OpenCancel) -> OpenRead + Send>,
         writes: bool,
         telemetry: ProtocolOpenTelemetry,
         then: AfterOpen,
@@ -1547,11 +1895,14 @@ impl MeridianApp {
         }
         let (send, answer) = std::sync::mpsc::channel();
         let wake = ctx.clone();
+        let cancel = crate::own_files::OpenCancel::default();
+        let worker_cancel = cancel.clone();
         // Taken back from the worker when no thread could be made for it, to run here.
         let read = std::sync::Arc::new(std::sync::Mutex::new(Some(read)));
         let on_the_worker = std::sync::Arc::clone(&read);
         let spawned = std::thread::Builder::new()
             .name("open-protocol".to_string())
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 // The window is woken however the open ends, so a panic in it is reported on
                 // the next frame and does not leave the banner standing over a held queue.
@@ -1565,26 +1916,32 @@ impl MeridianApp {
                 // Declared after the guard so it drops first: the frame the guard wakes finds
                 // the channel closed, and reports a panic then rather than at the next input.
                 let send = send;
+                if worker_cancel.is_cancelled() {
+                    return;
+                }
                 let read = on_the_worker.lock().ok().and_then(|mut read| read.take());
                 // A window that moved on has dropped the receiver, and the document with it.
                 if let Some(read) = read {
-                    let _ = send.send(read());
+                    let _ = send.send(read(&worker_cancel));
                 }
             });
         let worker = match spawned {
-            Ok(worker) => worker,
+            Ok(worker) => super::OpenWorker {
+                handle: worker,
+                cancel,
+            },
             Err(e) => {
                 // No thread to open on: it opens here, as it did before there was one.
                 eprintln!("warning: {path}: opening on the window's thread: {e}");
                 let read = read.lock().ok().and_then(|mut read| read.take());
                 if let Some(read) = read {
-                    self.land_opened(ctx, path, telemetry, read(), then);
+                    self.land_opened(ctx, path, telemetry, read(&cancel), then);
                 }
                 return false;
             }
         };
-        self.open_writers.retain(|w| !w.is_finished());
-        self.open_readers.retain(|w| !w.is_finished());
+        self.open_writers.retain(|w| !w.handle.is_finished());
+        self.open_readers.retain(|w| !w.handle.is_finished());
         if writes {
             self.open_writers.push(worker);
         } else {
@@ -1655,7 +2012,7 @@ impl MeridianApp {
 
     /// Whether `named`, a Protocol's folder or a file in it, is in a folder sources are being
     /// added to, by the name it had before the add or has since, however either path is spelt.
-    fn being_added_to(&self, named: &std::path::Path) -> bool {
+    pub(super) fn being_added_to(&self, named: &std::path::Path) -> bool {
         let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         self.adds_left
             .iter()
@@ -1920,7 +2277,9 @@ impl MeridianApp {
         let report_only = self.grant_report_only;
         self.grant_report_only = report_only || then == AfterOpen::Launch;
         match opened {
-            OpenRead::Saved(opened) => self.land_protocol_open(ctx, path, telemetry, opened),
+            OpenRead::Saved(opened) => {
+                self.land_protocol_open(ctx, path, telemetry, opened.map(|b| *b));
+            }
             // These say a failure under a banner of their own, so the one saying the Protocol is
             // opening goes first.
             OpenRead::OneSource(dir, read) => {
@@ -2080,10 +2439,12 @@ impl MeridianApp {
                 grid_sort: self.grid_sort,
                 opened_at: now_secs(),
             });
-        self.toasts.push(Toast::new(
-            Severity::Success,
-            format!("Opened {}", self.title()),
-        ));
+        if !self.suppress_open_toast {
+            self.toasts.push(Toast::new(
+                Severity::Success,
+                format!("Opened {}", self.title()),
+            ));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }
@@ -2107,7 +2468,7 @@ impl MeridianApp {
     pub fn pending_open(&self) -> Option<&str> {
         self.pending_open
             .as_ref()
-            .and_then(|(paths, _)| paths.first())
+            .and_then(PendingOpen::first_path)
             .and_then(|path| path.to_str())
     }
 
@@ -2222,6 +2583,63 @@ impl MeridianApp {
     /// folder, so a rename, a move or a source added waits for it as it waits for a run.
     #[must_use]
     pub fn open_writing(&self) -> bool {
-        self.adding_sources() || self.open_writers.iter().any(|w| !w.is_finished())
+        self.adding_sources() || self.open_writers.iter().any(|w| !w.handle.is_finished())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `open-protocol` worker thread carries an 8 MiB stack (matching macOS's
+    /// main thread rather than Rust's 2 MiB worker default) so parsing a Protocol
+    /// step with CTEs and deeply nested subqueries succeeds off the UI thread.
+    #[test]
+    fn open_protocol_worker_parses_deeply_nested_cte_sql_without_stack_overflow() {
+        let mut app = MeridianApp::headless(Boot::empty(), crate::design::Mode::Light);
+        let ctx = egui::Context::default();
+        // Build a CREATE TABLE ... AS WITH ... statement with nested subqueries
+        // that uses deep sqlparser frames without hitting sqlparser's recursion limit.
+        let mut inner = "SELECT id, value FROM raw_orders".to_string();
+        for _ in 0..8 {
+            inner = format!("SELECT * FROM ({inner})");
+        }
+        let sql = format!(
+            "CREATE OR REPLACE TABLE orders AS WITH host AS ({inner}) SELECT host.* FROM host"
+        );
+        let parsed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let parsed_worker = std::sync::Arc::clone(&parsed);
+        let started = app.begin_opening(
+            &ctx,
+            "nested-sql-probe",
+            Box::new(move |_cancel: &crate::own_files::OpenCancel| {
+                let assets = brightfield_protocol::sql_assets::extract_statement_assets(&sql);
+                let ok = assets.iter().any(|stmt| {
+                    matches!(
+                        stmt,
+                        brightfield_protocol::sql_assets::StatementAssets::Parsed {
+                            produced: Some(rel),
+                            ..
+                        } if rel == "orders"
+                    )
+                });
+                parsed_worker.store(ok, std::sync::atomic::Ordering::Release);
+                OpenRead::Saved(Err("probe done".to_string()))
+            }),
+            false,
+            ProtocolOpenTelemetry::Internal,
+            AfterOpen::Nothing,
+        );
+        assert!(started, "open-protocol worker thread must spawn");
+        for worker in app.open_readers.drain(..) {
+            worker
+                .handle
+                .join()
+                .expect("open-protocol worker must complete without overflowing its stack");
+        }
+        assert!(
+            parsed.load(std::sync::atomic::Ordering::Acquire),
+            "extract_statement_assets must parse the nested CTE statement on the worker"
+        );
     }
 }

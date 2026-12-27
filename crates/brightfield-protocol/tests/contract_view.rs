@@ -512,3 +512,26 @@ fn a_table_with_no_dashboard_is_given_the_generated_ones_node() {
     );
     assert_eq!(untouched.nodes.len(), view.graph.nodes.len());
 }
+
+/// The committed `hashed_run.contract.json` fixture carries one asset with a
+/// recorded SHA-256 content hash alongside row count and byte size, and one
+/// asset from the same run whose hash is null.
+#[test]
+fn hashed_run_fixture_carries_recorded_content_hash() {
+    let view = load_contract(&fixture("hashed_run.contract.json")).expect("hashed contract loads");
+
+    let orders = &view.assets["asset.orders_hashed.orders"];
+    assert_eq!(orders.row_count, Some(120));
+    assert_eq!(orders.bytes, Some(8192));
+    assert_eq!(
+        orders.content_hash.as_deref(),
+        Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+    );
+    assert!(orders.materialized);
+
+    let summary = &view.assets["asset.orders_hashed.order_summary"];
+    assert_eq!(summary.row_count, Some(4));
+    assert_eq!(summary.bytes, None);
+    assert_eq!(summary.content_hash, None);
+    assert!(summary.materialized);
+}

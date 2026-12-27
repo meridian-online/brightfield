@@ -38,7 +38,7 @@ pub(super) const RENDERED_CHANNEL_FIELDS: &[&str] = &[
 
 /// Mark options whose map is not a value a channel is computed from: the order
 /// of a band, the extra channels by name, and the tooltip's own options.
-pub(super) const NOT_CHANNEL_FIELDS: &[&str] = &["sort", "channels", "tip"];
+pub(super) const NOT_CHANNEL_FIELDS: &[&str] = &["sort", "channels", "tip", "filter"];
 
 /// The two positional channels a `bin` + `count` pair can occupy, in the order
 /// [`binned_histogram`] tries them: `bin` on `x` counting on `y` (a `rectY`
@@ -180,6 +180,11 @@ pub(super) fn binned_histogram(
 ///   ([`PER_ROW_FIELDS`]): a dot sized by a column has a size a row, which a
 ///   grouped row does not hold. A `text` mark's label is the exception where a
 ///   group has one value for it: the group's own column, or an aggregate.
+/// - **No non-count aggregate over a group or facet column.** A non-count
+///   aggregate aliases to its source column, so naming the group column (or a
+///   mark facet `fx`/`fy`) would emit two columns of that name and draw the
+///   group value in place of the summary. `{count: col}` aliases to
+///   `__bf_count` and stays distinct.
 ///
 /// `{count: col}` is `COUNT(col)`, which leaves out the rows with no value in
 /// `col`, and `{count:}` is `COUNT(*)`, as in Mosaic.
@@ -221,6 +226,13 @@ pub(super) fn banded_aggregate(
                 return None;
             }
             let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
+            if func != AggregateFunc::Count
+                && column
+                    .as_deref()
+                    .is_some_and(|col| col == group_column || mark_facet_matches(parent, col))
+            {
+                return None;
+            }
             Some(BandedAggregate {
                 value_channel,
                 func,
@@ -228,6 +240,19 @@ pub(super) fn banded_aggregate(
                 label: label.clone(),
             })
         })
+}
+
+/// Whether `parent` splits into panels on `col` (`fx` or `fy`, without
+/// `facet: null` or `facet: false`), which adds `col` to the grouped query's
+/// `GROUP BY` keys.
+fn mark_facet_matches(parent: &serde_yaml::Mapping, col: &str) -> bool {
+    let off = matches!(
+        parent.get(serde_yaml::Value::String("facet".to_string())),
+        Some(serde_yaml::Value::Null | serde_yaml::Value::Bool(false))
+    );
+    !off && ["fx", "fy"]
+        .iter()
+        .any(|f| plain_column_at(parent, f).is_some_and(|c| !c.is_empty() && c == col))
 }
 
 /// Whether `field` holds something other than one constant for the whole mark:
@@ -650,6 +675,9 @@ pub(super) fn consumed_option_shape_is_readable(
         }
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        ("text", "frameAnchor") => val
+            .as_str()
+            .is_some_and(|s| crate::layout::FrameAnchor::from_wire(s).is_some()),
         ("text", "fontSize") => match val {
             serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
             serde_yaml::Value::String(s) => {
@@ -1260,7 +1288,9 @@ mod tests {
     }
 
     /// A mark with a value of its own a row, or a column that would split each
-    /// group, is not summarised, and nor is a kind that draws no summary.
+    /// group, is not summarised, and nor is a kind that draws no summary. A
+    /// non-count aggregate that names its own group or facet column is refused
+    /// too, because its alias would collide with the group key.
     #[test]
     fn a_mark_split_beyond_its_groups_is_not_summarised() {
         for mark in [
@@ -1270,12 +1300,77 @@ mod tests {
             "{ mark: barY, y: { avg: wind } }",
             "{ mark: barX, x: weather, y: { avg: wind } }",
             "{ mark: text, x: weather, y: { avg: wind }, text: rain }",
+            "{ mark: dot, x: wind, y: { sum: wind } }",
+            "{ mark: dot, x: wind, y: { avg: wind } }",
+            "{ mark: dot, x: wind, y: { min: wind } }",
+            "{ mark: dot, x: wind, y: { max: wind } }",
+            "{ mark: barY, x: wind, y: { sum: wind } }",
+            "{ mark: line, x: wind, y: { sum: wind } }",
+            "{ mark: areaY, x: wind, y: { sum: wind } }",
+            "{ mark: text, x: wind, y: { sum: wind }, text: wind }",
+            "{ mark: dot, x: weather, y: { sum: wind }, fx: wind }",
+            "{ mark: dot, x: weather, y: { sum: wind }, fy: wind }",
         ] {
             let y = y_of(mark);
             assert!(
                 !matches!(y, Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))),
                 "{mark}: {y:?}"
             );
+        }
+
+        // `count` aliases to `__bf_count`, so counting the group column does
+        // not collide with the group key; `facet: false` turns the facet off.
+        for (mark, want) in [
+            (
+                "{ mark: dot, x: wind, y: { count: wind } }",
+                summary(AggregateFunc::Count, Some("wind")),
+            ),
+            (
+                "{ mark: dot, x: wind, y: { count: } }",
+                summary(AggregateFunc::Count, None),
+            ),
+            (
+                "{ mark: dot, x: weather, y: { sum: wind }, fx: wind, facet: false }",
+                summary(AggregateFunc::Sum, Some("wind")),
+            ),
+        ] {
+            assert_eq!(y_of(mark), want, "{mark}");
+        }
+
+        // Same check along `x` (such as `barX` and `dot`).
+        for mark in [
+            "{ mark: barX, y: wind, x: { sum: wind } }",
+            "{ mark: dot, y: wind, x: { sum: wind } }",
+        ] {
+            let out = parse_spec(&format!("plot:\n  - {mark}\n"), Format::Yaml).expect("parses");
+            let Some(Component::Plot(plot)) = &out.spec.root else {
+                panic!("expected a plot")
+            };
+            let Component::Mark(parsed) = &plot.items[0] else {
+                panic!("expected a mark")
+            };
+            assert!(
+                !matches!(
+                    parsed.options.get("x"),
+                    Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                ),
+                "{mark}: {:?}",
+                parsed.options.get("x")
+            );
+            assert!(
+                !crate::analysis::mark_could_summarise(parsed, "x"),
+                "{mark}"
+            );
+            // It is computed under a name of its own instead.
+            assert!(
+                matches!(
+                    parsed.options.get("x"),
+                    Some(ValueOrParamRef::Value(SpecValue::Transform(_)))
+                ),
+                "{mark}: {:?}",
+                parsed.options.get("x")
+            );
+            assert!(out.warnings.is_empty(), "{mark}: {:?}", out.warnings);
         }
     }
 

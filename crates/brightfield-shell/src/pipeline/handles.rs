@@ -14,7 +14,8 @@ use brightfield_spec::layout::{Rect, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::ParseWarning;
 
-use super::GestureBinding;
+use super::{GestureBinding, PanZoomBinding};
+use crate::navigation::AxisLock;
 
 /// One placed plot of the composed dashboard, carried beside the scene so the
 /// shell can act on the chart rather than merely picture it: the margin
@@ -42,6 +43,10 @@ pub struct PlotHandle {
     /// release of the button is put to each of them, so a plot with a brush and
     /// a click on a bar answers both.
     pub gestures: Vec<GestureBinding>,
+    /// The pan and pan-and-zoom interactors the plot's spec declares, in file
+    /// order. Empty when the plot declares none (it then keeps Brightfield's
+    /// default view navigation).
+    pub pan_zoom: Vec<PanZoomBinding>,
     /// **This plot's own committed selection, as its raster-local pixel
     /// rectangle** — the same box `ink_committed_selections` washes,
     /// resolved through the *displayed* scales at compose time rather than
@@ -229,6 +234,34 @@ impl PlotHandle {
             .map_or(column, |(_, label)| label)
     }
 
+    /// Which axes this plot's declared pan/zoom interactors allow panning, or
+    /// `None` when the plot declares no pan/zoom interactor.
+    #[must_use]
+    pub fn declared_pan_lock(&self) -> Option<AxisLock> {
+        let x = self.pan_zoom.iter().any(|p| p.axes.moves_x());
+        let y = self.pan_zoom.iter().any(|p| p.axes.moves_y());
+        match (x, y) {
+            (true, true) => Some(AxisLock::Both),
+            (true, false) => Some(AxisLock::XOnly),
+            (false, true) => Some(AxisLock::YOnly),
+            (false, false) => None,
+        }
+    }
+
+    /// Which axes this plot's declared pan/zoom interactors allow wheel zooming,
+    /// or `None` when zoom is disabled (such as `pan`, `panX`, `panY`).
+    #[must_use]
+    pub fn declared_zoom_lock(&self) -> Option<AxisLock> {
+        let x = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_x());
+        let y = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_y());
+        match (x, y) {
+            (true, true) => Some(AxisLock::Both),
+            (true, false) => Some(AxisLock::XOnly),
+            (false, true) => Some(AxisLock::YOnly),
+            (false, false) => None,
+        }
+    }
+
     /// Whether the composition drew this plot. A plot it skipped
     /// ([`crate::pipeline::PlotPlacement::Skip`]) stands in at no size, its
     /// marks still listed.
@@ -281,10 +314,10 @@ impl PlotHandle {
     /// on this plot paints inside.
     ///
     /// The parse refuses a spec whose declared size cannot hold its margins
-    /// (`brightfield_spec::layout::plot_frame_fault`), but the window can
-    /// place a plot smaller than it declared, and this returns what the layout
-    /// holds either way — so a caller clamping into it takes `min` and `max`
-    /// rather than `f64::clamp`, which panics on an inverted range.
+    /// (`brightfield_spec::layout::plot_frame_fault`), and [`ChartLayout`]
+    /// collapses a tile placed smaller than its margins to zero width or
+    /// height inside the tile rather than inverting it. Callers clamping into
+    /// it still use `min`/`max` defensively rather than `f64::clamp`.
     #[must_use]
     pub fn data_area(&self) -> Rect {
         Rect::new(
@@ -379,7 +412,7 @@ pub struct ShapeLayer {
     pub mark: usize,
     /// The drawn shapes, as pixel paths in the plot's own coordinates.
     pub features: brightfield_render::mark::GeoFeatures,
-    /// The table the layer reads, when it names one.
+    /// The table the layer reads, with any `$param` resolved, when it names one.
     pub table: Option<String>,
     /// How the table takes its shapes from a table of shapes through a key,
     /// when the Protocol's model says so: what a click needs to name the
@@ -526,15 +559,18 @@ fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
 }
 
 /// The [`ShapeLayer`] of a plot, given the marks it drew in draw order, the
-/// batches and channel maps they were drawn with, the plot's scales, and the
-/// tables the Protocol's model says take their shapes through a key.
+/// batches and channel maps they were drawn with, the plot's scales, the
+/// spec's declared parameters, and the live session holding current parameter
+/// values and the tables the Protocol's model says take their shapes through a
+/// key.
 pub(super) fn shape_layer(
     drawn: &[usize],
     marks: &[&brightfield_spec::ast::Mark],
     batches: &[Option<RecordBatch>],
     maps: &[ChannelMap],
     scales: &ScaleSet,
-    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+    params: &indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
+    session: Option<&brightfield_engine::Session>,
 ) -> Option<ShapeLayer> {
     let geo: Vec<usize> = drawn
         .iter()
@@ -550,9 +586,12 @@ pub(super) fn shape_layer(
     let batch = batches.get(mark)?.as_ref()?;
     let map = &maps[mark];
     let table = match &marks[mark].data {
-        Some(MarkData::From { source, .. }) => Some(source.clone()),
+        Some(MarkData::From { source, .. }) => {
+            Some(super::resolved_table(source, session, params).to_string())
+        }
         _ => None,
     };
+    let keys = session.map(brightfield_engine::Session::geometry_keys);
     let key = table.as_ref().and_then(|t| keys?.get(t)).cloned();
     let rows = batch.num_rows();
     let keys = key

@@ -18,11 +18,10 @@
 //!
 //! **Framework-free by contract:** no UI framework, no vello — pure data + geometry,
 //! so `brightfield-render` can draw the result and the whole pipeline is
-//! unit-testable without pixels. (The `arc` dependency links DuckDB into the
-//! build — its private engine compiles into the library — but nothing on this
-//! crate's paths ever opens a database.) Everything on the graph/layout path is
-//! `BTreeMap`/`BTreeSet`/`Vec` — **no `HashMap` anywhere** — so the same input
-//! always yields the same coordinates.
+//! unit-testable without pixels. (The graph/layout path does not open a
+//! database; [`cte_measure`] is the opt-in read-only DuckDB probe for CTE
+//! `DESCRIBE` schemas and `EXPLAIN` row estimates.) The graph/layout path uses
+//! `BTreeMap`/`BTreeSet`/`Vec` (no `HashMap`) so coordinates stay deterministic.
 //!
 //! **Dependency chain:** `brightfield-sql` (statement parse) -> this crate ->
 //! `brightfield-render` (asset_scene) -> `brightfield-shell` (the Protocol
@@ -36,6 +35,7 @@ pub mod collapse;
 pub mod contract;
 pub mod contract_graph;
 pub mod cte;
+pub mod cte_measure;
 pub mod display;
 pub mod error;
 pub mod filter;
@@ -46,7 +46,9 @@ pub mod marks;
 pub mod nav;
 pub mod panel;
 pub mod preview;
+pub mod protocol_history;
 pub mod report_file;
+pub mod selector;
 pub mod sheet;
 pub mod silver;
 pub mod sql_assets;
@@ -67,21 +69,27 @@ pub use collapse::{
     FamilyTile, FoldState, FoldedGraph, GroupBand, StageBand, AUTO_FOLD_STEP_THRESHOLD,
 };
 pub use contract::{
-    parse_contract, Contract, SkipReason, SUPPORTED_CONTRACT_FAMILIES, SUPPORTED_CONTRACT_VERSION,
+    parse_contract, Contract, PossibleCopy, SkipReason, SUPPORTED_CONTRACT_FAMILIES,
+    SUPPORTED_CONTRACT_VERSION,
 };
 pub use contract_graph::{
     apply_stream, build_contract_view, downstream_steps, AssetMeta, ContractView, RunView,
     SeamStatus, StepView,
 };
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
+pub use cte_measure::{
+    cte_probes, format_estimated_rows, measure_ctes_in_db, measure_ctes_in_db_cancellable,
+    measure_ctes_on_connection, CteColumn, CteMeasureOutcome, CteMeasurement, CteProbe,
+    DEFAULT_CTE_MEASURE_DEADLINE,
+};
 pub use error::Error;
 pub use filter::{
     evaluate_filter, step_matches_filter, FilterMatches, FilterSignals, FilterState,
     LineageDirection,
 };
 pub use graph::{
-    build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
-    Edge, Seam, SeamKind,
+    build_graph_from_reading, build_graph_from_reading_unmarked, degrades, AssetGraph, AssetKind,
+    AssetNode, Degradation, Degrade, Edge, Seam, SeamKind,
 };
 pub use layout::{layout, Flow, Layout, LayoutConfig};
 pub use manifest::{
@@ -89,8 +97,11 @@ pub use manifest::{
 };
 pub use nav::{Dir, FoldOutcome, ProtocolNav};
 pub use panel::{
-    inspector_for, kind_label, outline_order, outline_rows, step_facts_for, InspectorFacts,
-    OutlineRow, StepFacts,
+    inspector_for, inspector_for_with_cte, kind_label, outline_order, outline_rows, step_facts_for,
+    InspectorFacts, OutlineRow, StepFacts,
+};
+pub use selector::{
+    parse_query, HopBound, QueryExpr, SelectorAtom, SelectorClause, SelectorIssue, StatusFilter,
 };
 pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
 pub use stage::{

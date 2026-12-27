@@ -1,25 +1,10 @@
-- layer: 3
-  at: plot 1, mark 1 (barX), x
-  mosaic: 10 values, 1 to 61, sum 114 (#264bcf4f)
-  brightfield: 10 values, 17 to 139, sum 468 (#a371e2d3)
-  cause: inputs
-- layer: 3
-  at: plot 1, mark 1 (barX), y
-  mosaic: '10 values, 10 different: AUS x1, CAN x1, CHN x1 (#8b46ef60)'
-  brightfield: '10 values, 10 different: ARG x1, AUS x1, BRA x1 (#572e5633)'
-  cause: inputs
-- layer: 3
-  at: plot 1, x scale
-  mosaic: linear 0 to 61
-  brightfield: linear 0 to 139
-  cause: inputs
-- layer: 3
-  at: plot 1, y scale
-  mosaic: 'band, USA first, CAN last, 10 values, 10 different: AUS x1, CAN x1, CHN x1 (#8b46ef60)'
-  brightfield: 'band, USA first, JPN last, 10 values, 10 different: ARG x1, AUS x1, BRA x1 (#572e5633)'
-  cause: inputs
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $query is archery
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (barX), x
+  mosaic: 56 values, 0 to 8, sum 8
+  brightfield: 10 values, 0 to 8, sum 8 (#9186e999)
+  cause: rows-past-a-limit
+- layer: 4
+  at: input 1 (menu), choose, plot 1 mark 1 (barX), y
+  mosaic: '56 values, 56 different: AUS x1, AUT x1, AZE x1'
+  brightfield: '10 values, 10 different: AUS x1, AUT x1, AZE x1 (#bf452704)'
+  cause: rows-past-a-limit
