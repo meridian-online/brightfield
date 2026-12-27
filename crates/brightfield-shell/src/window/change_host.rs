@@ -266,9 +266,15 @@ impl MeridianApp {
     /// Ask the worker for the pictures of the rows in view that have none.
     fn picture_changes(&mut self, ctx: &egui::Context, mode: Mode) {
         let layer = self.charts.shelf.active_layer;
+        let picture_rev = self
+            .charts
+            .doc
+            .shelf_kept_page()
+            .map_or(0, |(live, _)| live.pictures().revision());
         let Some(change) = self.charts.change.as_mut() else {
             return;
         };
+        change.on_pictures_revision(picture_rev);
         let missing = change.unpictured();
         if missing.is_empty() {
             return;
@@ -292,7 +298,15 @@ impl MeridianApp {
         let placements = doc
             .shelf_kept_page()
             .and_then(|(live, _)| doc.opening_placements_for(live.spec()));
-        let page = (dir, placements);
+        let (pictures, snap_rev) = match doc
+            .shelf_kept_page()
+            .map(|(live, _)| live.pictures().read_only_snapshot())
+        {
+            Some((store, rev)) => (Some(store), rev),
+            None => (None, picture_rev),
+        };
+        change.set_pictures_revision(snap_rev);
+        let page = (dir, placements, pictures);
         change.make_pictures(charts, page, mode, &self.charts.change_worker, ctx);
     }
 

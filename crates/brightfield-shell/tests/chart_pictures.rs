@@ -255,3 +255,114 @@ fn a_map_of_pictures_is_laid_out_as_any_map() {
     let words = |c: &Composed| c.scene.encoding().resources.glyph_runs.len();
     assert_eq!(words(&pictures), words(&vectors));
 }
+
+/// Opening the Change section over an `image` mark chart reuses the page's
+/// picture store rather than issuing duplicate requests, draws no missing-picture
+/// note once the page's picture has landed, and redraws thumbnails when a
+/// still-loading picture finishes landing.
+#[test]
+fn the_change_section_draws_a_charts_pictures_without_asking_again() {
+    use crate::support::scenes::Window;
+    use brightfield_shell::outcomes::Part;
+
+    let server = Server::start(false);
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("people.yaml");
+    std::fs::write(&path, server.chart(&["/a.png"])).expect("written");
+    let mut boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+        .expect("the chart opens live");
+    boot.stacked_tiles = Some(0);
+    let mut win = Window::open_with_runner(boot, None);
+    assert_eq!(
+        drawn(&win.app.chart_doc().composed),
+        0,
+        "picture still held back"
+    );
+
+    // Open the Change section via Shift+E while the page's picture is still in flight.
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART,
+    ));
+    win.settle();
+    win.press("shift-e");
+    let change = win.app.change_section().expect("Change section opened");
+    let space_chip = change
+        .drawn()
+        .parts
+        .iter()
+        .find(|(p, _)| *p == Part::Space)
+        .expect("Space part chip")
+        .1
+        .center();
+    // Switch to Space so outcomes keep the image mark intact (e.g. grid/title).
+    win.click(space_chip);
+    win.settle();
+
+    let outcome_id = {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            win.settle();
+            if let Some(change) = win.app.change_section() {
+                if let Some((id, _, _)) = change
+                    .drawn()
+                    .rows
+                    .iter()
+                    .find(|(id, _, _)| change.picture_of(id).is_some())
+                {
+                    break id.clone();
+                }
+            }
+            assert!(Instant::now() < deadline, "thumbnail never composed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    assert_eq!(
+        drawn(
+            win.app
+                .change_section()
+                .unwrap()
+                .picture_of(&outcome_id)
+                .unwrap()
+        ),
+        0,
+        "thumbnail has no portrait before it lands"
+    );
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        1,
+        "Change section thumbnails sent no extra requests while picture was pending"
+    );
+
+    // Now let the picture land on the live page; thumbnails must redraw with it
+    // without issuing any new HTTP request.
+    server.open.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        win.settle();
+        let page_drawn = drawn(&win.app.chart_doc().composed);
+        let thumb = win
+            .app
+            .change_section()
+            .and_then(|c| c.picture_of(&outcome_id));
+        if page_drawn == 1 && thumb.is_some_and(|t| drawn(t) == 1) {
+            let thumb = thumb.unwrap();
+            assert!(
+                notes(thumb).is_empty(),
+                "thumbnail should report no missing pictures: {:?}",
+                notes(thumb)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thumbnail never redrew after picture landed (page_drawn={page_drawn})"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        1,
+        "re-drawing Change section thumbnails added zero HTTP requests"
+    );
+}

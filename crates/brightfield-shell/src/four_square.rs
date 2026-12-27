@@ -299,6 +299,9 @@ pub(crate) enum PictureOf {
         dir: Option<std::path::PathBuf>,
         /// The plots to draw, as the window places them; every plot without it.
         placements: Option<Vec<crate::pipeline::PlotPlacement>>,
+        /// Read-only snapshot of the live chart's landed pictures, so thumbnails
+        /// reuse them without starting new reads.
+        pictures: Option<crate::pictures::PictureStore>,
     },
 }
 
@@ -512,6 +515,13 @@ fn compose_preview_cell(
     };
     loaded.materialise_small_files();
     let mut live = loaded.sampled();
+    if let PictureOf::Spec {
+        pictures: Some(pictures),
+        ..
+    } = source
+    {
+        live.set_pictures(pictures.clone());
+    }
     live.set_viewport(viewport);
     live.set_mode(mode);
     let PictureOf::Spec {

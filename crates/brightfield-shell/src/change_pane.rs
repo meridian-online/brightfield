@@ -25,6 +25,7 @@ use crate::canvas::EguiCanvasHost;
 use crate::design::Mode;
 use crate::four_square::{CellJob, FourSquareWorker, InFlight, Picture, PictureOf};
 use crate::outcomes::{Outcome, Part};
+use crate::pictures::PictureStore;
 use crate::pipeline::{AxisPart, PlotPlacement};
 use crate::protocol::ui_font;
 
@@ -131,6 +132,7 @@ pub struct ChangePane {
     table: Vec<ColumnProfile>,
     pictures: BTreeMap<String, Held>,
     pictured_in: Mode,
+    pictures_revision: u64,
     in_flight: Option<(InFlight, Vec<String>)>,
     generation: u64,
     wanted: Vec<String>,
@@ -173,6 +175,7 @@ impl ChangePane {
             table: Vec::new(),
             pictures: BTreeMap::new(),
             pictured_in: Mode::Light,
+            pictures_revision: 0,
             in_flight: None,
             generation: 0,
             wanted: Vec::new(),
@@ -591,13 +594,32 @@ impl ChangePane {
         }
     }
 
+    /// Drop cached outcome thumbnails when the live chart's picture store has
+    /// landed new pictures, so thumbnails redraw with them.
+    pub fn on_pictures_revision(&mut self, revision: u64) {
+        if self.pictures_revision != revision {
+            self.pictures_revision = revision;
+            self.pictures.clear();
+            self.in_flight = None;
+        }
+    }
+
+    /// Record the picture revision a newly queued thumbnail batch was snapshotted at.
+    pub fn set_pictures_revision(&mut self, revision: u64) {
+        self.pictures_revision = revision;
+    }
+
     /// Ask `worker` for the picture of each of `charts`, in order: of the plots
     /// `placements` names, or the whole page without it, with relative files
-    /// under `dir`.
+    /// under `dir` and landed pictures from `pictures`.
     pub fn make_pictures(
         &mut self,
         charts: Vec<(String, Option<Spec>)>,
-        (dir, placements): (Option<PathBuf>, Option<Vec<PlotPlacement>>),
+        (dir, placements, pictures): (
+            Option<PathBuf>,
+            Option<Vec<PlotPlacement>>,
+            Option<PictureStore>,
+        ),
         mode: Mode,
         worker: &FourSquareWorker,
         ctx: &egui::Context,
@@ -623,6 +645,7 @@ impl ChangePane {
                     spec: Box::new(spec),
                     dir: dir.clone(),
                     placements: placements.clone(),
+                    pictures: pictures.clone(),
                 },
                 viewport: brightfield_spec::layout::Rect::new(
                     0.0,

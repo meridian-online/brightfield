@@ -55,6 +55,7 @@ pub struct PictureStore(Arc<Shared>);
 struct Shared {
     from: Reach,
     confined: bool,
+    read_only: bool,
     state: Mutex<State>,
     landed: Condvar,
 }
@@ -109,9 +110,41 @@ impl PictureStore {
                 web: !confined && !folder.is_some_and(in_an_untrusted_protocol),
             },
             confined,
+            read_only: false,
             state: Mutex::default(),
             landed: Condvar::new(),
         }))
+    }
+
+    /// Moves each time another picture lands (read or refused).
+    #[must_use]
+    pub(crate) fn revision(&self) -> u64 {
+        self.0.state().revision
+    }
+
+    /// A read-only store holding the pictures already landed here, plus the
+    /// revision they came from. Composing a thumbnail with this store draws
+    /// every landed picture without starting new reads or dropping pictures
+    /// from the live chart.
+    #[must_use]
+    pub(crate) fn read_only_snapshot(&self) -> (Self, u64) {
+        let state = self.0.state();
+        let revision = state.revision;
+        let snap = State {
+            read: Arc::clone(&state.read),
+            pending: state.pending.clone(),
+            ..State::default()
+        };
+        (
+            Self(Arc::new(Shared {
+                from: self.0.from.clone(),
+                confined: self.0.confined,
+                read_only: true,
+                state: Mutex::new(snap),
+                landed: Condvar::new(),
+            })),
+            revision,
+        )
     }
 
     /// Whether the chart is drawn from what it carries alone.
@@ -136,6 +169,9 @@ impl PictureStore {
     /// now and not what was drawn before. A picture left out for want of room is
     /// asked for again once this has made some.
     pub(crate) fn let_go_of_others(&self, wanted: &[String]) {
+        if self.0.read_only {
+            return;
+        }
         let mut state = self.0.state();
         let more = wanted.iter().filter(|s| !state.asked.contains(*s)).count();
         let near = state.asked.len() + more > MOST_PICTURES
@@ -173,7 +209,7 @@ impl PictureStore {
 
     /// Start reading each of `sources` not asked for before.
     pub(crate) fn request(&self, sources: &[String]) {
-        if sources.is_empty() {
+        if sources.is_empty() || self.0.read_only {
             return;
         }
         let mut state = self.0.state();
