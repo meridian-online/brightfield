@@ -1166,6 +1166,40 @@ impl Without {
                 });
             }
         }
+        // arc refuses a hook SQL path that resolves outside the folder it runs
+        // in, and `models/` is a link out of the stand-in; stage each kept
+        // in-folder hook as a real file in the stand-in.
+        if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
+            let folder = dir.canonicalize().ok();
+            for hook in HOOKS {
+                let Some(step) = hooks.get_mut(hook) else {
+                    continue;
+                };
+                let Some(rel) = step.get("sql").and_then(Value::as_str).map(str::to_string) else {
+                    continue;
+                };
+                if files.iter().any(|(name, _)| name == &rel) {
+                    continue;
+                }
+                let rel_path = Path::new(&rel);
+                let in_dir = rel_path.is_relative()
+                    && !rel_path
+                        .components()
+                        .any(|part| matches!(part, std::path::Component::ParentDir))
+                    && folder.as_ref().is_some_and(|folder| {
+                        dir.join(rel_path)
+                            .canonicalize()
+                            .is_ok_and(|found| found.starts_with(folder))
+                    });
+                if in_dir {
+                    if let Ok(sql) = std::fs::read_to_string(dir.join(rel_path)) {
+                        let file = format!(".preview-{}.sql", files.len());
+                        files.push((file.clone(), sql));
+                        step["sql"] = file.into();
+                    }
+                }
+            }
+        }
         // arc stages an input in the folder it runs in, and refuses one that is
         // a link out of it, as each is in the stand-in.
         if manifest
@@ -1666,6 +1700,14 @@ mod tests {
                 .expect("it writes files");
             assert!(!without.manifest.contains("on_success"), "{hook}");
             assert!(without.manifest.contains("on_init"), "{hook}");
+            assert!(
+                without
+                    .files
+                    .iter()
+                    .any(|(_, text)| text.contains("CREATE OR REPLACE TABLE i")),
+                "kept SQL hook must be staged as a real file in the stand-in: {:?}",
+                without.files
+            );
             assert_eq!(
                 without.left_out,
                 BTreeSet::from(["b".to_string(), "back".to_string()])

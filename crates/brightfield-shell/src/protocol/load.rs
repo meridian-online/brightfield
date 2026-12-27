@@ -549,12 +549,9 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     overlay_source_errors(&mut reading, &manifest, &sources);
     let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
-    let mut inputs = inputs_from_graph(
-        manifest.name.clone(),
-        graph_full,
-        &manifest_sql(&sources),
-        None,
-    );
+    let sql_by_step = manifest_sql(&sources);
+    remember_step_readings(&reading, &sql_by_step);
+    let mut inputs = inputs_from_graph(manifest.name.clone(), graph_full, &sql_by_step, None);
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.source_steps = crate::own_files::folder_made_with_steps(dir)
         .map(|steps| steps.into_iter().collect())
@@ -937,6 +934,7 @@ pub(crate) fn load_manifest_with_typed(
         manifest.top_level_steps_mut().push(manifest_step);
         add_kept_step(&mut reading, step);
     }
+    remember_step_readings(&reading, &sql_by_step);
     let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
     Ok(inputs_from_graph(
         manifest.name.clone(),
