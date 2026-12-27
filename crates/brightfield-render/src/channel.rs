@@ -216,6 +216,7 @@ pub struct ChannelMap {
     opacity: Option<f64>,
     opacity_column: Option<String>,
     opacity_range: Option<(f64, f64)>,
+    opacity_scale: crate::opacity::OpacityScale,
     filter_column: Option<String>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
@@ -733,6 +734,14 @@ impl ChannelMap {
     #[must_use]
     pub fn opacity_range(&self) -> Option<(f64, f64)> {
         self.opacity_range
+    }
+
+    /// What the owning plot writes of its opacity scale: the opacities its
+    /// range lists and whether the scale is straight, logarithmic or stepped.
+    /// A mark outside a plot has the plain scale.
+    #[must_use]
+    pub fn opacity_scale(&self) -> &crate::opacity::OpacityScale {
+        &self.opacity_scale
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
@@ -1391,6 +1400,12 @@ impl ChannelMap {
             ) && resolve_plot_stack_offset(plot) == StackOffset::Normalize
             {
                 cm.bind_stacked_value_axis(mark, true);
+            }
+            // The plot's own opacity scale. A domain it writes is held as the
+            // range of every layer, so no layer reads one from its rows.
+            cm.opacity_scale = crate::opacity::OpacityScale::of_plot(plot, params);
+            if let Some(domain) = cm.opacity_scale.domain() {
+                cm.set_opacity_range(domain);
             }
             if let Some(domain) = numeric_pair_attr(plot, "rDomain", params) {
                 cm.set_r_domain(domain);

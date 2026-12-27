@@ -1176,19 +1176,64 @@ pub fn opacity_extent(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<(
     })
 }
 
-/// The different values `column` holds over `batch`, as text, in the order a
-/// colour scale lists its categories ([`crate::scale::order_categories`]).
-/// `None` when the batch has no such column or it does not read as text.
+/// How solid each row of `batch` is drawn by a mark of `channel_map`, 0 to 1:
+/// the factor every renderer multiplies a row's alpha by. A row with no number
+/// has `None` and is drawn clear. `None` for a mark with no opacity column, or
+/// one that does not read as numbers.
+#[must_use]
+pub fn opacity_alphas(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<Vec<Option<f32>>> {
+    match MarkOpacity::of(channel_map, batch) {
+        MarkOpacity::Column(alphas) => Some(alphas),
+        MarkOpacity::None | MarkOpacity::Constant(_) => None,
+    }
+}
+
+/// The different values `column` holds over `batch`, as text. Text is in the
+/// order a colour scale lists its categories
+/// ([`crate::scale::order_categories`]), dates are oldest first, and numbers
+/// are lowest first, each written as a `symbolDomain` entry of that value is
+/// (`4` for a whole number, `4.5` otherwise). `None` when the batch has no
+/// such column or it holds none of these.
+///
+/// Only the different values are kept as it reads: a column of text is read
+/// in place, so a name is copied once however many rows hold it.
 #[must_use]
 pub fn distinct_categories(batch: &RecordBatch, column: &str) -> Option<Vec<String>> {
-    let mut names: Vec<String> = column_as_string(batch, column)?
-        .into_iter()
-        .flatten()
-        .collect::<std::collections::BTreeSet<String>>()
-        .into_iter()
-        .collect();
-    crate::scale::order_categories(&mut names);
-    Some(names)
+    use std::collections::BTreeSet;
+    let col = batch.column(batch.schema().index_of(column).ok()?);
+    match col.data_type() {
+        DataType::Utf8 => {
+            let text = col.as_any().downcast_ref::<StringArray>()?;
+            let distinct: BTreeSet<&str> = text.iter().flatten().collect();
+            let mut names: Vec<String> = distinct.into_iter().map(str::to_string).collect();
+            crate::scale::order_categories(&mut names);
+            Some(names)
+        }
+        DataType::Boolean => {
+            let flags = col.as_any().downcast_ref::<arrow::array::BooleanArray>()?;
+            let distinct: BTreeSet<bool> = flags.iter().flatten().collect();
+            let mut names: Vec<String> = distinct.into_iter().map(|b| b.to_string()).collect();
+            crate::scale::order_categories(&mut names);
+            Some(names)
+        }
+        DataType::Date32 => {
+            let days = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+            let distinct: BTreeSet<i32> = days.iter().flatten().collect();
+            Some(crate::scale::sorted_day_categories(distinct))
+        }
+        _ => {
+            // Adding zero folds a negative zero into zero.
+            let mut values: Vec<f64> = array_as_f64(col.as_ref())?
+                .into_iter()
+                .flatten()
+                .filter(|v| v.is_finite())
+                .map(|v| v + 0.0)
+                .collect();
+            values.sort_by(f64::total_cmp);
+            values.dedup();
+            Some(values.into_iter().map(|v| v.to_string()).collect())
+        }
+    }
 }
 
 /// Outcome of applying a mark's own `filter:` column to a batch before drawing.
@@ -1393,6 +1438,20 @@ impl MarkOpacity {
         let Some((lo, hi)) = channel_map.opacity_range().or_else(|| opacity_range(&raw)) else {
             return Self::Column(vec![None; raw.len()]);
         };
+        // A plot that writes opacities or a form of its own for the scale is
+        // read through that scale, which its legend is drawn from too.
+        let written = channel_map.opacity_scale();
+        if !written.is_plain() {
+            let scale = written.over((lo, hi), [0.0, 0.0, 0.0, 1.0]);
+            return Self::Column(
+                raw.into_iter()
+                    .map(|v| {
+                        v.filter(|x| x.is_finite())
+                            .map(|x| scale.map_continuous(x)[3])
+                    })
+                    .collect(),
+            );
+        }
         let span = hi - lo;
         Self::Column(
             raw.into_iter()
@@ -2084,6 +2143,59 @@ mod tests {
         let [r, g, b, a] = out.components;
         assert!((r - 0.3).abs() < 1e-6 && (g - 0.5).abs() < 1e-6 && (b - 0.7).abs() < 1e-6);
         assert!((a - 0.2).abs() < 1e-6, "default deemphasis is alpha × 0.2");
+    }
+
+    /// The different values of a column are listed once each: numbers lowest
+    /// first and written as a `symbolDomain` entry is, text in the order a
+    /// colour scale lists it, with a null left out.
+    #[test]
+    fn distinct_categories_lists_numbers_as_well_as_text() {
+        use arrow::array::{BooleanArray, Int32Array};
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("cylinders", DataType::Int32, true),
+                Field::new("ratio", DataType::Float64, true),
+                Field::new("origin", DataType::Utf8, true),
+                Field::new("sold", DataType::Boolean, true),
+            ])),
+            vec![
+                Arc::new(Int32Array::from(vec![
+                    Some(8),
+                    Some(4),
+                    None,
+                    Some(10),
+                    Some(4),
+                ])),
+                Arc::new(Float64Array::from(vec![
+                    Some(2.5),
+                    Some(-1.0),
+                    Some(2.5),
+                    None,
+                    Some(4.0),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some("USA"),
+                    Some("Europe"),
+                    Some("USA"),
+                    None,
+                    Some("Japan"),
+                ])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(false),
+                    Some(true),
+                    None,
+                    Some(true),
+                ])),
+            ],
+        )
+        .unwrap();
+        let listed = |column: &str| distinct_categories(&batch, column);
+        assert_eq!(listed("cylinders").unwrap(), ["4", "8", "10"]);
+        assert_eq!(listed("ratio").unwrap(), ["-1", "2.5", "4"]);
+        assert_eq!(listed("origin").unwrap(), ["Europe", "Japan", "USA"]);
+        assert_eq!(listed("sold").unwrap(), ["false", "true"]);
+        assert_eq!(listed("absent"), None);
     }
 
     /// `opacity` scales the resolved alpha (splom's `opacity: 0.1`).

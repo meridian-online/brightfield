@@ -23,6 +23,7 @@ pub mod legend;
 pub mod mark;
 pub mod model_scene;
 pub mod nearest;
+pub mod opacity;
 pub mod past_ends;
 pub mod pick;
 pub mod regions;

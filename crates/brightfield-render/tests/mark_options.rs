@@ -396,6 +396,82 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
     assert!(((by1 - iy1) - 6.0).abs() < 0.05);
 }
 
+/// A plot's `opacityDomain`, `opacityRange` and `opacityScale` are read by
+/// its marks: a dot is as solid as the plot's opacity scale makes its value,
+/// which is also what [`brightfield_render::mark::opacity_alphas`] reports.
+#[test]
+fn a_plots_opacity_scale_sets_how_solid_its_dots_are() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("w", DataType::Float64, false),
+    ]));
+    let weights = [1.0, 10.0, 25.0, 100.0];
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 40.0])),
+            Arc::new(Float64Array::from(weights.to_vec())),
+        ],
+    )
+    .unwrap();
+    let drawn = |keys: &str| {
+        let yaml = format!(
+            "plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: black\n    opacity: w\n{keys}"
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("spec parses");
+        let Some(Component::Plot(plot)) = &parsed.spec.root else {
+            panic!("expected plot root");
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("expected mark item");
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &parsed.spec.params);
+        let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        let mut scene = Scene::new();
+        DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        let alphas = draw_alphas(&scene);
+        let reported: Vec<f32> = brightfield_render::mark::opacity_alphas(&cm, &batch)
+            .expect("an opacity column")
+            .into_iter()
+            .map(|alpha| alpha.expect("a number"))
+            .collect();
+        assert_eq!(alphas.len(), reported.len(), "{keys}");
+        for (byte, alpha) in alphas.iter().zip(&reported) {
+            assert!(
+                (f32::from(*byte) - alpha * 255.0).abs() <= 1.5,
+                "{keys}: drawn {alphas:?}, reported {reported:?}"
+            );
+        }
+        reported
+    };
+    let close = |got: &[f32], want: [f32; 4]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-4, "{got:?} is not {want:?}");
+        }
+    };
+    // No keys: 0 to the largest value, as before.
+    close(&drawn(""), [0.01, 0.1, 0.25, 1.0]);
+    // The domain the plot writes, and a value past it held at the end.
+    close(&drawn("opacityDomain: [0, 25]\n"), [0.04, 0.4, 1.0, 1.0]);
+    // The opacities the plot writes for the two ends.
+    close(
+        &drawn("opacityDomain: [0, 100]\nopacityRange: [0.25, 0.75]\n"),
+        [0.255, 0.3, 0.375, 0.75],
+    );
+    // Along the logarithm.
+    close(
+        &drawn("opacityDomain: [0.1, 100]\nopacityScale: log\n"),
+        [1.0 / 3.0, 2.0 / 3.0, 0.799_31, 1.0],
+    );
+    // In five steps between the two opacities written.
+    close(
+        &drawn("opacityDomain: [0, 100]\nopacityRange: [0.2, 1]\nopacityScale: quantize\n"),
+        [0.2, 0.2, 0.4, 1.0],
+    );
+}
+
 #[test]
 fn opacity_scales_alpha_across_marks_and_composes_with_highlight() {
     let schema = Arc::new(Schema::new(vec![
