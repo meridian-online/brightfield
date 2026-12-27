@@ -57,8 +57,9 @@ const ADDRESS_KEYS: [&str; 4] = ["url", "from", "service", "catalog"];
 /// disk (`Operator::always_runs` in arc, at the pinned revision): the file one
 /// wrote last time does not stand in for it, since a run in the folder reads
 /// over the network again
-/// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`).
-const READS_EVERY_RUN: &[&str] = &["opendal_list"];
+/// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`,
+/// `a_lake_descriptor_whose_file_is_on_disk_is_still_not_run`).
+const READS_EVERY_RUN: &[&str] = &["opendal_list", "lake_descriptor"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -826,6 +827,27 @@ mod tests {
             preview_plan(dir.path(), &m, &Upstream::default()),
             PreviewPlan::CannotSample {
                 source: "s3://bucket/raw/".to_string()
+            }
+        );
+        let needs = Upstream::new(["a".to_string()], Vec::new());
+        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Isolated);
+    }
+
+    #[test]
+    fn a_lake_descriptor_whose_file_is_on_disk_is_still_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("build")).unwrap();
+        std::fs::write(dir.path().join("build/fips.json"), "{}").unwrap();
+        let m = manifest(
+            "name: p\nsteps:\n  - name: describe\n    op: lake_descriptor@1\n    with:\n      \
+             catalog: https://h/open.ducklake\n      table: census.fips\n      \
+             out: build/fips.json\n  \
+             - name: a\n    sql: models/a.sql\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "https://h/open.ducklake".to_string()
             }
         );
         let needs = Upstream::new(["a".to_string()], Vec::new());

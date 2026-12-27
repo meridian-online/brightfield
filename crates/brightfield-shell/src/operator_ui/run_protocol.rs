@@ -1421,10 +1421,6 @@ steps:
         assert_eq!(sentences(&draft, &parent), Vec::new());
     }
 
-    /// A folder that could not be read is told from one that holds no
-    /// Protocol, as the folder around a Protocol's is where the Mac App Store
-    /// edition was let into the Protocol's folder alone.
-    #[cfg(unix)]
     /// The form draws a fault under the row whose name it carries, and a
     /// declared output's row is named as the Protocol declares it.
     #[test]
@@ -1453,6 +1449,10 @@ steps:
         }
     }
 
+    /// A folder that could not be read is told from one that holds no
+    /// Protocol, as the folder around a Protocol's is where the Mac App Store
+    /// edition was let into the Protocol's folder alone.
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_read_is_not_said_to_hold_no_protocol() {
         use std::os::unix::fs::PermissionsExt;
