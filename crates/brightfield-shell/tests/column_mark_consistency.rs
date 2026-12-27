@@ -553,3 +553,110 @@ fn same_column_draws_same_kind_colour_and_glyph_in_all_five_places() {
         }
     }
 }
+
+#[test]
+fn typed_preview_newly_computed_coordinate_pair_matches_in_grid_and_explorer() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use brightfield_shell::data_grid::PreviewStatistics;
+    use brightfield_shell::typed_sql::TypedProfile;
+
+    // A typed statement projecting two varying numeric expressions as
+    // `latitude` and `longitude` with no FineType labels and no loaded-table
+    // coordinate facts.
+    let mut lat = stub_profile("latitude", "DOUBLE", SemanticType::Unlabelled);
+    lat.min = Some("32.5".to_owned());
+    lat.max = Some("42.0".to_owned());
+    let mut lon = stub_profile("longitude", "DOUBLE", SemanticType::Unlabelled);
+    lon.min = Some("-124.3".to_owned());
+    lon.max = Some("-114.1".to_owned());
+    let amount = stub_profile("amount", "DOUBLE", SemanticType::Unlabelled);
+
+    let profiles: Arc<[ColumnProfile]> = Arc::from(vec![lat.clone(), lon.clone(), amount.clone()]);
+    let raw_facts: Arc<[_]> = profiles.iter().map(facts_of_column).collect();
+    let typed_profile =
+        TypedProfile::Read(raw_facts, Arc::clone(&profiles), Arc::new(BTreeMap::new()));
+    let PreviewStatistics::Read(preview_facts) =
+        PreviewStatistics::of(&typed_profile, &ColumnBandFacts::default())
+    else {
+        panic!("expected PreviewStatistics::Read");
+    };
+
+    for mode in [Mode::Light, Mode::Dark] {
+        let ctx = egui::Context::default();
+        brightfield_shell::apply_theme_without_unaligned_marker(&ctx, mode);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame_style = column_header_frame(GridDensity::Compact, mode);
+
+        let mut grid_marks = Vec::new();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                for (idx, fact) in preview_facts.columns().enumerate() {
+                    let cell = egui::Rect::from_min_size(
+                        egui::pos2(idx as f32 * 140.0, 0.0),
+                        egui::vec2(140.0, frame_style.extent()),
+                    );
+                    grid_marks.push(
+                        draw_column_band(ui.painter(), cell, idx, fact, idx, &frame_style).mark,
+                    );
+                }
+            },
+        );
+
+        let explorer_cols = explorer_columns(&profiles, preview_facts.as_ref(), None);
+        let mut explorer_state = ColumnExplorerState::default();
+        let no_rebins = |_: &str, _| RebinState::None;
+        let mut explorer_out = None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 600.0));
+                let input = ExplorerInput {
+                    columns: &explorer_cols,
+                    mode,
+                    rebin_of: &no_rebins,
+                    filter: ExplorerFilter::default(),
+                    takes_keys: false,
+                    reference_joins: None,
+                };
+                explorer_out = Some(draw_column_explorer(ui, area, &input, &mut explorer_state));
+            },
+        );
+        let explorer_out = explorer_out.expect("explorer drawn");
+
+        for name in ["latitude", "longitude"] {
+            let grid = MarkSignature::of(
+                grid_marks
+                    .iter()
+                    .find(|m| m.column == name)
+                    .expect("grid mark"),
+            );
+            let explorer = MarkSignature::of(
+                &explorer_out
+                    .rows
+                    .iter()
+                    .find(|r| r.column == name)
+                    .expect("explorer row")
+                    .mark,
+            );
+            assert_eq!(
+                grid.kind,
+                Some(ColumnKind::Place),
+                "{mode:?} {name}: grid must be Place"
+            );
+            assert_eq!(
+                grid.glyph, "current-location",
+                "{mode:?} {name}: grid glyph"
+            );
+            assert_eq!(explorer, grid, "{mode:?} {name}: explorer != grid");
+        }
+    }
+}

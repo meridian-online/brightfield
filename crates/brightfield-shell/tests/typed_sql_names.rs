@@ -378,3 +378,104 @@ fn a_bracket_still_open_offers_the_columns_read_inside_it() {
         ["houseboat"]
     );
 }
+
+#[test]
+fn statement_card_marks_follow_read_step_tables_without_leaking_loaded_table() {
+    use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
+    use brightfield_shell::column_header::ColumnBandFacts;
+    use brightfield_shell::one_step::facts_of_column;
+    use meridian_design::semantic::ColumnKind;
+
+    // `boats` defines a unique numeric column (`houseboat`) and redefines
+    // `ocean_proximity` as BIGINT, whereas the loaded `california_housing`
+    // table has `ocean_proximity` as a labelled Place VARCHAR.
+    let boats_sql =
+        "select house_age as houseboat, 1::BIGINT as ocean_proximity from california_housing";
+    let mut r = TypedReads::new(
+        source(&[("boats", boats_sql, "california_housing")]),
+        TYPED_PAUSE,
+        || {},
+    );
+    let loaded_facts = ColumnBandFacts::new(&[
+        facts_of_column(&ColumnProfile {
+            name: "ocean_proximity".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 3,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic: SemanticType::Labelled {
+                label: "geography.location.city".to_owned(),
+                confidence: 0.99,
+                check: ValueCheck::NoConstraint,
+            },
+            top: None,
+            moments: None,
+            temporal: None,
+            top_values: Vec::new(),
+            example: None,
+        }),
+        facts_of_column(&ColumnProfile {
+            name: "house_age".to_owned(),
+            type_name: "DOUBLE".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 5,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic: SemanticType::Unlabelled,
+            top: None,
+            moments: None,
+            temporal: None,
+            top_values: Vec::new(),
+            example: None,
+        }),
+    ]);
+
+    let sql = "select houseboat, ocean_proximity from boats";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let marks = loop {
+        let m = r.column_marks_for(sql, &loaded_facts);
+        if m.get("houseboat").is_some() {
+            break m;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for boats columns in column_marks_for"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    let refs: Vec<(&str, Option<ColumnKind>, &'static str)> = marks
+        .referenced_in_sql(sql)
+        .into_iter()
+        .map(|m| (m.column.as_str(), m.kind, m.glyph.name()))
+        .collect();
+    assert_eq!(
+        refs,
+        vec![
+            ("houseboat", Some(ColumnKind::Number), "hash"),
+            ("ocean_proximity", Some(ColumnKind::Number), "hash"),
+        ],
+        "boats columns get their own marks without inheriting california_housing's Place mark"
+    );
+
+    // When reading california_housing itself, loaded semantic marks remain intact.
+    let housing_sql = "select ocean_proximity, house_age from california_housing";
+    let housing_marks = r.column_marks_for(housing_sql, &loaded_facts);
+    let housing_refs: Vec<(&str, Option<ColumnKind>, &'static str)> = housing_marks
+        .referenced_in_sql(housing_sql)
+        .into_iter()
+        .map(|m| (m.column.as_str(), m.kind, m.glyph.name()))
+        .collect();
+    assert_eq!(
+        housing_refs,
+        vec![
+            ("ocean_proximity", Some(ColumnKind::Place), "map-pin"),
+            ("house_age", Some(ColumnKind::Number), "hash"),
+        ]
+    );
+}

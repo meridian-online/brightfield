@@ -423,6 +423,7 @@ impl StatementCard {
                             item,
                             n == *chosen,
                             marks_ref,
+                            listed.qualifier_table.as_deref(),
                             mode,
                         );
                     }

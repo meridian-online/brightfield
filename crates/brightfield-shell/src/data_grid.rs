@@ -3027,10 +3027,14 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns, _, taken) => {
+            TypedProfile::Read(columns, profiles, taken) => {
+                let pair = crate::dashboard::coordinate_pair(profiles);
                 let columns: Vec<_> = columns
                     .iter()
-                    .map(|preview| {
+                    .enumerate()
+                    .map(|(i, preview)| {
+                        let preview_coord = preview.coordinate
+                            || pair.is_some_and(|(lon, lat, _)| lon == i || lat == i);
                         match taken
                             .get(&preview.column.to_lowercase())
                             .and_then(|source| loaded.get(source))
@@ -3047,6 +3051,7 @@ impl PreviewStatistics {
                                         known.rows.saturating_sub(known.nulls),
                                         preview.rows.saturating_sub(preview.nulls),
                                     ),
+                                    coordinate: known.coordinate || preview_coord,
                                     min: preview.min.clone(),
                                     max: preview.max.clone(),
                                     moments: preview.moments.clone(),
@@ -3057,7 +3062,11 @@ impl PreviewStatistics {
                                     ..known.clone()
                                 }
                             }
-                            _ => preview.clone(),
+                            _ => {
+                                let mut fact = preview.clone();
+                                fact.coordinate = preview_coord;
+                                fact
+                            }
                         }
                     })
                     .collect();
@@ -5033,9 +5042,8 @@ impl DataGridItem {
             }
         }
         let counts = drawn.as_ref().map_or((0, 0), |d| (d.rows, d.columns));
-        let col_marks =
-            crate::column_mark::ColumnMarkIndex::from_band_facts(doc.column_facts().as_ref());
         let mut foot = std::mem::take(&mut doc.grid_foot);
+        let col_marks = foot.column_marks_for(&doc.column_facts());
         let outcome = foot_band(
             ui,
             foot_rect,
@@ -5045,7 +5053,7 @@ impl DataGridItem {
                 counts,
                 fixed: Some(preview.fields()),
                 mode,
-                column_marks: &col_marks,
+                column_marks: col_marks.as_ref(),
             },
         );
         if let Some(field) = outcome.clicked_fixed {
@@ -5655,9 +5663,8 @@ impl Item<ChartDoc> for DataGridItem {
         // The band reads the counts off the table this frame drew, and the
         // columns a key on the cursor's cell names.
         let counts = drawn.as_ref().map_or((0, 0), |d| (d.rows, d.columns));
-        let col_marks =
-            crate::column_mark::ColumnMarkIndex::from_band_facts(doc.column_facts().as_ref());
         let mut foot = std::mem::take(&mut doc.grid_foot);
+        let col_marks = foot.column_marks_for(&doc.column_facts());
         if !names.is_empty() {
             foot.columns.clone_from(&names);
         }
@@ -5670,7 +5677,7 @@ impl Item<ChartDoc> for DataGridItem {
                 counts,
                 fixed: None,
                 mode,
-                column_marks: &col_marks,
+                column_marks: col_marks.as_ref(),
             },
         );
         doc.grid_foot = foot;

@@ -218,20 +218,36 @@ pub(super) fn carve_shelf_band(
     band.set_channels(channels.clone());
     // A cell marks what is set on its channel: the dot, and a scale that is not
     // linear. A hero with no spec to read from has nothing set to mark.
-    let layer_profiles = layers
+    let active_table = layers
         .get(active_layer)
         .and_then(|l| l.table.as_deref())
-        .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
-        .map_or(table, Vec::as_slice);
-    let is_held_layer =
-        layers
-            .get(active_layer)
-            .and_then(|l| l.table.as_deref())
-            .is_none_or(|name| {
-                charts.shelf.held_label.as_deref().is_none_or(|held| {
-                    names_held_table(name, held) || name.eq_ignore_ascii_case(held)
-                })
-            });
+        .map(str::to_owned);
+    let is_held_layer = active_table.as_deref().is_none_or(|name| {
+        charts
+            .shelf
+            .held_label
+            .as_deref()
+            .is_some_and(|held| names_held_table(name, held) || name.eq_ignore_ascii_case(held))
+    });
+    // Populate a secondary layer's profiles on demand when it is selected or
+    // restored so the band uses the secondary source immediately (before the
+    // picker opens) and never substitutes held-table profiles when unresolved.
+    let resolved_secondary: Vec<brightfield_engine::ColumnProfile> = if is_held_layer {
+        Vec::new()
+    } else if let Some(name) = active_table.as_deref() {
+        charts
+            .doc
+            .layer_table_profiles(name)
+            .map(<[brightfield_engine::ColumnProfile]>::to_vec)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let layer_profiles: &[brightfield_engine::ColumnProfile] = if is_held_layer {
+        table
+    } else {
+        resolved_secondary.as_slice()
+    };
     let facts = charts.doc.column_facts();
     let col_marks = crate::column_mark::ColumnMarkIndex::from_profiles(
         layer_profiles,

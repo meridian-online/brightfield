@@ -889,48 +889,94 @@ fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
 }
 
 /// Build the [`crate::column_mark::ColumnMarkIndex`] for the step SQL editor:
-/// starts from the step's introspected schema (`ws.tables`), overlays preview
-/// output columns (`preview_facts`, keeping cast/computed storage types), and
-/// enriches matching entries with FineType labels and coordinate-pair metadata
-/// from `doc_facts` when the storage kind matches (or populates from
-/// `doc_facts` when neither schema nor preview has landed yet).
+/// retains per-table marks from `schema` (`ws.tables`) so qualified references
+/// (`a.id` vs `b.id`) and scoped completions never collide across tables,
+/// overlays preview output columns (`preview_facts`, keeping cast/computed
+/// storage types), and enriches columns with FineType labels and
+/// coordinate-pair metadata from `doc_facts` only when the table originates
+/// from `doc_table` (or when neither schema nor preview has landed yet).
 fn step_editor_column_marks(
     schema: Option<&WarmSchema>,
     preview_facts: Option<&ColumnBandFacts>,
     doc_facts: &ColumnBandFacts,
+    doc_table: Option<&str>,
 ) -> crate::column_mark::ColumnMarkIndex {
     let mut index = crate::column_mark::ColumnMarkIndex::new();
-    let mut storage_by_col: BTreeMap<String, Option<meridian_design::semantic::ColumnKind>> =
-        BTreeMap::new();
+    let mut unqualified: BTreeMap<String, Option<crate::column_mark::ColumnMark>> = BTreeMap::new();
+    let mut schema_contains_doc_table = false;
+
     if let Some(ws) = schema {
-        for (_, cols) in &ws.tables {
+        for (table_name, cols) in &ws.tables {
+            let is_doc_table = doc_table.is_some_and(|dt| table_name.eq_ignore_ascii_case(dt));
+            if is_doc_table {
+                schema_contains_doc_table = true;
+            }
             for (name, ty) in cols {
-                let mark = crate::column_mark::ColumnMark::from_storage(name, ty);
-                storage_by_col.insert(name.to_ascii_lowercase(), mark.kind);
-                index.insert(mark);
+                let mut mark = crate::column_mark::ColumnMark::from_storage(name, ty);
+                if is_doc_table {
+                    if let Some(fact) = doc_facts.get(name) {
+                        let doc_storage_kind =
+                            crate::column_mark::kind_for_storage(Some(&fact.storage));
+                        if doc_storage_kind == mark.kind {
+                            mark = crate::column_mark::ColumnMark::from_facts_bare(fact);
+                        }
+                    }
+                }
+                index.insert_for_table(table_name, mark.clone());
+                let key = name.to_ascii_lowercase();
+                match unqualified.get(&key) {
+                    None => {
+                        unqualified.insert(key, Some(mark));
+                    }
+                    Some(Some(prev))
+                        if prev.kind == mark.kind && prev.glyph.name() == mark.glyph.name() => {}
+                    Some(_) => {
+                        unqualified.insert(key, None);
+                    }
+                }
             }
         }
     }
+    for mark in unqualified.values().flatten() {
+        index.insert(mark.clone());
+    }
+
     if let Some(facts) = preview_facts {
+        let enrich_preview = schema_contains_doc_table
+            || (schema.is_none_or(|ws| ws.tables.is_empty()) && doc_table.is_some());
         for fact in facts.columns() {
-            let storage_kind = crate::column_mark::kind_for_storage(Some(&fact.storage));
-            storage_by_col.insert(fact.column.to_ascii_lowercase(), storage_kind);
-            index.insert(crate::column_mark::ColumnMark::from_facts_bare(fact));
+            let key = fact.column.to_ascii_lowercase();
+            // Do not overwrite an ambiguous multi-table column name with a
+            // single unqualified entry; qualified references resolve per table.
+            if matches!(unqualified.get(&key), Some(None)) {
+                continue;
+            }
+            let preview_storage_kind = crate::column_mark::kind_for_storage(Some(&fact.storage));
+            let mark = if enrich_preview {
+                doc_facts
+                    .get(&fact.column)
+                    .filter(|doc_fact| {
+                        crate::column_mark::kind_for_storage(Some(&doc_fact.storage))
+                            == preview_storage_kind
+                    })
+                    .map_or_else(
+                        || crate::column_mark::ColumnMark::from_facts_bare(fact),
+                        crate::column_mark::ColumnMark::from_facts_bare,
+                    )
+            } else {
+                crate::column_mark::ColumnMark::from_facts_bare(fact)
+            };
+            index.insert(mark);
         }
     }
-    let has_step_columns = !index.is_empty();
-    for fact in doc_facts.columns() {
-        let key = fact.column.to_ascii_lowercase();
-        let doc_storage_kind = crate::column_mark::kind_for_storage(Some(&fact.storage));
-        let should_enrich = if has_step_columns {
-            storage_by_col
-                .get(&key)
-                .is_some_and(|existing| *existing == doc_storage_kind)
-        } else {
-            true
-        };
-        if should_enrich {
-            index.insert(crate::column_mark::ColumnMark::from_facts_bare(fact));
+
+    if index.is_empty() {
+        for fact in doc_facts.columns() {
+            let mark = crate::column_mark::ColumnMark::from_facts_bare(fact);
+            if let Some(table) = doc_table {
+                index.insert_for_table(table, mark.clone());
+            }
+            index.insert(mark);
         }
     }
     index
@@ -2531,8 +2577,18 @@ impl MeridianApp {
                     .filter(|p| p.step.as_str() == step)
                     .and_then(|p| p.band_facts.as_ref());
                 let doc_facts = self.charts.doc.column_facts();
-                let col_marks =
-                    step_editor_column_marks(schema.as_ref(), preview_facts, doc_facts.as_ref());
+                let doc_table = self
+                    .charts
+                    .shelf
+                    .held_label
+                    .as_deref()
+                    .or_else(|| self.protocol.doc.model.source().map(|s| s.name.as_str()));
+                let col_marks = step_editor_column_marks(
+                    schema.as_ref(),
+                    preview_facts,
+                    doc_facts.as_ref(),
+                    doc_table,
+                );
                 let ed_state = self.step_pane.editor.entry(step.to_owned()).or_default();
                 let outcome = draw_step_sql_editor(
                     &mut top_ui,
@@ -3494,7 +3550,12 @@ mod tests {
             )),
         ]);
 
-        let marks = step_editor_column_marks(Some(&schema), Some(&preview_facts), &doc_facts);
+        let marks = step_editor_column_marks(
+            Some(&schema),
+            Some(&preview_facts),
+            &doc_facts,
+            Some("events"),
+        );
         assert_eq!(
             marks.get("city").expect("city").kind,
             Some(ColumnKind::Place)
@@ -3519,6 +3580,57 @@ mod tests {
         );
         // Unrelated table column is not injected when the step has its own schema/preview.
         assert!(marks.get("unrelated_other_table_col").is_none());
+
+        // A join with same-named columns of different types keeps distinct per-table
+        // marks, and document facts from another table never overwrite an unrelated table.
+        let join_schema = WarmSchema {
+            tables: vec![
+                ("a".to_owned(), vec![("id".to_owned(), "BIGINT".to_owned())]),
+                (
+                    "b".to_owned(),
+                    vec![
+                        ("id".to_owned(), "VARCHAR".to_owned()),
+                        ("city".to_owned(), "VARCHAR".to_owned()),
+                    ],
+                ),
+            ],
+            functions: Vec::new(),
+        };
+        let join_marks =
+            step_editor_column_marks(Some(&join_schema), None, &doc_facts, Some("events"));
+        let join_sql =
+            "SELECT a.id AS left_id, b.id AS right_id, b.city FROM a JOIN b ON a.id = b.id";
+        let join_tokens = brightfield_engine::lex_sql(join_sql);
+        let hits: Vec<(&str, Option<ColumnKind>, &'static str)> = join_marks
+            .sql_column_tokens(join_sql, &join_tokens)
+            .into_iter()
+            .map(|(span, mark)| (&join_sql[span], mark.kind, mark.glyph.name()))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![
+                ("id", Some(ColumnKind::Number), "hash"),
+                ("id", Some(ColumnKind::Words), "letter-case"),
+                ("city", Some(ColumnKind::Words), "letter-case"),
+                ("id", Some(ColumnKind::Number), "hash"),
+                ("id", Some(ColumnKind::Words), "letter-case"),
+            ],
+            "a.id and b.id keep distinct kinds and b.city is not enriched by unrelated events doc_facts"
+        );
+        assert_eq!(
+            join_marks
+                .resolve_completion("id", Some("a"), Some("BIGINT"))
+                .expect("a.id completion")
+                .kind,
+            Some(ColumnKind::Number)
+        );
+        assert_eq!(
+            join_marks
+                .resolve_completion("id", Some("b"), Some("VARCHAR"))
+                .expect("b.id completion")
+                .kind,
+            Some(ColumnKind::Words)
+        );
     }
 
     #[test]

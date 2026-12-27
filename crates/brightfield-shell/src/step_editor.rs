@@ -769,6 +769,14 @@ pub fn draw_step_sql_editor(
     }
 
     if state.completion_open && !state.completions.is_empty() {
+        let completion_qualifier_table = input.analysis.and_then(|a| match &a.completion_scope {
+            brightfield_engine::CompletionScope::QualifiedColumn { qualifier } => Some(
+                a.aliases
+                    .get(&qualifier.to_ascii_lowercase())
+                    .map_or(qualifier.as_str(), String::as_str),
+            ),
+            _ => None,
+        });
         state.last_popup_rect = prev_popup_rect;
         if let Some(accepted) = draw_completions_popup(
             ui,
@@ -777,6 +785,7 @@ pub fn draw_step_sql_editor(
             state,
             input.text,
             input.column_marks,
+            completion_qualifier_table,
             input.mode,
         ) {
             outcome.changed = true;
@@ -851,6 +860,7 @@ pub(crate) fn paint_completion_row(
     item: &SqlCompletionItem,
     selected: bool,
     column_marks: Option<&ColumnMarkIndex>,
+    qualifier_table: Option<&str>,
     mode: Mode,
 ) {
     let sem = semantic(mode.is_dark());
@@ -888,7 +898,10 @@ pub(crate) fn paint_completion_row(
         egui::pos2(detail_left.max(label_left), row_rect.bottom()),
     );
     if item.kind == CompletionKind::Column {
-        if let Some(mark) = column_marks.and_then(|m| m.get(&item.label)) {
+        let resolved = column_marks.and_then(|m| {
+            m.resolve_completion(&item.label, qualifier_table, item.detail.as_deref())
+        });
+        if let Some(mark) = resolved {
             let paint_params = MarkPaint::new(ui_font, control::ICON_XS, MarkShape::Inline, mode);
             let _ = mark.with_label(item.label.clone()).paint(
                 &painter.with_clip_rect(label_room),
@@ -910,6 +923,7 @@ pub(crate) fn paint_completion_row(
 /// Paint the scoped SQL completions popup on the foreground layer without
 /// creating a hand-rolled `egui::Area` or stealing keyboard focus from the
 /// editor `TextEdit`.
+#[allow(clippy::too_many_arguments)]
 fn draw_completions_popup(
     ui: &mut egui::Ui,
     editor_rect: egui::Rect,
@@ -917,6 +931,7 @@ fn draw_completions_popup(
     state: &mut StepEditorState,
     text: &mut String,
     column_marks: Option<&ColumnMarkIndex>,
+    qualifier_table: Option<&str>,
     mode: Mode,
 ) -> Option<String> {
     let dark = mode.is_dark();
@@ -1000,6 +1015,7 @@ fn draw_completions_popup(
             item,
             idx == state.completion_selected,
             column_marks,
+            qualifier_table,
             mode,
         );
         if row_resp.clicked() || clicked_pos.is_some_and(|p| row_rect.contains(p)) {

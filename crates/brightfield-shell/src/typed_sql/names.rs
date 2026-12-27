@@ -35,6 +35,9 @@ pub struct NamesOffered {
     pub span: Range<usize>,
     /// The names, best first; never empty.
     pub items: Vec<SqlCompletionItem>,
+    /// When completing a qualified column (`alias.col` or `table.col`), the
+    /// resolved target table name so completion rows resolve marks per table.
+    pub qualifier_table: Option<String>,
 }
 
 /// A table's columns, each a name and its DuckDB type.
@@ -198,7 +201,124 @@ impl TypedReads {
                 item.detail = None;
             }
         }
-        (!items.is_empty()).then_some(NamesOffered { span, items })
+        let qualifier_table = match &analysis.completion_scope {
+            CompletionScope::QualifiedColumn { qualifier } => Some(
+                analysis
+                    .aliases
+                    .get(&qualifier.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| qualifier.clone()),
+            ),
+            _ => None,
+        };
+        (!items.is_empty()).then_some(NamesOffered {
+            span,
+            items,
+            qualifier_table,
+        })
+    }
+
+    /// Build a relation-aware [`crate::column_mark::ColumnMarkIndex`] for the
+    /// statement card from the tables `text` reads (starting a background load
+    /// for any readable Protocol step tables not cached yet), preserving
+    /// `loaded_facts`'s FineType labels and coordinate-pair metadata only for
+    /// `self.source.root_table`.
+    pub fn column_marks_for(
+        &mut self,
+        text: &str,
+        loaded_facts: &crate::column_header::ColumnBandFacts,
+    ) -> crate::column_mark::ColumnMarkIndex {
+        self.poll_names();
+        let tables = readable_tables(&self.source);
+        let referenced: Vec<String> = crate::column_mark::sql_referenced_tables(text)
+            .into_iter()
+            .filter(|name| tables.iter().any(|known| known.eq_ignore_ascii_case(name)))
+            .collect();
+        let missing: BTreeSet<String> = referenced
+            .iter()
+            .filter(|name| !self.names.columns.contains_key(*name))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let of: BTreeSet<String> = referenced.iter().cloned().collect();
+            self.load_columns(of);
+        }
+
+        let root_lower = self.source.root_table.to_ascii_lowercase();
+        let mut index = crate::column_mark::ColumnMarkIndex::new();
+        let mut root_marks: BTreeMap<String, crate::column_mark::ColumnMark> = BTreeMap::new();
+        for fact in loaded_facts.columns() {
+            let mark = crate::column_mark::ColumnMark::from_facts_bare(fact);
+            root_marks.insert(fact.column.to_ascii_lowercase(), mark.clone());
+            index.insert_for_table(&root_lower, mark);
+        }
+        if let Some(root_cols) = self.names.columns.get(&root_lower) {
+            for (name, ty) in root_cols {
+                let key = name.to_ascii_lowercase();
+                if let std::collections::btree_map::Entry::Vacant(slot) = root_marks.entry(key) {
+                    let mark = crate::column_mark::ColumnMark::from_storage(name, ty);
+                    slot.insert(mark.clone());
+                    index.insert_for_table(&root_lower, mark);
+                }
+            }
+        }
+        for (table_name, cols) in &self.names.columns {
+            if *table_name == root_lower {
+                continue;
+            }
+            for (name, ty) in cols {
+                index.insert_for_table(
+                    table_name,
+                    crate::column_mark::ColumnMark::from_storage(name, ty),
+                );
+            }
+        }
+
+        if referenced.is_empty() {
+            for mark in root_marks.into_values() {
+                index.insert(mark);
+            }
+        } else {
+            let mut unqualified: BTreeMap<String, Option<crate::column_mark::ColumnMark>> =
+                BTreeMap::new();
+            for table in &referenced {
+                if *table == root_lower {
+                    for (key, mark) in &root_marks {
+                        match unqualified.get(key) {
+                            None => {
+                                unqualified.insert(key.clone(), Some(mark.clone()));
+                            }
+                            Some(Some(prev))
+                                if prev.kind == mark.kind
+                                    && prev.glyph.name() == mark.glyph.name() => {}
+                            Some(_) => {
+                                unqualified.insert(key.clone(), None);
+                            }
+                        }
+                    }
+                } else if let Some(cols) = self.names.columns.get(table) {
+                    for (name, ty) in cols {
+                        let mark = crate::column_mark::ColumnMark::from_storage(name, ty);
+                        let key = name.to_ascii_lowercase();
+                        match unqualified.get(&key) {
+                            None => {
+                                unqualified.insert(key, Some(mark));
+                            }
+                            Some(Some(prev))
+                                if prev.kind == mark.kind
+                                    && prev.glyph.name() == mark.glyph.name() => {}
+                            Some(_) => {
+                                unqualified.insert(key, None);
+                            }
+                        }
+                    }
+                }
+            }
+            for mark in unqualified.into_values().flatten() {
+                index.insert(mark);
+            }
+        }
+        index
     }
 
     /// Start opening the parser, when that has not been started.

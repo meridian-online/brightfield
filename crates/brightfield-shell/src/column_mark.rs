@@ -698,11 +698,13 @@ impl ColumnMark {
 // Deterministic case-insensitive lookup index across surfaces.
 // ---------------------------------------------------------------------------
 
-/// Case-insensitive lookup map of a table's [`ColumnMark`]s, keyed by
-/// ASCII-lowercased column name in a deterministic [`BTreeMap`].
+/// Case-insensitive lookup map of [`ColumnMark`]s, keyed by ASCII-lowercased
+/// column name (and optionally per-table for multi-table SQL surfaces) in
+/// deterministic [`BTreeMap`]s.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColumnMarkIndex {
     entries: BTreeMap<String, ColumnMark>,
+    by_table: BTreeMap<String, BTreeMap<String, ColumnMark>>,
 }
 
 impl ColumnMarkIndex {
@@ -711,19 +713,108 @@ impl ColumnMarkIndex {
     pub const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            by_table: BTreeMap::new(),
         }
     }
 
     /// Whether the index holds no columns.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.by_table.is_empty()
     }
 
-    /// Insert a mark into the index (replacing any earlier entry with the same
-    /// ASCII-lowercased column name).
+    /// Insert a mark into the unqualified index (replacing any earlier entry
+    /// with the same ASCII-lowercased column name).
     pub fn insert(&mut self, mark: ColumnMark) {
         self.entries.insert(mark.column.to_ascii_lowercase(), mark);
+    }
+
+    /// Insert a mark scoped to `table` (ASCII-case-insensitive) for qualified
+    /// SQL references (`table.column`, `alias.column`) and scoped completions.
+    pub fn insert_for_table(&mut self, table: &str, mark: ColumnMark) {
+        self.by_table
+            .entry(table.to_ascii_lowercase())
+            .or_default()
+            .insert(mark.column.to_ascii_lowercase(), mark);
+    }
+
+    /// Look up `column` inside a specific `table` (both ASCII-case-insensitive).
+    #[must_use]
+    pub fn get_qualified(&self, table: &str, column: &str) -> Option<&ColumnMark> {
+        self.by_table
+            .get(&table.to_ascii_lowercase())?
+            .get(&column.to_ascii_lowercase())
+    }
+
+    /// Whether `table` (ASCII-case-insensitive) has a relation entry in this
+    /// index.
+    #[must_use]
+    pub fn has_table(&self, table: &str) -> bool {
+        self.by_table.contains_key(&table.to_ascii_lowercase())
+    }
+
+    /// Resolve the [`ColumnMark`] for a SQL completion row (`label`), preferring
+    /// an explicit `qualifier_table` (e.g. `a.` or an alias resolved to `a`),
+    /// then matching against `storage_detail` (the completion item's DuckDB
+    /// storage type) so same-named columns across joined tables never borrow an
+    /// unrelated table's mark.
+    #[must_use]
+    pub fn resolve_completion(
+        &self,
+        label: &str,
+        qualifier_table: Option<&str>,
+        storage_detail: Option<&str>,
+    ) -> Option<ColumnMark> {
+        let ident = unquote_sql_ident(label);
+        if let Some(table) = qualifier_table {
+            if let Some(mark) = self.get_qualified(table, &ident) {
+                return Some(mark.clone());
+            }
+            if self.has_table(table) {
+                return storage_detail.map(|ty| ColumnMark::from_storage(&ident, ty));
+            }
+        }
+        let detail_kind = storage_detail.and_then(|ty| kind_for_storage(Some(ty)));
+        if let Some(mark) = self.get(&ident) {
+            let compatible = detail_kind.is_none()
+                || mark.kind == detail_kind
+                || matches!(
+                    (mark.kind, detail_kind),
+                    (
+                        Some(ColumnKind::Place | ColumnKind::DateTime),
+                        Some(ColumnKind::Words | ColumnKind::Number)
+                    )
+                );
+            if compatible {
+                return Some(mark.clone());
+            }
+        }
+        if let Some(ty) = storage_detail {
+            let mut matched: Option<&ColumnMark> = None;
+            let mut ambiguous = false;
+            for cols in self.by_table.values() {
+                if let Some(mark) = cols.get(&ident.to_ascii_lowercase()) {
+                    let same_storage =
+                        mark.kind == detail_kind || kind_for_storage(Some(ty)) == mark.kind;
+                    if same_storage {
+                        match matched {
+                            None => matched = Some(mark),
+                            Some(prev)
+                                if prev.kind == mark.kind
+                                    && prev.glyph.name() == mark.glyph.name() => {}
+                            Some(_) => ambiguous = true,
+                        }
+                    }
+                }
+            }
+            if !ambiguous {
+                if let Some(mark) = matched {
+                    return Some(mark.clone());
+                }
+            }
+            return Some(ColumnMark::from_storage(&ident, ty));
+        }
+        None
     }
 
     /// Build an index from a slice of [`ColumnFacts`] (using bare column names).
@@ -797,10 +888,13 @@ impl ColumnMarkIndex {
     /// Every token span in `sql` (given pre-lexed `tokens`) that resolves to a
     /// known column in this index, in source order.
     ///
-    /// Ignores string literals, comments, identifiers immediately following
-    /// table/alias keywords (`FROM`, `JOIN`, `INTO`, `TABLE`, `AS`), reserved
-    /// clause/operator keywords (unless double-quoted), and identifiers
-    /// immediately followed by `(` (function calls).
+    /// Ignores string literals, comments, identifiers introducing table names
+    /// or aliases (while preserving expression `FROM` such as
+    /// `EXTRACT(year FROM recorded_on)` and `a IS DISTINCT FROM b`), reserved
+    /// clause/operator keywords (unless double-quoted), typed literals,
+    /// `::` cast type names, and identifiers immediately followed by `(`
+    /// (function calls). Qualified references (`a.id`, `alias.id`) resolve
+    /// against their relation when per-table marks are present.
     #[must_use]
     pub fn sql_column_tokens<'a>(
         &'a self,
@@ -810,31 +904,55 @@ impl ColumnMarkIndex {
         if self.is_empty() || tokens.is_empty() {
             return Vec::new();
         }
-        let next_non_comment = |from: usize| -> Option<(&SqlToken, &str)> {
-            tokens[from..].iter().find_map(|t| match t.kind {
+        let non_comments: Vec<(&SqlToken, &str)> = tokens
+            .iter()
+            .filter_map(|t| match t.kind {
                 SqlTokenKind::LineComment | SqlTokenKind::BlockComment => None,
                 _ => sql.get(t.span.clone()).map(|text| (t, text)),
             })
-        };
+            .collect();
+        if non_comments.is_empty() {
+            return Vec::new();
+        }
+        let scan = scan_sql_relations(&non_comments);
         let mut out = Vec::new();
         let mut prev_keyword: Option<String> = None;
         let mut prev_was_cast = false;
-        for (i, tok) in tokens.iter().enumerate() {
+        let mut pending_qualifier: Option<String> = None;
+
+        for (idx, (tok, raw)) in non_comments.iter().enumerate() {
+            let next = non_comments.get(idx + 1).copied();
+            if tok.kind == SqlTokenKind::Punct && *raw == "." {
+                prev_keyword = None;
+                prev_was_cast = false;
+                continue;
+            }
             match tok.kind {
-                SqlTokenKind::LineComment | SqlTokenKind::BlockComment => {}
                 SqlTokenKind::Keyword => {
                     let was_cast = prev_was_cast;
                     prev_was_cast = false;
-                    let Some(raw) = sql.get(tok.span.clone()) else {
+                    let qualifier = pending_qualifier.take();
+                    let upper = raw.to_ascii_uppercase();
+                    if upper == "FROM" && scan.expr_from_positions.contains(&idx) {
                         prev_keyword = None;
                         continue;
-                    };
-                    let upper = raw.to_ascii_uppercase();
+                    }
+                    let is_qualifier =
+                        next.is_some_and(|(t, text)| t.kind == SqlTokenKind::Punct && text == ".");
+                    if is_qualifier
+                        && !is_reserved_sql_keyword(&upper)
+                        && !scan.relation_or_alias_positions.contains(&idx)
+                    {
+                        pending_qualifier = Some(raw.to_ascii_lowercase());
+                        prev_keyword = None;
+                        continue;
+                    }
                     let skip_context = was_cast
-                        || prev_keyword
-                            .as_deref()
-                            .is_some_and(is_non_column_preceding_keyword);
-                    let next = next_non_comment(i + 1);
+                        || scan.relation_or_alias_positions.contains(&idx)
+                        || (qualifier.is_none()
+                            && prev_keyword
+                                .as_deref()
+                                .is_some_and(is_non_column_preceding_keyword));
                     let is_call = next.is_some_and(|(_, text)| text == "(");
                     let is_typed_literal = next.is_some_and(|(t, _)| {
                         matches!(t.kind, SqlTokenKind::String | SqlTokenKind::DollarString)
@@ -844,7 +962,9 @@ impl ColumnMarkIndex {
                         && !is_typed_literal
                         && !is_reserved_sql_keyword(&upper)
                     {
-                        if let Some(mark) = self.get(raw) {
+                        if let Some(mark) =
+                            self.resolve_sql_column(raw, qualifier.as_deref(), &scan)
+                        {
                             out.push((tok.span.clone(), mark));
                             prev_keyword = None;
                             continue;
@@ -855,12 +975,20 @@ impl ColumnMarkIndex {
                 SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier => {
                     let was_cast = prev_was_cast;
                     prev_was_cast = false;
-                    let skip_context = prev_keyword
-                        .as_deref()
-                        .is_some_and(is_non_column_preceding_keyword)
+                    let qualifier = pending_qualifier.take();
+                    let is_qualifier =
+                        next.is_some_and(|(t, text)| t.kind == SqlTokenKind::Punct && text == ".");
+                    let skip_context = scan.relation_or_alias_positions.contains(&idx)
+                        || (qualifier.is_none()
+                            && prev_keyword
+                                .as_deref()
+                                .is_some_and(is_non_column_preceding_keyword))
                         || (tok.kind == SqlTokenKind::Identifier && was_cast);
                     prev_keyword = None;
-                    let next = next_non_comment(i + 1);
+                    if is_qualifier && !skip_context {
+                        pending_qualifier = Some(unquote_sql_ident(raw).to_ascii_lowercase());
+                        continue;
+                    }
                     let is_call = tok.kind == SqlTokenKind::Identifier
                         && next.is_some_and(|(_, text)| text == "(");
                     let is_typed_literal = tok.kind == SqlTokenKind::Identifier
@@ -870,29 +998,83 @@ impl ColumnMarkIndex {
                     if skip_context || is_call || is_typed_literal {
                         continue;
                     }
-                    if let Some(raw) = sql.get(tok.span.clone()) {
-                        if let Some(mark) = self.get_sql_ident(raw) {
-                            out.push((tok.span.clone(), mark));
-                        }
+                    let ident = unquote_sql_ident(raw);
+                    if let Some(mark) = self.resolve_sql_column(&ident, qualifier.as_deref(), &scan)
+                    {
+                        out.push((tok.span.clone(), mark));
                     }
                 }
                 SqlTokenKind::Operator => {
                     prev_keyword = None;
-                    prev_was_cast = sql.get(tok.span.clone()) == Some("::");
+                    prev_was_cast = *raw == "::";
+                    pending_qualifier = None;
                 }
                 _ => {
                     prev_keyword = None;
                     prev_was_cast = false;
+                    pending_qualifier = None;
                 }
             }
         }
         out
     }
 
+    fn resolve_sql_column<'a>(
+        &'a self,
+        ident: &str,
+        qualifier: Option<&str>,
+        scan: &SqlRelationScan,
+    ) -> Option<&'a ColumnMark> {
+        if let Some(qual) = qualifier {
+            let target = scan.aliases.get(qual).map_or(qual, String::as_str);
+            if let Some(cols) = self.by_table.get(target) {
+                return cols.get(&ident.to_ascii_lowercase());
+            }
+            if !self.by_table.is_empty() {
+                // Unknown qualifier in a multi-table schema: only fall back to
+                // `entries` if no known table is aliased here and `entries` has
+                // an unambiguous entry.
+                return self.get(ident);
+            }
+            return self.get(ident);
+        }
+        if !self.by_table.is_empty() && !scan.tables.is_empty() {
+            let key = ident.to_ascii_lowercase();
+            let mut matched: Option<&ColumnMark> = None;
+            let mut any_known_table = false;
+            for table in &scan.tables {
+                let Some(cols) = self.by_table.get(table) else {
+                    continue;
+                };
+                any_known_table = true;
+                if let Some(mark) = cols.get(&key) {
+                    match matched {
+                        None => matched = Some(mark),
+                        Some(prev)
+                            if prev.kind == mark.kind && prev.glyph.name() == mark.glyph.name() => {
+                        }
+                        Some(_) => return None,
+                    }
+                }
+            }
+            if let Some(mark) = matched {
+                return Some(mark);
+            }
+            if any_known_table {
+                // Allow computed/preview-only entries not belonging to any
+                // other relation, without leaking columns from tables outside
+                // `scan.tables`.
+                let belongs_to_other_table =
+                    self.by_table.values().any(|cols| cols.contains_key(&key));
+                return (!belongs_to_other_table).then(|| self.get(ident)).flatten();
+            }
+        }
+        self.get(ident)
+    }
+
     /// Distinct known columns referenced as column identifiers in `sql`, in
     /// order of first appearance, ignoring string literals, comments, and
-    /// identifiers immediately following `FROM`, `JOIN`, `INTO`, `TABLE`, or
-    /// `AS`.
+    /// table/alias definitions.
     #[must_use]
     pub fn referenced_in_sql(&self, sql: &str) -> Vec<&ColumnMark> {
         if self.is_empty() || sql.trim().is_empty() {
@@ -902,11 +1084,302 @@ impl ColumnMarkIndex {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for (_, mark) in self.sql_column_tokens(sql, &tokens) {
-            if seen.insert(mark.column.to_ascii_lowercase()) {
+            let kind_key: u8 = match mark.kind {
+                None => 0,
+                Some(ColumnKind::Number) => 1,
+                Some(ColumnKind::Words) => 2,
+                Some(ColumnKind::DateTime) => 3,
+                Some(ColumnKind::Place) => 4,
+            };
+            if seen.insert((
+                mark.column.to_ascii_lowercase(),
+                kind_key,
+                mark.glyph.name(),
+            )) {
                 out.push(mark);
             }
         }
         out
+    }
+}
+
+/// Table references, aliases, and expression-`FROM` positions extracted from
+/// non-comment SQL tokens.
+#[derive(Debug, Default)]
+pub(crate) struct SqlRelationScan {
+    /// Lowercased table names introduced by `FROM` / `JOIN` (excluding CTEs).
+    pub(crate) tables: Vec<String>,
+    /// Lowercased alias -> lowercased target table name.
+    pub(crate) aliases: BTreeMap<String, String>,
+    /// Indices in the non-comment token slice where `FROM` is expression syntax
+    /// (`EXTRACT(year FROM col)`, `TRIM(... FROM col)`, `a IS DISTINCT FROM b`).
+    pub(crate) expr_from_positions: BTreeSet<usize>,
+    /// Indices in the non-comment token slice that name a table or its alias.
+    pub(crate) relation_or_alias_positions: BTreeSet<usize>,
+}
+
+/// Extract referenced table names (lowercased, excluding CTEs) from `sql`.
+#[must_use]
+pub(crate) fn sql_referenced_tables(sql: &str) -> Vec<String> {
+    let tokens = lex_sql(sql);
+    let non_comments: Vec<(&SqlToken, &str)> = tokens
+        .iter()
+        .filter_map(|t| match t.kind {
+            SqlTokenKind::LineComment | SqlTokenKind::BlockComment => None,
+            _ => sql.get(t.span.clone()).map(|text| (t, text)),
+        })
+        .collect();
+    scan_sql_relations(&non_comments).tables
+}
+
+/// Keywords that can stand immediately before `(` without making that `(` a
+/// function call (matching `protocol_panels::NOT_CALLS`).
+fn is_not_call_before_paren(upper: &str) -> bool {
+    matches!(
+        upper,
+        "ALL"
+            | "AND"
+            | "ANY"
+            | "AS"
+            | "BETWEEN"
+            | "BY"
+            | "CASE"
+            | "DISTINCT"
+            | "ELSE"
+            | "EXCEPT"
+            | "EXISTS"
+            | "FILTER"
+            | "FROM"
+            | "GROUP"
+            | "HAVING"
+            | "ILIKE"
+            | "IN"
+            | "INTERSECT"
+            | "INTO"
+            | "IS"
+            | "JOIN"
+            | "LIKE"
+            | "NOT"
+            | "ON"
+            | "OR"
+            | "ORDER"
+            | "OVER"
+            | "PARTITION"
+            | "QUALIFY"
+            | "RETURNING"
+            | "SELECT"
+            | "SET"
+            | "SIMILAR"
+            | "SOME"
+            | "TABLE"
+            | "THEN"
+            | "TO"
+            | "UNION"
+            | "USING"
+            | "VALUES"
+            | "WHEN"
+            | "WHERE"
+            | "WINDOW"
+            | "WITH"
+    )
+}
+
+fn is_relation_name_token(tok: &SqlToken, raw: &str) -> bool {
+    match tok.kind {
+        SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier => true,
+        SqlTokenKind::Keyword => !is_reserved_sql_keyword(&raw.to_ascii_uppercase()),
+        _ => false,
+    }
+}
+
+fn is_from_clause_terminator(upper: &str) -> bool {
+    matches!(
+        upper,
+        "WHERE"
+            | "GROUP"
+            | "HAVING"
+            | "ORDER"
+            | "LIMIT"
+            | "OFFSET"
+            | "QUALIFY"
+            | "WINDOW"
+            | "UNION"
+            | "INTERSECT"
+            | "EXCEPT"
+            | "SELECT"
+            | "SET"
+            | "VALUES"
+            | "RETURNING"
+            | "FETCH"
+            | "ON"
+            | "USING"
+    )
+}
+
+fn scan_sql_relations(non_comments: &[(&SqlToken, &str)]) -> SqlRelationScan {
+    let mut scan = SqlRelationScan::default();
+    let mut paren_is_call: Vec<bool> = Vec::new();
+    let mut from_depths: Vec<usize> = Vec::new();
+    let mut defined_ctes: BTreeSet<String> = BTreeSet::new();
+
+    for (idx, (tok, raw)) in non_comments.iter().enumerate() {
+        let before = idx
+            .checked_sub(1)
+            .and_then(|b| non_comments.get(b).copied());
+        let next = non_comments.get(idx + 1).copied();
+
+        if tok.kind == SqlTokenKind::Punct {
+            if *raw == "(" {
+                let starts_query = next.is_some_and(|(nt, nr)| {
+                    nt.kind == SqlTokenKind::Keyword
+                        && matches!(
+                            nr.to_ascii_uppercase().as_str(),
+                            "SELECT" | "WITH" | "FROM" | "VALUES"
+                        )
+                });
+                let prev_is_call_name = before.is_some_and(|(bt, br)| match bt.kind {
+                    SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier => true,
+                    SqlTokenKind::Keyword => !is_not_call_before_paren(&br.to_ascii_uppercase()),
+                    _ => false,
+                });
+                paren_is_call.push(!starts_query && prev_is_call_name);
+                continue;
+            }
+            if *raw == ")" {
+                let closing_depth = paren_is_call.len();
+                if from_depths.last() == Some(&closing_depth) {
+                    from_depths.pop();
+                }
+                paren_is_call.pop();
+                continue;
+            }
+            if *raw == ";" {
+                from_depths.clear();
+                continue;
+            }
+            if *raw == "," && from_depths.last() == Some(&paren_is_call.len()) {
+                record_relation_at(non_comments, idx + 1, &defined_ctes, &mut scan);
+                continue;
+            }
+            continue;
+        }
+
+        if tok.kind != SqlTokenKind::Keyword {
+            continue;
+        }
+        let upper = raw.to_ascii_uppercase();
+
+        // `WITH name AS (` or `, name AS (` defines a CTE.
+        if upper == "AS"
+            && next.is_some_and(|(nt, nr)| nt.kind == SqlTokenKind::Punct && nr == "(")
+            && idx >= 2
+        {
+            let (prev_tok, prev_raw) = non_comments[idx - 1];
+            let (prev2_tok, prev2_raw) = non_comments[idx - 2];
+            let starts_cte = (prev2_tok.kind == SqlTokenKind::Keyword
+                && matches!(
+                    prev2_raw.to_ascii_uppercase().as_str(),
+                    "WITH" | "RECURSIVE"
+                ))
+                || (prev2_tok.kind == SqlTokenKind::Punct && prev2_raw == ",");
+            if starts_cte && is_relation_name_token(prev_tok, prev_raw) {
+                defined_ctes.insert(unquote_sql_ident(prev_raw).to_ascii_lowercase());
+                scan.relation_or_alias_positions.insert(idx - 1);
+            }
+            continue;
+        }
+
+        if upper == "FROM" {
+            let inside_call = paren_is_call.last() == Some(&true);
+            let after_distinct = before.is_some_and(|(bt, br)| {
+                bt.kind == SqlTokenKind::Keyword && br.eq_ignore_ascii_case("DISTINCT")
+            });
+            if inside_call || after_distinct {
+                scan.expr_from_positions.insert(idx);
+                continue;
+            }
+            let depth = paren_is_call.len();
+            if from_depths.last() != Some(&depth) {
+                from_depths.push(depth);
+            }
+            record_relation_at(non_comments, idx + 1, &defined_ctes, &mut scan);
+            continue;
+        }
+
+        if upper == "JOIN" {
+            record_relation_at(non_comments, idx + 1, &defined_ctes, &mut scan);
+            continue;
+        }
+
+        if is_from_clause_terminator(&upper) && from_depths.last() == Some(&paren_is_call.len()) {
+            from_depths.pop();
+        }
+    }
+
+    scan.tables.retain(|t| !defined_ctes.contains(t));
+    scan.aliases
+        .retain(|_, target| !defined_ctes.contains(target));
+    scan
+}
+
+fn record_relation_at(
+    non_comments: &[(&SqlToken, &str)],
+    start: usize,
+    defined_ctes: &BTreeSet<String>,
+    scan: &mut SqlRelationScan,
+) {
+    let Some((first_tok, first_raw)) = non_comments.get(start).copied() else {
+        return;
+    };
+    if !is_relation_name_token(first_tok, first_raw) {
+        return;
+    }
+    // Skip table-valued function calls like `FROM read_csv(...)`.
+    if non_comments
+        .get(start + 1)
+        .is_some_and(|(nt, nr)| nt.kind == SqlTokenKind::Punct && *nr == "(")
+    {
+        return;
+    }
+    // Handle optional schema qualification `schema.table`.
+    let mut table_idx = start;
+    if non_comments
+        .get(start + 1)
+        .is_some_and(|(nt, nr)| nt.kind == SqlTokenKind::Punct && *nr == ".")
+        && non_comments
+            .get(start + 2)
+            .is_some_and(|(nt, nr)| is_relation_name_token(nt, nr))
+    {
+        scan.relation_or_alias_positions.insert(start);
+        table_idx = start + 2;
+    }
+    let (_, table_raw) = non_comments[table_idx];
+    let table_lower = unquote_sql_ident(table_raw).to_ascii_lowercase();
+    scan.relation_or_alias_positions.insert(table_idx);
+    if !defined_ctes.contains(&table_lower) && !scan.tables.contains(&table_lower) {
+        scan.tables.push(table_lower.clone());
+    }
+
+    // Optional `[AS] alias` immediately following the table name.
+    let mut alias_idx = table_idx + 1;
+    let explicit_as = non_comments
+        .get(alias_idx)
+        .is_some_and(|(nt, nr)| nt.kind == SqlTokenKind::Keyword && nr.eq_ignore_ascii_case("AS"));
+    if explicit_as {
+        alias_idx += 1;
+    }
+    if let Some((at, ar)) = non_comments.get(alias_idx).copied() {
+        let valid_alias = is_relation_name_token(at, ar)
+            && !non_comments
+                .get(alias_idx + 1)
+                .is_some_and(|(nt, nr)| nt.kind == SqlTokenKind::Punct && *nr == "(");
+        if valid_alias {
+            scan.relation_or_alias_positions.insert(alias_idx);
+            let alias_lower = unquote_sql_ident(ar).to_ascii_lowercase();
+            if !defined_ctes.contains(&table_lower) {
+                scan.aliases.insert(alias_lower, table_lower);
+            }
+        }
     }
 }
 
@@ -1346,5 +1819,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sql_column_tokens_keeps_expression_from_and_skips_table_from() {
+        let mut index = ColumnMarkIndex::new();
+        index.insert(ColumnMark::from_storage("recorded_on", "DATE"));
+        index.insert(ColumnMark::from_storage("a", "BIGINT"));
+        index.insert(ColumnMark::from_storage("b", "VARCHAR"));
+        index.insert(ColumnMark::from_storage("events", "VARCHAR"));
+        index.insert(ColumnMark::from_storage("note", "VARCHAR"));
+
+        let sql = "SELECT EXTRACT(year FROM recorded_on), TRIM(BOTH ' ' FROM note) \
+                   FROM (SELECT recorded_on FROM events) sub \
+                   WHERE a IS DISTINCT FROM b AND a IS NOT DISTINCT FROM recorded_on";
+        let tokens = lex_sql(sql);
+        let hits: Vec<(&str, Option<ColumnKind>)> = index
+            .sql_column_tokens(sql, &tokens)
+            .into_iter()
+            .map(|(span, mark)| (&sql[span], mark.kind))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![
+                ("recorded_on", Some(ColumnKind::DateTime)),
+                ("note", Some(ColumnKind::Words)),
+                ("recorded_on", Some(ColumnKind::DateTime)),
+                ("a", Some(ColumnKind::Number)),
+                ("b", Some(ColumnKind::Words)),
+                ("a", Some(ColumnKind::Number)),
+                ("recorded_on", Some(ColumnKind::DateTime)),
+            ],
+            "expression FROM (EXTRACT, TRIM, DISTINCT FROM) keeps columns while subquery/table FROM excludes events"
+        );
+    }
+
+    #[test]
+    fn sql_column_tokens_resolves_qualified_and_aliased_columns_per_table() {
+        let mut index = ColumnMarkIndex::new();
+        index.insert_for_table("a", ColumnMark::from_storage("id", "BIGINT"));
+        index.insert_for_table("b", ColumnMark::from_storage("id", "VARCHAR"));
+
+        let sql = "SELECT a.id AS left_id, b.id AS right_id FROM a JOIN b ON a.id = b.id";
+        let tokens = lex_sql(sql);
+        let hits: Vec<(&str, Option<ColumnKind>, &'static str)> = index
+            .sql_column_tokens(sql, &tokens)
+            .into_iter()
+            .map(|(span, mark)| (&sql[span], mark.kind, mark.glyph.name()))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![
+                ("id", Some(ColumnKind::Number), "hash"),
+                ("id", Some(ColumnKind::Words), "letter-case"),
+                ("id", Some(ColumnKind::Number), "hash"),
+                ("id", Some(ColumnKind::Words), "letter-case"),
+            ]
+        );
+
+        let aliased =
+            "SELECT l.id AS left_id, r.id AS right_id FROM a AS l JOIN b r ON l.id = r.id";
+        let aliased_tokens = lex_sql(aliased);
+        let aliased_hits: Vec<Option<ColumnKind>> = index
+            .sql_column_tokens(aliased, &aliased_tokens)
+            .into_iter()
+            .map(|(_, mark)| mark.kind)
+            .collect();
+        assert_eq!(
+            aliased_hits,
+            vec![
+                Some(ColumnKind::Number),
+                Some(ColumnKind::Words),
+                Some(ColumnKind::Number),
+                Some(ColumnKind::Words),
+            ]
+        );
     }
 }
