@@ -66,13 +66,17 @@ impl MeridianApp {
         if self.charts.change.is_none() {
             return;
         }
-        let on_chart = self
-            .window_situation()
-            .selected
-            .contains(&brightfield_keys::Selected::Chart);
-        if !on_chart || !self.charts.shelf.enabled {
+        if !self.chart_on_canvas() || !self.charts.shelf.enabled {
             self.end_change();
         }
+    }
+
+    /// Whether the canvas holds a chart, in place of a grid, a report, the
+    /// graph or a new chart not yet picked.
+    fn chart_on_canvas(&self) -> bool {
+        self.window_situation()
+            .selected
+            .contains(&brightfield_keys::Selected::Chart)
     }
 
     /// The Change section's keys, ahead of the shelf's and the frame's, and the
@@ -85,10 +89,13 @@ impl MeridianApp {
             .iter()
             .find(|v| v.longname == CHANGE_CHART)
             .and_then(brightfield_keys::VerbEntry::primary_key);
+        // Over anything but a chart the key says nothing and passes on, as the
+        // shelf's own does.
         if !graph_on_canvas
             && self.hero_has_focus()
             && !self.charts.shelf.holds
             && !ctx.egui_wants_keyboard_input()
+            && self.chart_on_canvas()
             && token.is_some_and(|t| consume_token(ctx, t))
         {
             if self.change_chart() {

@@ -278,6 +278,16 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'_> {
+    /// The table's columns a chart is offered, which are those the shelf lists:
+    /// where a staged row came from is not among them.
+    fn offered(&self) -> impl Iterator<Item = &ColumnProfile> {
+        self.table.iter().filter(|p| {
+            !brightfield_ossie::LINEAGE
+                .iter()
+                .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
+        })
+    }
+
     fn plot(&self) -> Option<&PlotNode> {
         plot_at_path(self.spec, &self.path.0)
     }
@@ -545,6 +555,18 @@ fn turned_side(rest: &str, value: &SpecValue) -> SpecValue {
     SpecValue::String(turned.to_string())
 }
 
+/// What `axis` has with nothing written for it, where a null would hide it
+/// instead: the title `binding` gives it, or the side it is drawn on.
+fn own_value(axis: char, rest: &str, binding: &Binding) -> Option<SpecValue> {
+    let own = match rest {
+        "Label" => binding.derived_title()?,
+        "Axis" if axis == 'x' => "bottom",
+        "Axis" => "left",
+        _ => return None,
+    };
+    Some(SpecValue::String(own.to_string()))
+}
+
 /// Bars turned on their side: the two channels change places, with the settings
 /// of the two axes, so a title or a format follows its axis, and a click on a
 /// bar still selects its category.
@@ -641,12 +663,9 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         };
         // What an earlier turn wrote to stand over a shared default goes, and
         // is not carried across. That turn put the default on the other axis,
-        // and wrote the title this axis gives itself, or a null where it has
-        // none. Any other null title is the author's, and stays hidden.
-        let written = match here.derived_title() {
-            Some(title) if rest == "Label" => SpecValue::String(title.to_string()),
-            _ => SpecValue::Null,
-        };
+        // and wrote what this axis has of its own. Any other null title or side
+        // is the author's, and stays hidden.
+        let written = own_value(axis, rest, here).unwrap_or(SpecValue::Null);
         let stands_over = *value == written;
         let moved = defaults
             .get(key)
@@ -661,17 +680,18 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             value: turned_side(rest, value),
         });
         if !plot.attributes.contains_key(&other) {
-            // The channel coming to this axis had the title it gives itself. A
-            // null would blank it, so where a shared title has to be stood over
-            // it is written out.
-            let title = (rest == "Label" && defaults.contains_key(key))
-                .then(|| coming.derived_title())
+            // The channel coming to this axis had the title it gives itself, on
+            // the side an axis is drawn on. A null would hide either, so where
+            // a shared one has to be stood over it is written out.
+            let own = defaults
+                .contains_key(key)
+                .then(|| own_value(axis, rest, coming))
                 .flatten();
-            edits.push(match title {
-                Some(title) => ChartEdit::SetPlotAttribute {
+            edits.push(match own {
+                Some(value) => ChartEdit::SetPlotAttribute {
                     plot: facts.path.clone(),
                     key: key.clone(),
-                    value: SpecValue::String(title.to_string()),
+                    value,
                 },
                 None => shelf_edit::unset_key(facts.spec, facts.path, key),
             });
@@ -707,7 +727,7 @@ fn colour_by(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         return;
     };
     let held = facts.channels.colour.column();
-    for p in facts.table {
+    for p in facts.offered() {
         if held == Some(p.name.as_str()) || !shelf_edit::takes_colour(plot, facts.layer, &p.name) {
             continue;
         }
@@ -995,7 +1015,7 @@ fn axis(facts: &Facts<'_>, channel: ShelfChannel, out: &mut Vec<Outcome>) {
         ShelfChannel::X => facts.channels.x.column(),
         _ => facts.channels.y.column(),
     };
-    for p in facts.table {
+    for p in facts.offered() {
         if held == Some(p.name.as_str()) {
             continue;
         }

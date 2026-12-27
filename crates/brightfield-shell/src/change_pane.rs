@@ -351,19 +351,17 @@ impl ChangePane {
         self.listed = listed;
         self.everything = everything;
         self.table = table;
-        let gone = self
-            .cursor
-            .as_ref()
-            .is_some_and(|id| self.outcome(id).is_none());
+        let gone = self.cursor.as_ref().is_some_and(|id| !self.shows(id));
         if gone {
             self.cursor = None;
         }
-        // A field goes with its outcome, as when a step back takes it off the
-        // list, and with it what was typed and drawn.
+        // A field goes with its row, as when a step back takes it off the list
+        // or gives it a name the search does not find, and with it what was
+        // typed and drawn.
         let unasked = self
             .asking
             .as_ref()
-            .is_some_and(|asking| self.outcome(&asking.id).is_none());
+            .is_some_and(|asking| !self.shows(&asking.id));
         if unasked {
             self.asking = None;
             self.asked.push(Asked::PutBack);
@@ -470,6 +468,11 @@ impl ChangePane {
                 self.pick(&id);
             }
         }
+    }
+
+    /// Whether the outcome `id` is on the list as it is searched now.
+    fn shows(&self, id: &str) -> bool {
+        self.shown().any(|o| o.id == id)
     }
 
     fn first_shown(&self) -> Option<String> {

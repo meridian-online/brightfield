@@ -395,11 +395,20 @@ fn a_hidden_title_stays_hidden_when_bars_turn() {
 fn a_shared_axis_side_turned_and_back_hides_no_other() {
     let once = turned("xAxis: top", "", 1);
     assert_eq!(once["yAxis"], "right");
+    assert_eq!(once["xAxis"], "bottom", "a null would hide it");
     let twice = turned("xAxis: top", "", 2);
     assert!(twice.get("yAxis").is_none(), "{twice:?}");
     assert_eq!(twice["xAxis"], "top");
     let own = turned("xAxis: top", "xAxis: null\n", 1);
     assert_eq!(own.get("yAxis"), Some(&serde_yaml::Value::Null), "{own:?}");
+    assert_eq!(own["xAxis"], "bottom", "only the hidden axis is hidden");
+    let back = turned("xAxis: top", "xAxis: null\n", 2);
+    assert_eq!(
+        back.get("xAxis"),
+        Some(&serde_yaml::Value::Null),
+        "{back:?}"
+    );
+    assert_eq!(back["yAxis"], "left");
 }
 
 /// A number format the column's own type gives is on the chart already, so it
@@ -507,5 +516,25 @@ fn each_part_offers_its_outcomes_once() {
         let count = ids.len();
         ids.dedup();
         assert_eq!(ids.len(), count, "{part:?}: {ids:?}");
+    }
+}
+
+/// The columns that say which file and row a staged row came from are not
+/// offered, as the shelf does not list them.
+#[test]
+fn a_rows_own_origin_is_not_offered() {
+    let mut chart =
+        Chart::open("  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n");
+    for name in brightfield_ossie::LINEAGE {
+        let mut origin = chart.table[0].clone();
+        origin.name = name.to_string();
+        chart.table.push(origin);
+    }
+    let ids = chart.ids();
+    for channel in ["x-column", "y-column", "colour"] {
+        assert!(ids.contains(&format!("{channel}-region")), "{ids:?}");
+        for name in brightfield_ossie::LINEAGE {
+            assert!(!ids.contains(&format!("{channel}-{name}")), "{ids:?}");
+        }
     }
 }

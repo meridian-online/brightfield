@@ -771,6 +771,8 @@ impl ChartItem {
         let pointer = input.pointer_pos;
         // The legend may be drawn past the raster's edge, under it or at its
         // right, so a point on it is read on the page without being cut to it.
+        // Past the hero pane there is no page, so a legend the pane cuts off
+        // takes no click there: `a_legend_cut_off_by_its_pane_takes_no_click`.
         let legend_pointer = hand_on_page(at, frame_page);
         let drag_pointer = hand_on_page(at, drag_page);
         let pan_pointer = hand_on_page(at, pan_page);

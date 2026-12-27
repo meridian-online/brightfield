@@ -592,19 +592,22 @@ fn turning_from_the_shelf_to_the_section_puts_its_column_back() {
 
 /// Click the middle of the hero's legend, wherever the chart keeps it.
 fn click_the_legend(win: &mut Window) {
+    let to = legend_middle(win);
+    win.click(to);
+    win.settle();
+}
+
+fn legend_middle(win: &Window) -> egui::Pos2 {
     let handle = hero(win);
     let band = handle.legend_right.or(handle.legend_below);
     let band = band.expect("the chart keeps room for its legend");
     // A plot's rect and its legend's are on one page.
     let page = win.app.composed_plot_rects()[0].min
         - egui::vec2(handle.rect.x as f32, handle.rect.y as f32);
-    let to = page
-        + egui::vec2(
-            (band.x + band.width / 2.0) as f32,
-            (band.y + band.height / 2.0) as f32,
-        );
-    win.click(to);
-    win.settle();
+    page + egui::vec2(
+        (band.x + band.width / 2.0) as f32,
+        (band.y + band.height / 2.0) as f32,
+    )
 }
 
 /// The legend answers a click at the plot's right and under it, where it is
@@ -625,6 +628,102 @@ fn a_legend_is_clicked_at_the_right_and_below() {
     assert!(hero(&win).legend_below.is_some(), "{}", win.said());
     click_the_legend(&mut win);
     assert_eq!(part(&win), Some(Part::Legend), "below");
+}
+
+/// In a pane too short for its chart the legend under it is cut off, and a
+/// click where it would have been is the console's.
+#[test]
+fn a_legend_cut_off_by_its_pane_takes_no_click() {
+    let mut win = weather_bars("changelegendcut");
+    crate::shelf_summary::put(&mut win, "c", "weather");
+    click_the_legend(&mut win);
+    let below = row(&win, "legend-below");
+    win.click(below);
+    win.settle();
+    win.press("escape");
+    win.open_console();
+    let cut = |win: &Window| {
+        let pane = win.app.chart_viewport().expect("a chart pane");
+        let at = legend_middle(win);
+        at.y > pane.bottom() + 1.0 && at.y < win.screen.bottom()
+    };
+    for height in (300..=800).rev().step_by(20) {
+        let size = egui::vec2(win.screen.width(), height as f32);
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        win.settle();
+        if cut(&win) {
+            break;
+        }
+    }
+    assert!(cut(&win), "no height cuts the legend off");
+    let was = win.app.composed_plot_rects();
+    click_the_legend(&mut win);
+    assert_eq!(part(&win), None);
+    assert_eq!(
+        win.app.composed_plot_rects(),
+        was,
+        "the click moved nothing"
+    );
+}
+
+/// Over a new chart not yet picked, and the front door, the key says nothing.
+#[test]
+fn the_key_is_silent_with_no_chart_on_the_canvas() {
+    let quiet = |win: &mut Window, over: &str| {
+        let was = win.said();
+        win.press("shift-e");
+        assert_eq!(part(win), None, "{over}");
+        assert!(!win.answered.contains(&"change-chart"), "{over}");
+        assert_eq!(win.app.menu_said(), None, "{over}");
+        assert!(win.app.ribbon_reason().is_none(), "{over}");
+        assert_eq!(win.said(), was, "{over}");
+    };
+    let mut win = Window::open(brightfield_shell::window::Boot::empty());
+    quiet(&mut win, "the front door");
+    let mut win = crate::support::scenes::data_file_of("changeunpicked", "daily_weather.csv");
+    win.press("cmd-alt-n");
+    assert!(win.app.four_square_cells().is_some(), "nothing to pick");
+    quiet(&mut win, "a chart not picked");
+}
+
+/// A field closes when a step back gives its outcome a name the search does not
+/// find, and what was typed in it comes off the chart.
+#[test]
+fn a_field_goes_when_the_search_no_longer_finds_its_row() {
+    let mut win = weather_bars("changereword");
+    search(&mut win, "give the chart a title");
+    win.press("enter");
+    win.type_text("Snow is calm");
+    win.press("enter");
+    let titled = drawn_spec(&win);
+    win.press("escape");
+    search(&mut win, "reword the title");
+    // The two axes' titles are found by the same words.
+    let mut turns = 0;
+    while win.app.change_section().unwrap().cursor() != Some("title") {
+        win.key(egui::Key::ArrowDown);
+        win.settle();
+        turns += 1;
+        assert!(turns < 9, "the search does not find the title");
+    }
+    win.press("enter");
+    win.settle();
+    let field = |win: &Window| win.app.change_section().and_then(|c| c.drawn().field);
+    assert!(field(&win).is_some(), "the title's field is open");
+    win.type_text("Rain");
+    win.settle();
+    assert_ne!(drawn_spec(&win), titled, "it is drawn as it is typed");
+    win.app
+        .open_queue()
+        .ask_verb(brightfield_shell::shelf::UNDO);
+    win.settle();
+    win.settle();
+    assert!(hero(&win).title_box.is_none(), "the title is taken back");
+    assert!(field(&win).is_none(), "and its field is closed");
+    keys_to_the_chart(&mut win);
+    win.press("shift-e");
+    win.settle();
+    assert!(searching(&win), "the key goes to the search");
 }
 
 /// Whether a frame has been asked for at once, since it was last read. A
