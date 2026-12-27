@@ -1385,6 +1385,50 @@ hconcat:
     }
 }
 
+/// A brush moves the ends of a grid whose other axis holds a window, and one on
+/// a column that is neither axis narrows the rows beneath the window.
+#[test]
+fn a_brush_moves_the_ends_of_a_pixel_grid_beside_a_window() {
+    for mark in ["denseLine", "rasterTile"] {
+        let mut session = session(&format!(
+            "
+params:
+  sel: {{ select: intersect }}
+plot:
+  - mark: {mark}
+    data: {{ from: t, filterBy: $sel }}
+    x: v
+    y: {{ sum: v, orderby: v }}
+"
+        ));
+        let ends = |session: &mut Session| {
+            let cells = session.execute_mark(0).expect("the grid is read");
+            ["x0", "x1", "y0", "y1"].map(|end| numbers(&cells, &format!("__bf_grid_{end}"))[0])
+        };
+        assert_eq!(ends(&mut session), [1.0, 6.0, 1.0, 21.0], "{mark}");
+        let along = |column: &str| Predicate::Interval {
+            column: column.to_string(),
+            lo: ScalarValue::Float(2.5),
+            hi: ScalarValue::Float(4.5),
+            meta: None,
+        };
+        session.propagate_selection("sel", plot("root/hconcat[0]"), along("v"));
+        assert_eq!(ends(&mut session), [2.5, 4.5, 1.0, 21.0], "{mark}, brushed");
+        session.propagate_selection("sel", plot("root/hconcat[0]"), along("(v + 0)"));
+        assert_eq!(
+            ends(&mut session),
+            [1.0, 6.0, 1.0, 21.0],
+            "{mark}, narrowed"
+        );
+        // The running total of the two rows kept, 3 and 4, ends at 7; that of
+        // every row is 10 by the second of them.
+        let cells = session.execute_mark(0).expect("the grid is read");
+        let highest = *numbers(&cells, "__bf_grid_j").last().expect("a cell");
+        let total = 1.0 + 20.0 * highest / numbers(&cells, "__bf_grid_ny")[0];
+        assert!((6.5..7.5).contains(&total), "{mark}: {total}");
+    }
+}
+
 /// A picture's address and size are worked out for each row, and beside a value
 /// of a group they are what the rows are grouped by.
 #[test]

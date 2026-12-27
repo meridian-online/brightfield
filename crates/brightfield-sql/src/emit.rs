@@ -1154,6 +1154,19 @@ fn filter_beneath_window(mut plan: QueryPlan, predicate: &Predicate) -> QueryPla
                 predicate: predicate.clone(),
             };
         }
+        // A range along the grid's own axis moves its ends, window or not.
+        QueryPlan::PixelGrid { input, grid } => {
+            let left = grid.narrow(predicate.clone());
+            if left != Predicate::True {
+                let rows = std::mem::replace(
+                    &mut **input,
+                    QueryPlan::Singleton {
+                        columns: Vec::new(),
+                    },
+                );
+                **input = filter_beneath_window(rows, &left);
+            }
+        }
         QueryPlan::Compute { input, .. }
         | QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -1164,7 +1177,6 @@ fn filter_beneath_window(mut plan: QueryPlan, predicate: &Predicate) -> QueryPla
         | QueryPlan::Limit { input, .. }
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. }
-        | QueryPlan::PixelGrid { input, .. }
         | QueryPlan::AttachShapes { input, .. } => {
             let rows = std::mem::replace(
                 &mut **input,

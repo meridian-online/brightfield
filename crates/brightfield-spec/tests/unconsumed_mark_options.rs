@@ -306,6 +306,37 @@ fn an_aggregate_on_opacity_is_named_where_no_mark_reads_it() {
     assert_eq!(said("dot", "{ sql: v / 10 }"), 0);
 }
 
+/// An aggregate on an option of a mark that groups no rows is named once, and a
+/// value calculated for each row is read and not named.
+#[test]
+fn an_aggregate_on_a_mark_that_groups_no_rows_is_named() {
+    let said = |mark: &str, option: &str| {
+        let yaml = format!(
+            "data:\n  t: [{{ x: 1, y: 2, v: 3, c: a }}]\nplot:\n  - {{ mark: {mark}, data: {{ from: t }}, y: y, {option} }}\n"
+        );
+        parse_spec(&yaml, Format::Yaml)
+            .expect("parses")
+            .warnings
+            .len()
+    };
+    for (mark, option) in [
+        ("rasterTile", "x: x, weight: { sum: v }"),
+        ("denseLine", "x: x, z: { max: c }"),
+        ("denseLine", "x: x, z: { sql: max(c) }"),
+        ("denseLine", "x: { max: x }"),
+        ("denseLine", "x: { sql: max(x) }"),
+    ] {
+        assert_eq!(said(mark, option), 1, "{mark} {option}");
+    }
+    for (mark, option) in [
+        ("rasterTile", "x: x, weight: { sql: v * 9 }"),
+        ("denseLine", "x: x, z: { sql: upper(c) }"),
+        ("denseLine", "x: { sql: x * 2 }"),
+    ] {
+        assert_eq!(said(mark, option), 0, "{mark} {option}");
+    }
+}
+
 /// An option other marks read is named on the ones that pass over it, and what
 /// a raster draws without being asked is not.
 #[test]

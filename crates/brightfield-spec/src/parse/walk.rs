@@ -1358,7 +1358,8 @@ impl Walker {
     ///
     /// A calculated opacity or stroke width needs a row to belong to. A mark that
     /// draws a summary has none, nor has one that cannot group its rows for an
-    /// aggregate, and each is said here in one line.
+    /// aggregate, and each is said here in one line. So is an aggregate on any
+    /// other option of such a mark, as `z` on a dense line.
     fn warn_unconsumed_mark_options(
         &mut self,
         mark: &Mark,
@@ -1367,15 +1368,23 @@ impl Walker {
     ) {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
-            let passed_over = matches!(mark.options.get(key),
-                Some(ValueOrParamRef::Value(SpecValue::Transform(t)))
-                    if mark.kind.draws_a_summary()
-                        || (t.expr.aggregates() && !takes_aggregate(mark.kind, key)));
+            let calculated = match mark.options.get(key) {
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => Some(&t.expr),
+                _ => None,
+            };
+            let ungrouped =
+                calculated.is_some_and(|e| e.aggregates() && !takes_aggregate(mark.kind, key));
+            let summarised = calculated.is_some() && mark.kind.draws_a_summary();
             let paints = matches!(
                 key,
                 "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
             );
-            if paints && passed_over {
+            // `warn_unconsumed_channel_transform` has named these, unless they
+            // were written as SQL.
+            let named = val.get("sql").is_none()
+                && (RENDERED_CHANNEL_FIELDS.contains(&key)
+                    || AGGREGATE_CHANNEL_FIELDS.contains(&key));
+            if (paints && summarised) || (ungrouped && !named) {
                 self.warnings.push(ParseWarning::UnconsumedMarkOption {
                     mark: mark_name.to_string(),
                     key: key.to_string(),
