@@ -255,7 +255,7 @@ fn held(dir: &Path, why: &str, writes_a_file: bool) -> Finished {
 /// Why [`Without::of`] could not build a stand-in manifest.
 #[derive(Debug)]
 enum WithoutErr {
-    /// Deterministic structural refusal (`inputs:`, `../`, `run_protocol`/`ydf`,
+    /// Deterministic structural refusal (`inputs:`, `../`, [`REFUSES_LINKS`],
     /// or unreadable SQL): `preview_writes::run` returns `NOT_PREVIEWED` without
     /// spawning `arc`.
     Structural { why: String, writes_a_file: bool },

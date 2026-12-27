@@ -1849,12 +1849,24 @@ fn plan_manifest_operator_edit(
             "extension",
             "path",
         ] {
-            if key == "schema" && op_base == "describe_write" {
+            if (key == "schema" && op_base == "describe_write")
+                || (key == "model" && op_base == "statsforecast")
+            {
                 continue;
             }
             if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
                 if rewrite_str(val) {
                     changed += 1;
+                }
+            }
+        }
+
+        if op_base == "surprise" {
+            for key in ["ratings", "pairs"] {
+                if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
+                    if rewrite_str(val) {
+                        changed += 1;
+                    }
                 }
             }
         }
@@ -2141,11 +2153,21 @@ fn collect_operator_step(
         "extension",
         "path",
     ] {
-        if key == "schema" && op_base == "describe_write" {
+        if (key == "schema" && op_base == "describe_write")
+            || (key == "model" && op_base == "statsforecast")
+        {
             continue;
         }
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
             classify_source(canonical_dir, Path::new(""), path, produced, builder);
+        }
+    }
+
+    if op_base == "surprise" {
+        for key in ["ratings", "pairs"] {
+            if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
+                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            }
         }
     }
 
@@ -2212,6 +2234,16 @@ fn collect_operator_step(
             if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
                 record_produced_target(canonical_dir, target, false, produced);
             }
+        }
+    }
+    if op_base == "surprise" {
+        if let Some(target) = with.get("predictions").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, false, produced);
+        }
+    }
+    if op_base == "find_topics" {
+        if let Some(target) = with.get("weights").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, false, produced);
         }
     }
 
@@ -5144,6 +5176,91 @@ mod tests {
         let describe_plan = plan(&dir).expect("plan succeeds");
         assert_eq!(describe_plan.blocker(), None);
         assert!(describe_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn statsforecast_surprise_and_find_topics_keys_are_classified_for_share() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+
+        // `statsforecast@1` with `model: ets` (an algorithm name, not a path)
+        // classifies only its `input:` Parquet as a source.
+        let sf_dir = root.join("sf_proto");
+        write_file(&sf_dir.join("data/series.parquet"), b"small");
+        write_file(
+            &sf_dir.join("arcform.yaml"),
+            b"name: sf_proto\nengine: duckdb\nsteps:\n  - name: fc\n    op: statsforecast@1\n    with:\n      input: data/series.parquet\n      time: ds\n      value: y\n      horizon: 3\n      model: ets\n      out: build/fc.parquet\n",
+        );
+        let sf_plan = plan(&sf_dir).expect("statsforecast plan succeeds");
+        assert_eq!(sf_plan.blocker(), None);
+        assert_eq!(sf_plan.sources.len(), 1);
+        assert_eq!(sf_plan.sources[0].label, "data/series.parquet");
+        assert_eq!(sf_plan.sources[0].fate, Fate::Travels);
+
+        // `surprise@1` treats `ratings:` and `pairs:` as sources (travelling
+        // inside, brought-in outside) and `predictions:` as produced.
+        let outside_pairs = root.join("outside_pairs.parquet");
+        write_file(&outside_pairs, b"pairs");
+        let rec_dir = root.join("rec_proto");
+        write_file(&rec_dir.join("data/ratings.parquet"), b"ratings");
+        write_file(
+            &rec_dir.join("models/read_preds.sql"),
+            b"SELECT * FROM read_parquet('build/preds.parquet');\n",
+        );
+        write_file(
+            &rec_dir.join("arcform.yaml"),
+            format!(
+                "name: rec_proto\nengine: duckdb\nsteps:\n  - name: rec\n    op: surprise@1\n    \
+                 with:\n      ratings: data/ratings.parquet\n      pairs: {}\n      user: u\n      \
+                 item: i\n      rating: r\n      out: build/top.parquet\n      \
+                 predictions: build/preds.parquet\n  - name: read_preds\n    \
+                 sql: models/read_preds.sql\n",
+                outside_pairs.display()
+            )
+            .as_bytes(),
+        );
+        let rec_plan = plan(&rec_dir).expect("surprise plan succeeds");
+        assert_eq!(rec_plan.blocker(), None);
+        assert!(
+            rec_plan
+                .sources
+                .iter()
+                .any(|s| s.label == "data/ratings.parquet" && s.fate == Fate::Travels),
+            "inside ratings travels: {:?}",
+            rec_plan.sources
+        );
+        assert_eq!(
+            rec_plan.to_bring_in().len(),
+            1,
+            "outside pairs is offered to bring in: {:?}",
+            rec_plan.to_bring_in()
+        );
+        assert!(
+            !rec_plan
+                .sources
+                .iter()
+                .any(|s| s.label == "build/preds.parquet"),
+            "predictions is produced, not a source: {:?}",
+            rec_plan.sources
+        );
+
+        // `find_topics@1` records `weights:` as produced so a downstream step
+        // reading it does not block sharing before a run.
+        let ft_dir = root.join("ft_proto");
+        write_file(&ft_dir.join("data/docs.parquet"), b"docs");
+        write_file(
+            &ft_dir.join("models/read_weights.sql"),
+            b"SELECT * FROM read_parquet('build/weights.parquet');\n",
+        );
+        write_file(
+            &ft_dir.join("arcform.yaml"),
+            b"name: ft_proto\nengine: duckdb\nsteps:\n  - name: topics\n    op: find_topics@1\n    with:\n      input: data/docs.parquet\n      column: body\n      topics: 3\n      out: build/topics.parquet\n      weights: build/weights.parquet\n  - name: read_weights\n    sql: models/read_weights.sql\n",
+        );
+        let ft_plan = plan(&ft_dir).expect("find_topics plan succeeds");
+        assert_eq!(ft_plan.blocker(), None);
+        assert_eq!(ft_plan.sources.len(), 1);
+        assert_eq!(ft_plan.sources[0].label, "data/docs.parquet");
+        assert_eq!(ft_plan.sources[0].fate, Fate::Travels);
     }
 
     #[test]
