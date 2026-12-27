@@ -2388,7 +2388,7 @@ impl WarmPreview {
                             Some(e) => refused(e),
                             None => PreviewRefusal::Engine(no_table_of_its_name(target)),
                         })?;
-                        warm_page_of(&self.conn, target, None, limit, &refused).map(Some)
+                        warm_page_of_in_tx(&self.conn, target, None, limit, &refused).map(Some)
                     }
                     None => Ok(None),
                 }
@@ -3246,12 +3246,36 @@ pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>,
 }
 
 /// Read the preview page, total row count, optional input row count, and
-/// per-column missing counts of `table` on `conn`.
+/// per-column missing counts of `table` on an autocommit `conn`.
 pub(crate) fn warm_page_of(
     conn: &Connection,
     table: &str,
     on: Option<&str>,
     limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<WarmPage, PreviewRefusal> {
+    warm_page_of_inner(conn, table, on, limit, false, refused)
+}
+
+/// Same as [`warm_page_of`], for callers that already hold an open DuckDB
+/// transaction (such as [`WarmPreview::read_ddl`] and
+/// [`WarmPreview::preview_step_script`]).
+pub(crate) fn warm_page_of_in_tx(
+    conn: &Connection,
+    table: &str,
+    on: Option<&str>,
+    limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<WarmPage, PreviewRefusal> {
+    warm_page_of_inner(conn, table, on, limit, true, refused)
+}
+
+fn warm_page_of_inner(
+    conn: &Connection,
+    table: &str,
+    on: Option<&str>,
+    limit: u64,
+    in_tx: bool,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<WarmPage, PreviewRefusal> {
     let count = |name: &str| -> Result<u64, PreviewRefusal> {
@@ -3297,10 +3321,12 @@ pub(crate) fn warm_page_of(
             missing.push((column, u64::try_from(nulls).unwrap_or(0)));
         }
     }
-    let (schema, mut batches) = crate::query_arrow_batches(
-        conn,
-        &format!("SELECT * FROM {} LIMIT {limit}", quote(table)),
-    )
+    let page_sql = format!("SELECT * FROM {} LIMIT {limit}", quote(table));
+    let (schema, mut batches) = if in_tx {
+        crate::query_arrow_batches_in_tx(conn, &page_sql)
+    } else {
+        crate::query_arrow_batches(conn, &page_sql)
+    }
     .map_err(refused)?;
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));

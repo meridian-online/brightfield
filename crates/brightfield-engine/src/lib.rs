@@ -1150,17 +1150,45 @@ fn collect_marks_with_path(
     }
 }
 
-/// Run a read-only SQL query and collect its Arrow schema and record batches.
+/// Run a read-only SQL query and collect its Arrow schema and record batches
+/// inside a transaction the caller already opened, leaving that transaction
+/// open for the caller to commit or roll back
+/// (`query_arrow_batches_in_tx_reads_geometry_and_leaves_caller_tx_open`).
+///
+/// DuckDB's Arrow schema export for extension types carrying CRS metadata
+/// (such as `GEOMETRY` read from GeoParquet) requires an active transaction;
+/// callers on an autocommit connection should use [`query_arrow_batches`]
+/// instead.
+///
+/// # Errors
+///
+/// Returns any DuckDB error raised while preparing or executing `sql`.
+pub fn query_arrow_batches_in_tx(
+    conn: &Connection,
+    sql: &str,
+) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
+    let mut stmt = conn.prepare(sql)?;
+    let arrow = stmt.query_arrow(duckdb::params![])?;
+    let schema = arrow.get_schema();
+    let batches: Vec<RecordBatch> = arrow.collect();
+    Ok((schema, batches))
+}
+
+/// Run a read-only SQL query on an autocommit connection and collect its Arrow
+/// schema and record batches.
 ///
 /// DuckDB's Arrow schema export for extension types carrying CRS metadata
 /// (such as `GEOMETRY` read from GeoParquet) queries the connection's active
 /// transaction after `duckdb_execute_prepared` has already finished. On an
 /// autocommit connection that implicit transaction has already closed, so
 /// `stmt.query_arrow` fails with `TransactionContext::ActiveTransaction called
-/// without active transaction`. Opening an explicit transaction when the
-/// connection is in autocommit mode keeps the transaction open across schema
-/// export and chunk collection, and rolls it back via RAII on return or
-/// unwind (`geometry_column_reads_through_session_window_and_region_reader`).
+/// without active transaction`. Opening an explicit transaction keeps the
+/// transaction open across schema export and chunk collection, and rolls it
+/// back via RAII on return or unwind
+/// (`geometry_column_reads_through_session_window_and_region_reader`).
+/// Callers that already hold an open transaction must call
+/// [`query_arrow_batches_in_tx`] instead, because DuckDB rejects nested
+/// transactions.
 ///
 /// # Errors
 ///
@@ -1170,18 +1198,12 @@ pub fn query_arrow_batches(
     conn: &Connection,
     sql: &str,
 ) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
-    with_read_transaction(conn, || {
-        let mut stmt = conn.prepare(sql)?;
-        let arrow = stmt.query_arrow(duckdb::params![])?;
-        let schema = arrow.get_schema();
-        let batches: Vec<RecordBatch> = arrow.collect();
-        Ok((schema, batches))
-    })
+    with_read_transaction(conn, || query_arrow_batches_in_tx(conn, sql))
 }
 
-/// Run a read-only SQL query and return its Arrow schema without collecting
-/// data chunks, under the same autocommit read-transaction guard as
-/// [`query_arrow_batches`].
+/// Run a read-only SQL query on an autocommit connection and return its Arrow
+/// schema without collecting data chunks, under the same read-transaction
+/// guard as [`query_arrow_batches`].
 ///
 /// # Errors
 ///
@@ -1209,12 +1231,8 @@ pub(crate) fn with_read_transaction<T>(
         }
     }
 
-    let _tx = if conn.is_autocommit() {
-        conn.execute_batch("BEGIN TRANSACTION;")?;
-        Some(RollbackOnDrop(conn))
-    } else {
-        None
-    };
+    conn.execute_batch("BEGIN TRANSACTION;")?;
+    let _tx = RollbackOnDrop(conn);
     f()
 }
 
@@ -1222,6 +1240,36 @@ pub(crate) fn with_read_transaction<T>(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn query_arrow_batches_in_tx_reads_geometry_and_leaves_caller_tx_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("INSTALL spatial; LOAD spatial;")
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (id INTEGER, label VARCHAR); INSERT INTO items VALUES (1, 'keep');",
+        )
+        .unwrap();
+
+        conn.execute_batch("BEGIN TRANSACTION;").unwrap();
+        conn.execute_batch("INSERT INTO items VALUES (2, 'rollback_me');")
+            .unwrap();
+        let (schema, batches) = query_arrow_batches_in_tx(
+            &conn,
+            "SELECT id, label, ST_Point(151.2093, -33.8688) AS geom FROM items ORDER BY id",
+        )
+        .expect("query_arrow_batches_in_tx succeeds inside an open transaction");
+        assert_eq!(schema.fields().len(), 3);
+        let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(total_rows, 2);
+
+        // Caller's transaction must still be open so ROLLBACK reverts the INSERT.
+        conn.execute_batch("ROLLBACK;").unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1);
+    }
 
     use brightfield_spec::analysis::analyse_spec;
     use brightfield_spec::{parse_spec, Format};

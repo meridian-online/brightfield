@@ -106,6 +106,18 @@ pub fn path_with_extension(path: &str, new_ext: &str, table: &str) -> String {
 
 const SEEDED_GDB_GEOMETRY_TYPE: &str = "seeded-gdb-geometry-type";
 
+fn clear_seeded_gdb_type_if_left_gdb(draft: &mut Draft) -> bool {
+    if draft.form_mode == Some(SEEDED_GDB_GEOMETRY_TYPE)
+        && matched_extension(draft.value("path").unwrap_or_default())
+            .is_some_and(|ext| ext != "gdb")
+    {
+        draft.set("geometry_type", String::new());
+        draft.form_mode = None;
+        return true;
+    }
+    false
+}
+
 fn switch_format(draft: &mut Draft, new_ext: &'static str) {
     let table = draft.on.as_deref().unwrap_or("export").to_string();
     let current = draft.value("path").unwrap_or_default().to_string();
@@ -118,9 +130,8 @@ fn switch_format(draft: &mut Draft, new_ext: &'static str) {
             draft.set("geometry_type", "POINT".to_string());
             draft.form_mode = Some(SEEDED_GDB_GEOMETRY_TYPE);
         }
-    } else if draft.form_mode == Some(SEEDED_GDB_GEOMETRY_TYPE) {
-        draft.set("geometry_type", String::new());
-        draft.form_mode = None;
+    } else {
+        clear_seeded_gdb_type_if_left_gdb(draft);
     }
 }
 
@@ -181,6 +192,9 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         let dest_ev = draft_field(ui, draft, "path", false, options, cx.protocol_dir);
         if dest_ev != FormEvent::None {
             event = dest_ev;
+        }
+        if clear_seeded_gdb_type_if_left_gdb(draft) && event == FormEvent::None {
+            event = FormEvent::Changed;
         }
 
         ui.add_space(spacing::SPACE_3);
@@ -369,6 +383,26 @@ mod tests {
         draft.form_mode = None;
         switch_format(&mut draft, "gpkg");
         assert_eq!(draft.value("geometry_type"), Some("POLYGON"));
+
+        // Editing the path directly to a non-.gdb extension (for example via
+        // the destination field or Browse) also clears a seeded POINT type,
+        // while a half-typed `.gd` path keeps it until a recognised format
+        // is reached.
+        let mut path_draft = Draft::empty("write-map");
+        path_draft.on = Some("sites".to_string());
+        path_draft.set("path", "exports/sites.geojson".to_string());
+        switch_format(&mut path_draft, "gdb");
+        assert_eq!(path_draft.value("geometry_type"), Some("POINT"));
+        path_draft.set("path", "exports/sites.gd".to_string());
+        assert!(!clear_seeded_gdb_type_if_left_gdb(&mut path_draft));
+        assert_eq!(path_draft.value("geometry_type"), Some("POINT"));
+        path_draft.set("path", "exports/sites.gpkg".to_string());
+        assert!(clear_seeded_gdb_type_if_left_gdb(&mut path_draft));
+        assert!(path_draft
+            .request()
+            .args
+            .iter()
+            .all(|(k, _)| k != "geometry_type"));
     }
 
     fn collect_drawn_text(shape: &egui::Shape, out: &mut Vec<String>) {
@@ -568,6 +602,37 @@ mod tests {
                 && texts_unknown.iter().any(|t| t == "geom")
                 && texts_unknown.iter().any(|t| t == "legacy_shape"),
             "populated schema picker must show schema columns alongside unknown saved geometry column: {texts_unknown:?}"
+        );
+
+        // 4. Editing the path to `.gpkg` while `form` runs clears a seeded
+        // FileGDB `POINT` geometry_type and reports `FormEvent::Changed`.
+        let mut gdb_draft = Draft::empty("write-map");
+        gdb_draft.on = Some("sites".to_string());
+        gdb_draft.set("path", "exports/sites.geojson".to_string());
+        switch_format(&mut gdb_draft, "gdb");
+        assert_eq!(gdb_draft.value("geometry_type"), Some("POINT"));
+        gdb_draft.set("path", "exports/sites.gpkg".to_string());
+        let mut form_ev = FormEvent::None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form_ev = form(&mut gdb_draft, ui, &cx_cols);
+                });
+            },
+        );
+        assert_eq!(form_ev, FormEvent::Changed);
+        assert!(
+            gdb_draft
+                .request()
+                .args
+                .iter()
+                .all(|(k, _)| k != "geometry_type"),
+            "form must clear seeded FileGDB geometry_type once path leaves .gdb: {:?}",
+            gdb_draft.request().args
         );
     }
 }
