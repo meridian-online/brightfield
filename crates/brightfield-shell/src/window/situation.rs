@@ -964,6 +964,18 @@ impl MeridianApp {
             if self.refuse_if_the_folder_is_gone(ctx) {
                 return;
             }
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
+                self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
+            }
             let Some(model) = self.model.as_mut() else {
                 return;
             };
