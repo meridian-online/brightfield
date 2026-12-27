@@ -383,6 +383,10 @@ fn a_hidden_title_stays_hidden_when_bars_turn() {
     assert_eq!(once.get("xLabel"), hidden, "{once:?}");
     let twice = turned("yLabel: Price", "yLabel: null\n", 2);
     assert_eq!(twice.get("yLabel"), hidden, "{twice:?}");
+    // The other axis's title hidden, beside one the defaults share.
+    let twice = turned("yLabel: Price", "xLabel: null\n", 2);
+    assert_eq!(twice.get("xLabel"), hidden, "{twice:?}");
+    assert_eq!(twice["yLabel"], "Price");
 }
 
 /// An axis placed by the shared defaults hides no other axis when bars are

@@ -141,6 +141,9 @@ pub struct ChangePane {
     pointer_was: Option<egui::Pos2>,
     pointed_at: Option<String>,
     asked: Vec<Asked>,
+    /// What was kept last, by the name it is drawn under: while its page loads,
+    /// asking for it again is the same ask.
+    landing: Option<String>,
     drawn: ChangeDrawn,
 }
 
@@ -164,6 +167,7 @@ impl ChangePane {
         Self {
             part,
             lead,
+            landing: None,
             query: String::new(),
             cursor: None,
             asking: None,
@@ -380,6 +384,17 @@ impl ChangePane {
         if let Some(asking) = self.asking.as_mut() {
             asking.refused = Some(why);
         }
+    }
+
+    /// Note that `name` was kept, and its page may still be loading.
+    pub fn lands(&mut self, name: &str) {
+        self.landing = Some(name.to_string());
+    }
+
+    /// What was kept last.
+    #[must_use]
+    pub fn landing(&self) -> Option<&str> {
+        self.landing.as_deref()
     }
 
     /// The value typed was kept: the field closes and the list has the keys.

@@ -640,11 +640,14 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             (&facts.channels.y, &facts.channels.x)
         };
         // What an earlier turn wrote to stand over a shared default goes, and
-        // is not carried across. It is told from a null the author wrote by
-        // the default itself, which that turn put on the other axis.
-        let stands_over = *value == SpecValue::Null
-            || (rest == "Label"
-                && matches!(value, SpecValue::String(s) if here.derived_title() == Some(s)));
+        // is not carried across. That turn put the default on the other axis,
+        // and wrote the title this axis gives itself, or a null where it has
+        // none. Any other null title is the author's, and stays hidden.
+        let written = match here.derived_title() {
+            Some(title) if rest == "Label" => SpecValue::String(title.to_string()),
+            _ => SpecValue::Null,
+        };
+        let stands_over = *value == written;
         let moved = defaults
             .get(key)
             .is_some_and(|held| plot.attributes.get(&other) == Some(&turned_side(rest, held)));

@@ -188,34 +188,60 @@ impl MeridianApp {
             self.answer_change(asked);
             ctx.request_repaint();
         }
-        let Some(change) = self.charts.change.as_ref() else {
+        if self.charts.change.is_none() {
             return;
+        }
+        if self.read_outcomes() {
+            self.picture_changes(ctx, mode);
+        } else {
+            self.close_change();
+        }
+    }
+
+    /// Read what the part could become, where the list is of another chart or
+    /// part. Returns whether the section has a list of the chart as it is kept.
+    fn read_outcomes(&mut self) -> bool {
+        let layer = self.charts.shelf.active_layer;
+        let Some(change) = self.charts.change.as_ref() else {
+            return false;
         };
         let part = change.part();
         let Some((live, _)) = self.charts.doc.shelf_kept_page() else {
-            self.close_change();
-            return;
+            return false;
         };
-        if !change.reads(live.spec(), layer) {
-            let read = self.with_change_facts(|facts| {
-                (
-                    facts.spec.clone(),
-                    outcomes(facts, part),
-                    every_outcome(facts),
-                    facts.table.to_vec(),
-                )
-            });
-            match (read, self.charts.change.as_mut()) {
-                (Some((spec, listed, everything, table)), Some(change)) => {
-                    change.take_outcomes(spec, layer, listed, everything, table);
-                }
-                _ => {
-                    self.close_change();
-                    return;
-                }
-            }
+        if change.reads(live.spec(), layer) {
+            return true;
         }
-        self.picture_changes(ctx, mode);
+        let read = self.with_change_facts(|facts| {
+            (
+                facts.spec.clone(),
+                outcomes(facts, part),
+                every_outcome(facts),
+                facts.table.to_vec(),
+            )
+        });
+        let (Some((spec, listed, everything, table)), Some(change)) =
+            (read, self.charts.change.as_mut())
+        else {
+            return false;
+        };
+        change.take_outcomes(spec, layer, listed, everything, table);
+        true
+    }
+
+    /// Whether `name` can be answered from the list. While an earlier keep's
+    /// page loads, the list is of the chart before it, and an edit made from it
+    /// would be written to the wrong chart: the keep is waited for and the list
+    /// read again. Asking for that same keep again is not a second one.
+    fn list_is_current(&mut self, name: &str) -> bool {
+        if !self.charts.doc.shelf_keep_loading() {
+            return true;
+        }
+        if self.charts.change.as_ref().and_then(ChangePane::landing) == Some(name) {
+            return false;
+        }
+        self.charts.doc.settle_shelf_keep();
+        self.read_outcomes()
     }
 
     /// Say whether the section is in view this frame. Out of view, with the
@@ -263,7 +289,14 @@ impl MeridianApp {
     }
 
     fn answer_change(&mut self, asked: Asked) {
-        let Some(change) = self.charts.change.as_ref() else {
+        let current = match &asked {
+            Asked::Close | Asked::PutBack => true,
+            Asked::Preview(id) | Asked::Keep(id) => self.list_is_current(id),
+            Asked::PreviewTyped(id, text) | Asked::KeepTyped(id, text) => {
+                self.list_is_current(&format!("{id} {text}"))
+            }
+        };
+        let Some(change) = self.charts.change.as_ref().filter(|_| current) else {
             return;
         };
         match asked {
@@ -331,6 +364,7 @@ impl MeridianApp {
         {
             if let Some(change) = self.charts.change.as_mut() {
                 change.kept();
+                change.lands(name);
             }
             self.rebind_shelf();
             return;
@@ -348,5 +382,78 @@ impl MeridianApp {
                 None => change.close_field(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_spec::ast::{Component, SpecValue, ValueOrParamRef};
+    use brightfield_spec::edit::plot_at_path;
+    use brightfield_spec::vocab::MarkKind;
+
+    /// The kind of the hero's bars, and the channel their sort orders.
+    fn bars(app: &MeridianApp) -> (MarkKind, Option<String>) {
+        let (live, composed) = app.charts.doc.shelf_kept_page().expect("a chart");
+        let plot = plot_at_path(live.spec(), &composed.plots[HERO_PLOT].path).expect("a plot");
+        let mark = plot.items.iter().find_map(|item| match item {
+            Component::Mark(mark) => Some(mark),
+            _ => None,
+        });
+        let mark = mark.expect("bars");
+        let sort = match mark.options.get("sort") {
+            Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) => Some(channel.clone()),
+            _ => None,
+        };
+        (mark.kind, sort)
+    }
+
+    /// A choice made while the last one's page loads is made of the chart that
+    /// one leaves, and the same choice made again while it loads is one choice.
+    /// Nothing polls the worker here, so the load is standing at each step.
+    #[test]
+    fn a_choice_made_while_another_loads_is_of_the_chart_it_leaves() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let csv = dir.path().join("sales.csv");
+        let rows: String = (0..40)
+            .map(|i| format!("{},{}.5\n", ["north", "south", "east"][i % 3], i % 7))
+            .collect();
+        std::fs::write(&csv, format!("region,price\n{rows}")).expect("a file");
+        let boot =
+            crate::window::Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        let ctx = egui::Context::default();
+        let table = app.protocol_model().table().cloned().expect("a table");
+        assert!(app.open_draft(&ctx, &table));
+        let cell = app
+            .four_square_specs()
+            .expect("suggestions")
+            .iter()
+            .position(|spec| {
+                spec.as_deref()
+                    .is_some_and(|s| s.contains("mark: bar") && !s.contains("vconcat:"))
+            })
+            .expect("a suggestion of bars");
+        assert!(app.pick_suggestion(&ctx, cell));
+        app.open_change(PartRequest {
+            part: Part::Marks,
+            lead: None,
+            keys: false,
+        });
+        app.sync_change(&ctx, Mode::Light);
+        let (was, _) = bars(&app);
+        let (turned, band) = match was {
+            MarkKind::BarY => (MarkKind::BarX, "y"),
+            _ => (MarkKind::BarY, "x"),
+        };
+
+        app.charts.doc.set_shelf_pages_on_a_worker(true);
+        app.answer_change(Asked::Keep("turn".to_string()));
+        assert!(app.charts.doc.shelf_keep_loading());
+        app.answer_change(Asked::Keep("turn".to_string()));
+        assert!(app.charts.doc.shelf_keep_loading(), "still the one keep");
+        app.answer_change(Asked::Keep("sort-smallest".to_string()));
+        app.charts.doc.settle_shelf_keep();
+        assert_eq!(bars(&app), (turned, Some(band.to_string())));
     }
 }
