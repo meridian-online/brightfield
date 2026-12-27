@@ -8,3 +8,4 @@
 ### Fixed
 
 - A list of numbers in an operator's form is saved as numbers. It was saved as text, which arc refused.
+- Share no longer refuses a Protocol whose step reads a table named with its schema, such as `silver.reviews`, under an operator that takes a table. It looked for a file of that name.

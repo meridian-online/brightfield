@@ -1794,6 +1794,27 @@ fn plan_bring_in_edits(
     Ok(edits)
 }
 
+/// Whether the operator `op_base` takes a table of the Protocol under `input:`, and not a file.
+///
+/// arc holds each of these to a table's name, bare or with its schema (`silver.orders`), which
+/// would otherwise read as a file with an extension and be looked for in the folder.
+fn input_names_a_table(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "parquet_export"
+            | "describe_write"
+            | "analyse_text"
+            | "image_embed"
+            | "standardise_contact"
+            | "parse_international_address"
+            | "reconcile"
+            | "convert_charset"
+            | "encrypt_column"
+            | "stata_write"
+            | "google_sheets_write"
+    )
+}
+
 /// Rewrite operator step input paths in `arcform.yaml` when any match `replacements` or name an
 /// inside source by an absolute or escaping path. Returns `None` when no operator input changes.
 fn plan_manifest_operator_edit(
@@ -1871,7 +1892,7 @@ fn plan_manifest_operator_edit(
             }
         }
 
-        if !matches!(op_base, "parquet_export" | "describe_write") {
+        if !input_names_a_table(op_base) {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
                     matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
@@ -2174,7 +2195,7 @@ fn collect_operator_step(
     // `input:` names a Parquet file for operators such as `umap_project`, while
     // `parquet_export` and `describe_write` take a SQL table or view name
     // (including schema-qualified `silver.orders`).
-    if !matches!(op_base, "parquet_export" | "describe_write") {
+    if !input_names_a_table(op_base) {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
             if matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
                 || looks_like_operator_file(canonical_dir, input)
@@ -5479,6 +5500,35 @@ mod tests {
         let export_plan = plan(&export_dir).expect("plan succeeds");
         assert_eq!(export_plan.blocker(), None);
         assert!(export_plan.sources.is_empty());
+
+        // So does another operator whose `input:` is a table, even beside a file of that name:
+        // the table is not a source.
+        for (op, rest) in [
+            ("analyse_text", "output: gold.reviews\n      column: body\n"),
+            ("stata_write", "dest: build/reviews.dta\n"),
+            (
+                "google_sheets_write",
+                "spreadsheet: book\n      sheet: reviews\n      credentials_env: SHEETS_KEY\n",
+            ),
+        ] {
+            let dir = temp.path().join(format!("{op}_proto"));
+            write_file(&dir.join("silver.reviews"), b"a file of the table's name");
+            write_file(
+                &dir.join("arcform.yaml"),
+                format!(
+                    "name: {op}_proto\nengine: duckdb\nsteps:\n  - name: step\n    op: \
+                     {op}@1\n    with:\n      input: silver.reviews\n      {rest}"
+                )
+                .as_bytes(),
+            );
+            let table_plan = plan(&dir).expect("plan succeeds");
+            assert_eq!(table_plan.blocker(), None, "{op}");
+            assert!(
+                table_plan.sources.is_empty(),
+                "{op}: {:?}",
+                table_plan.sources
+            );
+        }
 
         // `ATTACH '' AS pg (TYPE postgres)` uses environment variables and gets a readable label.
         let pg_dir = temp.path().join("pg_env_proto");
