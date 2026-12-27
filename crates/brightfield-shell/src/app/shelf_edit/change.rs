@@ -147,6 +147,23 @@ impl ChartDoc {
         }
     }
 
+    /// Write on the keep still loading, if one is, the choice that asked for
+    /// it, so the same choice made again while it loads is known for a repeat.
+    pub(crate) fn name_shelf_keep(&mut self, name: &str, layer: usize) {
+        if let Some(load) = self.shelf_load.as_mut().filter(|l| l.keep.is_some()) {
+            load.named = Some((name.to_string(), layer));
+        }
+    }
+
+    /// Whether the keep still loading was asked for by the choice `name` on
+    /// `layer`.
+    pub(crate) fn shelf_keep_is(&self, name: &str, layer: usize) -> bool {
+        self.shelf_load
+            .as_ref()
+            .and_then(|l| l.named.as_ref())
+            .is_some_and(|(held, on)| held == name && *on == layer)
+    }
+
     /// The edits Save would write, in the order they were kept.
     #[cfg(test)]
     pub(crate) fn pending_edits(&self) -> &[brightfield_spec::edit::ChartEdit] {

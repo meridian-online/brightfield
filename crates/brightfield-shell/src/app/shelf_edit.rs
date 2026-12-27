@@ -114,6 +114,9 @@ pub(super) struct ShelfLoad {
     /// What to keep once the page lands, when a keep asked for it before it
     /// had.
     pub(super) keep: Option<ShelfKeep>,
+    /// The choice of the Change section the keep was asked for by, and the
+    /// layer it was made on ([`ChartDoc::name_shelf_keep`]).
+    pub(super) named: Option<(String, usize)>,
     /// Where the worker sends the page.
     answer: std::sync::mpsc::Receiver<LoadedPage>,
 }
@@ -1327,6 +1330,7 @@ impl ChartDoc {
             row,
             edits,
             keep: None,
+            named: None,
             answer,
         });
         true
@@ -1984,6 +1988,7 @@ impl ChartDoc {
                 row: Some(edit.row),
                 edits: Vec::new(),
                 keep: Some(ShelfKeep::AxisRow(prev_keep)),
+                named: None,
                 answer,
             });
             true
@@ -2158,6 +2163,7 @@ impl ChartDoc {
             row: Some(row),
             edits: Vec::new(),
             keep: Some(ShelfKeep::AxisRow(Box::new(keep))),
+            named: None,
             answer,
         });
         true

@@ -10,7 +10,7 @@ use super::keys::consume_token;
 use super::shelf_host::{page_axis_settings, page_shelf_channels_for_layer, HERO_PLOT};
 use super::MeridianApp;
 use crate::app::{PartRequest, CHART};
-use crate::change_pane::{Asked, ChangePane, Landing};
+use crate::change_pane::{Asked, ChangePane};
 use crate::design::Mode;
 use crate::outcomes::{every_outcome, outcomes, Change, Facts, Part};
 
@@ -237,8 +237,8 @@ impl MeridianApp {
         if !self.charts.doc.has_shelf_keep_in_flight() {
             return true;
         }
-        let again = self.landing(name);
-        if self.charts.change.as_ref().and_then(ChangePane::landing) == Some(&again) {
+        let layer = self.charts.shelf.active_layer;
+        if self.charts.doc.shelf_keep_is(name, layer) {
             return false;
         }
         self.charts.doc.settle_shelf_keep();
@@ -287,15 +287,6 @@ impl MeridianApp {
             .and_then(|(live, _)| doc.opening_placements_for(live.spec()));
         let page = (dir, placements);
         change.make_pictures(charts, page, mode, &self.charts.change_worker, ctx);
-    }
-
-    /// `name` kept on the shelf's layer, as the page begun last loads it.
-    fn landing(&self, name: &str) -> Landing {
-        Landing {
-            name: name.to_string(),
-            layer: self.charts.shelf.active_layer,
-            load: self.charts.doc.shelf_pages_begun(),
-        }
     }
 
     fn answer_change(&mut self, asked: Asked) {
@@ -372,10 +363,9 @@ impl MeridianApp {
             .doc
             .keep_change(HERO_PLOT, layer, name, &label, to, &table)
         {
-            let landing = self.landing(name);
+            self.charts.doc.name_shelf_keep(name, layer);
             if let Some(change) = self.charts.change.as_mut() {
                 change.kept();
-                change.lands(landing);
             }
             self.rebind_shelf();
             return;
@@ -459,13 +449,16 @@ mod tests {
         };
 
         app.charts.doc.set_shelf_pages_on_a_worker(true);
+        let begun = app.charts.doc.shelf_pages_begun();
+        app.answer_change(Asked::Keep("turn".to_string()));
+        // Made again both before and after the worker takes the page up.
+        app.answer_change(Asked::Keep("turn".to_string()));
+        while app.charts.doc.shelf_pages_begun() == begun {
+            std::thread::yield_now();
+        }
         app.answer_change(Asked::Keep("turn".to_string()));
         assert!(app.charts.doc.has_shelf_keep_in_flight());
-        app.answer_change(Asked::Keep("turn".to_string()));
-        assert!(
-            app.charts.doc.has_shelf_keep_in_flight(),
-            "still the one keep"
-        );
+        assert_eq!(bars(&app).0, was, "still the one keep, not yet landed");
         app.answer_change(Asked::Keep("sort-smallest".to_string()));
         app.charts.doc.settle_shelf_keep();
         assert_eq!(bars(&app), (turned, Some(band.to_string())));

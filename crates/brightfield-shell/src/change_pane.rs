@@ -141,9 +141,6 @@ pub struct ChangePane {
     pointer_was: Option<egui::Pos2>,
     pointed_at: Option<String>,
     asked: Vec<Asked>,
-    /// What was kept last: while its page loads, asking for it again is the
-    /// same ask.
-    landing: Option<Landing>,
     drawn: ChangeDrawn,
 }
 
@@ -159,18 +156,6 @@ pub fn field_id() -> egui::Id {
     egui::Id::new("change-section-field")
 }
 
-/// One keep of the section's, told from any other of the same name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Landing {
-    /// The outcome, and what was typed for it.
-    pub name: String,
-    /// The layer it was kept on.
-    pub layer: usize,
-    /// How many pages the shelf had begun loading once it was asked for, which
-    /// a later keep, from here or from the shelf, moves on.
-    pub load: usize,
-}
-
 impl ChangePane {
     /// The section opened on `part`. `take_focus` gives the search box the
     /// keys, which a press the chart also used for a selection does not.
@@ -179,7 +164,6 @@ impl ChangePane {
         Self {
             part,
             lead,
-            landing: None,
             query: String::new(),
             cursor: None,
             asking: None,
@@ -396,17 +380,6 @@ impl ChangePane {
         if let Some(asking) = self.asking.as_mut() {
             asking.refused = Some(why);
         }
-    }
-
-    /// Note what was kept, whose page may still be loading.
-    pub fn lands(&mut self, landing: Landing) {
-        self.landing = Some(landing);
-    }
-
-    /// What was kept last.
-    #[must_use]
-    pub const fn landing(&self) -> Option<&Landing> {
-        self.landing.as_ref()
     }
 
     /// The value typed was kept: the field closes and the list has the keys.
