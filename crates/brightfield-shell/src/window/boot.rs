@@ -92,9 +92,13 @@ pub fn chart_window_size(composed: &Composed) -> (f32, f32) {
 pub fn generated_window_size(composed: &Composed) -> (f32, f32) {
     let beside = crate::dashboard::HERO_GUTTER + crate::dashboard::COLUMN_TILE_WIDTH;
     let hero = f32::from(u16::try_from(crate::dashboard::HERO_HEIGHT).unwrap_or(u16::MAX));
+    // The gutter was derived with a hairline between the two panes. The
+    // window stands them a whole gap apart, as two sheets, so what the gap
+    // takes beyond that hairline is added here and the hero keeps its width.
+    let split_gap = super::CANVAS_PANE_GAP - brightfield_workbench::behavior::TILE_GAP;
     window_around(
         composed,
-        f32::from(u16::try_from(beside).unwrap_or(u16::MAX)),
+        f32::from(u16::try_from(beside).unwrap_or(u16::MAX)) + split_gap,
         (composed.height as f32).min(hero),
     )
 }
@@ -131,6 +135,11 @@ fn window_around(composed: &Composed, beside: f32, page_h: f32) -> (f32, f32) {
 /// of the chart. `the_window_it_asks_for_fits_the_raster_it_presents` lays a
 /// real frame out at this size and reads the box the canvas pane was handed.
 ///
+/// The canvas's own term is [`chrome::region_gap`] on each axis: the canvas
+/// insets its sheet by half the gap at each side inside its own rectangle, so
+/// that much of what the bands and rails leave is ground and not pane. A
+/// rail's gap is inside the extent it declares and adds nothing here.
+///
 /// `surface` is which occupant the window is being sized for, and it decides
 /// the **canvas head band**, at [`chrome::rail_selector_height`], because that
 /// is the split the graph canvas is drawn with — one measure, read from the
@@ -140,12 +149,14 @@ fn window_around(composed: &Composed, beside: f32, page_h: f32) -> (f32, f32) {
 pub(super) fn chrome_budget(surface: Surface) -> (f32, f32) {
     let plan = arrangement::default_arrangement();
     let across = rail_default(plan.expect_region(arrangement::NAVIGATOR_RAIL))
-        + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL));
+        + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL))
+        + chrome::region_gap();
     // The ribbon starts collapsed by default, so it consumes no height in the
     // boot window's budget.
     let mut down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
-        + rail_default(plan.expect_region(arrangement::LEDGER_RAIL));
+        + rail_default(plan.expect_region(arrangement::LEDGER_RAIL))
+        + chrome::region_gap();
     if surface == Surface::Graph {
         down += chrome::rail_selector_height();
     }
@@ -161,13 +172,16 @@ pub(super) fn boot_tile_body(count: usize) -> egui::Vec2 {
     // The rails are shut while the tiles hold the canvas
     // (`MeridianApp::apply_rail_defaults`), and the ribbon starts collapsed, so
     // each rail takes its collapsed extent and the collapsed ribbon is omitted
-    // from the height budget.
+    // from the height budget. The canvas leaves half the gap round its tiles
+    // at each side, which comes off both axes.
     let plan = arrangement::default_arrangement();
     let across = rail_collapsed(plan.expect_region(arrangement::NAVIGATOR_RAIL))
-        + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
+        + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL))
+        + chrome::region_gap();
     let down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
-        + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL));
+        + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL))
+        + chrome::region_gap();
     crate::panel_tiles::body_for_canvas(egui::vec2(w - across, h - down), count)
 }
 
@@ -195,7 +209,7 @@ pub(super) enum Surface {
 #[must_use]
 pub fn chart_toolbar_band(composed: &Composed) -> f32 {
     use meridian_design::control;
-    if composed.plots.iter().any(|p| p.gesture.is_some()) {
+    if composed.plots.iter().any(|p| !p.gestures.is_empty()) {
         control::binding(spacing::ROW_GRID)
             .control
             .max(control::HEIGHT_MD)
@@ -252,8 +266,9 @@ pub fn protocol_window_size(layout: &Layout) -> (f32, f32) {
 /// tiers have — they photograph one picture, and it is the picture their script
 /// produced. The live window has to fit something no `Layout` describes: the
 /// componentwise envelope of the states it is sized for, because a window is
-/// sized once at boot and this binary has neither a zoom nor a fit-to-view to
-/// recover with. See
+/// sized once at boot and the graph opens at full size. A state larger than
+/// that scrolls until the reader fits it to the pane
+/// ([`fit-graph`](crate::protocol::FIT_GRAPH)). See
 /// [`ProtocolModel::boot_extent`](crate::protocol::ProtocolModel::boot_extent),
 /// which defines that envelope over the resting folded graph and its
 /// CTE-expanded twin while leaving an unfolded graph to scroll.
@@ -747,9 +762,10 @@ pub struct Boot {
     pub open_panel: Option<usize>,
     /// A path the window opens on its first frame, through the front door's own open
     /// ([`MeridianApp::open_path`]'s), because that open needs the window: a folder, a
-    /// workbook, a database file or an own-files Protocol named on the command line, which open
-    /// as a model of their tables or onto the grid. Set with the boot otherwise empty, so the
-    /// first frame draws the door and the open replaces it.
+    /// workbook, a database file, a Protocol manifest (`arcform.yaml`), or an own-files Protocol
+    /// named on the command line, which go through the window's trust, edition and grant checks
+    /// and may open as a model of their tables, restricted, or onto the grid. Set with the boot
+    /// otherwise empty, so the first frame draws the door and the open replaces it.
     pub open_later: Option<String>,
     /// Which opening surface and chrome defaults this boot asks for.
     pub opening: OpeningSurface,
@@ -1197,8 +1213,19 @@ impl Boot {
     /// # Errors
     ///
     /// As [`Boot::data_file`], plus a chart file that will not parse or load.
-    fn saved_protocol(chosen: &str, mode: Mode) -> Result<(Self, Option<String>), String> {
-        Self::with_saved_chart_bound(crate::data_file::open_in_mode(chosen, mode)?, mode)
+    fn saved_protocol(
+        chosen: &str,
+        mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
+    ) -> Result<(Self, Option<String>), String> {
+        if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let opened = crate::data_file::open_in_mode(chosen, mode)?;
+        if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        Self::with_saved_chart_bound(opened, mode)
     }
 
     /// `opened`, with the chart Save wrote under its Protocol's `dashboards/` (or, saved before
@@ -1235,7 +1262,7 @@ impl Boot {
         protocol: crate::own_files::OwnProtocol,
         refused: Option<PathBuf>,
         mode: Mode,
-    ) -> Result<OneSourceRead, String> {
+    ) -> Result<Box<OneSourceRead>, String> {
         // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
         let source_path = protocol
             .sources
@@ -1243,12 +1270,12 @@ impl Boot {
             .first()
             .map(|t| t.file.clone())
             .unwrap_or_else(|| opened.protocol.data.clone());
-        Ok(OneSourceRead {
+        Ok(Box::new(OneSourceRead {
             boot: Self::with_saved_chart(opened, mode)?,
             protocol,
             source_path,
             refused,
-        })
+        }))
     }
 
     /// A new Protocol made in the Protocols folder of `paths`, what one gesture handed over, as
@@ -1264,14 +1291,84 @@ impl Boot {
         runner: &crate::run::Runner,
         mode: Mode,
     ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_inner(paths, runner, mode, None)
+    }
+
+    pub(super) fn make_protocol_of_cancellable(
+        paths: &[PathBuf],
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_inner(paths, runner, mode, Some(cancel))
+    }
+
+    fn make_protocol_of_inner(
+        paths: &[PathBuf],
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
+    ) -> Result<MadeRead, String> {
         Ok(
-            match crate::data_file::open_all_in_mode(paths, runner, mode)? {
+            match crate::data_file::open_all_in_mode_cancellable(paths, runner, mode, cancel)? {
                 crate::data_file::Opened::OneTable(opened, protocol) => {
+                    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+                    }
                     let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                    MadeRead::OneTable(
-                        Box::new(Self::of_one_source(opened, protocol, None, mode)?),
-                        skipped,
-                    )
+                    MadeRead::OneTable(Self::of_one_source(opened, protocol, None, mode)?, skipped)
+                }
+                crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
+            },
+        )
+    }
+
+    /// A new Protocol made from files explicitly chosen in the sources browser
+    /// (with `.json` allowed, accepted joins recorded as decided by the
+    /// analyst, and named after `name_as` when given).
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::data_file::open_all`], and a chart file that will not parse or load.
+    pub(super) fn make_protocol_of_selected(
+        paths: &[PathBuf],
+        joins: &[crate::own_files::AcceptedJoin],
+        name_as: Option<&std::path::Path>,
+        runner: &crate::run::Runner,
+        mode: Mode,
+    ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_selected_inner(paths, joins, name_as, runner, mode, None)
+    }
+
+    pub(super) fn make_protocol_of_selected_cancellable(
+        paths: &[PathBuf],
+        joins: &[crate::own_files::AcceptedJoin],
+        name_as: Option<&std::path::Path>,
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_selected_inner(paths, joins, name_as, runner, mode, Some(cancel))
+    }
+
+    fn make_protocol_of_selected_inner(
+        paths: &[PathBuf],
+        joins: &[crate::own_files::AcceptedJoin],
+        name_as: Option<&std::path::Path>,
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
+    ) -> Result<MadeRead, String> {
+        Ok(
+            match crate::data_file::open_selected_in_mode_cancellable(
+                paths, joins, name_as, runner, mode, cancel,
+            )? {
+                crate::data_file::Opened::OneTable(opened, protocol) => {
+                    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+                    }
+                    let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
+                    MadeRead::OneTable(Self::of_one_source(opened, protocol, None, mode)?, skipped)
                 }
                 crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
             },
@@ -1290,10 +1387,37 @@ impl Boot {
         dir: &std::path::Path,
         runner: &crate::run::Runner,
         mode: Mode,
-    ) -> Result<OneSourceRead, String> {
+    ) -> Result<Box<OneSourceRead>, String> {
         let _reopening = crate::own_files::reopen_lock(dir);
         let reopened = crate::own_files::reopen_one_source(dir, runner)?;
         let opened = crate::data_file::open_one_table_in_mode(&reopened.protocol, mode)?;
+        Self::of_one_source(opened, reopened.protocol, reopened.refused, mode)
+    }
+
+    /// [`Self::reopen_one_source`], stopping between stages and cancelling any
+    /// in-flight `arc` preview or DuckDB profile query when `cancel` is
+    /// signalled on window teardown.
+    pub(super) fn reopen_one_source_cancellable(
+        dir: &std::path::Path,
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<Box<OneSourceRead>, String> {
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let _reopening = crate::own_files::reopen_lock(dir);
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let reopened = crate::own_files::reopen_one_source_cancellable(dir, runner, cancel)?;
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let opened = crate::data_file::open_one_table_in_mode(&reopened.protocol, mode)?;
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
         Self::of_one_source(opened, reopened.protocol, reopened.refused, mode)
     }
 
@@ -1478,6 +1602,18 @@ impl Boot {
         Self::open_sampled_in_mode(spec, flow, focus, None, mode)
     }
 
+    /// [`Self::open_in_mode`], propagating teardown cancellation into
+    /// panel-tile DuckDB loading and between saved-Protocol open stages.
+    pub(super) fn open_in_mode_cancellable(
+        spec: &str,
+        flow: Flow,
+        focus: Option<String>,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<Self, String> {
+        Self::open_inner(spec, flow, focus, None, false, mode, Some(cancel)).map(|(boot, _)| boot)
+    }
+
     /// [`Boot::open`] at an explicit pushed-down sample rate.
     ///
     /// `None` is [`Boot::open`] exactly — no clause, no extra query, the same
@@ -1516,7 +1652,7 @@ impl Boot {
         sample: Option<SampleRate>,
         mode: Mode,
     ) -> Result<Self, String> {
-        Self::open_inner(spec, flow, focus, sample, false, mode).map(|(boot, _)| boot)
+        Self::open_inner(spec, flow, focus, sample, false, mode, None).map(|(boot, _)| boot)
     }
 
     /// Open a Protocol manifest through the app's own [`Boot::open`] dispatch
@@ -1530,7 +1666,7 @@ impl Boot {
     #[cfg(feature = "bench-hooks")]
     pub fn open_for_bench(spec: &str) -> Result<BenchProtocolBoot, String> {
         let (boot, saved_spec_text) =
-            Self::open_inner(spec, Flow::default(), None, None, true, Mode::Light)?;
+            Self::open_inner(spec, Flow::default(), None, None, true, Mode::Light, None)?;
         Ok(BenchProtocolBoot {
             boot,
             saved_spec_text,
@@ -1544,7 +1680,11 @@ impl Boot {
         sample: Option<SampleRate>,
         prefer_richest_dashboard: bool,
         mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
     ) -> Result<(Self, Option<String>), String> {
+        if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
         // An own-files Protocol, or a folder, workbook or database file, opens through the front
         // door's own open once the window exists: it runs its Protocol with the window's runner,
         // and may land in the model pane, which only a window holds.
@@ -1564,6 +1704,7 @@ impl Boot {
                     open_later: Some(
                         own.map_or_else(|| spec.to_string(), |d| d.to_string_lossy().into_owned()),
                     ),
+                    flow,
                     ..Self::empty()
                 },
                 None,
@@ -1628,11 +1769,13 @@ impl Boot {
             }
             let body = boot_tile_body(crate::protocol_panels::panel_count(&dir));
             let inputs = agent_protocol_inputs(&dir);
+            let reload = crate::protocol_panels::ReloadCancel::default();
+            let _cancel_guard = cancel.map(|c| c.attach_reload(reload.clone()));
             let boot = match crate::protocol_panels::load_in(
                 &dir,
                 crate::panel_tiles::viewport(body),
                 mode,
-                &crate::protocol_panels::ReloadCancel::default(),
+                &reload,
             ) {
                 Ok(panels) => {
                     for tile in &panels.tiles {
@@ -1648,6 +1791,9 @@ impl Boot {
                     }
                 }
                 Err(problem) => {
+                    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+                    }
                     eprintln!("{spec}: {}", problem.message());
                     Self {
                         panels_problem: Some((dir, problem)),
@@ -1680,7 +1826,7 @@ impl Boot {
             // string or the two routes would restore two different layouts
             // for one document. Made absolute, as Save remembers it: see
             // `remembered_id`.
-            return Self::saved_protocol(&data.to_string_lossy(), mode).map(
+            return Self::saved_protocol(&data.to_string_lossy(), mode, cancel).map(
                 |(boot, saved_spec)| {
                     (
                         Self {
@@ -1709,7 +1855,7 @@ impl Boot {
                      without the flag."
                 ));
             }
-            return Self::saved_protocol(&generated.data.to_string_lossy(), mode).map(
+            return Self::saved_protocol(&generated.data.to_string_lossy(), mode, cancel).map(
                 |(boot, saved_spec)| {
                     (
                         Self {
@@ -1752,6 +1898,9 @@ impl Boot {
             for line in inputs.degrade_report() {
                 eprintln!("{spec}: {line}");
             }
+            if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                return Err(crate::own_files::OPEN_CANCELLED.to_string());
+            }
             let boot = if !crate::protocol::offline_optin() && focus.is_none() && sample.is_none() {
                 Self::open_agent_chart_or_graph_with(
                     &dir,
@@ -1759,10 +1908,14 @@ impl Boot {
                     flow,
                     prefer_richest_dashboard,
                     mode,
+                    cancel,
                 )
             } else {
                 Self::protocol(inputs, flow, focus)
             };
+            if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                return Err(crate::own_files::OPEN_CANCELLED.to_string());
+            }
             return Ok((
                 Self {
                     opened_id: Some(remembered_id(spec)),
@@ -1870,6 +2023,7 @@ impl Boot {
         flow: Flow,
         prefer_richest: bool,
         mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
     ) -> Self {
         use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
         use brightfield_protocol::graph::AssetKind;
@@ -1932,6 +2086,9 @@ impl Boot {
             .collect();
 
         for (chart_id, kind, chart_label, table_id, table_label) in candidates {
+            if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                return Self::protocol(inputs, flow, None);
+            }
             let folder = match kind {
                 AssetKind::Chart => CHARTS_DIR,
                 AssetKind::Dashboard => DASHBOARDS_DIR,

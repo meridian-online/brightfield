@@ -338,6 +338,22 @@ fn the_verbs_matcher_agrees_with_arcs_on_tiers() {
     }
 }
 
+/// The Keys sheet is found by the word an analyst would type for it, though the command's name
+/// and the sheet's title say Keys.
+#[test]
+fn the_word_keyboard_finds_the_command_that_opens_the_keys_sheet() {
+    let reg = registry();
+    let found: Vec<&str> = reg
+        .iter()
+        .filter(|verb| rank_verb("keyboard", verb.longname, verb.help).is_some())
+        .map(|verb| verb.longname)
+        .collect();
+    assert!(
+        found.contains(&"open-help"),
+        "the palette's matcher finds {found:?} for `keyboard`, not the command that opens the Keys sheet"
+    );
+}
+
 /// Scratch directory removed on drop, for the headless window test below.
 struct TempDir(PathBuf);
 
@@ -902,32 +918,34 @@ fn op_step_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String
     brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
 }
 
-static TEST_PARQUET_EXPORT_SLOT: brightfield_shell::operator_ui::OperatorUi =
+static TEST_DUCKLAKE_PUBLISH_SLOT: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
+        op_name: "ducklake_publish",
+        op_ref: "ducklake_publish@1",
+        verb: "op-ducklake-publish",
         stage: brightfield_keys::ribbon::Stage::Publish,
-        icon: "download",
-        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
-        binding_specs: &[],
-        defaults: empty_op_defaults,
-        field_widget: None,
-        name_rule: op_step_name,
-    };
-
-static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
-    brightfield_shell::operator_ui::OperatorUi {
-        op_name: "http_fetch",
-        op_ref: "http_fetch@1",
-        verb: "op-http-fetch",
-        stage: brightfield_keys::ribbon::Stage::Connect,
-        icon: "download",
+        icon: "upload",
         start: brightfield_shell::operator_ui::OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_op_defaults,
         field_widget: None,
         name_rule: op_step_name,
+        follow: None,
+    };
+
+static TEST_UV_SLOT: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "uv",
+        op_ref: "uv@1",
+        verb: "op-uv",
+        stage: brightfield_keys::ribbon::Stage::Shape,
+        icon: "code",
+        start: brightfield_shell::operator_ui::OperatorStart::Protocol,
+        binding_specs: &[],
+        defaults: empty_op_defaults,
+        field_widget: None,
+        name_rule: op_step_name,
+        follow: None,
     };
 
 #[test]
@@ -939,8 +957,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present;
-    // unbuilt slots (parquet_export, http_fetch) stay off until registered.
+    // Built production slots are present; unbuilt slots (ducklake_publish, uv)
+    // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
@@ -948,14 +966,26 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     assert_eq!(
         baseline,
         vec![
+            "http_fetch",
+            "dlt",
+            "html_link_discover",
+            "opendal_fetch",
+            "opendal_list",
+            "opendal_put",
+            "archive_extract",
             "convert_charset",
             "encrypt_column",
+            "parquet_export",
+            "statistics_read",
+            "pdf_read",
+            "evtx_read",
             "statsforecast",
-            "surprise"
+            "surprise",
         ]
     );
-    assert!(operator_ui::by_op_name("parquet_export").is_none());
-    assert!(operator_ui::by_op_name("http_fetch").is_none());
+    assert!(operator_ui::by_op_name("parquet_export").is_some());
+    assert!(operator_ui::by_op_name("ducklake_publish").is_none());
+    assert!(operator_ui::by_op_name("uv").is_none());
 
     // Production Shape operators appear under Shape and match by title, long name, and aliases.
     let mut prod = chart_palette();
@@ -997,7 +1027,58 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
     }
 
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
+    // The web, API, reader, and archive steps sit under Connect, and each is
+    // found by its long name and title.
+    prod.update_query("");
+    let connect_rows = rows_under_heading(&prod, "Connect");
+    for (long_name, verb) in [
+        ("http_fetch", "op-http-fetch"),
+        ("dlt", "op-dlt"),
+        ("html_link_discover", "op-html-link-discover"),
+        ("opendal_fetch", "op-opendal-fetch"),
+        ("opendal_list", "op-opendal-list"),
+        ("archive_extract", "op-archive-extract"),
+        ("statistics_read", "op-statistics-read"),
+        ("pdf_read", "op-pdf-read"),
+        ("evtx_read", "op-evtx-read"),
+    ] {
+        assert!(
+            connect_rows.contains(&verb),
+            "{long_name} should sit under Connect: {connect_rows:?}"
+        );
+        prod.update_query(long_name);
+        assert_eq!(
+            prod.candidate(0).map(|c| c.longname),
+            Some(verb),
+            "{long_name}"
+        );
+    }
+    prod.update_query("");
+    let publish_rows = rows_under_heading(&prod, "Publish");
+    assert!(
+        publish_rows.contains(&"op-opendal-put"),
+        "opendal_put should sit under Publish: {publish_rows:?}"
+    );
+    prod.update_query("opendal_put");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-opendal-put")
+    );
+    // `html_link_discover` (not yet in arc's operations.json) renders its
+    // plain-English title on empty queries and matches "Discover links".
+    prod.update_query("");
+    let discover_idx = (0..prod.match_count())
+        .find(|&i| prod.candidate(i).unwrap().longname == "op-html-link-discover")
+        .expect("html_link_discover row on empty query");
+    assert_eq!(prod.row(discover_idx).label, "Discover links on a web page");
+    prod.update_query("Discover links");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-html-link-discover")
+    );
+    assert_eq!(prod.row(0).label, "Discover links on a web page");
+
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_UV_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
         let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
@@ -1014,6 +1095,10 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         assert!(
             publish_rows.contains(&"op-parquet-export"),
             "parquet_export should sit under Publish: {publish_rows:?}"
+        );
+        assert!(
+            publish_rows.contains(&"op-ducklake-publish"),
+            "ducklake_publish should sit under Publish: {publish_rows:?}"
         );
         let connect_rows = rows_under_heading(&p, "Connect");
         assert!(
@@ -1042,9 +1127,11 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         );
         assert_eq!(pq_row.keystroke, None);
 
-        // Protocol palette lists Protocol-scoped operators (http_fetch) and excludes Table-scoped ones.
+        // Protocol palette lists Protocol-scoped operators (http_fetch, ducklake_publish)
+        // and excludes Table-scoped ones (parquet_export).
         let proto_verbs = protocol_palette_verbs();
         assert!(proto_verbs.contains(&"op-http-fetch"));
+        assert!(proto_verbs.contains(&"op-ducklake-publish"));
         assert!(!proto_verbs.contains(&"op-parquet-export"));
 
         // Searching "export" matches parquet_export at Tier 2 via snake_case splitting.
@@ -1128,8 +1215,9 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         .map(|u| u.op_name)
         .collect();
     assert_eq!(after, baseline);
-    assert!(operator_ui::by_op_name("parquet_export").is_none());
-    assert!(operator_ui::by_op_name("http_fetch").is_none());
+    assert!(operator_ui::by_op_name("parquet_export").is_some());
+    assert!(operator_ui::by_op_name("ducklake_publish").is_none());
+    assert!(operator_ui::by_op_name("uv").is_none());
 }
 
 #[test]

@@ -361,6 +361,22 @@ pub struct ExplorerInput<'a, 'r> {
     /// Whether the explorer may read keyboard navigation keys this frame:
     /// `false` while an overlay owns the keyboard over the window.
     pub takes_keys: bool,
+    /// Optional suggested reference-dataset joins keyed by column name.
+    pub reference_joins:
+        Option<&'a BTreeMap<String, Vec<crate::reference_joins::ReferenceSuggestionItem>>>,
+}
+
+impl<'a> ExplorerInput<'a, '_> {
+    /// Suggested reference-dataset joins for `column`, or an empty slice.
+    #[must_use]
+    pub fn reference_joins_for(
+        &self,
+        column: &str,
+    ) -> &[crate::reference_joins::ReferenceSuggestionItem] {
+        self.reference_joins
+            .and_then(|map| map.get(column))
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 /// What the reader keeps of the explorer between frames: which cards are
@@ -429,6 +445,8 @@ pub enum ExplorerAction {
     KeepFilter,
     /// The filter bar's `Clear filter` was clicked.
     ClearFilter,
+    /// A reference-join suggestion's Join button inside an open card was clicked.
+    AcceptReferenceJoin(Box<crate::reference_joins::ReferenceJoinRequest>),
 }
 
 /// The filter bar as a frame drew it.
@@ -534,13 +552,8 @@ impl Palette {
         let dark = mode.is_dark();
         let sem = semantic(dark);
         let shade = sem.column_shading;
-        let ink = if dark {
-            meridian_design::chrome::INK_DARK
-        } else {
-            meridian_design::chrome::INK_LIGHT
-        };
         Self {
-            ground: ink.page,
+            ground: sem.surfaces.raised,
             primary: sem.text.primary,
             secondary: sem.text.secondary,
             hairline: sem.rows.row_border,
@@ -638,10 +651,11 @@ pub fn draw_column_explorer(
         return drawn;
     }
     // The rail's own ground, painted here so every text the explorer sets
-    // sits on a ground the contrast test measures.
+    // sits on a ground the contrast test measures: the foot of the rail's
+    // sheet, in the sheet's tone, which is what `palette.ground` holds.
     ui.painter()
         .with_clip_rect(area.intersect(ui.clip_rect()))
-        .rect_filled(area, 0.0, paint(palette.ground));
+        .rect_filled(area, chrome::sheet_foot_corners(), paint(palette.ground));
     let bar_h = if input.filter.active() {
         FILTER_BAR_HEIGHT
     } else {
@@ -1258,6 +1272,7 @@ mod tests {
                     ..ExplorerFilter::default()
                 },
                 takes_keys: true,
+                reference_joins: None,
             };
             let mut out = None;
             let screen = egui::Rect::from_min_size(
@@ -2926,6 +2941,7 @@ mod tests {
             rebin_of: &no_rebins,
             filter: ExplorerFilter::default(),
             takes_keys: false,
+            reference_joins: None,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
         let _ = bench.ctx.run_ui(

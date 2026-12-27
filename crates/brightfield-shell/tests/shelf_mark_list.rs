@@ -38,7 +38,7 @@ use brightfield_workbench::arrangement;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::PaneKey;
 
-fn col(name: &str, type_name: &str) -> ColumnProfile {
+pub fn col(name: &str, type_name: &str) -> ColumnProfile {
     ColumnProfile {
         name: name.to_string(),
         type_name: type_name.to_string(),
@@ -279,7 +279,6 @@ plot:
         MarkKind::DensityX,
         MarkKind::RegressionY,
         MarkKind::RuleX,
-        MarkKind::Text,
         MarkKind::RectY,
     ] {
         assert!(
@@ -317,7 +316,7 @@ plot:
     assert!(find_mark(&marks, MarkKind::BarX).available());
     assert!(!find_mark(&marks, MarkKind::BarY).available());
     assert!(find_mark(&marks, MarkKind::Dot).available());
-    assert!(!find_mark(&marks, MarkKind::Text).available());
+    assert!(find_mark(&marks, MarkKind::Text).available());
 
     // 5. Explicit continuous scale on x disables barY and cell.
     let log_x = parse_plot(
@@ -497,6 +496,7 @@ fn set_marks_preserves_cursor_mark_kind_across_reordering_while_searching() {
             x: Binding::Column("a".to_string()),
             y: Binding::Column("b".to_string()),
             colour: Binding::Unset,
+            own: None,
         },
         columns: Vec::new(),
     });

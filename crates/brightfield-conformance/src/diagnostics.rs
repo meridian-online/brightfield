@@ -105,6 +105,7 @@ impl AdvisoryKind {
             ParseWarning::ColoursRepeat { .. } => Self::ColoursRepeat,
             // A key that was ignored, or whose default was drawn in its place.
             ParseWarning::UnknownOption { .. }
+            | ParseWarning::UnusedDataOption { .. }
             | ParseWarning::DeadParam { .. }
             | ParseWarning::NonNumericInset { .. }
             | ParseWarning::NonStringLabel { .. }
@@ -136,6 +137,7 @@ impl AdvisoryKind {
             | ParseWarning::ParamTypeMismatch { .. }
             | ParseWarning::InteractorBindingMissing { .. }
             | ParseWarning::InteractorBindingNonSelection { .. }
+            | ParseWarning::InteractorChannelMissing { .. }
             | ParseWarning::LegendBindingMissing { .. }
             | ParseWarning::LegendBindingNonSelection { .. }
             | ParseWarning::LegendBindingNonCrossfilter { .. }
@@ -496,7 +498,9 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         ParseWarning::ParamTypeMismatch { param, .. } => param.clone(),
         ParseWarning::HighlightOnAggregate { mark, .. }
         | ParseWarning::HighlightOnNonAdditiveAggregate { mark, .. } => mark.clone(),
-        ParseWarning::UnknownOption { key, .. } => key.clone(),
+        ParseWarning::UnknownOption { key, .. } | ParseWarning::UnusedDataOption { key, .. } => {
+            key.clone()
+        }
         ParseWarning::UnknownAggregate { name, .. } => name.clone(),
         // The transform, not the channel. A banner headlined `x` names
         // something every spec in the corpus contains; `bin` names the word
@@ -531,6 +535,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::MarkCannotProject { mark, .. }
         | ParseWarning::MarkDrewNothing { mark, .. } => mark.clone(),
         ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. }
+        | ParseWarning::InteractorChannelMissing { interactor, .. }
         | ParseWarning::BrushOnSplitPlot { interactor } => interactor.clone(),
         // The widget the author asked for by name, so the banner names
         // something they can search their own file for.
@@ -554,6 +559,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::HighlightOnNonAdditiveAggregate { .. } => "mark",
         ParseWarning::InteractorBindingMissing { .. }
         | ParseWarning::InteractorBindingNonSelection { .. }
+        | ParseWarning::InteractorChannelMissing { .. }
         | ParseWarning::IntervalBrushUnderCurvedProjection { .. }
         | ParseWarning::BrushOnSplitPlot { .. }
         | ParseWarning::HighlightBindingMissing { .. }
@@ -595,6 +601,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         ParseWarning::UnknownAggregate { .. }
         | ParseWarning::UnconsumedChannelTransform { .. }
         | ParseWarning::ColourNameShadowsColumn { .. } => "channel",
+        ParseWarning::UnusedDataOption { .. } => "data",
         ParseWarning::UnknownOption { .. } | ParseWarning::VersionMismatch { .. } => "spec",
     }
 }
@@ -613,6 +620,21 @@ mod tests {
             &out.warnings,
             &analysis.warnings,
         )
+    }
+
+    /// A loading option that changes nothing is said where the window reads it,
+    /// and under a heading that says a setting was not used.
+    #[test]
+    fn dfconf_an_unused_loading_option_is_an_advisory() {
+        let d = diagnose(
+            "data:\n  t: { type: table, query: SELECT 1 AS a, where: a > 1 }\nplot:\n  - mark: \
+             dot\n    data: { from: t }\n    x: a\n    y: a\n",
+        );
+        assert_eq!(
+            d.notes(),
+            ["The setting `where` has no effect on the data `t`, so Brightfield ignored it."]
+        );
+        assert!(!d.has_drawing_notes());
     }
 
     /// A spec brightfield renders end to end says nothing. A diagnostics

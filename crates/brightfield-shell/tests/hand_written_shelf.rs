@@ -72,7 +72,8 @@ fn lists(win: &scenes::Window, columns: &[&str]) {
 fn colours_of_names_do_not_warn(win: &mut scenes::Window) {
     let drawn = win.app.shelf_drawn().expect("the shelf is drawn");
     assert_eq!(
-        drawn.warnings, [None; 4],
+        drawn.warnings,
+        vec![None; drawn.cells.len()],
         "a cell warns of a chart that is drawn as its file asks"
     );
     open_cell(win, "c", ShelfChannel::Colour);

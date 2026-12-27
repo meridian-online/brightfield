@@ -7,6 +7,7 @@ use peniko::{Color, Fill};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::pick::{Element, Outline};
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::number_ramp_for;
@@ -221,11 +222,9 @@ fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
 /// included.
 fn samples(lo: f64, hi: f64) -> Vec<f64> {
     let n = GRATICULE_SAMPLES;
-    #[allow(clippy::cast_precision_loss)]
     let last = (n - 1) as f64;
     (0..n)
         .map(|i| {
-            #[allow(clippy::cast_precision_loss)]
             let t = i as f64 / last;
             lo + (hi - lo) * t
         })
@@ -683,6 +682,10 @@ pub(crate) fn geo_projected_bbox(
 }
 
 impl MarkRenderer for GeoRenderer {
+    fn ramp_channel(&self) -> Option<Channel> {
+        Some(Channel::Fill)
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -959,6 +962,13 @@ impl GeoFeatures {
     /// when the plot has no positional scales or the batch no geometry.
     #[must_use]
     pub fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
+        let filter_mask = match channel_map.filter_column() {
+            Some(col) => match super::row_filter_mask(batch, col) {
+                Some(mask) => Some(mask),
+                None => return Self::default(),
+            },
+            None => None,
+        };
         let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
             return Self::default();
@@ -971,6 +981,9 @@ impl GeoFeatures {
             .iter()
             .enumerate()
             .filter_map(|(row, geom)| {
+                if filter_mask.as_ref().is_some_and(|m| !m[row]) {
+                    return None;
+                }
                 let text = geom.as_deref()?;
                 Some((row, feature_path(text, projection, x_scale, y_scale)?))
             })
@@ -990,6 +1003,18 @@ impl GeoFeatures {
             .rev()
             .find(|(_, path)| path.winding(px) != 0)
             .map(|(row, _)| *row)
+    }
+
+    /// The features as shapes to pick from ([`crate::pick`]).
+    #[must_use]
+    pub fn into_elements(self) -> Vec<Element> {
+        self.paths
+            .into_iter()
+            .map(|(row, path)| Element {
+                row,
+                outline: Outline::Filled(path),
+            })
+            .collect()
     }
 
     /// How many features were drawn.
@@ -1611,5 +1636,51 @@ mod tests {
         };
         assert_eq!(ramp("f"), (-0.5, 999.99), "fixture check");
         assert_eq!(ramp("d"), ramp("f"));
+    }
+
+    #[test]
+    fn geo_features_skip_filtered_out_rows_and_preserve_original_row_indices() {
+        use super::DEFAULT_GEOMETRY_COLUMN;
+        use arrow::array::{BooleanArray, StringArray};
+        let left_sq = r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}"#;
+        let right_sq =
+            r#"{"type":"Polygon","coordinates":[[[20,0],[30,0],[30,10],[20,10],[20,0]]]}"#;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(DEFAULT_GEOMETRY_COLUMN, DataType::Utf8, false),
+            Field::new("keep", DataType::Boolean, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![left_sq, right_sq])),
+                Arc::new(BooleanArray::from(vec![false, true])),
+            ],
+        )
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.set_projection(crate::channel::MarkProjection::PlateCarree);
+        cm.set_filter_column("keep".to_string());
+        let mut scales = ScaleSet::new();
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, (0.0, 300.0), (100.0, 0.0));
+        let features = GeoFeatures::of(&batch, &cm, &scales);
+        let xs = scales.get(Channel::X).expect("x scale");
+        let ys = scales.get(Channel::Y).expect("y scale");
+        let left_centre = kurbo::Point::new(xs.map_f64(5.0), ys.map_f64(5.0));
+        let right_centre = kurbo::Point::new(xs.map_f64(25.0), ys.map_f64(5.0));
+        assert_eq!(
+            features.geo_feature_at(left_centre),
+            None,
+            "filtered-out polygon must not be hit"
+        );
+        assert_eq!(
+            features.geo_feature_at(right_centre),
+            Some(1),
+            "kept polygon retains its original row index"
+        );
+
+        let mut missing_cm = cm;
+        missing_cm.set_filter_column("nonexistent".to_string());
+        let missing = GeoFeatures::of(&batch, &missing_cm, &scales);
+        assert_eq!(missing.geo_feature_at(right_centre), None);
     }
 }

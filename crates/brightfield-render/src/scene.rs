@@ -3,6 +3,7 @@
 
 mod facet;
 
+use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
     AxisEnd, AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats,
@@ -28,9 +29,9 @@ use crate::mark::{HighlightState, MarkRenderer};
 use crate::past_ends::{axis_count_reserves, count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
-    apply_colour_override, apply_colour_pin, apply_pinned_domains, infer_scales_in,
-    infer_scales_multi_in, order_categories, written_ends_apply, ColourOverride, PinnedDomains,
-    Scale, ScaleSet, ViewExtent,
+    apply_colour_override, apply_colour_pin, apply_pinned_domains, as_scale_type, infer_scales_in,
+    infer_scales_multi_in, log_ends_refused, order_categories, written_ends_apply, ColourOverride,
+    PinnedDomain, PinnedDomains, Scale, ScaleSet, ViewExtent,
 };
 use crate::title::ResolvedTitles;
 
@@ -115,22 +116,39 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
     if missing_split_column(entry.batch, entry.channel_map.facets()).is_some() {
         return;
     }
-    if entry.beyond_frame {
-        entry.renderer.render_beyond_frame(
-            scene,
-            entry.batch,
-            entry.channel_map,
-            scales,
-            entry.highlight,
-        );
-    } else {
-        entry.renderer.render(
-            scene,
-            entry.batch,
-            entry.channel_map,
-            scales,
-            entry.highlight,
-        );
+    let mut draw =
+        |batch: &RecordBatch, channel_map: &ChannelMap, highlight: Option<&HighlightState>| {
+            if entry.beyond_frame {
+                entry
+                    .renderer
+                    .render_beyond_frame(scene, batch, channel_map, scales, highlight);
+            } else {
+                entry
+                    .renderer
+                    .render(scene, batch, channel_map, scales, highlight);
+            }
+        };
+    match crate::mark::filter_rows_for_mark(entry.batch, entry.channel_map) {
+        crate::mark::MarkFilterRows::Unfiltered => {
+            draw(entry.batch, entry.channel_map, entry.highlight);
+        }
+        crate::mark::MarkFilterRows::MissingColumn(_) => {}
+        crate::mark::MarkFilterRows::Filtered { batch, rows } => {
+            if rows.is_empty() {
+                return;
+            }
+            // Hold the opacity column's range over every row before dropping
+            // filtered-out rows, so scales still cover every row.
+            let channel_map = crate::mark::hold_opacity_range(entry.channel_map, entry.batch);
+            let highlight = entry.highlight.map(|held| {
+                let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
+                HighlightState {
+                    predicate: Box::new(move |i| lit.get(i).copied().unwrap_or(true)),
+                    otherwise: held.otherwise.clone(),
+                }
+            });
+            draw(&batch, &channel_map, highlight.as_ref());
+        }
     }
 }
 
@@ -215,6 +233,17 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.y_range(),
         ink,
     );
+    // Record the un-inset plot frame so `frameAnchor` labels stay aligned with
+    // the plot frame rather than shifting inward with scale insets.
+    scales.set_plot_frame((
+        data.layout.plot_x_start(),
+        data.layout.plot_x_end(),
+        data.layout.plot_y_start(),
+        data.layout.plot_y_end(),
+    ));
+    if let Some(extent) = data.view_extent {
+        scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
+    }
 
     // Let the mark contribute positional scales generic column inference can't
     // supply (regression's x/y extents, 1D-density's perpendicular axis). A mark
@@ -254,6 +283,9 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
                 scales.insert(Channel::Y, overridden);
             }
         }
+        if extent.x.is_some() || extent.y.is_some() {
+            scales.set_navigated_axes(extent.x.is_some(), extent.y.is_some());
+        }
     }
 
     // A frame-suppressing mark (geo) drops the grid + axes (geo).
@@ -274,9 +306,14 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     // A projected plot's graticule, as `draw_multi_mark_scene` draws it.
     let graticule = crate::mark::PlotGraticule::of(&scales);
 
-    // Marks, clipped to the plot area so geometry can't spill onto axes/margins.
-    let plot_clip = plot_area_rect(&data.layout);
-    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
+    // Marks, clipped to the plot area (or the full chart rect for frame-anchored
+    // annotations that intentionally offset into the plot's margins).
+    let mark_clip = if data.channel_map.frame_anchor().is_some() {
+        Rect::new(0.0, 0.0, data.layout.width, data.layout.height)
+    } else {
+        plot_area_rect(&data.layout)
+    };
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &mark_clip);
     if let Some(graticule) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
@@ -379,9 +416,176 @@ pub struct UnsampledDomains {
     /// the list is where the marks are, and [`order_categories`] is not applied
     /// to it — see that function for why a band domain is not sorted.
     pub band_categories: Vec<(Channel, Vec<String>)>,
+    /// Each colour channel a sampled mark names a number column on, with the
+    /// ramp the complete render draws there ([`complete_ramps`]). `None` when
+    /// that ramp is not known from the marks' ends: one of them was not
+    /// measured, or the ramp is of a kind its ends do not settle.
+    ///
+    /// A channel with no entry is fed by no sampled mark. A hexbin counts all
+    /// of the rows whatever rate the dots beside it are drawn at, so its ramp
+    /// is the complete render's as it stands.
+    pub ramps: Vec<(Channel, Option<RampDomain>)>,
+}
+
+/// The ends of a colour ramp's number column over the unsampled rows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RampExtent {
+    /// The smallest value.
+    pub min: f64,
+    /// The largest value.
+    pub max: f64,
+    /// The smallest value above zero, where a [`Scale::LogSequential`] starts.
+    pub least_positive: Option<f64>,
+}
+
+/// The kind and domain of the ramp a complete render draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RampDomain {
+    /// A [`Scale::Sequential`], or the steps cut from one.
+    Linear {
+        /// The low end.
+        min: f64,
+        /// The high end.
+        max: f64,
+    },
+    /// A [`Scale::LogSequential`]. Both ends are zero for a column with no
+    /// positive value, the empty domain [`Scale::log_sequential`] gives it.
+    Log {
+        /// The low end: the smallest positive value.
+        min: f64,
+        /// The high end.
+        max: f64,
+    },
+}
+
+impl RampDomain {
+    /// The domain of a drawn ramp, for the two kinds its rows' ends settle.
+    fn of(scale: &Scale) -> Option<Self> {
+        match scale {
+            Scale::Sequential {
+                domain_min,
+                domain_max,
+                ..
+            } => Some(Self::Linear {
+                min: *domain_min,
+                max: *domain_max,
+            }),
+            Scale::LogSequential {
+                domain_min,
+                domain_max,
+                ..
+            } => Some(Self::Log {
+                min: *domain_min,
+                max: *domain_max,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The ramps a plot's complete render draws, for [`UnsampledDomains::ramps`].
+///
+/// `measured` runs beside `entries`: for a sampled mark that names a number
+/// column on a colour channel, the channel and the column's unsampled ends.
+///
+/// The plot's own scale inference is run again with each such mark's rows
+/// replaced by their ends. Layers join, keep or replace a ramp by their order
+/// and kind (a hexbin draws a linear ramp over logarithmic dots, and dots leave
+/// a hexbin's ramp alone when theirs is logarithmic), so widening the drawn
+/// ramp by every sampled mark's ends would move one the mark never fed.
+/// A panned or zoomed plot runs its layers over the scales twice, so the view
+/// is carried through too.
+#[must_use]
+pub fn complete_ramps(
+    entries: &[ChartData<'_>],
+    measured: &[Option<(Channel, Option<RampExtent>)>],
+) -> Vec<(Channel, Option<RampDomain>)> {
+    let mut fed: Vec<(Channel, bool)> = Vec::new();
+    for (channel, extent) in measured.iter().flatten() {
+        match fed.iter_mut().find(|(c, _)| c == channel) {
+            Some((_, known)) => *known &= extent.is_some(),
+            None => fed.push((*channel, extent.is_some())),
+        }
+    }
+    if fed.is_empty() || entries.is_empty() {
+        return Vec::new();
+    }
+    let ends: Vec<Option<RecordBatch>> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let (channel, extent) = measured.get(i).copied().flatten()?;
+            let column = entry.channel_map.get(channel)?;
+            let kind = entry
+                .batch
+                .schema()
+                .field_with_name(column)
+                .ok()?
+                .data_type()
+                .clone();
+            extent?.as_rows(column, &kind)
+        })
+        .collect();
+    let stand_ins: Vec<ChartData<'_>> = entries
+        .iter()
+        .zip(&ends)
+        .map(|(entry, ends)| ChartData {
+            batch: ends.as_ref().unwrap_or(entry.batch),
+            channel_map: entry.channel_map,
+            renderer: entry.renderer,
+            layout: entry.layout,
+            view_extent: entry.view_extent,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        })
+        .collect();
+    let scales = infer_multi_mark_scales(&stand_ins.iter().collect::<Vec<_>>(), ChartInk::LIGHT);
+    fed.into_iter()
+        .map(|(channel, known)| {
+            let ramp = scales.get(channel).filter(|_| known);
+            (channel, ramp.and_then(RampDomain::of))
+        })
+        .collect()
+}
+
+impl RampExtent {
+    /// The ends as the rows of a number column named `column`, standing in for
+    /// one of type `kind`.
+    ///
+    /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
+    /// mark still draws a ramp from one. A raster listed before that mark finds
+    /// the channel empty and puts its counts in the ramp. So those columns' ends
+    /// stay in a type inference does not read either. Each conversion is exact,
+    /// since the ends are values of the column.
+    fn as_rows(self, column: &str, kind: &DataType) -> Option<RecordBatch> {
+        use arrow::array::{ArrayRef, Float32Array, Float64Array, Int8Array, UInt64Array};
+        use std::sync::Arc;
+        let ends = [self.min, self.max].into_iter().chain(self.least_positive);
+        let rows: ArrayRef = match kind {
+            DataType::Float32 => Arc::new(Float32Array::from_iter_values(ends.map(|v| v as f32))),
+            DataType::Int8 => Arc::new(Int8Array::from_iter_values(ends.map(|v| v as i8))),
+            DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
+                Arc::new(UInt64Array::from_iter_values(ends.map(|v| v as u64)))
+            }
+            _ => Arc::new(Float64Array::from_iter_values(ends)),
+        };
+        RecordBatch::try_from_iter([(column, rows)]).ok()
+    }
 }
 
 impl UnsampledDomains {
+    /// What is known of this channel's ramp: `None` when no sampled mark names
+    /// a number column on it, `Some(None)` when one does and the complete
+    /// render's ramp is not known.
+    #[must_use]
+    pub fn ramp_for(&self, channel: Channel) -> Option<Option<RampDomain>> {
+        self.ramps
+            .iter()
+            .find(|(c, _)| *c == channel)
+            .map(|(_, ramp)| *ramp)
+    }
+
     /// This channel's unsampled category set, if one was measured.
     #[must_use]
     pub fn categories_for(&self, channel: Channel) -> Option<&[String]> {
@@ -539,6 +743,34 @@ fn restored_band_categories(
         return None;
     }
     Some(measured.to_vec())
+}
+
+/// The ramp a colour channel's scale should run once the sample is accounted
+/// for, or `None` for a scale that is not a ramp or whose complete ramp is not
+/// known.
+///
+/// The domain is replaced and not widened: a sample that dropped a column's
+/// positive values draws a logarithmic ramp with the empty domain `(0, 0)`,
+/// which is no part of the complete one. The kind is taken with the domain, so
+/// the two cannot disagree. Run before a stepped scale is cut from the ramp, so
+/// the steps divide the restored domain.
+fn restored_ramp(scale: &Scale, domains: &UnsampledDomains, channel: Channel) -> Option<Scale> {
+    let (Scale::Sequential { stops, .. } | Scale::LogSequential { stops, .. }) = scale else {
+        return None;
+    };
+    let stops = stops.clone();
+    Some(match domains.ramp_for(channel)?? {
+        RampDomain::Linear { min, max } => Scale::Sequential {
+            domain_min: min,
+            domain_max: max,
+            stops,
+        },
+        RampDomain::Log { min, max } => Scale::LogSequential {
+            domain_min: min,
+            domain_max: max,
+            stops,
+        },
+    })
 }
 
 /// Resolved options for composing a multi-mark plot scene: legend placement,
@@ -720,8 +952,129 @@ pub fn resolve_pinned_scales_and_rows_past(
     );
     let active_pins = pins_yielding_to_navigation(pins, entries[0]);
     apply_pinned_domains(&mut scales, &active_pins);
+    seed_written_empty_scales(&mut scales, entries, &active_pins);
     let rows_past = count_for_scales(entries, counts_rows, pins, &scales);
     (scales, rows_past)
+}
+
+/// When an empty batch (e.g. a raster emptied by explicit `xDomain` /
+/// `yDomain`, or a plot with `Fixed` domains panned past its rows) inferred no
+/// positional scale on a pinned axis, seed the positional scale from the pin so
+/// the plot keeps its axes, scale kind, and frame.
+fn seed_written_empty_scales(
+    scales: &mut ScaleSet,
+    entries: &[&ChartData<'_>],
+    pins: &PinnedDomains,
+) {
+    let Some(first) = entries.first() else {
+        return;
+    };
+    if !axis_keys_apply(scales) {
+        return;
+    }
+    let layout = &first.layout;
+    for (channel, pin, range) in [
+        (Channel::X, &pins.x, layout.x_range()),
+        (Channel::Y, &pins.y, layout.y_range()),
+    ] {
+        if scales.get(channel).is_some() {
+            continue;
+        }
+        let Some(pin) = pin else {
+            continue;
+        };
+        let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
+            continue;
+        };
+        match pin {
+            PinnedDomain::Linear(lo, hi) => {
+                if entries.iter().any(|e| e.channel_map.wants_band(channel)) {
+                    continue;
+                }
+                let numeric_column = match entry.channel_map.get(channel) {
+                    Some(col) => entry
+                        .batch
+                        .schema()
+                        .field_with_name(col)
+                        .is_ok_and(|f| f.data_type().is_numeric()),
+                    None => entry.channel_map.literal(channel).is_some(),
+                };
+                if !numeric_column {
+                    continue;
+                }
+                let scale_type = entry.channel_map.scale_type_for(channel);
+                if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
+                    continue;
+                }
+                scales.insert(
+                    channel,
+                    as_scale_type(
+                        Scale::Linear {
+                            domain_min: *lo,
+                            domain_max: *hi,
+                            range_start: range.0,
+                            range_end: range.1,
+                        },
+                        scale_type,
+                    ),
+                );
+            }
+            PinnedDomain::Time(lo, hi) => {
+                let temporal_column = entry.channel_map.get(channel).is_some_and(|col| {
+                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                        matches!(
+                            f.data_type(),
+                            arrow::datatypes::DataType::Timestamp(_, _)
+                                | arrow::datatypes::DataType::Date32
+                                | arrow::datatypes::DataType::Date64
+                        )
+                    })
+                });
+                if !temporal_column {
+                    continue;
+                }
+                scales.insert(
+                    channel,
+                    Scale::Time {
+                        domain_min_us: *lo,
+                        domain_max_us: *hi,
+                        range_start: range.0,
+                        range_end: range.1,
+                    },
+                );
+            }
+            PinnedDomain::Band(categories) if !categories.is_empty() => {
+                let wants_band = entries.iter().any(|e| e.channel_map.wants_band(channel));
+                let band_column = entry.channel_map.get(channel).is_some_and(|col| {
+                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                        let dt = f.data_type();
+                        matches!(
+                            dt,
+                            arrow::datatypes::DataType::Utf8
+                                | arrow::datatypes::DataType::LargeUtf8
+                                | arrow::datatypes::DataType::Utf8View
+                                | arrow::datatypes::DataType::Boolean
+                        ) || (wants_band
+                            && (matches!(dt, arrow::datatypes::DataType::Date32)
+                                || dt.is_numeric()))
+                    })
+                });
+                if !band_column {
+                    continue;
+                }
+                scales.insert(
+                    channel,
+                    Scale::Band {
+                        categories: categories.clone(),
+                        range_start: range.0,
+                        range_end: range.1,
+                        padding: 0.1,
+                    },
+                );
+            }
+            PinnedDomain::Band(_) => {}
+        }
+    }
 }
 
 fn count_for_scales(
@@ -770,6 +1123,7 @@ pub fn draw_plot_with_counting(
                 &domains_yielding_to_navigation(opts.domains, entries[0]),
             );
             apply_pinned_domains(&mut scales, &active_pins);
+            seed_written_empty_scales(&mut scales, entries, &active_pins);
             let rows_past = count_for_scales(entries, counts_rows, opts.pins, &scales);
             (scales, rows_past)
         }
@@ -918,6 +1272,31 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
             MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle
         )
     })
+}
+
+/// Whether a plot's `colorScale: diverging` sets its colour scale: when a dot
+/// is among `marks`, the one family `default_renderers_scaled` hands a
+/// diverging scale to that builds [`Scale::Diverging`]. A choropleth, a hexbin,
+/// a raster, a heatmap and a cell keep their linear ramp under `diverging`.
+///
+/// It is the judge an editor asks before it offers `diverging`, of the marks
+/// whose fill reads data: a dot in a literal ink builds no ramp.
+#[must_use]
+pub fn colour_diverging_applies(marks: &[MarkKind]) -> bool {
+    colour_reverse_applies(marks)
+}
+
+/// Whether a plot's `colorScale: quantize` (stepped colours) sets its colour
+/// scale: when a dot or a hexbin is among `marks`, the marks whose fill ramp
+/// `apply_colour_override` cuts into [`Scale::Quantized`] and whose renderers
+/// paint it. A choropleth, a raster, a heatmap and a cell keep their linear
+/// ramp under `quantize`.
+///
+/// It is the judge an editor asks before it offers `steps`, of the marks whose
+/// fill reads data: a dot in a literal ink builds no ramp.
+#[must_use]
+pub fn colour_steps_applies(marks: &[MarkKind]) -> bool {
+    colour_override_applies(marks)
 }
 
 /// Whether a plot's `colorScale: log` and `colorScale: quantile` set its colour
@@ -1077,8 +1456,8 @@ fn apply_axis_ends(
 ///
 /// Only the navigated axis yields. The other one is restored exactly as on an
 /// unnavigated plot, so zooming x does not cost the plot its y domain.
-/// [`UnsampledDomains::categories`] is carried through untouched: a colour
-/// domain is not an axis, and no gesture moves it.
+/// [`UnsampledDomains::categories`] and [`UnsampledDomains::ramps`] are carried
+/// through untouched: a colour domain is not an axis, and no gesture moves it.
 /// [`UnsampledDomains::band_categories`] is carried through for a narrower
 /// reason — a band axis IS an axis, but `override_scale_domain` returns a
 /// [`Scale::Band`] unchanged, so no extent has moved one to yield to.
@@ -1094,6 +1473,7 @@ fn domains_yielding_to_navigation(
         y: extent.y.is_none().then_some(domains.y).flatten(),
         categories: domains.categories.clone(),
         band_categories: domains.band_categories.clone(),
+        ramps: domains.ramps.clone(),
     }
 }
 
@@ -1181,8 +1561,9 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
 /// A continuous positional scale is WIDENED to cover the unsampled extent —
 /// the union of what it already carries and what was measured. A colour scale's
 /// category list is replaced by the unsampled set in [`order_categories`]'
-/// order, and a band scale's by the unsampled order as measured. A scale kind
-/// not named there keeps what the drawn rows implied and is NOT restored here —
+/// order, and a band scale's by the unsampled order as measured. A linear or
+/// logarithmic colour ramp takes the kind and domain [`complete_ramps`] found.
+/// A scale kind not named there keeps what the drawn rows implied and is NOT restored here —
 /// see [`unrestorable_under_sampling`], which is the refusal that keeps a plot
 /// carrying one from being sampled at all.
 ///
@@ -1229,7 +1610,7 @@ pub fn apply_unsampled_domains(scales: &mut ScaleSet, domains: &UnsampledDomains
                 range_end: *range_end,
                 padding: *padding,
             }),
-            _ => None,
+            _ => restored_ramp(scale, domains, channel),
         };
         if let Some(restored) = restored {
             scales.insert(channel, restored);
@@ -1250,10 +1631,15 @@ pub enum Unrestorable {
     /// where the marks ARE, so without that measurement there is nothing to put
     /// back.
     BandUnmeasured,
-    /// A sequential ramp, anchored to the drawn `(min, max)` — so the same
-    /// value takes a different colour in the two renders, and no category list
-    /// puts that back.
-    SequentialAnchor,
+    /// A colour ramp, or the steps cut from one, that a sampled mark feeds and
+    /// whose unsampled `(min, max)` was not measured: a channel bound to
+    /// something other than a plain number column, or a measurement that
+    /// failed. The same value would take a different colour in the two renders.
+    RampUnmeasured,
+    /// A quantile colour scale a sampled mark feeds. Its cuts are taken from
+    /// every value and not from the two ends, so an extent does not put them
+    /// back.
+    QuantileCuts,
     /// A colour scale whose unsampled value set was not measured — a channel
     /// named as a literal colour or a `$param`, a measurement that failed, or
     /// one that came back missing a category the sample drew. Nothing changed
@@ -1274,9 +1660,12 @@ impl Unrestorable {
                 "a band scale whose unsampled category order was not measured, and its order is \
                  where the marks are"
             }
-            Self::SequentialAnchor => {
-                "a sequential ramp anchored to the drawn extent, which no category list puts \
-                 back"
+            Self::RampUnmeasured => {
+                "a colour ramp over the drawn rows whose unsampled extent was not measured"
+            }
+            Self::QuantileCuts => {
+                "a quantile colour scale cut from the drawn rows, which a sample would cut \
+                 elsewhere"
             }
             Self::ColourUnmeasured => "a colour scale whose unsampled value set was not measured",
             Self::RadialAnchor => {
@@ -1315,16 +1704,16 @@ impl Unrestorable {
 ///   unsampled rows and installed as measured, and
 ///   [`UnsampledDomains::band_categories`] carries it. A channel with no
 ///   measured order is still refused.
-/// - [`Scale::Sequential`] — refused. Continuous, but its ramp is anchored to
-///   the drawn `(min, max)`, so the same value takes a different colour in the
-///   two renders. A category list puts nothing back for it.
-///
-/// The caller asks this per PLOT, over the plot's whole scale set, which is
-/// deliberately conservative: a plot mixing a sampled dot mark with an
-/// unsampled aggregating one is refused for the aggregating mark's ramp even
-/// though that ramp is over bins the sample never touched. Erring that way
-/// costs an unusual spec a loud, actionable error; erring the other way costs a
-/// reader a wrong picture they cannot see is wrong.
+/// - [`Scale::Sequential`], [`Scale::LogSequential`] and the
+///   [`Scale::Quantized`] steps cut from a ramp — restorable from the
+///   unsampled `(min, max)` in [`UnsampledDomains::ramps`], and refused when a
+///   sampled mark feeds the ramp and that was not measured. A ramp no sampled
+///   mark feeds, such as the counts of a hexbin beside the sampled dots, is
+///   over rows the sample never touched and is not refused.
+/// - [`Scale::Quantile`] — refused when a sampled mark feeds it, because its
+///   cuts are taken from the values between the ends as well as the ends.
+/// - [`Scale::Diverging`] — neither restored nor refused: a sampled plot draws
+///   it about the pivot and reach of the drawn rows.
 ///
 /// Ask this of the scales [`apply_unsampled_domains`] has already run over. The
 /// private helper both share answers the same for a restored scale as for the
@@ -1342,8 +1731,11 @@ pub fn unrestorable_under_sampling(
                 .is_none()
                 .then_some((c, Unrestorable::BandUnmeasured)),
             Some(
-                Scale::Sequential { .. } | Scale::LogSequential { .. } | Scale::Quantile { .. },
-            ) => Some((c, Unrestorable::SequentialAnchor)),
+                Scale::Sequential { .. } | Scale::LogSequential { .. } | Scale::Quantized { .. },
+            ) => (domains.ramp_for(c) == Some(None)).then_some((c, Unrestorable::RampUnmeasured)),
+            Some(Scale::Quantile { .. }) => {
+                domains.ramp_for(c).map(|_| (c, Unrestorable::QuantileCuts))
+            }
             Some(scale @ Scale::Colour { .. }) => restored_colour_categories(scale, domains, c)
                 .is_none()
                 .then_some((c, Unrestorable::ColourUnmeasured)),
@@ -1374,6 +1766,17 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         entries.iter().map(|d| (d.batch, d.channel_map)).collect();
 
     let mut scales = infer_scales_multi_in(&pairs, layout.x_range(), layout.y_range(), ink);
+    // Record the un-inset plot frame so `frameAnchor` labels stay aligned with
+    // the plot frame rather than shifting inward with scale insets.
+    scales.set_plot_frame((
+        layout.plot_x_start(),
+        layout.plot_x_end(),
+        layout.plot_y_start(),
+        layout.plot_y_end(),
+    ));
+    if let Some(extent) = entries[0].view_extent {
+        scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
+    }
 
     // Let each mark contribute positional scales generic column inference can't
     // supply (regression's x/y extents, 1D-density's perpendicular axis).
@@ -1468,7 +1871,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         // aspect — an unnavigated resize, or a resize back to the box the
         // extent was set at — comes out unchanged, since the fit of an
         // already-fit domain maps back to itself.
-        scales.set_navigated();
+        scales.set_navigated_axes(extent.x.is_some(), extent.y.is_some());
         for entry in entries {
             if entry.channel_map.mark_projection().is_undrawable() {
                 continue;
@@ -1700,26 +2103,49 @@ fn draw_multi_mark_scene(
         .then(|| crate::mark::PlotGraticule::of(scales))
         .flatten();
 
-    // Render each mark layer, clipped to the plot area.
+    // Render each mark layer. Ordinary marks (and any graticule) share a plot-
+    // area clip; frame-anchored annotations (e.g. `frameAnchor: right, dx: 25`)
+    // switch to the outer chart rect so outward offsets into declared margins
+    // stay visible. An undrawable layer pushes no clip and emits no geometry.
     let plot_clip = plot_area_rect(layout);
-    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
+    let chart_clip = Rect::new(0.0, 0.0, layout.width, layout.height);
+    let mut active_clip: Option<bool> = None;
+    let mut set_clip = |scene: &mut Scene, use_chart_clip: bool| {
+        if active_clip != Some(use_chart_clip) {
+            if active_clip.is_some() {
+                scene.pop_layer();
+            }
+            let rect = if use_chart_clip {
+                &chart_clip
+            } else {
+                &plot_clip
+            };
+            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, rect);
+            active_clip = Some(use_chart_clip);
+        }
+    };
     if let Some(graticule) = &graticule {
+        set_clip(&mut scene, false);
         graticule.stroke(&mut scene, ink.grid);
     }
     let mut blank = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
-        let before = scene.encoding().draw_tags.len();
-        render_entry(&mut scene, entry, scales);
         // A layer the plot's projection leaves undrawable is named by the
         // parser's `MarkCannotProject`, with the reason that is true; it is not
-        // a layer that tried and drew nothing.
-        if scene.encoding().draw_tags.len() == before
-            && !entry.channel_map.mark_projection().is_undrawable()
-        {
+        // a layer that tried and drew nothing, and must emit no geometry.
+        if entry.channel_map.mark_projection().is_undrawable() {
+            continue;
+        }
+        set_clip(&mut scene, entry.channel_map.frame_anchor().is_some());
+        let before = scene.encoding().draw_tags.len();
+        render_entry(&mut scene, entry, scales);
+        if scene.encoding().draw_tags.len() == before {
             blank.push(i);
         }
     }
-    scene.pop_layer();
+    if active_clip.is_some() {
+        scene.pop_layer();
+    }
 
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
@@ -1772,15 +2198,37 @@ fn draw_overlays(
     }
 }
 
+/// Whether a blank layer had rows that should have drawn something, so
+/// [`why_drew_nothing`] ought to report it.
+///
+/// A layer with zero rows in its batch (e.g. emptied by a crossfilter), or a
+/// layer whose own `filter:` column validly evaluated to falsy on every row,
+/// legitimately draws nothing. A layer whose `filter:` column is absent from
+/// its batch still reports so the missing column is surfaced.
+#[must_use]
+pub fn layer_has_rows_to_draw(entry: &ChartData<'_>) -> bool {
+    if entry.batch.num_rows() == 0 {
+        return false;
+    }
+    match crate::mark::filter_rows_for_mark(entry.batch, entry.channel_map) {
+        crate::mark::MarkFilterRows::Unfiltered | crate::mark::MarkFilterRows::MissingColumn(_) => {
+            true
+        }
+        crate::mark::MarkFilterRows::Filtered { rows, .. } => !rows.is_empty(),
+    }
+}
+
 /// Why a layer that had rows laid down no ink, in words, for the note its
 /// plot shows: what it needed that its rows or its scales did not give it.
 ///
 /// A fragment that follows the colon of the note's sentence, so it starts in
 /// lower case and has no full stop. A position is named as a reader sees
 /// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
+///
 /// The first answer that holds is the one given:
 ///
 /// - its `fx` or `fy` names a column its rows do not have;
+/// - its `filter` names a column its rows do not have;
 /// - a channel the mark draws as bands is on a scale with no bands (a written
 ///   `xScale` on a bar's band axis, say);
 /// - a channel it binds names a column its rows do not have;
@@ -1795,6 +2243,14 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     if let Some((key, col)) = missing_split_column(entry.batch, cm.facets()) {
         return format!("its `{key}` uses the column `{col}`, which its data does not have");
     }
+    let filtered_batch = match crate::mark::filter_rows_for_mark(entry.batch, cm) {
+        crate::mark::MarkFilterRows::MissingColumn(col) => {
+            return format!("its `filter` uses the column `{col}`, which its data does not have");
+        }
+        crate::mark::MarkFilterRows::Filtered { batch, .. } => Some(batch),
+        crate::mark::MarkFilterRows::Unfiltered => None,
+    };
+    let drawn_batch = filtered_batch.as_ref().unwrap_or(entry.batch);
     for channel in crate::channel::band_channels_of(kind) {
         if !cm.has(channel) {
             continue;
@@ -1858,11 +2314,15 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
         _ => None,
     };
     if let Some(shape) = joined {
-        if crate::mark::rows_placed(entry.batch, cm, scales) > 0 {
+        if crate::mark::rows_placed(drawn_batch, cm, scales) > 0 {
             return format!("{shape} needs at least two points to join, and no series had two");
         }
     }
-    match entry.batch.num_rows() {
+    match drawn_batch.num_rows() {
+        0 => match entry.batch.num_rows() {
+            1 => "its one row did not pass its `filter`".to_string(),
+            rows => format!("none of its {rows} rows passed its `filter`"),
+        },
         1 => "its one row had no values it could draw".to_string(),
         rows => format!("none of its {rows} rows had values it could draw"),
     }
@@ -4057,12 +4517,12 @@ mod tests {
         );
     }
 
-    /// An unmeasured band scale and a sequential ramp are refused, and each says
+    /// An unmeasured band scale and an unmeasured ramp are refused, and each says
     /// which of the two it is. The colour SET is not a band measurement: it is
     /// read by [`restored_colour_categories`] and nothing else, so carrying one
     /// for the band channel lifts nothing.
     #[test]
-    fn band_and_sequential_scales_are_refused_with_their_own_reasons() {
+    fn an_unmeasured_band_and_an_unmeasured_ramp_are_refused_with_their_own_reasons() {
         let mut scales = ScaleSet::new();
         scales.insert(Channel::X, band_scale(&["a", "b"]));
         scales.insert(
@@ -4075,6 +4535,7 @@ mod tests {
         );
         let domains = UnsampledDomains {
             categories: vec![(Channel::X, vec!["a".to_string(), "b".to_string()])],
+            ramps: vec![(Channel::Fill, None)],
             ..UnsampledDomains::default()
         };
 
@@ -4082,11 +4543,133 @@ mod tests {
             unrestorable_under_sampling(&scales, &domains),
             vec![
                 (Channel::X, Unrestorable::BandUnmeasured),
-                (Channel::Fill, Unrestorable::SequentialAnchor),
+                (Channel::Fill, Unrestorable::RampUnmeasured),
             ],
-            "a measured colour SET does not lift the band refusal, and a sequential ramp \
-             has no category list to be put back from"
+            "a measured colour SET does not lift the band refusal, and a ramp a sampled \
+             mark feeds needs its extent"
         );
+    }
+
+    /// The complete render's ramp is the union of its layers' ends, a layer
+    /// without a measurement leaves it unknown whichever comes first, and a
+    /// logarithmic ramp over a sample that dropped the positive values, whose
+    /// domain is empty, is put back on the complete one.
+    #[test]
+    fn a_ramp_is_known_only_when_every_mark_feeding_it_is_measured() {
+        let extent = |min, max, least_positive| {
+            Some(RampExtent {
+                min,
+                max,
+                least_positive,
+            })
+        };
+        let drawn = RecordBatch::try_from_iter([(
+            "v",
+            std::sync::Arc::new(arrow::array::Float64Array::from(vec![-2.0, -1.0])) as _,
+        )])
+        .unwrap();
+        let mut map = ChannelMap::new();
+        map.insert(Channel::Fill, "v".to_string());
+        let ramp = |colour_scale, measured: [Option<RampExtent>; 2]| {
+            let dot = crate::mark::DotRenderer {
+                colour_scale,
+                ..Default::default()
+            };
+            let layers = [(); 2].map(|()| layer(&drawn, &map, &dot, None));
+            let ramps = complete_ramps(&layers, &measured.map(|m| Some((Channel::Fill, m))));
+            assert_eq!(ramps.len(), 1);
+            ramps[0].1
+        };
+        let (a, b) = (extent(-3.0, 4.0, Some(2.0)), extent(1.0, 9.0, Some(1.0)));
+        let linear = crate::scale::ColourScale::Linear;
+        assert_eq!(
+            ramp(linear, [a, b]),
+            Some(RampDomain::Linear {
+                min: -3.0,
+                max: 9.0
+            })
+        );
+        assert_eq!(ramp(linear, [a, None]), None);
+        assert_eq!(ramp(linear, [None, b]), None);
+
+        let log = Some(RampDomain::Log { min: 1.0, max: 9.0 });
+        assert_eq!(ramp(crate::scale::ColourScale::Log, [a, b]), log);
+        let domains = UnsampledDomains {
+            ramps: vec![(Channel::Fill, log)],
+            ..UnsampledDomains::default()
+        };
+        let stops = vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
+        let sampled = Scale::log_sequential(&[-2.0, -1.0], stops).unwrap();
+        assert_eq!(
+            RampDomain::of(&sampled),
+            Some(RampDomain::Log { min: 0.0, max: 0.0 })
+        );
+        assert!(matches!(
+            restored_ramp(&sampled, &domains, Channel::Fill),
+            Some(Scale::LogSequential { domain_min, domain_max, .. })
+                if (domain_min, domain_max) == (1.0, 9.0)
+        ));
+        assert_eq!(UnsampledDomains::default().ramp_for(Channel::Fill), None);
+    }
+
+    /// A raster listed before dots leaves their ramp alone on a plot at rest and
+    /// widens it to its counts on a navigated one, whose layers run twice. The
+    /// ramp found from the dots' ends is the one inferred from their rows in
+    /// both. Inference does not read a `FLOAT`, `TINYINT` or unsigned column, so
+    /// over one the raster's counts are in the ramp at rest too.
+    #[test]
+    fn a_ramp_found_from_the_ends_follows_the_plots_navigation() {
+        let column = |name: &str, rows: Vec<f64>, kind: &DataType| {
+            let rows = arrow::array::Float64Array::from(rows);
+            let rows = arrow::compute::cast(&rows, kind).unwrap();
+            RecordBatch::try_from_iter([(name, rows)]).unwrap()
+        };
+        let counts = column("__bf_count", vec![1.0, 50.0], &DataType::Float64);
+        let raster = crate::mark::RasterRenderer::default();
+        let dot = crate::mark::DotRenderer::default();
+        let (no_columns, mut fill) = (ChannelMap::new(), ChannelMap::new());
+        fill.insert(Channel::Fill, "v".to_string());
+        let view = ViewExtent {
+            x: Some((0.0, 1.0)),
+            y: None,
+        };
+        let ends = RampExtent {
+            min: 10.0,
+            max: 20.0,
+            least_positive: Some(10.0),
+        };
+        for (kind, at_rest) in [
+            (DataType::Float64, (10.0, 20.0)),
+            (DataType::Int32, (10.0, 20.0)),
+            (DataType::Float32, (1.0, 50.0)),
+            (DataType::Int8, (1.0, 50.0)),
+            (DataType::UInt8, (1.0, 50.0)),
+            (DataType::UInt64, (1.0, 50.0)),
+        ] {
+            let rows = column("v", vec![10.0, 15.0, 20.0], &kind);
+            let sampled = column("v", vec![15.0], &kind);
+            for (view, min, max) in [(None, at_rest.0, at_rest.1), (Some(&view), 1.0, 50.0)] {
+                let layers = |dots| {
+                    [
+                        layer(&counts, &no_columns, &raster, view),
+                        layer(dots, &fill, &dot, view),
+                    ]
+                };
+                let complete = layers(&rows);
+                let scales =
+                    infer_multi_mark_scales(&[&complete[0], &complete[1]], ChartInk::LIGHT);
+                let drawn = scales.get(Channel::Fill).and_then(RampDomain::of);
+                assert_eq!(drawn, Some(RampDomain::Linear { min, max }), "{kind}");
+                assert_eq!(
+                    complete_ramps(
+                        &layers(&sampled),
+                        &[None, Some((Channel::Fill, Some(ends)))]
+                    ),
+                    vec![(Channel::Fill, drawn)],
+                    "{kind}"
+                );
+            }
+        }
     }
 
     /// **The union across a plot's marks is built by the same rule the drawn
@@ -4653,22 +5236,462 @@ mod tests {
         }
     }
 
-    /// A log or quantile fill is anchored on the rows drawn, as a sequential
-    /// ramp is, so a sampled plot refuses it and names the fill channel.
+    /// A log fill a sampled mark feeds is refused only when its ends were not
+    /// measured. A quantile fill is refused either way, since its cuts need
+    /// every value.
     #[test]
-    fn a_log_or_quantile_fill_is_refused_under_sampling() {
+    fn a_measured_log_fill_is_kept_and_a_quantile_fill_is_refused() {
         let values: Vec<f64> = (1..=20).map(f64::from).collect();
         let ramp = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
-        for scale in [
-            Scale::log_sequential(&values, ramp.to_vec()).unwrap(),
-            Scale::quantile(&values, &ramp, 4).unwrap(),
-        ] {
+        let refused = |scale: Scale, complete: Option<RampDomain>| {
             let mut scales = ScaleSet::new();
             scales.insert(Channel::Fill, scale);
+            let domains = UnsampledDomains {
+                ramps: vec![(Channel::Fill, complete)],
+                ..UnsampledDomains::default()
+            };
+            unrestorable_under_sampling(&scales, &domains)
+        };
+        let measured = Some(RampDomain::Log {
+            min: 1.0,
+            max: 20.0,
+        });
+        let log = Scale::log_sequential(&values, ramp.to_vec()).unwrap();
+        assert_eq!(refused(log.clone(), measured), vec![]);
+        assert_eq!(
+            refused(log, None),
+            vec![(Channel::Fill, Unrestorable::RampUnmeasured)]
+        );
+        let quantile = Scale::quantile(&values, &ramp, 4).unwrap();
+        for ends in [measured, None] {
             assert_eq!(
-                unrestorable_under_sampling(&scales, &UnsampledDomains::default()),
-                vec![(Channel::Fill, Unrestorable::SequentialAnchor)]
+                refused(quantile.clone(), ends),
+                vec![(Channel::Fill, Unrestorable::QuantileCuts)]
             );
         }
+    }
+
+    /// `frameAnchor` positions against the un-inset plot frame regardless of
+    /// scale insets, and draws into declared plot margins without getting
+    /// clipped at `plot_clip`.
+    #[test]
+    fn frame_anchor_uses_un_inset_plot_frame_and_escapes_plot_clip() {
+        use crate::layout::{Insets, Margins};
+        use crate::mark::TextRenderer;
+        use brightfield_spec::layout::FrameAnchor;
+
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("sport", DataType::Utf8, false),
+                Field::new("n", DataType::Utf8, false),
+            ])),
+            vec![
+                Arc::new(StringArray::from(vec!["rowing"])),
+                Arc::new(StringArray::from(vec!["42"])),
+            ],
+        )
+        .unwrap();
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Y, "sport".to_string());
+        cm.insert(Channel::Text, "n".to_string());
+        cm.set_frame_anchor(FrameAnchor::Right);
+        cm.set_dx(25.0);
+
+        let mut layout = ChartLayout::new(300.0, 200.0);
+        layout.margins = Margins {
+            top: 20.0,
+            right: 40.0,
+            bottom: 20.0,
+            left: 60.0,
+        };
+        layout.insets = Insets {
+            top: 12.0,
+            right: 18.0,
+            bottom: 12.0,
+            left: 14.0,
+        };
+        let renderer = TextRenderer;
+        let entry = ChartData {
+            batch: &batch,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let (scene, scales) = build_chart_scene(&entry, ChartInk::default());
+        assert_eq!(
+            scales.plot_frame(),
+            Some((
+                layout.plot_x_start(),
+                layout.plot_x_end(),
+                layout.plot_y_start(),
+                layout.plot_y_end(),
+            )),
+            "plot_frame must record un-inset frame edges, not inset scale ranges"
+        );
+        // The single clip layer pushed for the frame-anchored text mark covers
+        // the full chart rect (0..300) rather than clipping at plot_x_end (260).
+        let enc = scene.encoding();
+        assert!(
+            enc.path_data
+                .iter()
+                .any(|&v| (f32::from_bits(v) - 300.0).abs() < 1e-3),
+            "frame-anchored text clip must extend to full chart width 300.0"
+        );
+    }
+
+    #[test]
+    fn seed_written_empty_scales_skips_temporal_and_band_columns() {
+        use crate::mark::RasterRenderer;
+        use arrow::datatypes::TimeUnit;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                false,
+            ),
+            Field::new("py", DataType::Float64, false),
+            Field::new("__bf_count", DataType::Float64, false),
+        ]));
+        let empty = RecordBatch::new_empty(schema);
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "ts".to_string());
+        cm.insert(Channel::Y, "py".to_string());
+        let renderer = RasterRenderer::default();
+        let entry = ChartData {
+            batch: &empty,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let pins = PinnedDomains {
+            x: Some(PinnedDomain::Linear(0.0, 100.0)),
+            y: Some(PinnedDomain::Linear(0.0, 50.0)),
+            x_written: true,
+            y_written: true,
+            ..PinnedDomains::default()
+        };
+        let mut scales = ScaleSet::new();
+        seed_written_empty_scales(&mut scales, &[&entry], &pins);
+        assert!(
+            scales.get(Channel::X).is_none(),
+            "temporal x column must not be seeded with a numeric linear scale"
+        );
+        assert_eq!(
+            scales.get(Channel::Y).and_then(|s| s.domain_max()),
+            Some(50.0),
+            "numeric y column is seeded from written yDomain"
+        );
+
+        // A written categorical domain (`PinnedDomain::Band`) must not seed a
+        // `Scale::Band` onto a numeric or temporal axis, while still seeding a
+        // categorical (`Utf8`) column.
+        let band_pins = PinnedDomains {
+            x: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
+            y: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
+            x_written: true,
+            y_written: true,
+            ..PinnedDomains::default()
+        };
+        let mut bogus_band = ScaleSet::new();
+        seed_written_empty_scales(&mut bogus_band, &[&entry], &band_pins);
+        assert!(
+            bogus_band.get(Channel::X).is_none(),
+            "temporal x column must not be seeded with Scale::Band"
+        );
+        assert!(
+            bogus_band.get(Channel::Y).is_none(),
+            "non-band numeric y column must not be seeded with Scale::Band"
+        );
+        let cat_schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, false),
+            Field::new("py", DataType::Float64, false),
+        ]));
+        let cat_empty = RecordBatch::new_empty(cat_schema);
+        let mut cat_cm = ChannelMap::new();
+        cat_cm.insert(Channel::X, "cat".to_string());
+        cat_cm.insert(Channel::Y, "py".to_string());
+        let cat_entry = ChartData {
+            batch: &cat_empty,
+            channel_map: &cat_cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut cat_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut cat_scales, &[&cat_entry], &band_pins);
+        assert!(
+            matches!(cat_scales.get(Channel::X), Some(Scale::Band { .. })),
+            "categorical Utf8 column must be seeded with Scale::Band"
+        );
+        assert!(
+            cat_scales.get(Channel::Y).is_none(),
+            "numeric y column beside categorical x must still reject Scale::Band"
+        );
+
+        // Multi-mark empty plot: a `line` followed by a `barY` (which wants a
+        // band X scale) on a numeric column must NOT seed X as `Scale::Linear`,
+        // nor seed a `Utf8` column.
+        let yaml = r#"
+data:
+  t:
+    - { k: 1, v: 10, name: a }
+plot:
+  - mark: lineY
+    data: { from: t }
+    x: k
+    y: v
+  - mark: barY
+    data: { from: t }
+    x: k
+    y: v
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let line_mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected line mark"),
+        };
+        let bar_mark = match &plot.items[1] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected bar mark"),
+        };
+        let cm_line = ChannelMap::from_mark_in_spec(line_mark, Some(plot), &spec.params);
+        let cm_bar = ChannelMap::from_mark_in_spec(bar_mark, Some(plot), &spec.params);
+        assert!(!cm_line.wants_band(Channel::X));
+        assert!(cm_bar.wants_band(Channel::X));
+        let empty_kv = RecordBatch::new_empty(Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Float64, false),
+            Field::new("v", DataType::Float64, false),
+            Field::new("name", DataType::Utf8, false),
+        ])));
+        let line_renderer = crate::mark::LineRenderer {
+            axis: crate::mark::LineAxis::Y,
+            scheme: crate::scale::SequentialScheme::default(),
+        };
+        let bar_renderer = crate::mark::BarRenderer {
+            axis: crate::mark::BarAxis::Y,
+        };
+        let e_line = ChartData {
+            batch: &empty_kv,
+            channel_map: &cm_line,
+            renderer: &line_renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let e_bar = ChartData {
+            batch: &empty_kv,
+            channel_map: &cm_bar,
+            renderer: &bar_renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut band_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut band_scales, &[&e_line, &e_bar], &pins);
+        assert!(
+            band_scales.get(Channel::X).is_none(),
+            "shared X axis wanted as Band by trailing barY must stay unseeded"
+        );
+        assert_eq!(
+            band_scales.get(Channel::Y).and_then(|s| s.domain_max()),
+            Some(50.0),
+            "numeric non-band Y axis still seeds"
+        );
+
+        let mut cm_utf8 = ChannelMap::new();
+        cm_utf8.insert(Channel::X, "name".to_string());
+        cm_utf8.insert(Channel::Y, "v".to_string());
+        let e_utf8 = ChartData {
+            batch: &empty_kv,
+            channel_map: &cm_utf8,
+            renderer: &line_renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut utf8_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut utf8_scales, &[&e_utf8], &pins);
+        assert!(
+            utf8_scales.get(Channel::X).is_none(),
+            "Utf8 column must not be seeded as numeric Linear"
+        );
+    }
+
+    #[test]
+    fn navigated_written_domain_heatmap_keeps_bounded_grid_and_accurate_ramp() {
+        use crate::mark::HeatmapRenderer;
+
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+plot:
+  - mark: heatmap
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
+
+        let make_batch = |xs: Vec<f64>, ys: Vec<f64>, cs: Vec<f64>| {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("px", DataType::Float64, false),
+                Field::new("py", DataType::Float64, false),
+                Field::new("__bf_count", DataType::Float64, false),
+            ]));
+            RecordBatch::try_new(
+                schema,
+                vec![
+                    Arc::new(Float64Array::from(xs)),
+                    Arc::new(Float64Array::from(ys)),
+                    Arc::new(Float64Array::from(cs)),
+                ],
+            )
+            .unwrap()
+        };
+
+        // (a) Zoomed OUT to [0, 10000] (batch binned at pitch 100.0): must NOT
+        // divide 10,000 by un-navigated step 1.0 during pass 1 of infer_multi_mark_scales.
+        let wide = make_batch(
+            vec![50.0, 9950.0, 50.0, 9950.0],
+            vec![50.0, 50.0, 9950.0, 9950.0],
+            vec![2.0, 3.0, 4.0, 5.0],
+        );
+        let renderer = HeatmapRenderer::default();
+        let wide_ext = ViewExtent {
+            x: Some((0.0, 10_000.0)),
+            y: Some((0.0, 10_000.0)),
+        };
+        let entry = ChartData {
+            batch: &wide,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&wide_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let wide_scales = infer_multi_mark_scales(&[&entry], ChartInk::default());
+        assert!(wide_scales.get(Channel::Fill).is_some());
+
+        // (b) Zoomed IN to [40, 42] (batch binned at pitch 0.02): Fill domain_max
+        // must match the true navigated KDE peak, not an inflated pass-1 merge.
+        let fine = make_batch(
+            vec![40.01, 40.03, 40.05, 40.01, 40.03, 40.05],
+            vec![40.01, 40.01, 40.01, 40.03, 40.03, 40.03],
+            vec![1.0, 5.0, 1.0, 2.0, 8.0, 2.0],
+        );
+        let fine_ext = ViewExtent {
+            x: Some((40.0, 42.0)),
+            y: Some((40.0, 42.0)),
+        };
+        let fine_entry = ChartData {
+            batch: &fine,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&fine_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let fine_scales = infer_multi_mark_scales(&[&fine_entry], ChartInk::default());
+        let mut cm_plain = ChannelMap::new();
+        cm_plain.insert(Channel::X, "px".to_string());
+        cm_plain.insert(Channel::Y, "py".to_string());
+        let plain_entry = ChartData {
+            batch: &fine,
+            channel_map: &cm_plain,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&fine_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let expected_max = infer_multi_mark_scales(&[&plain_entry], ChartInk::default())
+            .get(Channel::Fill)
+            .and_then(|s| s.domain_max())
+            .expect("plain fill scale");
+        let fill_max = fine_scales
+            .get(Channel::Fill)
+            .and_then(|s| s.domain_max())
+            .expect("fill scale");
+        assert!(
+            (fill_max - expected_max).abs() < 1e-9,
+            "zoomed-in heatmap Fill domain_max {fill_max} must match navigated KDE peak {expected_max}"
+        );
+
+        // (c) Single-axis navigation (X zoomed to [40, 42], Y unnavigated with
+        // sparse centres 10.5 and 60.5): X uses its fine 0.02 batch step while
+        // Y retains its declared 1.0 pitch (widening by ±0.5 to [10.0, 61.0],
+        // not ±25.0 from `bin_step`).
+        let sparse_y = make_batch(
+            vec![40.01, 40.03, 40.01, 40.03],
+            vec![10.5, 10.5, 60.5, 60.5],
+            vec![1.0, 2.0, 3.0, 4.0],
+        );
+        let x_only_ext = ViewExtent {
+            x: Some((40.0, 42.0)),
+            y: None,
+        };
+        let x_only_entry = ChartData {
+            batch: &sparse_y,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&x_only_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let x_only_scales = infer_multi_mark_scales(&[&x_only_entry], ChartInk::default());
+        let y_scale = x_only_scales.get(Channel::Y).expect("y scale");
+        assert!(
+            (y_scale.domain_min().unwrap() - 10.0).abs() < 1e-6
+                && (y_scale.domain_max().unwrap() - 61.0).abs() < 1e-6,
+            "unnavigated Y axis must keep declared 1.0 pitch (±0.5 -> [10, 61]), got ({:?}, {:?})",
+            y_scale.domain_min(),
+            y_scale.domain_max()
+        );
     }
 }

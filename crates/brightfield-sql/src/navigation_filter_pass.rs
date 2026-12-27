@@ -114,6 +114,9 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         // shapes' and the aggregates', never a row-level column an extent
         // could name.
         QueryPlan::AttachShapes { .. } => Pushdown::Decline,
+        // Inline rows carried on a mark (e.g. frame-anchored annotation labels)
+        // are literal mark data, never filtered by a plot navigation viewport.
+        QueryPlan::InlineRows { .. } | QueryPlan::Singleton { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
     }
 }

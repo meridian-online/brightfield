@@ -295,9 +295,11 @@ impl MeridianApp {
     }
 
     /// **Esc goes back from a panel open from its tile, a Report preview, a
-    /// standalone table Grid, or an undrilled Graph over panel tiles**, as the
-    /// next rung of the Esc ladder: an overlay, a field holding the keyboard,
-    /// the shelf and a selection each take the key first.
+    /// standalone table Grid, or a Graph over panel tiles with no open escape
+    /// target** (no focused filter search, no active filter or lineage focus,
+    /// and no open Steps sheet: `!self.protocol.doc.model.has_escape_target()`),
+    /// as the next rung of the Esc ladder: an overlay, a field holding the
+    /// keyboard, the shelf and a selection each take the key first.
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
         let on_report_over_tiles =
@@ -526,6 +528,7 @@ impl MeridianApp {
             let wake = ctx.cloned().map(Arc::new);
             let spawned = std::thread::Builder::new()
                 .name("panel-tile-open".to_string())
+                .stack_size(super::open::WORKER_STACK_BYTES)
                 .spawn(move || {
                     struct Wake(Option<Arc<egui::Context>>);
                     impl Drop for Wake {
@@ -811,6 +814,7 @@ impl MeridianApp {
             .doc
             .open_for_reload(agent_protocol_inputs(&dir), true);
         self.say_reading_refused();
+        self.say_possible_copies();
         let same_run =
             self.protocol.doc.model.run().map(|r| r.run_id.as_str()) == previous_run_id.as_deref();
         if same_run {

@@ -154,6 +154,29 @@ fn entry(
     }
 }
 
+/// An unbound operation's entry: palette-, ribbon-, and menu-first once single
+/// grid keys are allocated.
+fn unbound_entry(
+    longname: &'static str,
+    label: &'static str,
+    needs: &'static [Requirement],
+    help: &'static str,
+) -> VerbEntry {
+    VerbEntry {
+        longname,
+        label,
+        needs,
+        tier: CommandTier::View,
+        binding_specs: Vec::new(),
+        scope_applicability: vec![Altitude::View],
+        drives: Drives::Navigation,
+        status: VerbStatus::Built,
+        reserved_reason: None,
+        help,
+        scores: None,
+    }
+}
+
 // ---- hide-column ----
 const HIDE_COLUMN_BUILT: bool = true;
 fn hide_column() -> VerbEntry {
@@ -921,6 +944,17 @@ fn read_columnar() -> VerbEntry {
     )
 }
 
+// ---- read-elements ----
+const READ_ELEMENTS_BUILT: bool = true;
+fn read_elements() -> VerbEntry {
+    unbound_entry(
+        "read-elements",
+        "Read HTML or XML elements",
+        NEEDS_PROTOCOL,
+        "Extract rows by XPath from saved HTML or XML files into a table",
+    )
+}
+
 // ---- parse-xml ----
 const PARSE_XML_BUILT: bool = true;
 fn parse_xml() -> VerbEntry {
@@ -946,6 +980,134 @@ fn tokenise_text() -> VerbEntry {
         "Split text into word tokens or n-grams, stem words with Snowball, or compute per-document TF-IDF term weights",
         (2, 4, 2),
         "ctrl-l = lex / language tokenise; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- write-file ----
+const WRITE_FILE_BUILT: bool = true;
+fn write_file() -> VerbEntry {
+    unbound_entry(
+        "write-file",
+        "Write a file",
+        NEEDS_TABLE,
+        "Write a table to a CSV, TSV, JSON or Parquet file, picking the format from the file's ending",
+    )
+}
+
+// ---- write-delimited ----
+const WRITE_DELIMITED_BUILT: bool = true;
+fn write_delimited() -> VerbEntry {
+    unbound_entry(
+        "write-delimited",
+        "Write a CSV or delimited file",
+        NEEDS_TABLE,
+        "Write a table to a CSV, TSV, custom-delimited or fixed-width text file with explicit formatting options",
+    )
+}
+
+// ---- write-json ----
+const WRITE_JSON_BUILT: bool = true;
+fn write_json() -> VerbEntry {
+    unbound_entry(
+        "write-json",
+        "Write a JSON file",
+        NEEDS_TABLE,
+        "Write a table to a JSON file, as one array of objects or as one object per line",
+    )
+}
+
+// ---- write-columnar ----
+const WRITE_COLUMNAR_BUILT: bool = true;
+fn write_columnar() -> VerbEntry {
+    unbound_entry(
+        "write-columnar",
+        "Write a columnar file or lake table",
+        NEEDS_TABLE,
+        "Write a table to an Avro or ORC file, or to a new Apache Iceberg or Delta Lake table folder",
+    )
+}
+
+// ---- read-yaml ----
+const READ_YAML_BUILT: bool = true;
+fn read_yaml() -> VerbEntry {
+    entry(
+        "read-yaml",
+        "Read a YAML file",
+        NEEDS_PROTOCOL,
+        "ctrl-y",
+        "Read the documents or the items of a list in a YAML file into a table",
+        (2, 5, 2),
+        "ctrl-y = YAML read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-log ----
+const READ_LOG_BUILT: bool = true;
+fn read_log() -> VerbEntry {
+    entry(
+        "read-log",
+        "Read a log file",
+        NEEDS_PROTOCOL,
+        "ctrl-e",
+        "Read web-server access logs or syslog files into a table with a row for each line",
+        (2, 3, 2),
+        "ctrl-e = event log read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-ods ----
+const READ_ODS_BUILT: bool = true;
+fn read_ods() -> VerbEntry {
+    entry(
+        "read-ods",
+        "Read an OpenDocument spreadsheet",
+        NEEDS_PROTOCOL,
+        "ctrl-u",
+        "Read one sheet of an OpenDocument spreadsheet into a table",
+        (2, 1, 2),
+        "ctrl-u = OpenDocument read; o and s are Open and Save off the Mac and d lists files, so it takes one of the Control letters left",
+    )
+}
+
+// ---- read-google-sheet ----
+const READ_GOOGLE_SHEET_BUILT: bool = true;
+fn read_google_sheet() -> VerbEntry {
+    entry(
+        "read-google-sheet",
+        "Read a Google Sheet",
+        NEEDS_PROTOCOL,
+        "ctrl-h",
+        "Read one tab of a Google Sheet into a table",
+        (2, 2, 2),
+        "ctrl-h = Google Sheet read, for the h in sheet; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-xml ----
+const READ_XML_BUILT: bool = true;
+fn read_xml() -> VerbEntry {
+    entry(
+        "read-xml",
+        "Read an XML file",
+        NEEDS_PROTOCOL,
+        "ctrl-i",
+        "Read the repeating records of an XML file into a table",
+        (2, 2, 2),
+        "ctrl-i = import XML records, beside ctrl-m (parse-xml); Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-html-table ----
+const READ_HTML_TABLE_BUILT: bool = true;
+fn read_html_table() -> VerbEntry {
+    entry(
+        "read-html-table",
+        "Read a table from a web page",
+        NEEDS_PROTOCOL,
+        "ctrl-f",
+        "Read one table of an HTML page into a table",
+        (2, 2, 1),
+        "ctrl-f = fetch a table from a web page; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
     )
 }
 
@@ -1008,8 +1170,19 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (GENERATE_ROWS_BUILT, generate_rows()),
         (MANAGE_DDL_BUILT, manage_ddl()),
         (READ_COLUMNAR_BUILT, read_columnar()),
+        (READ_ELEMENTS_BUILT, read_elements()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
+        (WRITE_FILE_BUILT, write_file()),
+        (WRITE_DELIMITED_BUILT, write_delimited()),
+        (WRITE_JSON_BUILT, write_json()),
+        (WRITE_COLUMNAR_BUILT, write_columnar()),
+        (READ_YAML_BUILT, read_yaml()),
+        (READ_LOG_BUILT, read_log()),
+        (READ_ODS_BUILT, read_ods()),
+        (READ_GOOGLE_SHEET_BUILT, read_google_sheet()),
+        (READ_XML_BUILT, read_xml()),
+        (READ_HTML_TABLE_BUILT, read_html_table()),
     ]
 }
 
@@ -1029,7 +1202,9 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" => Some(Stage::Connect),
+        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-elements"
+        | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
+        | "read-html-table" => Some(Stage::Connect),
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1050,6 +1225,7 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         | "classify-neighbours"
         | "resample-series"
         | "tokenise-text" => Some(Stage::Model),
+        "write-file" | "write-delimited" | "write-json" | "write-columnar" => Some(Stage::Publish),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -1070,6 +1246,15 @@ pub fn is_operation_verb(longname: &str) -> bool {
         .any(|(_, entry)| entry.longname == longname)
 }
 
+/// Whether `longname` is an intentionally unbound operation verb (reached via
+/// palette, ribbon, and menu bar rather than a Grid key).
+#[must_use]
+pub fn is_unbound_operation(longname: &str) -> bool {
+    all_operation_entries()
+        .iter()
+        .any(|(_, entry)| entry.longname == longname && entry.binding_specs.is_empty())
+}
+
 // ---------------------------------------------------------------------------
 // Packaged operators (`op:` steps)
 // ---------------------------------------------------------------------------
@@ -1077,10 +1262,11 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // Production slots flip on when their reviewed window slot lands in
 // `brightfield_shell::operator_ui` (`only_built_operators_join_the_registry_and_entries_are_well_formed`).
 
-const OP_HTTP_FETCH_BUILT: bool = false;
-const OP_OPENDAL_FETCH_BUILT: bool = false;
-const OP_DLT_BUILT: bool = false;
-const OP_ARCHIVE_EXTRACT_BUILT: bool = false;
+const OP_HTTP_FETCH_BUILT: bool = true;
+const OP_OPENDAL_FETCH_BUILT: bool = true;
+const OP_DLT_BUILT: bool = true;
+const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
+const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
 const OP_UV_BUILT: bool = false;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
@@ -1093,22 +1279,22 @@ const OP_STATSFORECAST_BUILT: bool = true;
 const OP_SURPRISE_BUILT: bool = true;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
-const OP_PARQUET_EXPORT_BUILT: bool = false;
+const OP_PARQUET_EXPORT_BUILT: bool = true;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
-const OP_ARCHIVE_CREATE_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = true;
+const OP_STATISTICS_READ_BUILT: bool = true;
+const OP_PDF_READ_BUILT: bool = true;
+const OP_EVTX_READ_BUILT: bool = true;
 const OP_BUN_BUILT: bool = false;
-const OP_EVTX_READ_BUILT: bool = false;
-const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
-const OP_OPENDAL_LIST_BUILT: bool = false;
-const OP_OPENDAL_PUT_BUILT: bool = false;
-const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
-const OP_PDF_READ_BUILT: bool = false;
-const OP_RECONCILE_BUILT: bool = false;
-const OP_STANDARDISE_CONTACT_BUILT: bool = false;
-const OP_STATA_WRITE_BUILT: bool = false;
-const OP_STATISTICS_READ_BUILT: bool = false;
 const OP_UVR_BUILT: bool = false;
+const OP_STANDARDISE_CONTACT_BUILT: bool = false;
+const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
+const OP_RECONCILE_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = true;
+const OP_ARCHIVE_CREATE_BUILT: bool = false;
+const OP_STATA_WRITE_BUILT: bool = false;
+const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]
@@ -1139,6 +1325,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
+            ),
+        ),
+        (
+            OP_HTML_LINK_DISCOVER_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-html-link-discover",
+                "Discover links on a web page",
+                "Fetch an index page and list links matching a pattern, one address per line",
             ),
         ),
         (
@@ -1286,102 +1481,12 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
-            OP_ARCHIVE_CREATE_BUILT,
-            Stage::Publish,
-            protocol_operator(
-                "op-archive-create",
-                "Pack files into an archive",
-                "Pack named or matched files into a zip, tar or gzipped tar archive",
-            ),
-        ),
-        (
-            OP_BUN_BUILT,
-            Stage::Shape,
-            protocol_operator(
-                "op-bun",
-                "Run a JavaScript or TypeScript script",
-                "Execute a digest-pinned JavaScript or TypeScript file with Bun, its npm packages pinned and its assets declared",
-            ),
-        ),
-        (
-            OP_EVTX_READ_BUILT,
-            Stage::Connect,
-            protocol_operator(
-                "op-evtx-read",
-                "Read a Windows event log",
-                "Load a Windows event log into a table with a row for each event",
-            ),
-        ),
-        (
-            OP_GOOGLE_SHEETS_WRITE_BUILT,
-            Stage::Publish,
-            protocol_operator(
-                "op-google-sheets-write",
-                "Write to Google Sheets",
-                "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
-            ),
-        ),
-        (
             OP_OPENDAL_LIST_BUILT,
             Stage::Connect,
             protocol_operator(
                 "op-opendal-list",
                 "List stored files",
                 "List the files in a bucket, on a file server or in HDFS, one row each with its size, date and address",
-            ),
-        ),
-        (
-            OP_OPENDAL_PUT_BUILT,
-            Stage::Publish,
-            protocol_operator(
-                "op-opendal-put",
-                "Send a file to a store",
-                "Copy a file as it is to S3, Cloudflare R2, Google Cloud Storage, Azure Blob, FTP, SFTP or HDFS",
-            ),
-        ),
-        (
-            OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
-            Stage::Shape,
-            protocol_operator(
-                "op-parse-international-address",
-                "Split international addresses",
-                "Split addresses from any country into house number, road, city, postcode and other parts, one column each",
-            ),
-        ),
-        (
-            OP_PDF_READ_BUILT,
-            Stage::Connect,
-            protocol_operator(
-                "op-pdf-read",
-                "Read the text of a PDF",
-                "Load the text and metadata of a PDF into a table with a row for each page",
-            ),
-        ),
-        (
-            OP_RECONCILE_BUILT,
-            Stage::Model,
-            protocol_operator(
-                "op-reconcile",
-                "Match names to a reference service",
-                "Look up each value of a column in a reference service and keep the best match, its score and whether it needs review",
-            ),
-        ),
-        (
-            OP_STANDARDISE_CONTACT_BUILT,
-            Stage::Shape,
-            protocol_operator(
-                "op-standardise-contact",
-                "Standardise names and phone numbers",
-                "Split people's names into given name, family name and other parts, and write phone numbers in one form with a valid flag",
-            ),
-        ),
-        (
-            OP_STATA_WRITE_BUILT,
-            Stage::Publish,
-            protocol_operator(
-                "op-stata-write",
-                "Write a Stata file",
-                "Write a table to a Stata data file",
             ),
         ),
         (
@@ -1394,12 +1499,102 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
+            OP_PDF_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-pdf-read",
+                "Read the text of a PDF",
+                "Load the text and metadata of a PDF into a table with a row for each page",
+            ),
+        ),
+        (
+            OP_EVTX_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-evtx-read",
+                "Read a Windows event log",
+                "Load a Windows event log into a table with a row for each event",
+            ),
+        ),
+        (
+            OP_BUN_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-bun",
+                "Run a JavaScript or TypeScript script",
+                "Execute a digest-pinned JavaScript or TypeScript file with Bun, its npm packages pinned and its assets declared",
+            ),
+        ),
+        (
             OP_UVR_BUILT,
             Stage::Shape,
             protocol_operator(
                 "op-uvr",
                 "Run an R script",
                 "Execute a digest-pinned R script with uvr, its R version and CRAN packages pinned and its assets declared",
+            ),
+        ),
+        (
+            OP_STANDARDISE_CONTACT_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-standardise-contact",
+                "Standardise names and phone numbers",
+                "Split people's names into given name, family name and other parts, and write phone numbers in one form with a valid flag",
+            ),
+        ),
+        (
+            OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-parse-international-address",
+                "Split international addresses",
+                "Split addresses from any country into house number, road, city, postcode and other parts, one column each",
+            ),
+        ),
+        (
+            OP_RECONCILE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-reconcile",
+                "Match names to a reference service",
+                "Look up each value of a column in a reference service and keep the best match, its score and whether it needs review",
+            ),
+        ),
+        (
+            OP_OPENDAL_PUT_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-opendal-put",
+                "Send a file to a store",
+                "Copy a file as it is to S3, Cloudflare R2, Google Cloud Storage, Azure Blob, FTP, SFTP or HDFS",
+            ),
+        ),
+        (
+            OP_ARCHIVE_CREATE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-archive-create",
+                "Pack files into an archive",
+                "Pack named or matched files into a zip, tar or gzipped tar archive",
+            ),
+        ),
+        (
+            OP_STATA_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-stata-write",
+                "Write a Stata file",
+                "Write a table to a Stata data file",
+            ),
+        ),
+        (
+            OP_GOOGLE_SHEETS_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-google-sheets-write",
+                "Write to Google Sheets",
+                "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
             ),
         ),
     ]
@@ -1601,8 +1796,19 @@ mod tests {
             "generate-rows",
             "manage-ddl",
             "read-columnar",
+            "read-elements",
             "parse-xml",
             "tokenise-text",
+            "write-file",
+            "write-delimited",
+            "write-json",
+            "write-columnar",
+            "read-yaml",
+            "read-log",
+            "read-ods",
+            "read-google-sheet",
+            "read-xml",
+            "read-html-table",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();
@@ -1610,10 +1816,17 @@ mod tests {
         for (_, entry) in &entries {
             assert_eq!(entry.tier, CommandTier::View, "{}", entry.longname);
             assert!(is_operation_verb(entry.longname));
-            assert_eq!(entry.binding_specs.len(), 1, "{}", entry.longname);
-            let scores = entry.scores.as_ref().expect("a bound key has scores");
-            for score in [scores.frequency, scores.mnemonic, scores.convention] {
-                assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+            assert!(entry.binding_specs.len() <= 1, "{}", entry.longname);
+            assert_eq!(
+                entry.is_bound(),
+                entry.scores.is_some(),
+                "{} must be scored iff bound",
+                entry.longname
+            );
+            if let Some(scores) = entry.scores.as_ref() {
+                for score in [scores.frequency, scores.mnemonic, scores.convention] {
+                    assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+                }
             }
         }
         assert!(!is_operation_verb("filter-rows-at-cursor"));
@@ -1670,12 +1883,16 @@ mod tests {
     fn with_test_operator_verbs_registers_and_restores_cleanly() {
         let (_, stage, entry) = all_operator_entries()
             .into_iter()
-            .find(|(_, _, v)| v.longname == "op-parquet-export")
-            .expect("op-parquet-export entry");
-        assert!(!registry().iter().any(|v| v.longname == "op-parquet-export"));
+            .find(|(_, _, v)| v.longname == "op-ducklake-publish")
+            .expect("op-ducklake-publish entry");
+        assert!(!registry()
+            .iter()
+            .any(|v| v.longname == "op-ducklake-publish"));
         with_test_operator_verbs(vec![(stage, entry)], || {
             assert!(has_test_operator_verbs());
-            assert!(registry().iter().any(|v| v.longname == "op-parquet-export"));
+            assert!(registry()
+                .iter()
+                .any(|v| v.longname == "op-ducklake-publish"));
             let data_menu = crate::menus::menu_bar()
                 .into_iter()
                 .find(|m| m.title == "Data")
@@ -1683,12 +1900,14 @@ mod tests {
             assert!(data_menu.items.iter().any(|i| matches!(
                 i,
                 crate::menus::MenuItem::Command {
-                    longname: "op-parquet-export",
+                    longname: "op-ducklake-publish",
                     asks: true
                 }
             )));
         });
         assert!(!has_test_operator_verbs());
-        assert!(!registry().iter().any(|v| v.longname == "op-parquet-export"));
+        assert!(!registry()
+            .iter()
+            .any(|v| v.longname == "op-ducklake-publish"));
     }
 }

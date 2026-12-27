@@ -1178,7 +1178,7 @@ fn time_first_brush(
 
     let interaction = Interaction::Select {
         name: binding.selection.clone(),
-        contributor: binding.parent_plot,
+        contributor: binding.contributor,
         predicate: SqlPredicate::Interval {
             column: col_name,
             lo: ScalarValue::Float(lo),

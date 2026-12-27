@@ -370,6 +370,32 @@ impl MeridianApp {
         dir: &std::path::Path,
         beyond: Option<crate::beyond_edition::BeyondEdition>,
     ) {
+        if let Err(e) = self.try_open_restricted(ctx, dir, beyond) {
+            let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let spec = abs.join(arc::spec::MANIFEST_FILENAME);
+            eprintln!("could not open {}: {e}", spec.display());
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("open-protocol"),
+                    Severity::Error,
+                    "Could not open that Protocol",
+                )
+                .body(e),
+            );
+            ctx.request_repaint();
+        }
+    }
+
+    /// Fallible half of [`Self::open_restricted`]: returns `Err` without
+    /// mutating the window or raising the `"open-protocol"` banner when
+    /// reading the Protocol through `arc` fails, so callers such as
+    /// [`Self::reopen_stepped_back`] can roll back cleanly.
+    pub(super) fn try_open_restricted(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        beyond: Option<crate::beyond_edition::BeyondEdition>,
+    ) -> Result<(), String> {
         // Spelled as it was given, made absolute, as the other routes hold a Protocol's folder.
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         let spec = dir
@@ -378,18 +404,7 @@ impl MeridianApp {
             .into_owned();
         let banner = NotificationId::new("open-protocol");
         let duckdb = crate::run::reading_duckdb();
-        let inputs = match crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref()) {
-            Ok(inputs) => inputs,
-            Err(e) => {
-                eprintln!("could not open {spec}: {e}");
-                self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "Could not open that Protocol")
-                        .body(e),
-                );
-                ctx.request_repaint();
-                return;
-            }
-        };
+        let inputs = crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?;
         let flow = self.protocol.doc.model.flow();
         let count = crate::protocol_panels::shipped_chart_count(&dir);
         let boot = if count > 0 {
@@ -469,9 +484,12 @@ impl MeridianApp {
                 display_name(&dir)
             )
         };
-        self.toasts.push(Toast::new(Severity::Info, opened));
+        if !self.suppress_open_toast {
+            self.toasts.push(Toast::new(Severity::Info, opened));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
+        Ok(())
     }
 
     /// **Record the Protocols Brightfield made before trust as trusted, once**: the first launch

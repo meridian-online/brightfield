@@ -119,7 +119,7 @@ fn a_regression_with_another_slope_is_a_difference() {
 /// The gate leaves these out and the nightly compares them, so an example that
 /// starts to need an extension has to be added here on purpose.
 #[test]
-fn the_examples_that_need_an_extension_are_the_seven_maps() {
+fn the_examples_that_need_an_extension_are_the_maps_and_the_taxi_rides() {
     let needing: Vec<String> = observed_entries()
         .into_iter()
         .map(|e| e.name)
@@ -130,6 +130,7 @@ fn the_examples_that_need_an_extension_are_the_seven_maps() {
         [
             "earthquakes-feed",
             "earthquakes-globe",
+            "nyc-taxi-rides",
             "region-tests",
             "unemployment",
             "us-county-map",

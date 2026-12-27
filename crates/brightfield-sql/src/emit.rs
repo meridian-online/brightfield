@@ -7,6 +7,7 @@ use std::path::Path;
 use brightfield_spec::analysis::SELECTED_COLUMN;
 use brightfield_spec::ast::{DataSourceKind, ParamNode, SelectionNode, Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
+use brightfield_spec::source_options::unused_source_options;
 use indexmap::IndexMap;
 
 use brightfield_spec::ast::{Component, Mark, PlotNode, ValueOrParamRef};
@@ -19,8 +20,8 @@ use crate::ir::{
     SelectionPredicate,
 };
 use crate::lower::{
-    compile_selection, default_lowerers, find_lowerer, quoted_name, ranks_bands, GeometryKey,
-    LowerCtx,
+    compile_selection, default_lowerers, find_lowerer, quoted_name, ranks_bands, LowerCtx,
+    SourceFacts,
 };
 use crate::passes::apply_passes;
 use crate::render::render_query;
@@ -75,7 +76,9 @@ pub struct SourceDdl {
 pub struct EmitOutput {
     /// The emitted DDL statements.
     pub statements: Vec<SourceDdl>,
-    /// Non-fatal observations (e.g. unknown CSV extras).
+    /// The loading options no reader uses
+    /// ([`brightfield_spec::source_options::unused_source_options`]), which the
+    /// spec's analysis reports too.
     pub warnings: Vec<ParseWarning>,
 }
 
@@ -91,31 +94,11 @@ pub struct EmitOutput {
 /// inline row limit exceeded, invariant violation).
 pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, EmitError> {
     let mut results = Vec::with_capacity(spec.data.len());
-    let mut warnings = Vec::new();
 
     for (name, data_source) in &spec.data {
-        // Collect warnings for CSV unknown extras
-        if matches!(&data_source.kind, DataSourceKind::File(f) if {
-            let ext = file_extension(f).unwrap_or_default();
-            ext == "csv" || ext == "tsv"
-        }) {
-            for key in data_source.extras.keys() {
-                if !CSV_ALLOW_LIST.contains(&key.as_str())
-                    && key != "type"
-                    && key != "where"
-                    && key != "select"
-                {
-                    warnings.push(ParseWarning::UnknownOption {
-                        path: format!("data.{name}"),
-                        key: key.clone(),
-                    });
-                }
-            }
-        }
-
         let ddl = match &data_source.kind {
             DataSourceKind::File(file_value) => {
-                source::emit_file(name, file_value, &data_source.extras, base_dir)?
+                source::emit_file(name, file_value, data_source, base_dir)?
             }
             DataSourceKind::Query(sql) => SourceDdl {
                 view_name: name.clone(),
@@ -135,13 +118,7 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
             DataSourceKind::Typed(type_name) => {
                 // Typed without a file: key — check if there's a file in extras
                 if let Some(SpecValue::String(file_value)) = data_source.extras.get("file") {
-                    source::emit_file_typed(
-                        name,
-                        file_value,
-                        type_name,
-                        &data_source.extras,
-                        base_dir,
-                    )?
+                    source::emit_file(name, file_value, data_source, base_dir)?
                 } else {
                     return Err(EmitError::InvariantViolation {
                         detail: format!(
@@ -165,13 +142,9 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
 
     Ok(EmitOutput {
         statements: results,
-        warnings,
+        warnings: unused_source_options(spec),
     })
 }
-
-/// CSV option allow-list. Extras outside this list produce a warning, not an error.
-pub(crate) const CSV_ALLOW_LIST: &[&str] =
-    &["columns", "delim", "header", "nullstr", "skip", "types"];
 
 /// Resolve a file path against a base directory.
 ///
@@ -243,27 +216,6 @@ pub(crate) fn file_extension(file_value: &str) -> Option<String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
-}
-
-/// Format kwargs from an extras map, filtering to an allow-list and sorting
-/// alphabetically. Returns pairs suitable for appending to a function call.
-pub(crate) fn format_kwargs(
-    extras: &IndexMap<String, SpecValue>,
-    allow_list: &[&str],
-) -> Vec<String> {
-    let mut kwargs: Vec<(String, String)> = Vec::new();
-
-    for key in allow_list {
-        if let Some(val) = extras.get(*key) {
-            kwargs.push(((*key).to_string(), spec_value_to_sql_literal(val)));
-        }
-    }
-
-    kwargs.sort_by(|a, b| a.0.cmp(&b.0));
-    kwargs
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect()
 }
 
 /// Render a string as a single-quoted SQL literal, doubling embedded `'`.
@@ -418,6 +370,104 @@ fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotSc
             root,
             spec,
             brightfield_spec::layout::PlotScales::default(),
+            &mut out,
+        );
+    }
+    out
+}
+
+/// The explicit positional domains (`xDomain`, `yDomain`, `xyDomain`) the
+/// mark's enclosing plot declared, resolved against runtime `param_values` and
+/// `facts.domain_params`, and overridden per axis by any active settled
+/// navigation extent in `facts.nav_domains` when that axis wrote numeric ends.
+fn enclosing_plot_domains(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    facts: &SourceFacts,
+) -> brightfield_spec::layout::DomainReadings {
+    let params_overlay: Option<IndexMap<String, ParamNode>> = if facts.domain_params.is_empty()
+        && param_values.is_none_or(IndexMap::is_empty)
+    {
+        None
+    } else {
+        let mut merged = spec.params.clone();
+        for (k, bounds) in &facts.domain_params {
+            let value = match bounds {
+                Some(b) => SpecValue::Array(vec![SpecValue::Float(b.lo), SpecValue::Float(b.hi)]),
+                None => SpecValue::Null,
+            };
+            merged.insert(k.clone(), ParamNode::Value(value));
+        }
+        if let Some(pv) = param_values {
+            for (k, v) in pv {
+                merged.insert(k.clone(), ParamNode::Value(v.clone()));
+            }
+        }
+        Some(merged)
+    };
+    let params = params_overlay.as_ref().unwrap_or(&spec.params);
+    let mut domains = collect_mark_plot_domains(spec, params)
+        .get(mark_index)
+        .cloned()
+        .unwrap_or_default();
+    if let Some((nav_x, nav_y)) = facts.nav_domains.get(&mark_index) {
+        if let (Some(bounds), brightfield_spec::layout::DomainReading::Ends { key, .. }) =
+            (nav_x, &domains.x)
+        {
+            domains.x = brightfield_spec::layout::DomainReading::Ends {
+                key,
+                lo: bounds.lo,
+                hi: bounds.hi,
+            };
+        }
+        if let (Some(bounds), brightfield_spec::layout::DomainReading::Ends { key, .. }) =
+            (nav_y, &domains.y)
+        {
+            domains.y = brightfield_spec::layout::DomainReading::Ends {
+                key,
+                lo: bounds.lo,
+                hi: bounds.hi,
+            };
+        }
+    }
+    domains
+}
+
+/// [`brightfield_spec::layout::read_domains_in`] for each mark, in depth-first
+/// mark order — mirroring [`collect_mark_plot_scales`].
+fn collect_mark_plot_domains(
+    spec: &Spec,
+    params: &IndexMap<String, ParamNode>,
+) -> Vec<brightfield_spec::layout::DomainReadings> {
+    fn walk(
+        component: &Component,
+        params: &IndexMap<String, ParamNode>,
+        current: &brightfield_spec::layout::DomainReadings,
+        out: &mut Vec<brightfield_spec::layout::DomainReadings>,
+    ) {
+        match component {
+            Component::Plot(plot) => {
+                let here = brightfield_spec::layout::read_domains_in(plot, params);
+                for item in &plot.items {
+                    walk(item, params, &here, out);
+                }
+            }
+            Component::HConcat(concat) | Component::VConcat(concat) => {
+                for item in &concat.items {
+                    walk(item, params, current, out);
+                }
+            }
+            Component::Mark(_) => out.push(current.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = &spec.root {
+        walk(
+            root,
+            params,
+            &brightfield_spec::layout::DomainReadings::default(),
             &mut out,
         );
     }
@@ -814,12 +864,15 @@ pub fn emit_query(
 /// [`EmitError::InvariantViolation`] if `mark_index` is out of bounds;
 /// otherwise whatever the mark's lowerer returns.
 pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, String), EmitError> {
-    lower_mark_plan_keyed(spec, mark_index, &IndexMap::new())
+    lower_mark_plan_keyed(spec, mark_index, &SourceFacts::default())
 }
 
-/// [`lower_mark_plan`], with the tables whose geometry comes from another
-/// table through a key ([`LowerCtx::geometry_keys`]). An empty map lowers
-/// exactly as [`lower_mark_plan`] does.
+/// [`lower_mark_plan`], with what the spec's tables hold ([`SourceFacts`]).
+/// The default lowers exactly as [`lower_mark_plan`] does.
+///
+/// A mark that reads `from: $param` is lowered as one that names the table
+/// itself, so the plan holds the table's name and a change of table is a
+/// change of plan.
 ///
 /// # Errors
 ///
@@ -827,7 +880,16 @@ pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, Str
 pub fn lower_mark_plan_keyed(
     spec: &Spec,
     mark_index: usize,
-    geometry_keys: &IndexMap<String, GeometryKey>,
+    facts: &SourceFacts,
+) -> Result<(QueryPlan, String), EmitError> {
+    lower_mark_plan_with_params(spec, mark_index, None, facts)
+}
+
+fn lower_mark_plan_with_params(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    facts: &SourceFacts,
 ) -> Result<(QueryPlan, String), EmitError> {
     // Use the path-aware mark walker so we can compute the parent plot
     // identity for selection self-exclusion (v2 decision 4).
@@ -849,14 +911,39 @@ pub fn lower_mark_plan_keyed(
         params: &spec.params,
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
+        domains: enclosing_plot_domains(spec, mark_index, param_values, facts),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
-        geometry_keys,
+        geometry_keys: &facts.geometry_keys,
+        dates: &facts.dates,
+        zoned: &facts.zoned,
     };
 
+    let read = reading_its_table(mark, spec, facts);
     let lowerer = find_lowerer(mark.kind, &lowerers);
-    let plan = lowerer.lower(mark, &ctx)?;
+    let plan = lowerer.lower(&read, &ctx)?;
     Ok((plan, (*mark_path).to_string()))
+}
+
+/// `mark` with the table its `from: $param` names now in place of the
+/// parameter, or `mark` itself when it names its table.
+fn reading_its_table<'a>(
+    mark: &'a Mark,
+    spec: &Spec,
+    facts: &SourceFacts,
+) -> std::borrow::Cow<'a, Mark> {
+    use brightfield_spec::ast::{table_param, MarkData};
+    match &mark.data {
+        Some(MarkData::From { source, .. }) if table_param(source).is_some() => {
+            let table = facts.table(source, &spec.params).to_string();
+            let mut read = mark.clone();
+            if let Some(MarkData::From { source, .. }) = &mut read.data {
+                *source = table;
+            }
+            std::borrow::Cow::Owned(read)
+        }
+        _ => std::borrow::Cow::Borrowed(mark),
+    }
 }
 
 /// Whether `plan` ranks a bar's bands, whole or panel by panel. A selection
@@ -1089,13 +1176,12 @@ pub fn emit_query_sampled(
         selection_predicates,
         extra_passes,
         sample,
-        &IndexMap::new(),
+        &SourceFacts::default(),
     )
 }
 
-/// [`emit_query_sampled`], with the tables whose geometry comes from another
-/// table through a key ([`LowerCtx::geometry_keys`]). An empty map emits
-/// exactly what [`emit_query_sampled`] does.
+/// [`emit_query_sampled`], with what the spec's tables hold ([`SourceFacts`]).
+/// The default emits exactly what [`emit_query_sampled`] does.
 ///
 /// # Errors
 ///
@@ -1107,14 +1193,15 @@ pub fn emit_query_keyed(
     selection_predicates: Option<&[SelectionPredicate]>,
     extra_passes: &[Box<dyn crate::passes::Pass>],
     sample: Option<SampleRate>,
-    geometry_keys: &IndexMap<String, GeometryKey>,
+    facts: &SourceFacts,
 ) -> Result<EmittedQuery, EmitError> {
-    let plan = plan_for_mark_keyed(
+    let plan = plan_for_mark_with_params(
         spec,
         mark_index,
+        param_values,
         selection_predicates,
         sample,
-        geometry_keys,
+        facts,
     )?;
 
     // Apply optimisation passes (built-in + caller-provided).
@@ -1178,13 +1265,12 @@ pub fn plan_for_mark(
         mark_index,
         selection_predicates,
         sample,
-        &IndexMap::new(),
+        &SourceFacts::default(),
     )
 }
 
-/// [`plan_for_mark`], with the tables whose geometry comes from another table
-/// through a key ([`LowerCtx::geometry_keys`]). An empty map plans exactly as
-/// [`plan_for_mark`] does.
+/// [`plan_for_mark`], with what the spec's tables hold ([`SourceFacts`]). The
+/// default plans exactly as [`plan_for_mark`] does.
 ///
 /// # Errors
 ///
@@ -1194,19 +1280,32 @@ pub fn plan_for_mark_keyed(
     mark_index: usize,
     selection_predicates: Option<&[SelectionPredicate]>,
     sample: Option<SampleRate>,
-    geometry_keys: &IndexMap<String, GeometryKey>,
+    facts: &SourceFacts,
 ) -> Result<QueryPlan, EmitError> {
-    let (mut plan, mark_path) = lower_mark_plan_keyed(spec, mark_index, geometry_keys)?;
+    plan_for_mark_with_params(spec, mark_index, None, selection_predicates, sample, facts)
+}
+
+fn plan_for_mark_with_params(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    selection_predicates: Option<&[SelectionPredicate]>,
+    sample: Option<SampleRate>,
+    facts: &SourceFacts,
+) -> Result<QueryPlan, EmitError> {
+    let (mut plan, mark_path) = lower_mark_plan_with_params(spec, mark_index, param_values, facts)?;
     let marks_with_paths = collect_marks_with_paths(spec);
     let (mark, _) = marks_with_paths
         .get(mark_index)
         .expect("bounds checked by lower_mark_plan");
 
     // The sample, at the one position that is above the mark's projection and
-    // below the highlight projection. An aggregating plan is guarded out: its
-    // rows are bins, and sampling bins is not sampling data.
+    // below the highlight projection. Guarded by `plan_returns_rows` so
+    // aggregating plans (bins) and literal mark plans (`InlineRows`,
+    // `Singleton`, checked in `inline_rows_mark_is_not_sampled_or_highlight_projected`)
+    // stay unsampled.
     if let Some(rate) = sample {
-        if !plan_aggregates(&plan) {
+        if plan_returns_rows(&plan) {
             plan = QueryPlan::Sample {
                 input: Box::new(plan),
                 modulus: rate.modulus(),
@@ -1217,13 +1316,10 @@ pub fn plan_for_mark_keyed(
     // Selection threading: if the mark has a filter_by reference and the
     // referenced name is a selection (`selection_node`), compile the live
     // contributors into a predicate and thread it into the lowered plan.
-    // Self-exclusion identity is the stable plot-node path
-    // (decision 4) — `plot_node_path`, NOT `parent_plot`, so a mark and the
-    // brushing interactor in the same plot resolve to the same identity (else a
-    // plot filters itself).
+    // The mark's own path goes with it, since a clause can spare a whole plot
+    // or this one mark (`brightfield_spec::contributor`).
     if let Some(selection_name) = mark_filter_by_name(mark) {
         if let Some(sel_node) = selection_node(spec, selection_name) {
-            let self_source = brightfield_spec::analysis::plot_node_path(&mark_path);
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1231,7 +1327,7 @@ pub fn plan_for_mark_keyed(
                         .map(|(_, c)| c.as_slice())
                 })
                 .unwrap_or(&[]);
-            let predicate = compile_selection(&sel_node, self_source, contributors);
+            let predicate = compile_selection(&sel_node, &mark_path, contributors);
             // Skip wrapping in Predicate::True case so unfiltered queries
             // stay structurally identical to pre-card behaviour (relied on
             // by existing render-shape tests).
@@ -1289,7 +1385,7 @@ pub fn plan_for_mark_keyed(
                     } else {
                         plan
                     }
-                } else {
+                } else if plan_returns_rows(&plan) {
                     QueryPlan::Projection {
                         input: Box::new(plan),
                         columns: vec![
@@ -1297,6 +1393,8 @@ pub fn plan_for_mark_keyed(
                             format!("({predicate}) AS {SELECTED_COLUMN}"),
                         ],
                     }
+                } else {
+                    plan
                 };
             }
         }
@@ -1463,7 +1561,7 @@ fn selected_part_aggregate(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowsAudience {
     /// A mark drawn on a plot. Crossfilter drops the clause that plot
-    /// published — [`compile_selection`] is given the mark's own plot node
+    /// published — [`compile_selection`] is given the mark's own component
     /// path — so this is byte-identical to what
     /// [`emit_query`] compiles for the same mark, and
     /// the chart and a grid asking as `Plot` cannot resolve two WHERE clauses.
@@ -1481,7 +1579,7 @@ impl RowsAudience {
     /// `mark_path`.
     fn self_source(self, mark_path: &str) -> &str {
         match self {
-            Self::Plot => brightfield_spec::analysis::plot_node_path(mark_path),
+            Self::Plot => mark_path,
             Self::Reader => crate::lower::NO_SELF_EXCLUDE,
         }
     }
@@ -1575,13 +1673,13 @@ pub fn emit_rows_query(
     // SELECT * FROM <source>, plus the step's static `data.filter` — the row
     // shape of the materialisation before any channel projection or aggregation.
     let base = QueryPlan::Source {
-        table: source.clone(),
+        table: table_read(spec, source, param_values).to_string(),
     };
     let plan = crate::lower::apply_data_filter(extras, base);
 
     // What `audience` decides is the self-exclusion identity: a mark passes its
-    // own plot node path and drops the clause that plot published, a reader
-    // passes the sentinel and drops nothing.
+    // own component path and drops the clauses that spare it, a reader passes
+    // the sentinel and drops nothing.
     Ok(emit_rows_plan(
         spec,
         plan,
@@ -1594,15 +1692,32 @@ pub fn emit_rows_query(
 
 /// The source [`emit_rows_query`] reads the rows at `mark_index` from: the
 /// mark's own, or a page of rows alone's at index 0. `None` where that function
-/// refuses the index.
+/// refuses the index. `params` holds the values a `from: $param` is read by,
+/// and the file's own stand in for one it leaves out.
 #[must_use]
-pub fn rows_source(spec: &Spec, mark_index: usize) -> Option<&str> {
+pub fn rows_source<'a>(
+    spec: &'a Spec,
+    mark_index: usize,
+    params: Option<&'a ParamValues>,
+) -> Option<&'a str> {
     if let Some(page) = brightfield_spec::analysis::rows_page(spec).filter(|_| mark_index == 0) {
         return Some(page.source);
     }
     match collect_marks(spec).get(mark_index)?.data.as_ref()? {
-        brightfield_spec::ast::MarkData::From { source, .. } => Some(source),
+        brightfield_spec::ast::MarkData::From { source, .. } => {
+            Some(table_read(spec, source, params))
+        }
         brightfield_spec::ast::MarkData::Inline(_) => None,
+    }
+}
+
+/// The table a mark's `from` reads under `params`, or under the file's own
+/// values for a parameter `params` leaves out.
+fn table_read<'a>(spec: &'a Spec, from: &'a str, params: Option<&'a ParamValues>) -> &'a str {
+    use brightfield_spec::ast::{declared_table, table_named, table_param};
+    match table_param(from).filter(|name| params.is_some_and(|p| p.contains_key(*name))) {
+        Some(_) => table_named(from, |name| params?.get(name)),
+        None => declared_table(from, &spec.params),
     }
 }
 
@@ -1826,7 +1941,9 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Limit { input, .. }
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
-        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {
+            false
+        }
     }
 }
 
@@ -1847,6 +1964,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
         | QueryPlan::Singleton { .. }
+        | QueryPlan::InlineRows { .. }
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -1868,6 +1986,39 @@ fn mark_filter_by_name(mark: &Mark) -> Option<&str> {
         }) => Some(pr.0.as_str()),
         _ => None,
     }
+}
+
+/// `spec` with the `filterBy` of the mark at `index` taken off, so the mark
+/// reads its whole source whatever the selection holds. `None` for a mark that
+/// names no selection.
+///
+/// The name is removed, rather than the selection's clauses, so the answer does
+/// not depend on what a selection with no clause lets through.
+#[must_use]
+pub fn without_filter_by(spec: &Spec, index: usize) -> Option<Spec> {
+    mark_filter_by_name(collect_marks(spec).get(index)?)?;
+    let mut spec = spec.clone();
+    let mut left = index;
+    let mark = nth_mark_mut(spec.root.as_mut()?, &mut left)?;
+    if let Some(brightfield_spec::ast::MarkData::From { filter_by, .. }) = &mut mark.data {
+        *filter_by = None;
+    }
+    Some(spec)
+}
+
+/// The mark `left` places on from here, in [`collect_marks`]' order.
+fn nth_mark_mut<'a>(component: &'a mut Component, left: &mut usize) -> Option<&'a mut Mark> {
+    let items = match component {
+        Component::Mark(mark) if *left == 0 => return Some(mark),
+        Component::Mark(_) => {
+            *left -= 1;
+            return None;
+        }
+        Component::Plot(plot) => &mut plot.items,
+        Component::HConcat(concat) | Component::VConcat(concat) => &mut concat.items,
+        _ => return None,
+    };
+    items.iter_mut().find_map(|item| nth_mark_mut(item, left))
 }
 
 /// Emit queries for all marks in the spec.
@@ -1913,9 +2064,12 @@ mod query_tests {
             params: &spec.params,
             plot_px: None,
             scales: brightfield_spec::layout::PlotScales::default(),
+            domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
+            dates: &std::collections::BTreeSet::new(),
+            zoned: &std::collections::BTreeSet::new(),
         };
         let plan = GeoLowerer.lower(marks[0].0, &ctx).expect("lowers");
         assert!(plan_aggregates(&plan));
@@ -2835,6 +2989,47 @@ plot:
         assert!(emitted.sql.contains("a > 1"));
     }
 
+    /// The mark asked for loses its selection and the others keep theirs,
+    /// counted across plots as [`collect_marks`] counts.
+    #[test]
+    fn without_filter_by_takes_the_selection_off_one_mark() {
+        let spec = brightfield_spec::parse_spec(
+            r"
+params:
+  brush: { select: crossfilter }
+data:
+  t: [{ v: 1 }]
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: v }
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let names = |spec: &Spec| -> Vec<bool> {
+            collect_marks(spec)
+                .into_iter()
+                .map(|mark| mark_filter_by_name(mark).is_some())
+                .collect()
+        };
+        assert_eq!(names(&spec), [false, true, true]);
+        assert!(without_filter_by(&spec, 0).is_none());
+        assert_eq!(
+            names(&without_filter_by(&spec, 1).expect("mark 1 is filtered")),
+            [false, false, true]
+        );
+        assert_eq!(
+            names(&without_filter_by(&spec, 2).expect("mark 2 is filtered")),
+            [false, true, false]
+        );
+        assert!(without_filter_by(&spec, 3).is_none());
+    }
+
     /// A selection named only by `as:` and `filterBy:` filters as the same file
     /// does with it declared `intersect`: every contributor's clause applies,
     /// the brushing plot's own included, to the chart and to its rows.
@@ -3045,5 +3240,117 @@ plot:
                 "structured Point and its string form emit byte-identical SQL"
             );
         }
+    }
+
+    #[test]
+    fn inline_rows_mark_is_not_sampled_or_highlight_projected() {
+        let yaml = r#"
+params:
+  hl: { select: crossfilter }
+data:
+  pts:
+    - { x: 1, y: 2 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+  - mark: text
+    data: [{ label: Taxi Pickups }]
+    text: label
+    frameAnchor: top-left
+  - mark: hexgrid
+  - select: highlight
+    by: $hl
+"#;
+        let spec = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+        let rate = SampleRate::from_modulus(8).expect("power of two");
+        let sels: Vec<SelectionPredicate> = vec![(
+            "hl".to_string(),
+            vec![("root".to_string(), Predicate::Expr("\"x\" > 0".to_string()))],
+        )];
+
+        // Mark 0 (source-backed dot) IS sampled and highlight-projected.
+        let dot =
+            emit_query_sampled(&spec, 0, None, Some(&sels), &[], Some(rate)).expect("emit dot");
+        assert!(
+            dot.sql.contains("hash(_s) % 8 = 0"),
+            "dot sampled: {}",
+            dot.sql
+        );
+        assert!(
+            dot.sql.contains("__bf_selected"),
+            "dot highlighted: {}",
+            dot.sql
+        );
+
+        // Mark 1 (inline-row text) is NEITHER sampled NOR highlight-projected.
+        let text = emit_query_sampled(&spec, 1, None, Some(&sels), &[], Some(rate))
+            .expect("emit inline text");
+        assert_eq!(
+            text.sql,
+            "SELECT * FROM (VALUES ('Taxi Pickups')) AS _i(\"label\")"
+        );
+
+        // Mark 2 (singleton hexgrid) is NEITHER sampled NOR highlight-projected.
+        let hexgrid =
+            emit_query_sampled(&spec, 2, None, Some(&sels), &[], Some(rate)).expect("emit hexgrid");
+        assert_eq!(hexgrid.sql, "SELECT 1 AS __bf_hexgrid");
+    }
+
+    #[test]
+    fn runtime_param_and_navigated_domain_override_raster_bounds() {
+        use crate::lower::DomainBounds;
+
+        let yaml = r#"
+params:
+  ends: [0, 100]
+plot:
+  - mark: raster
+    data: { from: trips }
+    x: px
+    y: py
+xDomain: $ends
+yDomain: [0, 50]
+"#;
+        let spec = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+
+        // Runtime ParamValues move xDomain from [0, 100] to [100, 200].
+        let mut params = ParamValues::new();
+        params.insert(
+            "ends".to_string(),
+            SpecValue::Array(vec![SpecValue::Float(100.0), SpecValue::Float(200.0)]),
+        );
+        let moved = emit_query(&spec, 0, Some(&params), None).expect("emit moved");
+        assert!(
+            moved
+                .sql
+                .contains("\"px\" >= CAST(100.0 AS DOUBLE) AND \"px\" <= CAST(200.0 AS DOUBLE)"),
+            "runtime param domain must replace initial spec.params: {}",
+            moved.sql
+        );
+
+        // Settled navigation extent overrides the navigated axis while keeping
+        // the untouched axis on its written domain.
+        let mut facts = SourceFacts::default();
+        facts
+            .nav_domains
+            .insert(0, (DomainBounds::new(50.0, 150.0), None));
+        let panned =
+            emit_query_keyed(&spec, 0, None, None, &[], None, &facts).expect("emit panned");
+        assert!(
+            panned
+                .sql
+                .contains("\"px\" >= CAST(50.0 AS DOUBLE) AND \"px\" <= CAST(150.0 AS DOUBLE)"),
+            "navigated x extent must override written xDomain: {}",
+            panned.sql
+        );
+        assert!(
+            panned
+                .sql
+                .contains("\"py\" >= CAST(0.0 AS DOUBLE) AND \"py\" <= CAST(50.0 AS DOUBLE)"),
+            "untouched yDomain must stay in place: {}",
+            panned.sql
+        );
     }
 }

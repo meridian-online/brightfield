@@ -31,8 +31,10 @@ use std::collections::BTreeSet;
 
 /// The DuckDB extensions built into the managed edition's DuckDB, by the names
 /// a statement may give them: those `scripts/duckdb-managed/extensions.cmake`
-/// compiles in, and the four DuckDB's release links itself. The sqlite
-/// extension answers to `sqlite` and to `sqlite_scanner`.
+/// compiles in, and the four DuckDB's release links itself. The sqlite,
+/// postgres and mysql extensions answer to both their short names (`sqlite`,
+/// `postgres`, `mysql`) and their scanner names (`sqlite_scanner`,
+/// `postgres_scanner`, `mysql_scanner`).
 pub const BUILT_IN: &[&str] = &[
     "core_functions",
     "parquet",
@@ -42,6 +44,10 @@ pub const BUILT_IN: &[&str] = &[
     "excel",
     "sqlite",
     "sqlite_scanner",
+    "postgres",
+    "postgres_scanner",
+    "mysql",
+    "mysql_scanner",
     "httpfs",
     "ducklake",
     "spatial",

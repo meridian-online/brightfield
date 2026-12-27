@@ -518,7 +518,6 @@ fn drawn_note(live: LiveDashboard) -> (Option<String>, Option<[egui::Rect; 3]>) 
         .raster_rect
         .expect("a settled frame presented the raster");
     let plot = &doc.composed.plots[MAP];
-    #[allow(clippy::cast_possible_truncation)]
     let placed = |r: brightfield_spec::layout::Rect| {
         egui::Rect::from_min_size(
             raster.min + egui::vec2(r.x as f32, r.y as f32),
@@ -625,7 +624,7 @@ fn the_note_ignores_a_brush() {
         .as_ref()
         .and_then(|s| s.unmatched_note());
     assert!(note.is_some(), "a note before the toggle");
-    let gesture = before.plots[BAR].gesture.clone().expect("the bar toggles");
+    let gesture = before.plots[BAR].gestures[0].clone();
 
     let after = live
         .apply(Interaction::Select {
@@ -646,4 +645,106 @@ fn the_note_ignores_a_brush() {
         .expect("Ireland is drawn");
     assert_eq!(shapes.values[ireland], None, "the toggle narrowed the map");
     assert_eq!(shapes.unmatched_note(), note, "and left the note as it was");
+}
+
+/// **A failed keyed map naming its table through `$data` is not told its model
+/// records no relationship when it does**, and one whose relationship really is
+/// gone names the resolved table rather than `$data`.
+#[test]
+fn a_choropleth_naming_its_table_through_a_parameter_reports_outline_faults_honestly() {
+    let (_keep, dir) = orders("param-outline-fault");
+    let choice = choose_choropleth(&runner(), Some(&dir), "orders", &order_columns(), None)
+        .expect("the choropleth is chosen");
+    let param_block = choice
+        .block
+        .replacen(
+            "params:\n",
+            &format!("params:\n  data: {}\n", choice.join.step),
+            1,
+        )
+        .replacen(&format!("from: '{}'", choice.join.step), "from: $data", 1);
+    assert!(
+        param_block.contains("from: $data"),
+        "fixture check: block reads through $data:\n{param_block}"
+    );
+
+    // 1. Model DOES record the relationship, and the keyed query fails with an
+    //    error naming `"outline"` and `"not found"` (matching the mark's
+    //    `geometry: outline` column). The fault must not blame a missing model
+    //    relationship.
+    let broken_filter_block = param_block
+        .replacen(
+            "from: $data, filter: \"iso_a3 <> 'ATA'\"",
+            "from: $data, filter: \"outline IS NOT NULL\"",
+            1,
+        )
+        .replacen(
+            "      tip: true\n",
+            "      geometry: outline\n      tip: true\n",
+            1,
+        );
+    assert!(
+        broken_filter_block.contains("from: $data, filter: \"outline IS NOT NULL\"")
+            && broken_filter_block.contains("geometry: outline"),
+        "fixture check: filter and geometry replaced:\n{broken_filter_block}"
+    );
+    let broken_filter_spec = page(&dir, &broken_filter_block);
+    let mut live = LiveDashboard::load_str(&broken_filter_spec, Some(&dir))
+        .unwrap_or_else(|e| panic!("{e}\n{broken_filter_spec}"));
+    let composed = live.present().expect("the bar still draws");
+    let geo_fault = composed
+        .mark_faults
+        .iter()
+        .find(|f| f.mark == 1)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected fault on keyed geo mark: {:?}",
+                composed.mark_faults
+            )
+        });
+    assert!(
+        geo_fault.message.contains("\"outline\"") && geo_fault.message.contains("not found"),
+        "fixture check: DuckDB error must match unkeyed_outline_fault's pattern unless the key \
+         lookup stops it: {geo_fault:?}"
+    );
+    assert!(
+        !geo_fault.own && !geo_fault.message.contains("records no relationship"),
+        "a keyed map whose model relationship exists must not be told it is missing: {geo_fault:?}"
+    );
+
+    // 2. Relationship removed from the model: the fault names the resolved
+    //    table (`orders_countries`), not `$data`.
+    let path = dir.join("model.ossie.yaml");
+    let mut model = brightfield_ossie::read(&std::fs::read_to_string(&path).expect("a model"))
+        .expect("the model reads");
+    model.relationships.clear();
+    std::fs::write(&path, brightfield_ossie::write(&model)).expect("the model writes");
+    assert!(geometry_keys_in(&dir).is_empty(), "fixture check: no key");
+
+    let unkeyed_spec = page(&dir, &param_block);
+    let mut live = LiveDashboard::load_str(&unkeyed_spec, Some(&dir))
+        .unwrap_or_else(|e| panic!("{e}\n{unkeyed_spec}"));
+    let composed = live.present().expect("the countries behind still draw");
+    let geo_fault = composed
+        .mark_faults
+        .iter()
+        .find(|f| f.mark == 1)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected fault on unkeyed geo mark: {:?}",
+                composed.mark_faults
+            )
+        });
+    assert!(
+        geo_fault.own,
+        "expected Brightfield's own missing-relationship sentence: {geo_fault:?}"
+    );
+    assert!(
+        geo_fault.message.contains("orders_countries")
+            && geo_fault
+                .message
+                .contains("records no relationship from orders_countries")
+            && !geo_fault.message.contains("$data"),
+        "fault must name the resolved table, not $data: {geo_fault:?}"
+    );
 }

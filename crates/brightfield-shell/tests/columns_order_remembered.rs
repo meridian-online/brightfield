@@ -146,9 +146,16 @@ fn each_document_keeps_its_own_column_order() {
     reopened.open_protocol_path(&rctx, &spelled_b);
     assert_eq!(reopened.grid_sort(), updated_sort_b);
 
-    // A launch straight onto A's saved path takes A's order too.
+    // A launch straight onto A's saved path takes A's order too (after the
+    // first frame drains the command-line manifest through the trust check).
     let boot_a = opening_boot(Some(&spelled_a), None, Flow::Vertical, None).expect("boot a");
-    let direct_a = MeridianApp::headless_with_layout(boot_a, restored, Mode::Light);
+    let mut direct_a = MeridianApp::headless_with_layout(boot_a, restored, Mode::Light);
+    let dctx = egui::Context::default();
+    let _ = dctx.run_ui(egui::RawInput::default(), |ui| direct_a.draw(ui));
+    assert!(
+        direct_a.restricted().is_none(),
+        "a saved Protocol Brightfield made opens unrestricted"
+    );
     assert_eq!(direct_a.grid_sort(), sort_a);
 }
 

@@ -81,7 +81,7 @@ const OLD_VERSIONS_FILENAME: &str = "arcform-log.txt";
 
 /// The marker file inside each per-file snapshot directory naming the canonical
 /// file path the directory snapshots. Mirrors arc's private `SPEC_PATH_FILE`.
-const SPEC_PATH_FILE: &str = "spec-path";
+pub(crate) const SPEC_PATH_FILE: &str = "spec-path";
 
 /// The word brightfield names itself by in the store, so a version written
 /// here is listed as reached by brightfield and not by arcform's terminal.
@@ -797,7 +797,7 @@ pub fn move_file_versions(
 
 /// The canonical key path for `file`: its file name joined onto its
 /// canonicalised parent directory. Mirrors arc's `LocalHistory::file_key`.
-fn canonical_file_path(file: &Path) -> Result<PathBuf, NotRecorded> {
+pub(crate) fn canonical_file_path(file: &Path) -> Result<PathBuf, NotRecorded> {
     let name = file
         .file_name()
         .ok_or_else(|| NotRecorded::new(format!("{} names no file", file.display())))?;
@@ -819,7 +819,7 @@ fn canonical_file_path(file: &Path) -> Result<PathBuf, NotRecorded> {
 /// The per-file snapshot directory for `canonical_file` under `root`: the first
 /// 16 lowercase hex digits of `SHA-256(canonical_file)`. Mirrors arc's private
 /// `LocalHistory::key_for`.
-fn store_key_dir(root: &Path, canonical_file: &Path) -> PathBuf {
+pub(crate) fn store_key_dir(root: &Path, canonical_file: &Path) -> PathBuf {
     use std::fmt::Write as _;
 
     let digest = Sha256::digest(canonical_file.as_os_str().as_encoded_bytes());
@@ -1113,7 +1113,7 @@ fn scan_json_value(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 }
 
 /// Write `bytes` to `target` via a sibling temporary file and atomic rename.
-fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), NotRecorded> {
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), NotRecorded> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     let name = target
@@ -1149,7 +1149,7 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), NotRecorded> {
 /// here, each beside the arc function it copies, and
 /// `arc_s_own_records_are_found_under_the_same_file` in the crate's
 /// `chart_history` tests fails if they drift.
-fn logged_for(file: &Path) -> Vec<VersionLine> {
+pub(crate) fn logged_for(file: &Path) -> Vec<VersionLine> {
     let Some((folder, inside)) = log_place(file) else {
         return Vec::new();
     };

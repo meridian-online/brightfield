@@ -231,6 +231,27 @@ impl MarkKind {
         matches!(self, Self::RectX | Self::RectY)
     }
 
+    /// Whether this kind draws a summary of its rows (a density, a grid of
+    /// counts, a fitted line) and so nothing that stands for one of them. A
+    /// click or a region has no element of it to pick.
+    #[must_use]
+    pub fn draws_a_summary(self) -> bool {
+        matches!(
+            self,
+            Self::Density
+                | Self::DensityX
+                | Self::DensityY
+                | Self::DenseLine
+                | Self::Heatmap
+                | Self::Contour
+                | Self::Raster
+                | Self::Hexbin
+                | Self::Hexgrid
+                | Self::RegressionX
+                | Self::RegressionY
+        )
+    }
+
     /// The channels a mark of this kind draws as bands of categories: a bar's
     /// band axis and both of a cell's axes, by wire name.
     ///
@@ -283,7 +304,7 @@ impl MarkKind {
     /// A bar summarises along its length alone
     /// ([`Self::band_aggregate_axes`]), and so do the marks that name an
     /// orientation. A `line` joins its points in x order, so it summarises y alone,
-    /// and `lineX` is the line to summarise x on; a `dot` takes either.
+    /// and `lineX` is the line to summarise x on; a `dot` and a `text` take either.
     ///
     /// The parser's lift and `brightfield-sql`'s lowerers both read this list,
     /// so a kind here is one whose rows are grouped before it is drawn.
@@ -292,7 +313,7 @@ impl MarkKind {
         match self {
             Self::BarY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
             Self::BarX | Self::LineX | Self::AreaX => &[("x", "y")],
-            Self::Dot => &[("y", "x"), ("x", "y")],
+            Self::Dot | Self::Text => &[("y", "x"), ("x", "y")],
             _ => &[],
         }
     }
@@ -332,49 +353,38 @@ vocab_enum! {
         IntervalY => ("intervalY", Implemented),
         IntervalXY => ("intervalXY", Implemented),
         Interval => ("interval", Unimplemented),
-        // Demoted to Unimplemented (harden, 2026-07-02): parsed but unwired —
-        // `find_nearest` has no production caller and hover resolves `nearest:
-        // None`. See 2026-07-02-interactor-status-demotion.md.
-        Nearest => ("nearest", Unimplemented),
-        NearestX => ("nearestX", Unimplemented),
-        NearestY => ("nearestY", Unimplemented),
-        // toggleX/toggleY wired end-to-end (2026-07-03): each becomes
-        // a single-channel point selection (BrushKind::PointX/PointY) that drives
-        // an equality predicate through propagate_selection. `toggle` on a plot
-        // holding a `geo` mark is a click on a shape, which the parser lets
-        // through without a warning; on any other plot it stays Unimplemented
-        // until its value-pair producer lands.
-        Toggle => ("toggle", Unimplemented),
+        // A pointer at rest picks the row nearest it.
+        Nearest => ("nearest", Implemented),
+        NearestX => ("nearestX", Implemented),
+        NearestY => ("nearestY", Implemented),
+        // A click on a drawn element picks its values. A `toggle` that names no
+        // `channels`, on a plot holding a `geo` mark, is a click on a shape.
+        Toggle => ("toggle", Implemented),
         ToggleX => ("toggleX", Implemented),
         ToggleY => ("toggleY", Implemented),
+        ToggleZ => ("toggleZ", Implemented),
+        ToggleColor => ("toggleColor", Implemented),
         Highlight => ("highlight", Implemented),
-        Region => ("region", Unimplemented),
-        // Demoted to Unimplemented (harden, 2026-07-02): parsed but unwired —
-        // apply_pan/apply_zoom/ChartState::set_navigation have no production
-        // caller (no scroll/wheel handler; NavigationState is always None).
-        Pan => ("pan", Unimplemented),
-        PanX => ("panX", Unimplemented),
-        PanY => ("panY", Unimplemented),
-        PanZoom => ("panZoom", Unimplemented),
-        PanZoomX => ("panZoomX", Unimplemented),
-        PanZoomY => ("panZoomY", Unimplemented),
+        Region => ("region", Implemented),
+        // Pan and zoom gestures declared on a plot (`x`, `y`, `xfield`, `yfield`).
+        Pan => ("pan", Implemented),
+        PanX => ("panX", Implemented),
+        PanY => ("panY", Implemented),
+        PanZoom => ("panZoom", Implemented),
+        PanZoomX => ("panZoomX", Implemented),
+        PanZoomY => ("panZoomY", Implemented),
     }
 }
 
 vocab_enum! {
     /// Known input widget kinds (the `input:` discriminator).
     pub enum InputKind {
-        // Wired end-to-end (2026-07-17): a hosted MenuElement drives
-        // its param via commit_menu → propagate_param → re-render, with radio
-        // and checkbox as `style:` presentations of menu (options-bag key — NO
-        // new vocabulary; `input: radio`/`input: checkbox` stay UnknownName).
+        // Drawn on the chart page via `brightfield_shell::inputs` over
+        // `brightfield_model::inputs::{menu, search, slider, table}`.
         Menu => ("menu", Implemented),
-        Search => ("search", Unimplemented),
-        // Wired end-to-end (2026-07-03): a hosted SliderElement drives
-        // its param via commit_slider → propagate_param → re-render. Search/
-        // Table remain Unimplemented (no widget yet).
+        Search => ("search", Implemented),
         Slider => ("slider", Implemented),
-        Table => ("table", Unimplemented),
+        Table => ("table", Implemented),
     }
 }
 
@@ -562,10 +572,11 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
 ///   shown by the window as the hovered shape's name and value. No other mark
 ///   draws a tip, so on them the key is still reported.
-/// - `text`: `dx`, `dy`, `fontSize` — read by
+/// - `text`: `dx`, `dy`, `fontSize`, `frameAnchor` — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::dx`, `ChannelMap::dy` and `ChannelMap::font_size`, and drawn
-///   by `brightfield_render::mark::TextRenderer`.
+///   `ChannelMap::dx`, `ChannelMap::dy`, `ChannelMap::font_size` and
+///   `ChannelMap::frame_anchor`, and drawn by
+///   `brightfield_render::mark::TextRenderer`.
 /// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`: `inset` — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` into
 ///   `ChannelMap::inset`, and applied by `BarRenderer`, `RectRenderer` and
@@ -580,11 +591,13 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ///   alongside the mark's encoded channels.
 ///
 /// `fx`, `fy` and `facet` are the same three keys on each of the kinds
-/// [`crate::layout::mark_kind_splits`] names, so [`mark_option_is_consumed_by`]
-/// asks that rather than listing them here kind by kind.
+/// [`crate::layout::mark_kind_splits`] names, and `filter` is read on each of
+/// the row-level kinds [`crate::layout::mark_kind_filters`] names, so
+/// [`mark_option_is_consumed_by`] asks those rather than listing them here kind
+/// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["strokeWidth", "tip"]),
-    ("text", &["dx", "dy", "fontSize"]),
+    ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
     ("barX", &["inset"]),
     ("barY", &["inset"]),
     ("rect", &["inset"]),
@@ -605,8 +618,9 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
 
 /// Whether a mark option key reaches a lowerer or a renderer on the mark named
 /// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], a key that kind reads
-/// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), or a key that splits a
-/// kind which can be split ([`crate::layout::mark_kind_splits`]).
+/// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), a key that splits a
+/// kind which can be split ([`crate::layout::mark_kind_splits`]), or `filter`
+/// on a row-level kind ([`crate::layout::mark_kind_filters`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
     mark_option_is_consumed(key)
@@ -615,6 +629,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             .any(|(kind, keys)| *kind == mark && keys.contains(&key))
         || (crate::layout::FACET_OPTION_KEYS.contains(&key)
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
+        || (key == crate::layout::MARK_FILTER_KEY
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus
@@ -1074,7 +1090,7 @@ mod tests {
         assert!(mark_option_is_consumed_by("dot", "channels"));
         assert!(!mark_option_is_consumed_by("line", "r"));
         assert!(!mark_option_is_consumed_by("line", "channels"));
-        for key in ["dx", "dy", "fontSize"] {
+        for key in ["dx", "dy", "fontSize", "frameAnchor"] {
             assert!(mark_option_is_consumed_by("text", key));
             assert!(!mark_option_is_consumed_by("dot", key));
         }
@@ -1108,50 +1124,22 @@ mod tests {
         }
     }
 
-    /// (ifb) — REVISED (harden, 2026-07-02). `Highlight` stays
-    /// `Implemented` (the renderer's `HighlightState` dim/emphasis is wired), but
-    /// `Nearest`/`NearestX`/`NearestY` are demoted to `Unimplemented`: parsed but
-    /// unwired (`find_nearest` has no production caller; hover resolves
-    /// `nearest: None`). See the demotion memo.
-    #[test]
-    fn feedback_variant_statuses_after_demotion() {
-        assert_eq!(
-            InteractorKind::Highlight.status(),
-            ImplStatus::Implemented,
-            "Highlight stays Implemented — its renderer HighlightState is wired"
-        );
-        for variant in [
-            InteractorKind::Nearest,
-            InteractorKind::NearestX,
-            InteractorKind::NearestY,
-        ] {
-            assert_eq!(
-                variant.status(),
-                ImplStatus::Unimplemented,
-                "{variant:?} is parsed but unwired — demoted until a hover handler consumes it"
-            );
-        }
-    }
-
-    /// Input-widget status (recorded 2026-07-03; updated 2026-07-17).
-    /// `InputKind::Slider` is Implemented (a hosted SliderElement drives its
-    /// param through commit_slider → propagate_param → re-render) AND
-    /// `InputKind::Menu` is Implemented (a hosted MenuElement
-    /// drives its param through commit_menu → propagate_param → re-render,
-    /// radio/checkbox riding as `style:` presentations). Search/Table stay
-    /// Unimplemented — and keep warning honestly at parse.
+    /// Input-widget status: `Menu`, `Search`, `Slider`, and `Table` are
+    /// implemented and drawn on the chart page.
     #[test]
     fn input_kind_slider_implemented_when_wired() {
-        assert_eq!(
-            InputKind::Slider.status(),
-            ImplStatus::Implemented,
-            "Slider is wired end-to-end — re-promoted"
-        );
-        assert_eq!(
-            InputKind::Menu.status(),
-            ImplStatus::Implemented,
-            "Menu is wired end-to-end — promoted"
-        );
+        for kind in [
+            InputKind::Menu,
+            InputKind::Search,
+            InputKind::Slider,
+            InputKind::Table,
+        ] {
+            assert_eq!(
+                kind.status(),
+                ImplStatus::Implemented,
+                "{kind:?} is wired end-to-end"
+            );
+        }
         let implemented: Vec<InputKind> = InputKind::all()
             .iter()
             .copied()
@@ -1159,52 +1147,20 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            vec![InputKind::Menu, InputKind::Slider],
-            "exactly Menu + Slider are implemented; Search/Table remain Unimplemented"
+            vec![
+                InputKind::Menu,
+                InputKind::Search,
+                InputKind::Slider,
+                InputKind::Table,
+            ],
+            "all four input kinds are implemented"
         );
     }
 
-    /// cfs point-selection (2026-07-03). `toggleX`/`toggleY` are
-    /// Implemented: each maps to a single-channel point selection
-    /// (BrushKind::PointX/PointY) that drives an equality predicate through
-    /// propagate_selection. `toggle` stays Unimplemented as a kind: only on a
-    /// plot holding a `geo` mark does the parser let it through, as a click on
-    /// a shape.
+    /// The six Pan/PanZoom variants are implemented and bind declared pan and
+    /// zoom axes and selections on a plot.
     #[test]
-    fn toggle_x_y_implemented_toggle_deferred() {
-        assert_eq!(InteractorKind::ToggleX.status(), ImplStatus::Implemented);
-        assert_eq!(InteractorKind::ToggleY.status(), ImplStatus::Implemented);
-        assert_eq!(
-            InteractorKind::Toggle.status(),
-            ImplStatus::Unimplemented,
-            "toggle (both axes) stays deferred until its value-pair producer lands"
-        );
-    }
-
-    /// The six Pan/PanZoom variants stay `Unimplemented`, and the reason has
-    /// been restated because the old one cited functions that no longer have a
-    /// caller.
-    ///
-    /// It used to say `apply_pan` / `apply_zoom` / `ChartState::set_navigation`
-    /// existed unit-tested and unwired. Those live in modules the shipped
-    /// binary cannot reach; navigation is BUILT now, with its own gesture
-    /// arithmetic, its own settle rule, a persistent extent on the session and
-    /// pointer plus keyboard bindings.
-    ///
-    /// What these six variants are is a way for a SPEC to declare that a plot
-    /// is navigable and along which axes. Nothing reads them: navigation is
-    /// offered on any plot with a continuous positional scale, and the axis
-    /// lock is a view-level toggle the reader cycles rather than something the
-    /// spec pins. So the vocabulary entries remain genuinely unconsumed, which
-    /// is what `Unimplemented` means here, and promoting them would publish a
-    /// spec capability that changes nothing about what the app does.
-    ///
-    /// Nothing about conformance turns on this either way: `panZoom` appears in
-    /// exactly one of the 57 vendored upstream specs, and that spec also uses
-    /// `mark: frame`, which stays unimplemented — so these six unblock no
-    /// spec.
-    #[test]
-    fn pan_variants_unimplemented_until_wired() {
+    fn pan_variants_implemented() {
         for variant in [
             InteractorKind::Pan,
             InteractorKind::PanX,
@@ -1215,9 +1171,8 @@ mod tests {
         ] {
             assert_eq!(
                 variant.status(),
-                ImplStatus::Unimplemented,
-                "{variant:?} is parsed, and nothing consumes it: navigation is a view \
-                 gesture rather than a spec-declared capability"
+                ImplStatus::Implemented,
+                "{variant:?} should be Implemented"
             );
         }
     }

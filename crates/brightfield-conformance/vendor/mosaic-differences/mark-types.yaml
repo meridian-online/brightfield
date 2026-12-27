@@ -29,11 +29,6 @@
   brightfield: the mark's default colour
   cause: inherited-colour
 - layer: 3
-  at: plot 6, mark 2 (regressionY)
-  mosaic: drawn
-  brightfield: 'not drawn: query failed for mark 6 (regressionY): Binder Error: Referenced column "steelblue" not found in FROM clause!'
-  cause: failing-queries
-- layer: 3
   at: plot 7, mark 1 (hexgrid), strokeOpacity
   mosaic: '0.5'
   brightfield: not read
@@ -59,34 +54,29 @@
   brightfield: 8 values, 1 to 8.27461, sum 34.6736 (#5bbf6d47)
   cause: hexagons
 - layer: 3
-  at: plot 7, color scale
-  mosaic: linear 1 to 1
-  brightfield: linear 0 to 1
-  cause: hexagons
-- layer: 3
   at: plot 8, mark 1 (contour), x cells
   mosaic: 0.12 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 8, mark 1 (contour), y cells
   mosaic: 0.2 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 9, mark 1 (heatmap), x cells
   mosaic: 0.12 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 9, mark 1 (heatmap), y cells
   mosaic: 0.2 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 9, color scale
   mosaic: linear 0.0000340484 to 0.00549089
-  brightfield: linear 0 to 0.170722
+  brightfield: linear 0 to 0.00143938
   cause: grid-colours
 - layer: 3
   at: plot 10, mark 1 (denseLine)

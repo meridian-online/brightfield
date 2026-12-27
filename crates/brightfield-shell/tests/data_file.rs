@@ -141,7 +141,6 @@ impl Window {
         let l = &self.app.chart_doc().composed.plots[index].layout;
         let x = l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fraction;
         let y = (l.plot_y_start() + l.plot_y_end()) / 2.0;
-        #[allow(clippy::cast_possible_truncation)]
         egui::pos2(drawn.left() + x as f32, drawn.top() + y as f32)
     }
 
@@ -617,7 +616,6 @@ fn a_true_false_column_opens_as_a_ranking_that_draws() {
     let l = &win.app.chart_doc().composed.plots[0].layout;
     let x = l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * 0.05;
     let y = l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * 0.25;
-    #[allow(clippy::cast_possible_truncation)]
     let pos = egui::pos2(drawn.left() + x as f32, drawn.top() + y as f32);
     win.run(vec![vec![
         egui::Event::PointerMoved(pos),
@@ -916,7 +914,8 @@ fn a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads() {
     win.show_chart();
     assert_eq!(win.app.chart_doc().composed.plots.len(), 3);
 
-    win.click(0, 0.5);
+    // The middle of one of the 90 bars, and not the gap beside it.
+    win.click(0, 45.5 / 90.0);
 
     let held = win
         .app
@@ -969,7 +968,8 @@ east,4
     win.app.open_data_file(&ctx, &plain.to_string_lossy());
     win.settle();
     win.show_chart();
-    win.click(0, 0.5);
+    // Inside even the shortest of the bars, which lie across.
+    win.click(0, 0.2);
     let held = win
         .app
         .chart_doc()

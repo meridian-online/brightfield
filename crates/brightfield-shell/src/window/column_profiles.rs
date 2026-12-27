@@ -201,6 +201,17 @@ impl MeridianApp {
         } else {
             self.typed_source(None)
         };
+        // A chart's session may read the file uncast, and the condition is
+        // written for the columns as that session holds them.
+        let source = source.map(|mut source| {
+            if let Some(live) = self.charts.doc.live_dashboard() {
+                let cast = crate::flat_cast::raw_columns_declared(live.spec());
+                source
+                    .casts
+                    .retain(|(column, _)| cast.contains(&crate::flat_cast::raw_name(column)));
+            }
+            source
+        });
         let Some(source) = source else {
             self.explorer.filter_status = FilterProfileStatus::LimitFallback;
             self.explorer.shown = None;

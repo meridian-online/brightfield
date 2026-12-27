@@ -269,7 +269,7 @@ impl DraftReads {
         let read_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = read_count.clone();
         let worker_hooks = hooks.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("draft-reads", move || {
             let emit_status = |number: u64, msg: Option<String>| {
                 let _ = tell.send(WorkerMsg::Status(number, msg));
                 wake();
@@ -708,14 +708,16 @@ fn read(
         rows: Vec::new(),
     };
     let hidden = source.raw_columns();
-    let answer_page = |page: brightfield_engine::WarmPage| {
+    let answer_page = |page: brightfield_engine::WarmPage,
+                       sources: brightfield_engine::ColumnSources| {
         let missing = page
             .missing
             .into_iter()
             .filter(|(column, _)| !hidden.contains(column))
             .collect();
+        let shown = source.shown_by(&sources, &page.batches);
         answer(
-            crate::data_grid::page_of_hiding(&page.batches, &source.shown, &hidden),
+            crate::data_grid::page_of_hiding(&page.batches, &shown, &hidden),
             page.rows,
             page.rows_in,
             missing,
@@ -750,22 +752,17 @@ fn read(
         };
         return answer(empty(), 0, 0, Vec::new(), Some(why));
     }
-    // `read-delimited`, `list-files`, and `read-columnar` read local paths,
-    // folders, or globs with no upstream table, so they preview on a bounded
-    // fresh in-memory connection (loading declared extensions before lock).
-    if matches!(
-        ask.request.long_name.as_str(),
-        "read-delimited" | "list-files" | "read-columnar"
-    ) {
-        let op = match ask.request.long_name.as_str() {
-            "read-delimited" => {
-                crate::generated::read_delimited_op(&model.model, source.protocol_dir())
-            }
-            "read-columnar" => {
-                crate::generated::read_columnar_op(&model.model, source.protocol_dir())
-            }
-            _ => crate::generated::list_files_op(&model.model, source.protocol_dir()),
-        };
+    // The file reads (`read-delimited`, `list-files`, `read-columnar` and the
+    // readers beside them) read local paths, folders, or globs with no
+    // upstream table, so they preview on a bounded fresh in-memory connection
+    // (loading declared extensions before lock). One that reads an address,
+    // or that Brightfield does not preview, says Run reads it.
+    if crate::generated::is_file_read(&ask.request.long_name) {
+        let op = crate::generated::file_read_op(
+            &ask.request.long_name,
+            &model.model,
+            source.protocol_dir(),
+        );
         if let PreviewOp::NotPreviewed(why) = op {
             return answer(empty(), 0, 0, Vec::new(), Some(why));
         }
@@ -788,7 +785,7 @@ fn read(
             },
         )?;
         return match result {
-            Ok(page) => answer_page(page),
+            Ok(page) => answer_page(page, Default::default()),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
                 answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
@@ -826,7 +823,7 @@ fn read(
             },
         )?;
         return match result {
-            Ok(Some(page)) => answer_page(page),
+            Ok(Some(page)) => answer_page(page, Default::default()),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), None),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -930,7 +927,7 @@ fn read(
             }
         };
         return match result {
-            Ok(Some(page)) => answer_page(page),
+            Ok(Some(page)) => answer_page(page, Default::default()),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), Some(summary)),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -985,7 +982,13 @@ fn read(
         )
     })?;
     let mut out = match read_result {
-        Ok(page) => answer_page(page)?,
+        Ok(page) => {
+            // Asked while the tables this read made are still there.
+            let mut chain = upstream_chain.clone();
+            chain.push((ask.name.clone(), op.clone()));
+            let sources = warm.column_sources(&source.root_table, &chain);
+            answer_page(page, sources)?
+        }
         Err(PreviewRefusal::Superseded) => return None,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
             answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))?

@@ -10,13 +10,14 @@
 //!   (producer → consumer; a stable Kahn sort with an id-sorted ready set), the
 //!   selected node marked. It is the tree the canvas selection syncs to.
 //! - The **inspector** is the selected asset's S/R/C/E/D detail: its kind,
-//!   dotted address, producing step + transform, execution status, and — when a
-//!   contract measured them — row count / materialised / bytes.
+//!   dotted address, producing step + transform, execution status, and (when a
+//!   contract measured them) row count, bytes, content hash, and materialised.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contract::{SkipReason, StepState};
 use crate::contract_graph::{AssetMeta, SeamStatus, StepView};
+use crate::cte_measure::{CteColumn, CteMeasurement};
 use crate::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 
 /// One row of the outline tree — an asset placed in topological order, or a
@@ -106,10 +107,17 @@ pub struct InspectorFacts {
     pub skip_reason: Option<SkipReason>,
     /// Row count when a contract measured it.
     pub row_count: Option<u64>,
+    /// Estimated row count from DuckDB `EXPLAIN` for an expanded CTE node
+    /// (distinct from an exact materialised [`Self::row_count`]).
+    pub estimated_rows: Option<u64>,
+    /// Schema columns from DuckDB `DESCRIBE` for an expanded CTE node.
+    pub schema: Vec<CteColumn>,
     /// Whether the asset was actually materialised (`None` offline).
     pub materialized: Option<bool>,
     /// Size in bytes when measured.
     pub bytes: Option<u64>,
+    /// Content hash recorded on the last run (`None` when absent or blank).
+    pub content_hash: Option<String>,
     /// The degrade reason on an Opaque chip.
     pub issue: Option<String>,
 }
@@ -130,8 +138,11 @@ impl InspectorFacts {
             step_state: None,
             skip_reason: None,
             row_count: None,
+            estimated_rows: None,
+            schema: Vec::new(),
             materialized: None,
             bytes: None,
+            content_hash: None,
             issue: None,
         }
     }
@@ -275,6 +286,21 @@ pub fn inspector_for(
     statuses: &BTreeMap<StepId, SeamStatus>,
     id: Option<&AssetId>,
 ) -> InspectorFacts {
+    inspector_for_with_cte(graph, assets, steps, statuses, None, id)
+}
+
+/// Like [`inspector_for`], additionally attaching DuckDB `DESCRIBE` schema
+/// columns and `EXPLAIN` estimated row counts for expanded CTE nodes when
+/// `cte_measurements` carries an entry for `id`.
+#[must_use]
+pub fn inspector_for_with_cte(
+    graph: &AssetGraph,
+    assets: &BTreeMap<AssetId, AssetMeta>,
+    steps: &BTreeMap<StepId, StepView>,
+    statuses: &BTreeMap<StepId, SeamStatus>,
+    cte_measurements: Option<&BTreeMap<AssetId, CteMeasurement>>,
+    id: Option<&AssetId>,
+) -> InspectorFacts {
     let Some(id) = id else {
         return InspectorFacts::empty();
     };
@@ -287,6 +313,7 @@ pub fn inspector_for(
             .or_else(|| s.sql_text.as_ref().map(|_| "SQL model".to_string()))
     });
     let meta = assets.get(id);
+    let cte = cte_measurements.and_then(|m| m.get(id));
     InspectorFacts {
         present: true,
         label: node.label.clone(),
@@ -303,8 +330,15 @@ pub fn inspector_for(
         step_state: step_view.map(|s| s.state),
         skip_reason: step_view.and_then(StepView::skip_reason_kind),
         row_count: meta.and_then(|m| m.row_count),
+        estimated_rows: cte.and_then(|c| c.estimated_rows),
+        schema: cte.map(|c| c.columns.clone()).unwrap_or_default(),
         materialized: meta.map(|m| m.materialized),
         bytes: meta.and_then(|m| m.bytes),
+        content_hash: meta
+            .and_then(|m| m.content_hash.as_deref())
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned),
         issue: node.issue.clone(),
     }
 }
@@ -538,6 +572,60 @@ mod tests {
         // surface to label with, never re-derived.
         assert_eq!(facts.step_state, Some(StepState::Success));
         assert_eq!(facts.skip_reason, None);
+        assert_eq!(facts.content_hash, None);
+    }
+
+    /// An asset whose run recorded a content hash carries it on
+    /// [`InspectorFacts`]; one with a missing or blank hash carries `None`.
+    #[test]
+    fn inspector_carries_content_hash_when_recorded_and_omits_when_absent_or_blank() {
+        let contract =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/hashed_run.contract.json");
+        let mut view = load_contract_with_stream(&contract, None).expect("hashed contract");
+        let graph = collapse_families(&view.graph);
+        let statuses = view.seam_statuses();
+
+        let orders_id = "asset.orders_hashed.orders".to_string();
+        let orders = inspector_for(
+            &graph,
+            &view.assets,
+            &view.steps,
+            &statuses,
+            Some(&orders_id),
+        );
+        assert_eq!(orders.row_count, Some(120));
+        assert_eq!(orders.bytes, Some(8192));
+        assert_eq!(
+            orders.content_hash.as_deref(),
+            Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        );
+        assert_eq!(orders.materialized, Some(true));
+
+        let summary_id = "asset.orders_hashed.order_summary".to_string();
+        let summary = inspector_for(
+            &graph,
+            &view.assets,
+            &view.steps,
+            &statuses,
+            Some(&summary_id),
+        );
+        assert_eq!(summary.row_count, Some(4));
+        assert_eq!(summary.bytes, None);
+        assert_eq!(summary.content_hash, None);
+
+        // Whitespace-only hashes are treated as absent so no blank row renders.
+        view.assets
+            .get_mut(&summary_id)
+            .expect("summary meta")
+            .content_hash = Some("   ".to_string());
+        let blank = inspector_for(
+            &graph,
+            &view.assets,
+            &view.steps,
+            &statuses,
+            Some(&summary_id),
+        );
+        assert_eq!(blank.content_hash, None);
     }
 
     #[test]

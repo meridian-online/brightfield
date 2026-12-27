@@ -179,3 +179,73 @@ fn a_hexbin_filled_by_a_column_aggregate_still_names_the_column() {
     assert_ramp(&composed);
     assert_eq!(name_of(&band_text(&composed)), "z");
 }
+
+/// A hexbin tile and a raster tile whose bin counts run from 4 to 10 produce
+/// the same `LegendSpec::Sequential` ends and stops as a dot tile over
+/// `[4, 7, 10]`, and a hexbin averaged over `[40, 65, 90]` agrees with a dot
+/// over `[40, 65, 90]`.
+#[test]
+fn hexbin_and_raster_legends_start_at_the_lowest_drawn_value_like_a_dot() {
+    // Three well-separated clusters holding 4, 7, and 10 points (and z values
+    // 40, 65, and 90), so each cluster occupies its own bin in both hexbin and
+    // raster.
+    let mut rows = String::new();
+    for (x, y, count, z) in [
+        (0.0, 0.0, 4usize, 40.0),
+        (50.0, 50.0, 7, 65.0),
+        (100.0, 100.0, 10, 90.0),
+    ] {
+        for _ in 0..count {
+            rows.push_str(&format!("    - {{ x: {x}, y: {y}, z: {z} }}\n"));
+        }
+    }
+    let clustered = format!("data:\n  t:\n{rows}");
+
+    let dot_counts = compose(
+        "data:\n  t:\n    - { x: 0, y: 0, v: 4 }\n    - { x: 50, y: 50, v: 7 }\n    - { x: 100, y: 100, v: 10 }\n\
+         plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: v\n  - legend: color\n\
+         width: 420\nheight: 300\n",
+    );
+    let hex_counts = compose(&format!(
+        "{clustered}plot:\n  - mark: hexbin\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: {{ count: }}\n    binWidth: 14\n  - legend: color\n\
+         width: 420\nheight: 300\n"
+    ));
+    let raster_counts = compose(&format!(
+        "{clustered}plot:\n  - mark: raster\n    data: {{ from: t }}\n    x: x\n    y: y\n    bins: 20\n  - legend: color\n\
+         width: 420\nheight: 300\n"
+    ));
+
+    let dot_legend = LegendSpec::of_plot(&dot_counts.plots[0]).expect("dot legend");
+    match &dot_legend {
+        LegendSpec::Sequential { min, max, .. } => {
+            assert_eq!((*min, *max), (4.0, 10.0), "dot legend runs [4, 10]");
+        }
+        other => panic!("expected sequential dot legend, got {other:?}"),
+    }
+    assert_eq!(
+        LegendSpec::of_plot(&hex_counts.plots[0]),
+        Some(dot_legend.clone()),
+        "hexbin count legend must match dot legend over [4, 10]"
+    );
+    assert_eq!(
+        LegendSpec::of_plot(&raster_counts.plots[0]),
+        Some(dot_legend),
+        "raster count legend must match dot legend over [4, 10]"
+    );
+
+    let dot_avg = compose(
+        "data:\n  t:\n    - { x: 0, y: 0, z: 40 }\n    - { x: 50, y: 50, z: 65 }\n    - { x: 100, y: 100, z: 90 }\n\
+         plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: z\n  - legend: color\n\
+         width: 420\nheight: 300\n",
+    );
+    let hex_avg = compose(&format!(
+        "{clustered}plot:\n  - mark: hexbin\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: {{ avg: z }}\n    binWidth: 14\n  - legend: color\n\
+         width: 420\nheight: 300\n"
+    ));
+    let dot_avg_legend = LegendSpec::of_plot(&dot_avg.plots[0]).expect("dot avg legend");
+    assert_eq!(
+        LegendSpec::of_plot(&hex_avg.plots[0]),
+        Some(dot_avg_legend),
+        "hexbin avg legend must match dot legend over [40, 90]"
+    );
+}

@@ -1,12 +1,17 @@
 //! Continuous plot pan/zoom navigation, axis lock, dense-region polling, and parameter updates.
 
 use brightfield_engine::coordinator::Interaction;
-use brightfield_engine::{AxisExtent, NavigationExtent};
+use brightfield_engine::{AxisExtent, NavigationExtent, SqlPredicate};
+use brightfield_render::channel::Channel;
+use brightfield_render::scale::{Scale, ViewExtent};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
+use brightfield_sql::ir::ScalarValue;
+use brightfield_workbench::Activity;
 
-use super::{ChartDoc, ChartFault};
+use super::{ChartDoc, ChartFault, ENGINE_REFUSED};
 use crate::navigation::NavOutcome;
+use crate::pipeline::AxisBound;
 
 /// The headline over a settled navigation whose re-query drew nothing.
 ///
@@ -45,7 +50,7 @@ impl ChartDoc {
     pub fn navigated(&self) -> bool {
         self.live
             .as_ref()
-            .is_some_and(|live| !live.view_extents().is_empty())
+            .is_some_and(|live| !live.view_extents().is_empty() || live.has_pan_zoom_selection())
     }
 
     /// **What the frame does not scope.** The marks on navigated plots whose
@@ -125,7 +130,7 @@ impl ChartDoc {
         let Some(live) = self.live.as_mut() else {
             return true;
         };
-        live.set_view_extent(&path, outcome.extent.clone());
+        live.merge_view_extent(&path, &outcome.extent);
         // Re-composite at the new extent WITHOUT re-querying. Every mark's SQL
         // is unchanged — the session's extent moves only on settle — so this
         // is served from the batches already materialised, and a sampled
@@ -163,25 +168,35 @@ impl ChartDoc {
         let Some(handle) = self.composed.plots.get(plot) else {
             return false;
         };
-        let (path, x_col, y_col) = (
-            handle.path.clone(),
-            handle.x_column.clone(),
-            handle.y_column.clone(),
-        );
-        let engine_extent = NavigationExtent {
-            x: extent
-                .x
-                .zip(x_col)
-                .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
-            y: extent
-                .y
-                .zip(y_col)
-                .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+        let applied = if !handle.pan_zoom.is_empty() {
+            self.settle_declared_pan_zoom(plot, extent)
+        } else {
+            let (path, x_col, y_col) = (
+                handle.path.clone(),
+                handle.x_column.clone(),
+                handle.y_column.clone(),
+            );
+            let merged = self
+                .live
+                .as_ref()
+                .and_then(|live| live.view_extents().get(&path))
+                .cloned()
+                .unwrap_or(extent);
+            let engine_extent = NavigationExtent {
+                x: merged
+                    .x
+                    .zip(x_col)
+                    .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+                y: merged
+                    .y
+                    .zip(y_col)
+                    .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+            };
+            self.apply_interaction(Interaction::Navigate {
+                plot: ComponentPath(path),
+                extent: engine_extent,
+            })
         };
-        let applied = self.apply_interaction(Interaction::Navigate {
-            plot: ComponentPath(path),
-            extent: engine_extent,
-        });
         // The extent has settled, so the regions are found again over it.
         self.request_regions();
         if !applied {
@@ -223,7 +238,7 @@ impl ChartDoc {
     /// away. The first frame after the gesture ends asks once, for where it
     /// left the plot.
     fn request_regions(&mut self) {
-        if self.nav.is_moving() || self.input_dragging {
+        if self.nav.is_moving() || self.is_input_dragging() {
             return;
         }
         if let Some(live) = self.live.as_mut() {
@@ -247,6 +262,7 @@ impl ChartDoc {
         // whose slider it was is still drawn to say so.
         if wake.is_some_and(|ctx| !ctx.input(|i| i.pointer.any_down())) {
             self.input_dragging = false;
+            self.page_inputs.dragging = false;
         }
         self.request_regions();
         let Some(live) = self.live.as_mut() else {
@@ -282,12 +298,115 @@ impl ChartDoc {
             .is_some_and(|live| live.regions().pending())
     }
 
+    /// Signal every dense-region worker held by this document (live dashboard,
+    /// shelf preview, and version preview) to stop without waiting for their
+    /// threads.
+    pub(crate) fn stop_regions(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.regions_mut().stop_all();
+        }
+        if let Some(preview) = &mut self.shelf_preview {
+            preview.kept.0.regions_mut().stop_all();
+        }
+        if let Some(version) = &mut self.version_shown {
+            version.kept.0.regions_mut().stop_all();
+        }
+    }
+
     /// The region job for the plot at `plot` at the extent it is drawn at, for
     /// a caller that runs it itself.
     #[must_use]
     pub fn region_job(&self, plot: usize) -> Option<crate::regions::RegionJob> {
         let live = self.live.as_ref()?;
         live.region_job(self.composed.plots.get(plot)?)
+    }
+
+    /// Settle a declared pan/zoom gesture on `plot`: publish interval clauses
+    /// for each moved axis that names a selection, apply local extents for any
+    /// moved axis with no selection, and synchronise all linked plots in one
+    /// re-present.
+    fn settle_declared_pan_zoom(&mut self, plot: usize, moved: ViewExtent) -> bool {
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let path = handle.path.clone();
+        let x_scale = handle.scales.get(Channel::X).cloned();
+        let y_scale = handle.scales.get(Channel::Y).cloned();
+        let pan_zoom = handle.pan_zoom.clone();
+
+        let scalar = |scale: Option<&Scale>, kind: AxisBound, v: f64| match (kind, scale) {
+            (AxisBound::Time { zoned: true }, _) => {
+                ScalarValue::TimestampTzMicros(v.round() as i64)
+            }
+            (AxisBound::Time { zoned: false }, _) | (_, Some(Scale::Time { .. })) => {
+                ScalarValue::TimestampMicros(v.round() as i64)
+            }
+            (AxisBound::Number, _) => ScalarValue::Float(v),
+        };
+
+        let mut clauses = Vec::new();
+        let mut x_published = false;
+        let mut y_published = false;
+
+        for pz in &pan_zoom {
+            if let Some((a, b)) = moved.x.filter(|_| pz.axes.moves_x()) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                if let (Some(sel), Some(field)) = (&pz.x_selection, &pz.x_field) {
+                    x_published = true;
+                    let pred = SqlPredicate::Interval {
+                        column: field.clause(crate::sql_ident::quote),
+                        lo: scalar(x_scale.as_ref(), pz.x_bound, lo),
+                        hi: scalar(x_scale.as_ref(), pz.x_bound, hi),
+                        meta: None,
+                    };
+                    clauses.push((sel.clone(), pz.contributor.clone(), pred));
+                }
+            }
+            if let Some((a, b)) = moved.y.filter(|_| pz.axes.moves_y()) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                if let (Some(sel), Some(field)) = (&pz.y_selection, &pz.y_field) {
+                    y_published = true;
+                    let pred = SqlPredicate::Interval {
+                        column: field.clause(crate::sql_ident::quote),
+                        lo: scalar(y_scale.as_ref(), pz.y_bound, lo),
+                        hi: scalar(y_scale.as_ref(), pz.y_bound, hi),
+                        meta: None,
+                    };
+                    clauses.push((sel.clone(), pz.contributor.clone(), pred));
+                }
+            }
+        }
+
+        let local_view = ViewExtent {
+            x: (!x_published).then_some(moved.x).flatten(),
+            y: (!y_published).then_some(moved.y).flatten(),
+        };
+
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        self.activity.begin(Activity::EngineQuery);
+        let applied = live.apply_pan_zoom(&path, local_view, clauses);
+        self.activity.end(Activity::EngineQuery);
+        match applied {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                // Under a `single` selection this pan/zoom clause may have
+                // evicted a brush or click contributor from the same selection.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
+                self.interaction_fault = None;
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
+                false
+            }
+        }
     }
 
     /// Return every plot to full extent — the **explicit reset**, and the only
@@ -297,27 +416,37 @@ impl ChartDoc {
     /// different state, and one key that silently undid both would make a zoom
     /// impossible to keep while working a cross-filter.
     pub fn reset_navigation(&mut self) -> bool {
-        let paths: Vec<String> = self
-            .live
-            .as_ref()
-            .map(|live| live.view_extents().keys().cloned().collect())
-            .unwrap_or_default();
+        let had_any = self.navigated();
         self.nav.clear();
         self.nav_notice = None;
-        if paths.is_empty() {
+        if !had_any {
             return false;
         }
-        let mut applied = false;
-        for path in paths {
-            if let Some(live) = self.live.as_mut() {
-                live.set_view_extent(&path, brightfield_render::scale::ViewExtent::default());
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        self.activity.begin(Activity::EngineQuery);
+        let applied = live.reset_navigation_all();
+        self.activity.end(Activity::EngineQuery);
+        match applied {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                // Resetting pan/zoom clauses may clear a shared `single`
+                // selection; prune any retired contributors from tracking.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
+                self.interaction_fault = None;
+                true
             }
-            applied |= self.apply_interaction(Interaction::Navigate {
-                plot: ComponentPath(path),
-                extent: NavigationExtent::default(),
-            });
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
+                false
+            }
         }
-        applied
     }
 
     /// A keyboard pan of the addressed plot, by a fraction of the frame's
@@ -327,8 +456,21 @@ impl ChartDoc {
         let Some(handle) = self.composed.plots.get(plot) else {
             return false;
         };
+        let lock = if !handle.pan_zoom.is_empty() {
+            let Some(lock) = handle.declared_pan_lock() else {
+                return false;
+            };
+            lock
+        } else {
+            self.axis_lock
+        };
         let (dx, dy) = (handle.rect.width * fx, handle.rect.height * fy);
-        let outcome = crate::navigation::pan(&handle.scales, self.axis_lock, dx, dy);
+        if !((lock.moves_x() && dx.abs() > f64::EPSILON)
+            || (lock.moves_y() && dy.abs() > f64::EPSILON))
+        {
+            return false;
+        }
+        let outcome = crate::navigation::pan(&handle.scales, lock, dx, dy);
         self.discrete_navigation(plot, &outcome)
     }
 
@@ -339,7 +481,15 @@ impl ChartDoc {
         let Some(handle) = self.composed.plots.get(plot) else {
             return false;
         };
-        let outcome = crate::navigation::zoom(&handle.scales, self.axis_lock, None, factor);
+        let lock = if !handle.pan_zoom.is_empty() {
+            let Some(lock) = handle.declared_zoom_lock() else {
+                return false;
+            };
+            lock
+        } else {
+            self.axis_lock
+        };
+        let outcome = crate::navigation::zoom(&handle.scales, lock, None, factor);
         self.discrete_navigation(plot, &outcome)
     }
 
@@ -356,9 +506,15 @@ impl ChartDoc {
     /// Drive one spec-declared scalar parameter — the controls rail's slider,
     /// bound to the seam instead of to a field nothing reads.
     pub fn set_param(&mut self, name: &str, value: f64) -> bool {
+        self.set_param_value(name, SpecValue::Float(value))
+    }
+
+    /// Drive one spec-declared scalar parameter with any [`SpecValue`] (string,
+    /// number, boolean, null, or array), used by page menus and sliders.
+    pub fn set_param_value(&mut self, name: &str, value: SpecValue) -> bool {
         self.apply_interaction(Interaction::SetParam {
             name: name.to_string(),
-            value: SpecValue::Float(value),
+            value,
         })
     }
 }

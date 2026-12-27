@@ -56,7 +56,7 @@ pub fn put(win: &mut Window, letter: &'static str, word: &str) {
 }
 
 /// The weather file with a new chart over it, weather on x and wind on y.
-fn new_chart(stem: &str) -> Window {
+pub fn new_chart(stem: &str) -> Window {
     let mut win = scenes::data_file_of(stem, WEATHER);
     win.press("cmd-alt-n");
     let ctx = win.ctx.clone();
@@ -436,7 +436,7 @@ fn a_summary_on_a_second_layer_leaves_the_axis_the_first_wrote() {
     };
     let count = Some(AggregateFunc::Count);
     let saved = after(&text, |spec, plot| {
-        put_summary(spec, plot, 1, PlotAxis::Y, count, &rule)
+        put_summary(spec, plot, 1, PlotAxis::Y, count, &rule, &[])
     });
     assert!(saved.contains("count: goal"), "{saved}");
     for kept in ["yTickFormat: '$,~f'", "yLabel: wind", "yDomain: [0, 40]"] {
@@ -444,7 +444,7 @@ fn a_summary_on_a_second_layer_leaves_the_axis_the_first_wrote() {
     }
     // The first layer's own count takes all three out.
     let saved = after(&text, |spec, plot| {
-        put_summary(spec, plot, 0, PlotAxis::Y, count, &rule)
+        put_summary(spec, plot, 0, PlotAxis::Y, count, &rule, &[])
     });
     for gone in ["yTickFormat", "yLabel", "yDomain"] {
         assert!(!saved.contains(gone), "{gone} stayed:\n{saved}");
@@ -700,7 +700,6 @@ fn a_colour_scale_chosen_over_the_plot_defaults_saves_and_holds() {
 
 #[test]
 fn a_ramp_after_the_plot_defaults_own_range_went_names_its_scheme() {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let byte = |v: f32| (v * 255.0).round() as u8;
     let pair: Vec<String> = own_diverging_range()
         .iter()
@@ -946,5 +945,30 @@ plot:
         assert!(doc.set_axis_row(0, &edit(row, SettingValue::Auto)));
         let said = doc.last_shelf_edit().expect("an edit was kept");
         assert!(!said.contains("range"), "the {row} edit said {said}");
+    }
+}
+
+#[test]
+fn shelf_does_not_step_a_count_of_a_grouped_column_into_a_non_count_summary() {
+    for mark in [
+        "- mark: dot\n  data: { from: days }\n  x: wind\n  y: { count: wind }\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: { count: wind }\n  fx: wind\n",
+    ] {
+        let mut spec = parsed(&chart("", mark));
+        assert!(
+            brightfield_shell::shelf_edit::axis_summary(plot_of(&spec), 0, PlotAxis::Y).is_none(),
+            "a summary row on a grouped column could step count into a colliding summary: {mark}"
+        );
+        let edits = put_summary(
+            &mut spec,
+            &ComponentPath("root".to_string()),
+            0,
+            PlotAxis::Y,
+            Some(AggregateFunc::Sum),
+            &RuleWritten::default(),
+            &[],
+        )
+        .expect("put_summary succeeds with no edits");
+        assert!(edits.is_empty(), "{mark}: {edits:?}");
     }
 }

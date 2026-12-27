@@ -32,6 +32,9 @@ pub(super) enum PreviewPane {
     /// A step the node stands on reads a secret, so no preview runs it: the analyst's Run does,
     /// asking for the secrets first ([`crate::secret_check::NEEDS_SECRETS_PREVIEW`]).
     NeedsSecrets,
+    /// A step the node stands on reaches a server database, so no preview runs it: the
+    /// explorer's Run does.
+    ReadsServer(String),
 }
 
 /// Why a preview landed without a run to read.
@@ -226,6 +229,7 @@ fn spawn(
     let wake = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("node-preview".to_string())
+        .stack_size(super::WORKER_STACK_BYTES)
         .spawn(move || {
             // Wake the window however the worker exits, including on a panic,
             // so a close waiting on this preview never hangs on an unpolled frame.
@@ -359,6 +363,11 @@ impl MeridianApp {
                 self.node_preview.shown = Some((node.clone(), PreviewPane::CannotSample(source)));
                 return;
             }
+            PreviewPlan::ReadsServer { connection } => {
+                self.node_preview.shown =
+                    Some((node.clone(), PreviewPane::ReadsServer(connection)));
+                return;
+            }
             PreviewPlan::Run => None,
             PreviewPlan::Sample { fetches } => Some(fetches),
             // A copy with no source sampled: its rows are whole.
@@ -412,6 +421,7 @@ impl MeridianApp {
             .is_some_and(|source| source.dir == job.dir);
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
+            self.say_possible_copies();
         }
         if holds_folder {
             if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {

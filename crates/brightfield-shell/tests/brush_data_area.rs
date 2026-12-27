@@ -65,12 +65,11 @@ fn first_plot(app: &MeridianApp) -> (egui::Rect, egui::Rect) {
         .expect("a settled frame presented the raster");
     let handle = &doc.composed.plots[0];
     assert_eq!(
-        handle.gesture.as_ref().map(|g| g.kind),
+        handle.gestures.first().map(|g| g.kind),
         Some(BrushKind::IntervalX),
         "the example's first plot carries an x-range brush"
     );
     let (r, l) = (handle.rect, handle.layout);
-    #[allow(clippy::cast_possible_truncation)]
     let at = |x: f64, y: f64| egui::pos2(raster.min.x + x as f32, raster.min.y + y as f32);
     (
         egui::Rect::from_min_max(at(r.x, r.y), at(r.x + r.width, r.y + r.height)),

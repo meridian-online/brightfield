@@ -28,10 +28,16 @@ pub fn mosaic_differences() -> PathBuf {
 }
 
 /// The extension an example's data is read with, which DuckDB downloads. An
-/// example says so itself, by the `type` of a data file.
+/// example says so itself, by the `type` of a data file or by `extensions`
+/// under `config`.
 #[must_use]
 pub fn needs(source: &str) -> Option<&'static str> {
-    let read_with = |e: &str| source.lines().any(|l| l.trim() == format!("type: {e}"));
+    let read_with = |e: &str| {
+        source.lines().any(|l| {
+            let l = l.trim();
+            l == format!("type: {e}") || l == format!("extensions: {e}")
+        })
+    };
     EXTENSIONS.into_iter().find(|e| read_with(e))
 }
 

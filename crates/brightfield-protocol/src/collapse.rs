@@ -926,7 +926,7 @@ pub fn topological_stage_bands(
     unattached.sort_by_key(|s| (s.index, s.step.as_str()));
 
     for seam in unattached {
-        let target_node = seam
+        let explicit_anchor = seam
             .gate_target
             .as_ref()
             .filter(|id| node_to_band.contains_key(*id))
@@ -935,22 +935,30 @@ pub fn topological_stage_bands(
                     .step_to_drawer_anchor
                     .get(&seam.step)
                     .filter(|id| node_to_band.contains_key(*id))
-            })
-            .or_else(|| {
-                graph
-                    .edges
-                    .iter()
-                    .find(|e| e.via.as_deref() == Some(seam.step.as_str()))
-                    .map(|e| &e.from)
-                    .filter(|id| node_to_band.contains_key(*id))
             });
+        let target_node = explicit_anchor.or_else(|| {
+            graph.edges.iter().find_map(|e| {
+                (e.via.as_deref() == Some(seam.step.as_str()) && node_to_band.contains_key(&e.to))
+                    .then_some(&e.to)
+            })
+        });
 
-        let target_band = target_node
+        let target_band = explicit_anchor
             .and_then(|id| node_to_band.get(id).copied())
             .or_else(|| {
                 let stage = classification.step_stages.get(&seam.step)?;
-                bands.iter().position(|b| &b.stage == stage)
-            });
+                graph
+                    .edges
+                    .iter()
+                    .find_map(|e| {
+                        (e.via.as_deref() == Some(seam.step.as_str()))
+                            .then(|| node_to_band.get(&e.to).copied())
+                            .flatten()
+                            .filter(|&idx| bands[idx].stage == *stage)
+                    })
+                    .or_else(|| bands.iter().position(|b| &b.stage == stage))
+            })
+            .or_else(|| target_node.and_then(|id| node_to_band.get(id).copied()));
 
         if let Some(band_idx) = target_band {
             let band = &mut bands[band_idx];
@@ -1547,12 +1555,9 @@ fn primary_node_for_step(
             return Some(anchor.clone());
         }
     }
-    graph
-        .edges
-        .iter()
-        .find(|e| e.via.as_deref() == Some(step_id.as_str()))
-        .map(|e| e.from.clone())
-        .filter(|id| graph.nodes.contains_key(id))
+    graph.edges.iter().find_map(|e| {
+        (e.via.as_deref() == Some(step_id) && graph.nodes.contains_key(&e.to)).then(|| e.to.clone())
+    })
 }
 
 impl FoldState {

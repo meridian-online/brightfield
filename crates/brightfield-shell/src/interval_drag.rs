@@ -139,6 +139,37 @@ impl IntervalDrags {
         handle.pending = Some(value);
     }
 
+    /// Current displayed handle value for `key` if a handle already exists,
+    /// without seeding one.
+    #[must_use]
+    pub fn peek(&self, key: &str) -> Option<f64> {
+        self.handles.get(key).map(|h| h.shown)
+    }
+
+    /// Seed or update `key`'s handle as already settled at `value` without
+    /// arming a pending dispatch (used when reconstructing a slider from a
+    /// restored session's held clause or resetting after external Clear Selection).
+    pub fn seed_settled(&mut self, key: &str, value: f64) {
+        self.handles.insert(
+            key.to_string(),
+            Handle {
+                shown: value,
+                pending: None,
+                outstanding: false,
+            },
+        );
+    }
+
+    /// Reconcile an existing drag handle's displayed value after an external
+    /// range refresh (such as an upstream `filterBy` selection shifting a
+    /// data-derived slider's `[min, max]`) without queueing a fresh dispatch.
+    pub fn sync_shown(&mut self, key: &str, value: f64) {
+        if let Some(handle) = self.handles.get_mut(key) {
+            handle.shown = value;
+            handle.pending = None;
+        }
+    }
+
     /// Claim `key`'s pending value for dispatch, or `None` when there is
     /// nothing waiting or a dispatch is already outstanding.
     ///

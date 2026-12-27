@@ -701,3 +701,35 @@ fn a_global_point_map_without_place_columns_never_renders_opaque_codes_or_numeri
         "a global point map with only dst codes and utc_offset numbers must draw no labels, got {labels:?}"
     );
 }
+
+#[test]
+fn dropping_worker_joins_in_flight_duckdb_region_runs() {
+    use std::sync::Arc;
+
+    let doc = doc_over(&earthquake_spec());
+    for _ in 0..5 {
+        let first = doc.region_job(0).expect("the map has a job");
+        let mut second = doc.region_job(0).expect("the map has a job");
+        second.extent.x = (140.0, 170.0);
+        second.extent.y = (35.0, 60.0);
+
+        let probe = Arc::new(());
+        let wake_probe = Arc::clone(&probe);
+        let mut worker = RegionsWorker::default();
+        worker.set_wake(move || {
+            let _keep = &wake_probe;
+        });
+        worker.request(first);
+        worker.request(second);
+        // Drop immediately while both the superseded and active runs are in
+        // flight inside DuckDB. Every spawned thread holds a clone of `wake`
+        // until it exits, so strong_count == 1 after drop proves every worker
+        // thread was joined.
+        drop(worker);
+        assert_eq!(
+            Arc::strong_count(&probe),
+            1,
+            "every region worker thread exited and was joined before drop returned"
+        );
+    }
+}

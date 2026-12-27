@@ -131,6 +131,7 @@ fn channels() -> ShelfChannels {
         x: Binding::Column("population".to_string()),
         y: Binding::Column("latitude".to_string()),
         colour: Binding::Column("median_income".to_string()),
+        own: None,
     }
 }
 
@@ -480,6 +481,7 @@ fn mixed_channels() -> ShelfChannels {
         x: Binding::Column("reading".to_string()),
         y: Binding::Column("day".to_string()),
         colour: Binding::Column("region".to_string()),
+        own: None,
     }
 }
 

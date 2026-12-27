@@ -61,6 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
+use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
@@ -76,6 +77,8 @@ use brightfield_workbench::registry::{DockSide, Slot};
 use brightfield_workbench::{Icon, ItemId, ItemRegistry, ItemSpec, PaneKey, Verb};
 use meridian_design::{semantic, spacing};
 
+use brightfield_render::asset_scene::detail::{stage_hulls, GraphDetail, StageHull};
+
 use crate::canvas::{CanvasSlot, EguiCanvasHost};
 use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
@@ -89,18 +92,21 @@ pub(crate) use filter_bar::{
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
-    condition_field_id, ConditionEdit, FilterCondition, ASKING_STEP_VALUES, CHECKS_LABEL,
-    CONDITION_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVERT_CONDITION,
+    condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
+    ASKING_STEP_VALUES, CHECKS_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, MEASURES_LABEL,
+    REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
 };
+#[cfg(test)]
+pub(crate) use load::load_manifest;
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
     load_protocol_through_arc, load_protocol_through_arc_with_typed, offline_optin, outcome_word,
     run_less_manifest_refusal, ProtocolInputs, NOT_RECORDED, NOT_RUN, OFFLINE_VAR,
 };
-pub(crate) use load::{embedded_sources, load_manifest};
+pub(crate) use load::{embedded_sources, load_manifest_with_typed};
 pub use nav::{
-    put_column_channel, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP, PUT_COLUMN_VERBS,
-    REMOVE_STEP,
+    put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
+    PUT_COLUMN_VERBS, REMOVE_STEP,
 };
 pub(crate) use outline_pane::{
     apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
@@ -109,8 +115,8 @@ pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
     SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, GRAPH_CHIP_HINT, PLACES_MAX_SHARE,
 };
-pub use queries::readers_in;
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
+pub use queries::{readers_in, SinkDirCache};
 pub(crate) use run_state::human_bytes;
 pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
@@ -191,10 +197,16 @@ pub struct ProtocolModel {
     /// Whether the compact Spine filter strip is currently expanded (used when
     /// the canvas holds a view other than Graph).
     pub spine_filter_open: bool,
+    /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
+    /// keyed by CTE node id (`cte.<protocol>.<relation>#<name>`).
+    cte_measurements: BTreeMap<AssetId, CteMeasurement>,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
     run: Option<RunView>,
+    /// Newest observed `(run_id, possible_copies)` for this Protocol, kept
+    /// independently of step-set matching — see [`ProtocolInputs::observed_run_copies`].
+    observed_run_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
     /// Whether `run` is a preview — see [`ProtocolInputs::run_is_preview`].
     run_is_preview: bool,
     /// [`ProtocolInputs::previous_measures`], kept as the run is.
@@ -344,6 +356,10 @@ pub struct ProtocolModel {
     /// Bumps whenever a keyboard move changes the selection — the cue for the
     /// canvas to keep the freshly-selected node in frame (see `request_frame`).
     frame_gen: u64,
+    /// Whether the canvas draws the whole graph inside its pane rather than at
+    /// full size. It holds through folds, flow changes and resizes until it is
+    /// turned off.
+    fit_graph: bool,
     key_table: BTreeMap<String, &'static str>,
     /// The verbs a key performed since the window last took them
     /// ([`Self::take_keys_answered`]).
@@ -409,10 +425,12 @@ impl ProtocolModel {
             filter_matches: FilterMatches::default(),
             filter_search_focused: false,
             spine_filter_open: false,
+            cte_measurements: BTreeMap::new(),
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
             run: inputs.run,
+            observed_run_copies: inputs.observed_run_copies,
             run_is_preview: inputs.run_is_preview,
             previous_measures: inputs.previous_measures,
             step_lines: Vec::new(),
@@ -472,6 +490,7 @@ impl ProtocolModel {
             layout_gen: 0,
             filter_gen: 0,
             frame_gen: 0,
+            fit_graph: false,
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
         };
@@ -552,6 +571,22 @@ impl ProtocolModel {
             h = h.max(exp_layout.height);
         }
         (w, h)
+    }
+
+    /// Whether the canvas draws the whole graph inside its pane.
+    #[must_use]
+    pub fn fits_graph(&self) -> bool {
+        self.fit_graph
+    }
+
+    /// The box round each stage the canvas draws, for the graph at its smallest.
+    #[must_use]
+    pub fn stage_hulls(&self) -> Vec<StageHull> {
+        stage_hulls(
+            &self.layout,
+            &self.folded.bands,
+            &self.folded.full_to_visible,
+        )
     }
 
     /// Feed the nav the folded graph's rendered geometry at the current flow,
@@ -815,6 +850,10 @@ pub struct ProtocolDoc {
     /// place. Set by the window each frame, read by the Step section and the
     /// spine's step menu.
     pub edit_step_refusal: Option<String>,
+    /// The saved steps that write a file and whose operation has a form to edit
+    /// them in, which **Edit step** opens beside an operator's. Set by the window
+    /// each frame.
+    pub editable_sinks: std::collections::BTreeSet<String>,
     /// Whether the Protocol has a file on disk for **Step settings** to read. A
     /// data file opened and not saved has none. Set by the window each frame.
     pub holds_manifest: bool,
@@ -835,6 +874,15 @@ pub struct ProtocolDoc {
     pub filter_condition: Option<FilterCondition>,
     /// What the condition field asked for this frame. Taken by the window.
     condition_edit: Option<ConditionEdit>,
+    /// Post-Run output summary for a fresh or up-to-date file-writing sink step
+    /// currently inspected in the Step section. Set by the window each frame.
+    pub sink_output: Option<SinkOutputSummary>,
+    /// Local path a reader asked to reveal in Finder from the Step section this
+    /// frame. Taken by the window.
+    reveal_output_ask: Option<PathBuf>,
+    /// Remote URI a reader asked to copy from the Step section this frame.
+    /// Taken by the window.
+    copy_uri_ask: Option<String>,
     /// What the spine shows while it picks a table for an operation. Set by the
     /// window each frame, and `None` while no operation asks.
     pub spine_pick: Option<SpinePickRows>,
@@ -910,6 +958,45 @@ pub struct ProtocolDoc {
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
     /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
     rail_graph: RailGraphSlot,
+    /// Whether the optional ambient vector field sits behind the Protocol
+    /// canvas (off by default). Mirrored from the window before `present()` and
+    /// pane drawing.
+    pub ambient_field: bool,
+    /// Whether reduced motion is active for this frame. Mirrored from the
+    /// window before pane drawing; stops both edge-dot and ambient-field motion.
+    pub reduce_motion: bool,
+    /// Whether the native window has keyboard focus this frame. Mirrored from
+    /// the window before pane drawing; motion runs only while focused.
+    pub window_focused: bool,
+    /// Whether a modal overlay currently covers the window. Mirrored from the
+    /// window before pane drawing; pauses canvas motion in place behind the
+    /// modal scrim without advancing time or scheduling repaints.
+    pub overlay_open: bool,
+    /// Whether [`Self::overlay_open`] was already true on the previous frame,
+    /// so the opening frame latches its clock before subsequent modal frames
+    /// stay frozen at that exact timestamp.
+    pub(crate) was_overlay_open: bool,
+    /// Last motion timestamp in seconds observed before a modal overlay froze
+    /// the canvas.
+    pub(crate) last_active_motion_secs: f64,
+    /// Optional deterministic motion clock in seconds for tests and captures
+    /// (`None` uses egui's frame clock).
+    pub motion_time_override: Option<f64>,
+    /// Smoothed per-grid-point angles and frozen timestamp for the ambient
+    /// vector field layer behind the canvas.
+    pub(crate) ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState,
+    /// Number of moving flow dots painted on the canvas in the last frame.
+    /// Cleared at the top of each frame.
+    pub last_flow_dots_drawn: usize,
+    /// Number of ambient-field segments painted behind the canvas in the last
+    /// frame. Cleared at the top of each frame.
+    pub last_ambient_segments_drawn: usize,
+    /// Whether the canvas scheduled a follow-up animation repaint on the last
+    /// frame. Cleared at the top of each frame.
+    pub last_motion_requested_repaint: bool,
+    /// Monotonic counter incremented each time `ProtocolDoc::present`
+    /// re-encodes the Vello node texture rather than reusing the cached slot.
+    pub canvas_present_count: u64,
 }
 
 /// Which visual mark variant a [`ThinMarkDrawn`] represents in
@@ -980,6 +1067,7 @@ pub(crate) struct RailGraphInput<'a> {
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     pub marks: &'a BTreeMap<StepId, meridian_egui::StepMark>,
     pub row_counts: &'a BTreeMap<AssetId, u64>,
+    pub cte_measurements: &'a BTreeMap<AssetId, CteMeasurement>,
     pub warning_badges: &'a BTreeMap<AssetId, String>,
     pub picked_step: Option<&'a StepId>,
     pub override_hash: u64,
@@ -1016,11 +1104,13 @@ fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
     h
 }
 
-/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts` and
-/// `warning_badges`) so [`CanvasKey`] and [`RailGraphKey`] stay `Copy` and
-/// invalidate whenever row counts or warning badges change.
+/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts`,
+/// `cte_measurements`, and `warning_badges`) so [`CanvasKey`] and
+/// [`RailGraphKey`] stay `Copy` and invalidate whenever row counts, CTE
+/// schemas/estimates, or warning badges change.
 fn hash_graph_metadata(
     row_counts: &BTreeMap<AssetId, u64>,
+    cte_measurements: &BTreeMap<AssetId, CteMeasurement>,
     warning_badges: &BTreeMap<AssetId, String>,
 ) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1035,6 +1125,22 @@ fn hash_graph_metadata(
     for (id, count) in row_counts {
         mix(id.as_bytes());
         mix(&count.to_le_bytes());
+    }
+    mix(&[0xfd]);
+    for (id, cte) in cte_measurements {
+        mix(id.as_bytes());
+        mix(&(cte.columns.len() as u64).to_le_bytes());
+        for col in &cte.columns {
+            mix(col.name.as_bytes());
+            mix(col.data_type.as_bytes());
+        }
+        match cte.estimated_rows {
+            Some(est) => {
+                mix(&[1]);
+                mix(&est.to_le_bytes());
+            }
+            None => mix(&[0]),
+        }
     }
     mix(&[0xfe]);
     for (id, badge) in warning_badges {
@@ -1289,6 +1395,12 @@ pub struct CanvasKey {
     dev_width: u32,
     dev_height: u32,
     dark: bool,
+    /// Whether the node raster omits its opaque canvas backdrop so the optional
+    /// ambient field layer can show through behind the nodes. Contains no time
+    /// term: animating the ambient field never invalidates the node texture.
+    transparent_canvas: bool,
+    /// Which of the graph's three drawings the raster holds.
+    detail: GraphDetail,
     /// Which view chip draws filled — a raster input like the others, because
     /// leaving the graph for a view and coming back to it changes the fill and
     /// moves no card.
@@ -1523,6 +1635,28 @@ impl ProtocolDoc {
         self.condition_edit.take()
     }
 
+    /// Ask to reveal the written local file or folder `path` in the system file
+    /// browser, from the Step section's **Reveal in Finder** button.
+    pub fn ask_reveal_output(&mut self, path: &std::path::Path) {
+        self.reveal_output_ask = Some(path.to_path_buf());
+    }
+
+    /// Take the local output path a reader asked to reveal this frame, if any.
+    pub fn take_reveal_output_ask(&mut self) -> Option<PathBuf> {
+        self.reveal_output_ask.take()
+    }
+
+    /// Ask to copy the remote URI `uri` to the clipboard, from the Step
+    /// section's **Copy URI** button.
+    pub fn ask_copy_uri(&mut self, uri: &str) {
+        self.copy_uri_ask = Some(uri.to_string());
+    }
+
+    /// Take the remote URI a reader asked to copy this frame, if any.
+    pub fn take_copy_uri_ask(&mut self) -> Option<String> {
+        self.copy_uri_ask.take()
+    }
+
     /// A document over `model`, rastering through `host`.
     #[must_use]
     pub fn new(model: ProtocolModel, host: EguiCanvasHost) -> Self {
@@ -1549,6 +1683,7 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            editable_sinks: std::collections::BTreeSet::new(),
             holds_manifest: false,
             edit_step_ask: None,
             step_settings: None,
@@ -1556,6 +1691,9 @@ impl ProtocolDoc {
             run_params: Vec::new(),
             filter_condition: None,
             condition_edit: None,
+            sink_output: None,
+            reveal_output_ask: None,
+            copy_uri_ask: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1575,6 +1713,18 @@ impl ProtocolDoc {
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
+            ambient_field: false,
+            reduce_motion: false,
+            window_focused: true,
+            overlay_open: false,
+            was_overlay_open: false,
+            last_active_motion_secs: 0.0,
+            motion_time_override: None,
+            ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState::default(),
+            last_flow_dots_drawn: 0,
+            last_ambient_segments_drawn: 0,
+            last_motion_requested_repaint: false,
+            canvas_present_count: 0,
         }
     }
 
@@ -1605,6 +1755,7 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            editable_sinks: std::collections::BTreeSet::new(),
             holds_manifest: false,
             edit_step_ask: None,
             step_settings: None,
@@ -1612,6 +1763,9 @@ impl ProtocolDoc {
             run_params: Vec::new(),
             filter_condition: None,
             condition_edit: None,
+            sink_output: None,
+            reveal_output_ask: None,
+            copy_uri_ask: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1631,6 +1785,18 @@ impl ProtocolDoc {
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
+            ambient_field: false,
+            reduce_motion: false,
+            window_focused: true,
+            overlay_open: false,
+            was_overlay_open: false,
+            last_active_motion_secs: 0.0,
+            motion_time_override: None,
+            ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState::default(),
+            last_flow_dots_drawn: 0,
+            last_ambient_segments_drawn: 0,
+            last_motion_requested_repaint: false,
+            canvas_present_count: 0,
         }
     }
 
@@ -1707,7 +1873,7 @@ impl ProtocolDoc {
 
     /// Reload `inputs` after a run or save: when `inputs` belongs to the same
     /// Protocol folder on disk as the currently open model, preserve the user's
-    /// [`FoldState`] and [`FilterState`] (and when `auto_expand_failures` is
+    /// [`FoldState`], [`FilterState`] and [`FIT_GRAPH`] (and when `auto_expand_failures` is
     /// true, auto-expand any collapsed folds enclosing failed steps). The
     /// filter search keeps the keyboard too, or the letters typed next would
     /// be the graph's keys
@@ -1747,7 +1913,9 @@ impl ProtocolDoc {
         let saved_filter = same_dir.then(|| self.model.filter.clone());
         let saved_spine_filter_open = same_dir && self.model.spine_filter_open;
         let saved_search_focused = same_dir && self.model.filter_search_focused;
+        let saved_fit = same_dir && self.model.fit_graph;
         self.model = ProtocolModel::new(inputs, self.model.flow());
+        self.model.fit_graph = saved_fit;
         if let Some(mut fold_state) = saved_fold {
             // Preserve the user's fold choices for bands that already existed,
             // while inheriting fresh default open state for newly introduced
@@ -1791,6 +1959,15 @@ impl ProtocolDoc {
         self.step_values = None;
         self.filter_condition = None;
         self.condition_edit = None;
+        self.sink_output = None;
+        self.reveal_output_ask = None;
+        self.copy_uri_ask = None;
+        self.ambient_state.reset();
+        self.was_overlay_open = false;
+        self.last_active_motion_secs = 0.0;
+        self.last_flow_dots_drawn = 0;
+        self.last_ambient_segments_drawn = 0;
+        self.last_motion_requested_repaint = false;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
@@ -1854,7 +2031,11 @@ impl ProtocolDoc {
         };
         let marks_hash = hash_step_marks(input.marks);
         let picked_step_hash = hash_opt_step(input.picked_step);
-        let metadata_hash = hash_graph_metadata(input.row_counts, input.warning_badges);
+        let metadata_hash = hash_graph_metadata(
+            input.row_counts,
+            input.cte_measurements,
+            input.warning_badges,
+        );
         let key = RailGraphKey {
             generation,
             filter_gen,
@@ -1883,6 +2064,7 @@ impl ProtocolDoc {
                 filter_matches: (input.override_hash == 0 && self.model.filter_matches.active)
                     .then_some(&self.model.filter_matches),
                 row_counts: Some(input.row_counts),
+                cte_measurements: Some(input.cte_measurements),
                 warning_badges: Some(input.warning_badges),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
@@ -1967,7 +2149,7 @@ impl ProtocolDoc {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from((p.x - rect.min.x) / scale);
                         let ly = f64::from((p.y - rect.min.y) / scale);
-                        hit = hit_test(&layout, lx, ly);
+                        hit = hit_test(&layout, GraphDetail::Cards, lx, ly);
                         double_clicked = true;
                         clicked_rail = true;
                     }
@@ -1975,7 +2157,7 @@ impl ProtocolDoc {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from((p.x - rect.min.x) / scale);
                         let ly = f64::from((p.y - rect.min.y) / scale);
-                        hit = hit_test(&layout, lx, ly);
+                        hit = hit_test(&layout, GraphDetail::Cards, lx, ly);
                         clicked_rail = true;
                     }
                 }
@@ -2225,6 +2407,22 @@ impl ProtocolDoc {
         false
     }
 
+    /// How large the canvas draws the graph, `1.0` being full size.
+    ///
+    /// Under [`FIT_GRAPH`] it is the largest scale that puts the whole graph
+    /// inside the box the pane was last given, capped at full size.
+    #[must_use]
+    pub fn graph_scale(&self) -> f32 {
+        let Some(pane) = self.viewport.filter(|_| self.model.fits_graph()) else {
+            return 1.0;
+        };
+        let l = self.model.layout();
+        // A point short of the pane, so rounding never brings a scroll bar in.
+        let across = (pane.width() - 1.0) / (l.width as f32).max(1.0);
+        let down = (pane.height() - 1.0) / (l.height as f32).max(1.0);
+        across.min(down).clamp(0.01, 1.0)
+    }
+
     /// The identity of the raster this document would present right now.
     fn canvas_key(
         &self,
@@ -2235,9 +2433,10 @@ impl ProtocolDoc {
     ) -> (CanvasKey, PixelSize) {
         let (_, flow) = self.model.layout_key();
         let l = self.model.layout();
+        let scale = self.graph_scale();
         let dev = PixelSize {
-            width: ((l.width as f32) * ppp).round().max(1.0) as u32,
-            height: ((l.height as f32) * ppp).round().max(1.0) as u32,
+            width: ((l.width as f32) * scale * ppp).round().max(1.0) as u32,
+            height: ((l.height as f32) * scale * ppp).round().max(1.0) as u32,
         };
         let picked_step_hash = hash_opt_step(self.model.picked_step());
         (
@@ -2251,6 +2450,8 @@ impl ProtocolDoc {
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
+                transparent_canvas: self.ambient_field,
+                detail: GraphDetail::for_scale(scale),
                 showing: match &self.returns_to {
                     Some(crate::window::CanvasHolds::View { node, view }) => self
                         .model
@@ -2272,7 +2473,8 @@ impl ProtocolDoc {
         let marks_hash = hash_step_marks(&self.model.step_marks());
         let row_counts = self.model.graph_row_counts();
         let warning_badges = self.model.graph_warning_badges();
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash =
+            hash_graph_metadata(&row_counts, self.model.cte_measurements(), &warning_badges);
         self.canvas_key(ppp, mode, marks_hash, metadata_hash)
     }
 
@@ -2292,21 +2494,27 @@ impl ProtocolDoc {
         let row_counts = self.model.graph_row_counts();
         let warning_badges = self.model.graph_warning_badges();
         let marks_hash = hash_step_marks(&marks);
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash =
+            hash_graph_metadata(&row_counts, self.model.cte_measurements(), &warning_badges);
         let (key, dev) = self.canvas_key(ppp, mode, marks_hash, metadata_hash);
         if self.canvas.presented(&key) {
             return;
         }
+        let scale = self.graph_scale();
         let Some(host) = self.canvas.host_mut() else {
             return;
         };
-        // The raster's own page tone. The asset scene paints its own canvas
-        // rectangle over this, so it is only ever seen through the scene's
-        // antialiased edges — but it is a token either way, and resolved for
-        // the mode like every other colour this file paints. It has to be in
-        // the presented key for that to mean anything: a raster held over a
-        // mode switch would keep the tone it was baked at.
-        let base = Color::from_token(semantic(mode.is_dark()).surfaces.raised);
+        let (background, base) = if self.ambient_field {
+            (
+                brightfield_render::asset_scene::CanvasBackground::Transparent,
+                Color::TRANSPARENT,
+            )
+        } else {
+            (
+                brightfield_render::asset_scene::CanvasBackground::Opaque,
+                Color::from_token(semantic(mode.is_dark()).surfaces.raised),
+            )
+        };
         // Build the scene under an immutable borrow, then present (mutable host).
         let scene = {
             let mut s = vello::Scene::new();
@@ -2325,20 +2533,28 @@ impl ProtocolDoc {
                     .active
                     .then_some(&self.model.filter_matches),
                 row_counts: Some(&row_counts),
+                cte_measurements: Some(self.model.cte_measurements()),
                 warning_badges: Some(&warning_badges),
             };
-            brightfield_render::asset_scene::render_asset_graph_with_marks(
+            let hulls = self.model.stage_hulls();
+            brightfield_render::asset_scene::detail::render_asset_graph_at_scale_with_background(
                 &mut s,
-                self.model.layout(),
-                self.model.displayed_graph(),
-                &graph_marks,
-                mode.is_dark(),
+                &brightfield_render::asset_scene::detail::ScaledGraphRender {
+                    layout: self.model.layout(),
+                    graph: self.model.displayed_graph(),
+                    marks: &graph_marks,
+                    hulls: &hulls,
+                    scale,
+                    dark: mode.is_dark(),
+                    background,
+                },
             );
             let mut scaled = vello::Scene::new();
             scaled.append(&s, Some(kurbo::Affine::scale(f64::from(ppp))));
             scaled
         };
         let id = host.present_keyed(CANVAS_PANE, &scene, dev, base);
+        self.canvas_present_count = self.canvas_present_count.saturating_add(1);
         self.canvas.record(key, id);
     }
 }
@@ -2594,6 +2810,41 @@ mod tests {
             "the raster key does not change when the grid the canvas comes \
              back on is another node's, so the cache would go on serving the \
              raster built with the first node's chip filled"
+        );
+    }
+
+    #[test]
+    fn canvas_key_tracks_selector_match_set() {
+        let mut doc = ProtocolDoc::headless(model());
+        let (unfiltered, _) = doc.canvas_key_now(2.0, Mode::Light);
+
+        doc.model.set_filter_query("+resolved.parquet".to_string());
+        let (upstream, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            unfiltered, upstream,
+            "raster cache key must advance on the first selector narrowing"
+        );
+
+        doc.model.set_filter_query("op:splink".to_string());
+        let (op_only, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            upstream, op_only,
+            "raster cache key must advance when switching to an operator selector"
+        );
+
+        doc.model
+            .set_filter_query("op:finetype_validate".to_string());
+        let (shield_only, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            op_only, shield_only,
+            "raster cache key must advance when switching to a shield operator selector"
+        );
+
+        doc.model.clear_filters();
+        let (cleared, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            shield_only, cleared,
+            "raster cache key must advance when clearing active selectors"
         );
     }
 

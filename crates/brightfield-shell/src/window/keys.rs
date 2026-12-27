@@ -5,11 +5,9 @@
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_workbench::{arrangement, PaneKey};
-use meridian_egui::Picker;
 
 use crate::data_grid::DATA;
 use crate::editor::EDITOR;
-use crate::overlays::HelpSheet;
 use crate::protocol::OUTLINE;
 
 use super::{
@@ -208,6 +206,42 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 && !i.modifiers.mac_cmd
                 && i.consume_key(Modifiers::CTRL, Key::L)
         }),
+        "ctrl-y" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::Y)
+        }),
+        "ctrl-e" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::E)
+        }),
+        "ctrl-u" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::U)
+        }),
+        "ctrl-h" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::H)
+        }),
+        "ctrl-i" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::I)
+        }),
+        "ctrl-f" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::F)
+        }),
         // The console's tabs.
         "cmd-shift-l" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
@@ -229,6 +263,19 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 .retain(|e| !(held && matches!(e, egui::Event::Copy)));
             i.events.len() != before || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C)
         }),
+        // The grid's copy, which arrives as the chart's does, with neither
+        // Shift nor ⌥ held.
+        "cmd-c" => ctx.input_mut(|i| {
+            if i.modifiers.shift || i.modifiers.alt {
+                return false;
+            }
+            let before = i.events.len();
+            i.events.retain(|e| !matches!(e, egui::Event::Copy));
+            i.events.len() != before || i.consume_key(Modifiers::COMMAND, Key::C)
+        }),
+        // The clipboard's own text takes this key's place wherever
+        // egui turns ⌘V into a paste on (`MeridianApp::paste_table_key`).
+        "cmd-v" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::V)),
         "cmd-shift-e" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::E))
         }
@@ -267,11 +314,12 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "x" => ctx.input_mut(|i| consume_unshifted(i, Key::X)),
         "u" => ctx.input_mut(|i| consume_unshifted(i, Key::U)),
         "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
-        // The model pane's view keys.
+        // The model pane's view keys. A digit is read from the text it types, since a layout may
+        // put another symbol on its key and the digit on that key with Shift.
         "v" => ctx.input_mut(|i| consume_unshifted(i, Key::V)),
-        "1" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num1)),
-        "2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num2)),
-        "3" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num3)),
+        "1" => consume_digit(ctx, "1", Key::Num1),
+        "2" => consume_digit(ctx, "2", Key::Num2),
+        "3" => consume_digit(ctx, "3", Key::Num3),
         // The model pane's reshape keys. Their bare letters refuse a held Shift
         // (`shift_z_unfolds_rather_than_folds` in `tests/model_reshape.rs`): egui's `consume_key`
         // lets a Shift the pattern does not name through, so a bare `z` would take the `shift-z`
@@ -320,16 +368,40 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-s" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::S)),
         "shift-v" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::V)),
         "shift-y" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Y)),
-        // egui 0.35 has no key for `&`, so it is read from the text the keystroke makes,
-        // whichever key a layout puts it on.
-        "&" => ctx.input_mut(|i| {
-            let before = i.events.len();
-            i.events
-                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "&"));
-            i.events.len() != before
-        }),
+        // egui 0.35 has no key for `&` or `*`, so a symbol is read from the text the keystroke
+        // makes, whichever key a layout puts it on.
+        "&" => consume_typed(ctx, "&"),
+        "|" => consume_typed(ctx, "|"),
+        "*" => consume_typed(ctx, "*"),
+        "4" => consume_digit(ctx, "4", Key::Num4),
+        "5" => consume_digit(ctx, "5", Key::Num5),
+        // Unshifted. ⌘, is Preferences.
+        "," => ctx.input_mut(|i| consume_unshifted(i, Key::Comma)),
         _ => false,
     }
+}
+
+/// Consume `symbol` typed, and answer whether it was.
+fn consume_typed(ctx: &egui::Context, symbol: &str) -> bool {
+    ctx.input_mut(|i| {
+        let before = i.events.len();
+        i.events
+            .retain(|e| !matches!(e, egui::Event::Text(t) if t == symbol));
+        i.events.len() != before
+    })
+}
+
+/// Consume `digit` typed, with the press of `key` that typed it, and answer whether it was.
+fn consume_digit(ctx: &egui::Context, digit: &str, key: egui::Key) -> bool {
+    let typed = consume_typed(ctx, digit);
+    if typed {
+        ctx.input_mut(|i| {
+            i.events.retain(
+                |e| !matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key),
+            );
+        });
+    }
+    typed
 }
 
 /// Consume a press of `key` with no modifier held, Shift included, and answer whether there was
@@ -548,12 +620,12 @@ impl MeridianApp {
             .quick_open
             .is_some_and(|t| (!typing || t.starts_with("cmd-")) && consume_token(ctx, t));
         if palette {
-            self.open_palette_for_canvas(graph_on_canvas);
+            self.open_palette_for_canvas(ctx, graph_on_canvas);
             self.answered("open-palette");
         } else if quick_open {
             if !self.refuse_key(ctx, QUICK_OPEN) {
                 self.answered(QUICK_OPEN);
-                self.open_quick_open();
+                self.open_quick_open(ctx);
             }
         } else if self.graph_filter_header_visible() && pressed(self.overlay_keys.jump) {
             ctx.input_mut(|i| {
@@ -565,7 +637,7 @@ impl MeridianApp {
             self.answered("focus-jump");
             ctx.request_repaint();
         } else if pressed(self.overlay_keys.help) {
-            self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+            self.open_help(ctx);
             self.answered("open-help");
         }
     }
@@ -745,7 +817,7 @@ impl MeridianApp {
         }
     }
 
-    /// Open the console, or put it away to its one line, if the registry's
+    /// Open the console, or put it away, if the registry's
     /// `toggle-console` keystroke is down this frame, and open it on a tab if
     /// that tab's keystroke is. Gated exactly as [`Self::home_key`] is.
     pub(super) fn console_key(&mut self, ctx: &egui::Context) {
@@ -814,9 +886,9 @@ impl MeridianApp {
             DispatchContext::ShelfFocused
         } else if focus == Some(PaneKey::new(EDITOR)) {
             DispatchContext::EditorFocused
-        } else if self.grid_has_focus() {
+        } else if self.grid_has_keys() {
             DispatchContext::GridFocused
-        } else if self.versions_hold {
+        } else if self.versions_hold && self.versions_are_shown() {
             DispatchContext::VersionsFocused
         } else if self.graph_on_canvas() || focus == Some(PaneKey::new(OUTLINE)) {
             DispatchContext::ProtocolFocused
@@ -828,11 +900,33 @@ impl MeridianApp {
     /// The key that performs `longname` where the keys are now, as its keycap
     /// reads.
     pub(super) fn keycap_of(&self, longname: &str) -> Option<String> {
-        crate::ribbon::keycap_of(
-            longname,
-            self.dispatch_context(),
-            brightfield_keys::KeyPlatform::host(),
-        )
+        self.keycap_of_in(longname, self.dispatch_context())
+    }
+
+    /// The key that performs `longname` in `dispatch`, as its keycap reads,
+    /// honouring [`Self::add_sources_takes_the_key_in`] so the ribbon, its
+    /// refusal popovers and the status band's key reminder agree on `A`.
+    pub(super) fn keycap_of_in(
+        &self,
+        longname: &str,
+        dispatch: brightfield_keys::DispatchContext,
+    ) -> Option<String> {
+        let platform = brightfield_keys::KeyPlatform::host();
+        let keycap = crate::ribbon::keycap_of(longname, dispatch, platform);
+        let Some(token) = self.browser_binding else {
+            return keycap;
+        };
+        let browser_keycap = brightfield_keys::keys_label(token, platform);
+        let affected = longname == crate::protocol::OPEN_SOURCES_BROWSER
+            || keycap.as_ref() == Some(&browser_keycap);
+        if !affected || !self.add_sources_takes_the_key_in(dispatch) {
+            return keycap;
+        }
+        if longname == crate::protocol::OPEN_SOURCES_BROWSER {
+            Some(browser_keycap)
+        } else {
+            None
+        }
     }
 
     /// Split the canvas, or close the pane without focus, if the registry's
@@ -936,6 +1030,12 @@ impl MeridianApp {
         self.ws().focus() == Some(PaneKey::new(DATA))
     }
 
+    /// Whether the grid's keys are read: it has the focus, and the Versions panel, which a
+    /// command or a press gives the keys without moving that focus, does not hold them.
+    fn grid_has_keys(&self) -> bool {
+        self.grid_has_focus() && !(self.versions_hold && self.versions_are_shown())
+    }
+
     /// Move the grid's cursor for whichever of the grid's keys is down this
     /// frame.
     ///
@@ -954,15 +1054,51 @@ impl MeridianApp {
         if graph_on_canvas
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
-            || !self.grid_has_focus()
+            || !self.grid_has_keys()
         {
             return;
+        }
+        // A click on a label highlights none of it, but egui keeps a caret
+        // there and would copy the whole label. A double click's word is
+        // highlighted later in this frame.
+        if ctx.input(|i| i.pointer.primary_clicked() && !i.modifiers.shift) {
+            ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+                labels.clear_selection();
+            });
         }
         // A shifted key before its bare letter: egui lets a held Shift the pattern does not name
         // through, so a bare `l` taken first would take the `shift-l` that limits rows.
         let mut bindings = self.grid_bindings.clone();
-        bindings.sort_by_key(|(token, _)| !token.starts_with("shift-"));
+        bindings
+            .sort_by_key(|(token, _)| (!token.starts_with("cmd-"), !token.starts_with("shift-")));
         for (token, longname) in bindings {
+            // The keys that copy, or say what they need.
+            if crate::grid_copy::COPY_VERBS.contains(&longname) {
+                // Text highlighted in a label, such as why a preview was
+                // refused, is what ⌘C copies while it is highlighted.
+                if token == "cmd-c"
+                    && ctx
+                        .with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+                            labels.has_selection()
+                        })
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                if consume_token(ctx, token) && !self.refuse_key(ctx, longname) {
+                    self.answered(longname);
+                    self.copy_from_grid(ctx, longname);
+                }
+                continue;
+            }
+            // The keys that mark rows, on the same terms.
+            if crate::row_marks::MARK_VERBS.contains(&longname) {
+                if consume_token(ctx, token) && !self.refuse_key(ctx, longname) {
+                    self.answered(longname);
+                    self.mark_verb(ctx, longname);
+                }
+                continue;
+            }
             // The check form's key opens the check form in the inspector.
             if longname == crate::check_form::ADD_CHECK_VERB {
                 if self.took(ctx, token, longname) {
@@ -1068,6 +1204,19 @@ impl MeridianApp {
         if !self.versions_hold {
             return false;
         }
+        self.versions_are_shown()
+    }
+
+    /// Whether the console is open on the Versions panel and actually drawn on
+    /// the current surface (the front door, Model view, and empty Protocols
+    /// draw no console rail).
+    pub(super) fn versions_are_shown(&self) -> bool {
+        if self.front_door_is_live()
+            || self.model.as_deref().is_some_and(super::ModelDoc::shown)
+            || self.empty_protocol.is_some()
+        {
+            return false;
+        }
         let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
         let panes = region_panes(ledger);
         !self.collapsed.contains(&ledger.id)
@@ -1102,11 +1251,51 @@ impl MeridianApp {
     /// not write.
     pub(super) fn versions_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let clicked = self.charts.doc.versions_mut().take_step_back_click();
-        if graph_on_canvas || !self.versions_has_focus() {
+        // Drain `take_press()` before inspecting `graph_on_canvas` so a click
+        // inside the panel over the Graph does not leave `pressed_in` pending
+        // to steal focus after switching to Grid
+        // (`graph_versions_p_toggles_symmetrically_and_click_does_not_steal_grid_focus`).
+        let focused = self.versions_has_focus();
+        // The Protocol's versions need no chart on the canvas, so the keys act
+        // over the graph too.
+        let of_protocol = self.charts.doc.versions().lists_protocol();
+        if graph_on_canvas && !of_protocol {
+            if self.charts.doc.return_to_now() {
+                self.rebind_shelf();
+                ctx.request_repaint();
+            }
+            if !focused {
+                self.versions_hold = false;
+                return;
+            }
+            // Chart version cursor previews do not act over the Graph, but `p`
+            // still switches back to the Protocol's versions while the panel
+            // holds focus.
+            if self.overlay.is_none() && !ctx.egui_wants_keyboard_input() {
+                for (token, longname) in versions_bindings() {
+                    if longname == crate::versions::OPEN_PROTOCOL_VERSIONS
+                        && self.took(ctx, token, longname)
+                    {
+                        self.open_protocol_versions(ctx);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if !focused {
             self.versions_hold = false;
             if self.charts.doc.return_to_now() {
                 self.rebind_shelf();
                 ctx.request_repaint();
+            }
+            return;
+        }
+        if of_protocol {
+            if clicked {
+                self.step_protocol_back(ctx);
+            } else if self.overlay.is_none() && !ctx.egui_wants_keyboard_input() {
+                self.protocol_versions_keys(ctx);
             }
             return;
         }
@@ -1119,6 +1308,13 @@ impl MeridianApp {
         }
         for (token, longname) in versions_bindings() {
             let on_row = self.charts.doc.versions().cursor().is_some();
+            if longname == crate::versions::OPEN_PROTOCOL_VERSIONS {
+                if self.took(ctx, token, longname) {
+                    self.open_protocol_versions(ctx);
+                    return;
+                }
+                continue;
+            }
             let acted = match longname {
                 "move-version-cursor-down" | "move-version-cursor-up" => {
                     self.took(ctx, token, longname)
@@ -1145,6 +1341,37 @@ impl MeridianApp {
                 self.rebind_shelf();
                 ctx.request_repaint();
             }
+        }
+    }
+
+    /// [`Self::versions_keys`] over the Protocol's versions: the cursor leaves
+    /// the canvas as it is, and Enter steps the Protocol back
+    /// ([`Self::step_protocol_back`]).
+    fn protocol_versions_keys(&mut self, ctx: &egui::Context) {
+        for (token, longname) in versions_bindings() {
+            let on_row = self.charts.doc.versions().cursor().is_some();
+            let taken = match longname {
+                "step-back-to-version" | "return-to-now" => {
+                    on_row && consume_versions_token(ctx, token) && self.note(longname)
+                }
+                _ => self.took(ctx, token, longname),
+            };
+            if !taken {
+                continue;
+            }
+            match longname {
+                "step-back-to-version" => return self.step_protocol_back(ctx),
+                "return-to-now" => self.charts.doc.versions_mut().clear_cursor(),
+                crate::versions::OPEN_PROTOCOL_VERSIONS => {
+                    self.open_protocol_versions(ctx);
+                    return;
+                }
+                _ => {
+                    let down = longname == "move-version-cursor-down";
+                    self.charts.doc.versions_mut().move_cursor(down);
+                }
+            }
+            ctx.request_repaint();
         }
     }
 }

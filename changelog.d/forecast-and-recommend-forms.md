@@ -8,7 +8,3 @@
 ### Fixed
 
 - A list of numbers in an operator's form is saved as numbers. It was saved as text, which arc refused.
-
-### Changed
-
-- Two operators take arc's new titles: **Unpack an archive**, which now names tar and gzip archives beside zip, and **Fetch from a store or file server**.

@@ -45,7 +45,7 @@ cargo nextest run -p brightfield-shell --test gpu --test-threads 1 dashboard_bas
 cargo nextest run -p brightfield-shell --features managed-edition --test managed grant_on_open::
 ```
 
-A bare filter matches anywhere in a test's name, so `snapshot::` also runs `editor_snapshot::`, `edition::` also runs `beyond_edition::`, and `grants::` also runs `child_grants::`. Anchor it when that matters: `-E 'test(/^snapshot::/)'`.
+A bare filter matches anywhere in a test's name, so `snapshot::` also runs `editor_snapshot::`, `edition::` also runs `beyond_edition::`, and `grants::` also runs `child_grants::`. Anchor it when that matters: `-E 'test(/^snapshot::/)'`. In a command with several filters, one that matches nothing is not reported while another matches, so read the output for tests from every file the command names.
 
 A pull request's gate leaves these three targets to the nightly (`docs/pull-request-gate.md`), so run the files a change touches before pushing. `cargo xtask ci --step test-default --nightly` and `--step test-one-thread --nightly` run the whole of each group.
 
@@ -62,7 +62,7 @@ A test that runs its own executable again, as `front_door`'s network-denied test
 
 `tests/support/` holds scenes, fixtures and stubs. Each root declares it once with `mod support;`, and a test file takes a part with `use crate::support::<part>;`. Before the suites, each file compiled its own copy of each part through a `#[path]` attribute, 87 copies in all.
 
-`tests/support/harness.rs` holds the small helpers many files carried a copy of: `runner`, `housing`, `example`, `capture_path`, `screen`, `button`, `click_at`, `press`, `key_down`, `command`, `compose`, `said`, `about`, `painted`, `collect_text` and `near`. A file imports the ones it uses, under its own name for one where that differed (`use crate::support::harness::{button as button_at};`).
+`tests/support/harness.rs` holds the small helpers many files carried a copy of: `runner`, `housing`, `example`, `capture_path`, `screen`, `button`, `click_at`, `press`, `key_down`, `command`, `compose`, `said`, `about`, `painted`, `collect_text` and `near`. A file imports the ones it uses, under its own name for one where that differed (`use crate::support::harness::{button as button_at};`). It also holds `open_console` and `open_console_tab`: a console put away draws nothing, so no click on it opens it, and a test that wants one of its tabs opens it first by its key, or by the status band's run status while a field holds the keyboard, and then clicks the tab's name on its strip.
 
 A helper went there when its copies were the same but for comments and layout: 229 copies of those sixteen, 1,645 lines. A copy that behaves differently from the shared one, a `scratch` that names its own folder or a `frame` at another window size, stays in its file. Unifying those would be rewriting tests, so they were left; before adding a helper to a new test file, look in the harness and in `scenes.rs` first.
 
@@ -98,7 +98,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 199 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 205 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -203,6 +203,9 @@ Things the audit saw and left alone:
 | `gallery_vertical_tab_light` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The vertical tab specimen in this theme. (judged as class, PNG not opened) |
 | `geo_quantile_dark` | `geo_quantile_baseline.rs::the_quartile_choropleth_dark_baseline` | keep | The same choropleth and legend in dark. |
 | `geo_quantile_light` | `geo_quantile_baseline.rs::the_quartile_choropleth_light_baseline` | keep | Whole window at 1032x660 over `examples/geo-quantile.yaml`: four region fills in the quantile ramp and the stepped legend with five edge labels. |
+| `graph_fit_names_dark` | `graph_fit_baseline.rs::a_fitted_graph_names_its_nodes_in_dark` | keep | Whole window at 1440x900 with the `edgar_gleif` graph fully open, fitted and flowing down, over a run in which one step failed: each node as its name on a plane tinted by how its step ran, names on two lines or cut in the middle. |
+| `graph_fit_names_light` | `graph_fit_baseline.rs::a_fitted_graph_names_its_nodes_in_light` | keep | The same graph and run in light, flowing across. |
+| `graph_fit_stages_light` | `graph_fit_baseline.rs::a_fitted_graph_too_small_for_names_shows_its_stages` | keep | The same graph and run in a 900x700 window: one tinted shape per stage, every stage name drawn over the shapes it overlaps, and the ring round the selected node's stage. |
 | `graph_picked_step_dark` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | The same picked-step graph in dark, with focus-ink part borders, tinted part planes, highlighted edges, and the unfolded Step section. |
 | `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint, and `s step` in the status band. |
 | `legend_hero_diverging_dark` | `legend_baseline.rs::the_diverging_hero_legend_dark_baseline` | keep | The same in dark, where the ramp's midpoint ink differs (dark middle rather than white). |
@@ -262,6 +265,9 @@ Things the audit saw and left alone:
 | `shelf_fallback_card_light` | `shelf_fallback.rs::the_card_light_matches_its_baseline` | keep | The floating card hung from the cell: one-pixel rule, hard shadow, the column list with its distribution strips. |
 | `shelf_fallback_settings_card_dark` | `shelf_fallback.rs::the_settings_card_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_fallback_settings_card_light` | `shelf_fallback.rs::the_settings_card_light_matches_its_baseline` | keep | The card turned to settings at its 320 width: a row of each state (auto ring, set dot) inside the card's frame, the foot wrapped to the wider card. |
+| `shelf_dots_sized_by_a_column` | `shelf_label_and_size.rs::dots_sized_by_a_third_column_baseline` | keep | The composed scatter plot (`date` against `temp_max`) with dots sized by `wind` on a square-root scale. |
+| `shelf_label_over_bars` | `shelf_label_and_size.rs::a_value_over_each_bar_baseline` | keep | The composed vertical bar chart of each weather's average `wind` with the rounded figure (`3.67`, `4.6`, `2.9`) standing clear above each bar, including the tallest. |
+| `shelf_label_over_bars_across` | `shelf_label_and_size.rs::a_value_past_each_bar_across_baseline` | keep | The composed horizontal bar chart of each weather's average `wind` with the rounded figure (`2.9`, `4.6`, `3.67`) standing past each bar's right end, including the longest. |
 | `shelf_settings_colour_domain_row_dark` | `shelf_settings_colour.rs::colours_domain_row_dark_matches_its_baseline` | replace, kept: the row's drawn text and ink are not asserted yet | The same in dark. |
 | `shelf_settings_colour_domain_row_light` | `shelf_settings_colour.rs::colours_domain_row_light_matches_its_baseline` | replace, kept: the row's drawn text and ink are not asserted yet | One row found by typing "dom": "auto · 0 to 10" muted, the auto word, chips and a ring. |
 | `shelf_settings_colour_scale_diverging_dark` | `shelf_settings_colour.rs::colours_scale_row_diverging_dark_matches_its_baseline` | replaced by assertions, PNG removed | The same in dark. |
@@ -306,10 +312,10 @@ Things the audit saw and left alone:
 | `protocol_cte_dark` | `surfaces.rs::protocol_cte_dark_surface` | keep | The same fold in dark. |
 | `protocol_cte_light` | `surfaces.rs::protocol_cte_light_surface` | keep | The DAG with the CTE fold open on `sec_entities` (extra `ck`/`tk` nodes, re-laid edges), which only pixels can see. |
 | `protocol_dark` | `surfaces.rs::protocol_dark_surface` | keep | The same in dark, the DAG raster's ink included (the white-sheet regression it was drawn for). |
-| `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: spine rail, DAG raster (nodes, edges, selection), inspector, console. |
+| `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: the title band with its stage tabs, the spine rail, the graph (nodes, edges, selection) and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band with the graph's key line. |
 | `protocol_steps_light` | `surfaces.rs::protocol_steps_light_surface` | keep | The Protocol window after shift-S: the Steps sheet rendered on the canvas with its "Steps" head, six columns, row wash on the cursor row, and the sheet's status lead and key hints. |
 | `shell_dark` | `surfaces.rs::shell_dark_surface` | keep | The same window in dark, including the chart raster composed in dark. |
-| `shell_light` | `surfaces.rs::shell_light_surface` | keep | Whole window booted on a composed dashboard: title band, ribbon, three rails, console, and the Vello chart raster. |
+| `shell_light` | `surfaces.rs::shell_light_surface` | keep | Whole window booted on a composed dashboard: the title band with its stage tabs, the navigator, the canvas with the Vello chart raster and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band. |
 | `shell_palette_open_dark` | `surfaces.rs::shell_palette_open_dark_surface` | keep | The same overlay in dark. |
 | `shell_palette_open_light` | `surfaces.rs::shell_palette_open_light_surface` | keep | The command palette open over the chart: scrim, card, greyed rows with their reasons, key chips, foot. |
 | `typed_formats_dark` | `typed_formats_baseline.rs::light_and_dark_pngs_match` | keep | The same composed in dark. |
@@ -325,4 +331,4 @@ Things the audit saw and left alone:
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
 | `versions_step_back_light` | `versions_step_back.rs::the_versions_cursor_light_baseline` | keep | The panel with the cursor on the older version: row wash, the Step back control and Enter chip, the chart drawn as that version, the status line. |
 | `workflow_graph_dark` | `workflow_graph_baseline.rs::the_workflow_graph_dark_baseline` | keep | The graph in dark. |
-| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine (with no redundant `grid` sub-row), the right rail open on its Inspector tab showing Step alone, `s step` in the status band, and the console collapsed to its strip. |
+| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine (with no redundant `grid` sub-row), the right rail open on its Inspector tab showing Step alone, `s step` in the status band, and the console put away. |
