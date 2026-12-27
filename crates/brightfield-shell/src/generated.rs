@@ -981,7 +981,8 @@ pub fn recorded_request(model: &str) -> Option<crate::operation::StepRequest> {
 
 /// Whether `model` is a step that writes a file, a folder or a remote address
 /// and makes no table: one `COPY ... TO`, after any `LOAD`, `SET VARIABLE`,
-/// and `SET <option>` statements.
+/// `SET <option>`, and read-only `SELECT` guard statements (such as `write-xml`'s
+/// working-column guard).
 #[must_use]
 pub fn is_sink_model(model: &str) -> bool {
     use brightfield_engine::extensions::{statement_kinds, StatementKind};
@@ -999,7 +1000,10 @@ pub fn is_sink_model(model: &str) -> bool {
             && before.iter().all(|kind| {
                 matches!(
                     kind,
-                    StatementKind::Load | StatementKind::SetVariable | StatementKind::SetOption
+                    StatementKind::Load
+                        | StatementKind::SetVariable
+                        | StatementKind::SetOption
+                        | StatementKind::Select
                 )
             })
     })
@@ -1073,6 +1077,7 @@ pub fn recorded_operation(
         group: None,
         tags: &[],
         secrets: &[],
+        connection: None,
     })
     .map_err(|e| e.to_string())?;
     Ok((built.model == model).then_some(built))
@@ -2169,7 +2174,7 @@ fn read_generated(
     let Ok(manifest) = brightfield_protocol::parse_manifest_str(manifest_text) else {
         return Ok(None);
     };
-    let Some((load, rest)) = manifest.steps.split_first() else {
+    let Some((load, rest)) = manifest.top_level_steps().split_first() else {
         return Ok(None);
     };
     if rest.is_empty() {
@@ -2372,7 +2377,7 @@ pub fn generated_protocol_of_one_source(
         return Ok(None);
     };
     let (own, recorded): (Vec<_>, Vec<_>) = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .partition(|step| made_with.contains(&step.name));
     let made: BTreeSet<String> = own
@@ -2429,7 +2434,7 @@ pub fn generated_protocol_of_folder_table(
     let mut read = Vec::new();
     let mut listed = Vec::new();
     for step in manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| !made_with.contains(&step.name))
     {
@@ -2498,7 +2503,7 @@ pub fn generated_protocol_of_hand_written_table(
     source: &crate::one_step::OneStepProtocol,
 ) -> Option<GeneratedProtocol> {
     let authors: std::collections::HashSet<String> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| {
             !step
@@ -3717,6 +3722,7 @@ steps:
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc writes the model")
         .model

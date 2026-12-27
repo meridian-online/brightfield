@@ -1455,7 +1455,7 @@ pub fn record_check(
         &brightfield_protocol::HistoryStore::Arcform,
         dir,
     );
-    let out = if manifest.steps.is_empty() {
+    let out = if manifest.top_level_steps().is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
             runner,
@@ -1539,7 +1539,7 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    let Some(at) = before.steps.iter().position(|s| s.name == name) else {
+    let Some(at) = before.top_level_steps().iter().position(|s| s.name == name) else {
         return Ok(StepRemoval::Gone);
     };
     // The history as it stands, so the entries arc's delete adds are known for its own.
@@ -1555,20 +1555,24 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     }
     let after = read().ok();
     let expected: Vec<&str> = before
-        .steps
+        .top_level_steps()
         .iter()
         .map(|s| s.name.as_str())
         .filter(|n| *n != name)
         .collect();
     if let Some(after) = &after {
-        let left: Vec<&str> = after.steps.iter().map(|s| s.name.as_str()).collect();
+        let left: Vec<&str> = after
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         if left == expected {
-            let model = before.steps[at]
+            let model = before.top_level_steps()[at]
                 .sql
                 .as_deref()
-                .or(before.steps[at].check.as_deref());
+                .or(before.top_level_steps()[at].check.as_deref());
             let still_named = after
-                .steps
+                .top_level_steps()
                 .iter()
                 .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
             let left_behind = delete_model(dir, model.filter(|_| !still_named));
@@ -1581,9 +1585,9 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     }
     let missing = after.map(|after| {
         before
-            .steps
+            .top_level_steps()
             .iter()
-            .filter(|s| !after.steps.iter().any(|a| a.name == s.name))
+            .filter(|s| !after.top_level_steps().iter().any(|a| a.name == s.name))
             .map(|s| s.name.clone())
             .collect::<Vec<_>>()
     });

@@ -57,7 +57,7 @@ fn model(dir: &Path, name: &str) -> String {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
     let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == name)
         .unwrap_or_else(|| panic!("no step {name} in the manifest"));

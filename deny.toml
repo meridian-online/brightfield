@@ -183,33 +183,4 @@ ignore = [
   # operator reads a Windows event log with, and which uses it to decode the
   # log's ANSI strings. Drop this waiver when evtx moves off the crate.
   "RUSTSEC-2021-0153",
-  # suppaftp 8.0.5: a VULNERABILITY. A carriage return or line feed in a user
-  # name, password or path ends the FTP command it is sent in and starts
-  # another, so whoever chooses those strings can send the server commands of
-  # their own inside the signed-in session. It arrives with arcform, which
-  # moves files to and from an FTP server through it, and with opendal's FTP
-  # service, which arcform lists a server's folders through. Both ask for
-  # suppaftp 8, so the fixed 10.0.2 cannot be chosen from here. The pinned
-  # arcform refuses a control character in the address a step gives for a
-  # store (`parse_store_url`), which every FTP step is read through, so a
-  # Protocol's author cannot put a line break in the server or path a step
-  # names, and a file is sent under the name in that address, not its own. What
-  # still reaches the client unchecked is the user name and password, and the
-  # names a server returns in a listing. A returned name is only sent back to
-  # that server. The user name and password come from the analyst's
-  # environment or saved credentials, or from a `dotenv:` file in the
-  # Protocol's folder, which its author can write; an author who supplies the
-  # sign-in that way sends commands in a session of their own and not the
-  # analyst's. A temporary waiver: arcform's main has since moved to suppaftp
-  # 10.0.2, the fixed release (meridian-online/arcform pull request 430). Drop
-  # it when the arc pin here moves past that change.
-  "RUSTSEC-2026-0271",
-  # async-std 1.13.2 and pin-utils 0.1.1: unmaintained-crate NOTICES, not
-  # vulnerabilities. async-std is discontinued, and pin-utils arrives under
-  # it. Both come with suppaftp 8.0.5, the FTP client above, whose async
-  # client is built on async-std. arcform and opendal's FTP service ask for
-  # suppaftp 8, so neither can be moved from here. Drop these with the waiver
-  # above, when arcform and opendal move to a suppaftp that is off async-std.
-  "RUSTSEC-2025-0052",
-  "RUSTSEC-2026-0441",
 ]

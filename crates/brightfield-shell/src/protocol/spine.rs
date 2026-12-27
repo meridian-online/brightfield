@@ -1842,7 +1842,7 @@ impl ProtocolModel {
                         .get(node_id)
                         .is_some_and(|meta| meta.materialized || meta.in_place)
                     || producer.is_some_and(|step| {
-                        self.is_sink_step(step) && self.step_produced_output_exists(step)
+                        self.step_produced_output_exists(step) && self.is_sink_step(step)
                     })
             }
         };

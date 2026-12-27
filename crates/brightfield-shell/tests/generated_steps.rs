@@ -83,7 +83,7 @@ fn model_of(dir: &Path, name: &str) -> PathBuf {
     let text = manifest(dir);
     let parsed = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let step = parsed
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == name)
         .expect("the step is in the manifest");
