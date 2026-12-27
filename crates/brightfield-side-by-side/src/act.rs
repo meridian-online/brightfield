@@ -12,7 +12,7 @@ use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::pick::{as_value, Pick};
 use brightfield_shell::pipeline::{AxisBound, Composed, GestureBinding, LiveDashboard, PlotHandle};
-use brightfield_spec::analysis::{build_legend_bindings, BrushKind, ChannelField, ComponentPath};
+use brightfield_spec::analysis::{legend_places, BrushKind, ChannelField, ComponentPath};
 use brightfield_spec::ast::{declared_table, MarkData, SpecValue};
 use brightfield_spec::layout::collect_input_nodes;
 use brightfield_spec::vocab::InputKind;
@@ -460,20 +460,19 @@ fn predicate(binding: &GestureBinding, plot: &PlotHandle, value: &Value) -> Opti
     }
 }
 
-/// A legend's one value, which the capture holds inside its row.
-fn point(field: Option<&ChannelField>, value: &Value) -> Option<SqlPredicate> {
+/// The name a click on a legend chose, which the capture holds inside its
+/// row, as the text the legend's row is labelled with.
+fn name(value: &Value) -> Option<String> {
     let mut v = value;
     while let Some(inner) = v.get(0) {
         v = inner;
     }
-    let value = v
-        .as_f64()
-        .map_or_else(|| ScalarValue::Text(text(v)), ScalarValue::Float);
-    Some(SqlPredicate::Point {
-        column: field?.clause(quote),
-        values: vec![value],
-        meta: None,
-    })
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 /// A pan or a zoom, as the frame it leaves in view.
@@ -543,27 +542,51 @@ fn navigate(action: &Action, plot: &PlotHandle) -> Doing {
     )
 }
 
-/// A click on a legend's swatch.
+/// A click on a row of a legend, or a brush along its ramp, as the window
+/// publishes it: under the legend's own name, which spares nothing, so its
+/// plot is filtered with the rest.
+///
+/// The legend is the one the action names: of the legends that read the plot,
+/// in the order Mosaic lists them ([`legend_places`]), the one at the action's
+/// index, which must show the action's channel.
 fn legend(action: &Action, dash: &LiveDashboard, plot: Option<&str>) -> Doing {
-    let bindings = build_legend_bindings(dash.spec(), &mut Vec::new());
-    let Some(binding) = bindings
+    let of_plot: Vec<_> = legend_places(dash.spec())
+        .into_iter()
+        .filter(|place| plot.is_some() && place.plot_path.as_deref() == plot)
+        .collect();
+    let Some(place) = action.legend.and_then(|index| of_plot.get(index)) else {
+        return Doing::Unable("the plot has no such legend".to_string());
+    };
+    if let Some(channel) = action.channel.as_deref() {
+        if place.channel.wire_name() != channel {
+            return Doing::Unable(format!(
+                "the legend there shows {}",
+                place.channel.wire_name()
+            ));
+        }
+    }
+    let acts = dash.legend_acts();
+    let Some(act) = acts
         .iter()
-        .find(|b| Some(b.plot_path.0.as_str()) == plot)
+        .find(|act| act.binding.legend_path.0 == place.legend_path)
     else {
         return Doing::Unable("the legend selects nothing".to_string());
     };
-    if action.action != "click" {
-        return Doing::Unable(format!("a legend takes no {}", action.action));
+    let Some(selection) = action.selections.first() else {
+        return Doing::Unable("nothing selected".to_string());
+    };
+    if selection.name.as_deref() != Some(act.binding.selection.as_str()) {
+        return Doing::Unable(format!("the legend writes ${}", act.binding.selection));
     }
-    let field = ChannelField::Column(binding.column.clone());
-    match action
-        .selections
-        .first()
-        .and_then(|s| point(Some(&field), &s.value))
-    {
-        // Under the legend's own name, which spares nothing: its plot is
-        // filtered with the rest.
-        Some(p) => select(&binding.selection, &binding.contributor, p),
+    let predicate = match action.action.as_str() {
+        "click" => {
+            name(&selection.value).map(|name| act.names_clause(vec![ScalarValue::Text(name)]))
+        }
+        "brush" => numbers(&selection.value).map(|[lo, hi]| act.span_clause(lo, hi)),
+        other => return Doing::Unable(format!("a legend takes no {other}")),
+    };
+    match predicate {
+        Some(p) => select(&act.binding.selection, &act.binding.contributor, p),
         None => Doing::Unable("nothing selected".to_string()),
     }
 }
@@ -755,6 +778,90 @@ fn count(dash: &LiveDashboard, table_sql: &str, predicate: &SqlPredicate) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clause the action `action` publishes over `dash`, as SQL, or why it
+    /// could not be taken.
+    fn published(dash: &LiveDashboard, action: serde_json::Value) -> Result<String, String> {
+        let action: Action = serde_json::from_value(action).expect("an action");
+        let plots = encode::marks_by_plot(dash.spec());
+        let plot = action.plot.and_then(|p| plots.get(p)).map(|x| x.0.as_str());
+        match legend(&action, dash, plot) {
+            Doing::Apply(steps, _) => match steps.as_slice() {
+                [Interaction::Select {
+                    name,
+                    contributor,
+                    predicate,
+                }] => Ok(format!("{name} {} {predicate}", contributor.0)),
+                other => Err(format!("{other:?}")),
+            },
+            Doing::Unable(why) => Err(why),
+        }
+    }
+
+    /// A legend action reaches the legend it names: the plot's, at the index
+    /// counted over the legends in the plot's own list and then those that
+    /// stand alone, including one that names no selection. A click publishes
+    /// the name and a brush the range, each under that legend's own name, and
+    /// an action whose channel or selection is another legend's is not taken.
+    #[test]
+    fn a_legend_action_publishes_for_the_legend_it_names() {
+        let yaml = r"
+params:
+  domain: [foo, bar]
+data:
+  t:
+  - { value: foo, n: 10 }
+  - { value: bar, n: 60 }
+vconcat:
+- plot:
+  - { legend: color }
+  - { legend: color, as: $names }
+  name: first
+  colorDomain: $domain
+- legend: color
+  for: first
+  as: $others
+- plot:
+  - { mark: dot, data: { from: t }, x: n, y: n, opacity: n }
+  - { legend: opacity, as: $span }
+- plot:
+  - { mark: dot, data: { from: t, filterBy: $names }, x: n, y: n }
+";
+        let mut dash = LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.present().expect("presents");
+        let click = |plot: usize, legend: usize, name: &str| {
+            serde_json::json!({
+                "plot": plot, "legend": legend, "channel": "color", "action": "click",
+                "selections": [{ "name": name, "value": [["foo"]] }],
+            })
+        };
+        assert_eq!(
+            published(&dash, click(0, 1, "names")).as_deref(),
+            Ok("names root/vconcat[0]/plot[1]#spares=nothing \"value\" = 'foo'")
+        );
+        assert_eq!(
+            published(&dash, click(0, 2, "others")).as_deref(),
+            Ok("others root/vconcat[1]#spares=nothing \"value\" = 'foo'")
+        );
+        // The first legend of the plot names no selection, the third writes
+        // another, and the plot has no fourth.
+        assert!(published(&dash, click(0, 0, "names")).is_err());
+        assert!(published(&dash, click(0, 2, "names")).is_err());
+        assert!(published(&dash, click(0, 3, "names")).is_err());
+        assert!(published(&dash, click(1, 1, "names")).is_err());
+
+        let brush = |channel: &str| {
+            serde_json::json!({
+                "plot": 1, "legend": 0, "channel": channel, "action": "brush",
+                "selections": [{ "name": "span", "value": [25, 75] }],
+            })
+        };
+        assert_eq!(
+            published(&dash, brush("opacity")).as_deref(),
+            Ok("span root/vconcat[2]/plot[1]#spares=nothing (\"n\" >= 25 AND \"n\" <= 75)")
+        );
+        assert!(published(&dash, brush("color")).is_err());
+    }
 
     #[test]
     fn interval_action_over_timestamptz_writes_utc_bounds_under_another_zone() {
