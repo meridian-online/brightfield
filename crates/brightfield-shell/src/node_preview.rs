@@ -185,7 +185,7 @@ pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String>
 /// needs and that read over the network for a file not on disk.
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
     manifest
-        .steps
+        .top_level_steps()
         .iter()
         .enumerate()
         .filter_map(|(at, step)| {
@@ -247,7 +247,7 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
             .ok()
             .and_then(|db| crate::preview_connections::landed_relations(&db).ok())
             .unwrap_or_default();
-        for step in &manifest.steps {
+        for step in manifest.top_level_steps() {
             if !needs.needs(&step.name, file_written(dir, step).as_deref()) {
                 continue;
             }
@@ -291,7 +291,7 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         PreviewPlan::Sample { fetches }
     } else if network_steps(dir, manifest, &Upstream::default()).is_empty()
         && !manifest
-            .steps
+            .top_level_steps()
             .iter()
             .any(|step| exported_by(dir, step).is_some())
     {
@@ -510,7 +510,7 @@ pub fn sample_run(
     }
     // A file the node reads that another step exports is written in the copy,
     // and so has to be one of the folder's own.
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         let Some(to) = exported_by(dir, step) else {
             continue;
         };
@@ -560,7 +560,7 @@ pub fn sample_run(
     // Last first, so each index still names its step.
     let sampled: BTreeSet<usize> = fetches.iter().map(|step| step.at).collect();
     let edits: Vec<arc::spec::SpecEdit> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .enumerate()
         .rev()

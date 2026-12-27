@@ -167,7 +167,6 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("splink", Some("uv")),
     ("dlt", Some("uv")),
     ("umap_project", Some("uv")),
-    ("text_embed", Some("uv")),
     ("uv", Some("uv")),
     ("ducklake_publish", None),
     ("http_fetch", None),
@@ -231,7 +230,7 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
     let mut referenced_secrets: BTreeSet<&str> = BTreeSet::new();
     let mut referenced_connections: BTreeSet<&str> = BTreeSet::new();
     let mut beyond: Vec<BeyondEdition> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .chain(hooks.on_init.iter())
         .chain(hooks.on_success.iter())
@@ -816,7 +815,7 @@ mod tests {
             "name: ext_upper\nengine: duckdb\nsteps:\n  - name: work\n    sql: models/step.sql\n    extensions: [spatial]\n",
         )
         .expect("upper manifest base parses");
-        upper_manifest.steps[0].extensions = vec!["SPATIAL".to_string()];
+        upper_manifest.top_level_steps_mut()[0].extensions = vec!["SPATIAL".to_string()];
         assert_eq!(
             beyond_edition(dir.path(), &upper_manifest, Edition::Managed),
             None

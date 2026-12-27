@@ -91,7 +91,7 @@ pub fn collect_joined_keys(dir: &Path) -> BTreeSet<(String, String, String, Stri
     let Ok(manifest) = load_manifest(dir) else {
         return keys;
     };
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         let Some(rel) = step.sql.as_deref() else {
             continue;
         };
@@ -305,7 +305,7 @@ pub fn accept_reference_join(
     let s = &request.suggestion;
     let manifest = load_manifest(dir)?;
     let taken_steps: BTreeSet<String> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .map(|st| st.name.to_ascii_lowercase())
         .collect();
@@ -571,7 +571,7 @@ fn find_matching_hosted_acquisition(
     want_sha256: &str,
 ) -> Option<(String, Option<String>)> {
     let mut matched_fetch: Option<(usize, String)> = None;
-    for (idx, step) in manifest.steps.iter().enumerate() {
+    for (idx, step) in manifest.top_level_steps().iter().enumerate() {
         let Some(op) = step.op.as_deref() else {
             continue;
         };
@@ -593,11 +593,13 @@ fn find_matching_hosted_acquisition(
     }
     let (fetch_idx, out) = matched_fetch?;
     let want_select = load_parquet_sql(&out);
-    let load_step = manifest.steps[fetch_idx + 1..].iter().find_map(|step| {
-        let rel = step.sql.as_deref()?;
-        let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
-        sql_is_verbatim_raw_load(&sql, &step.name, &want_select).then(|| step.name.clone())
-    });
+    let load_step = manifest.top_level_steps()[fetch_idx + 1..]
+        .iter()
+        .find_map(|step| {
+            let rel = step.sql.as_deref()?;
+            let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
+            sql_is_verbatim_raw_load(&sql, &step.name, &want_select).then(|| step.name.clone())
+        });
     Some((out, load_step))
 }
 
@@ -642,13 +644,13 @@ fn allocate_hosted_names(
 ) -> (String, PathBuf, String) {
     let step_taken = |name: &str| {
         manifest
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(name))
     };
     let out_taken = |rel: &str| {
         dir.join(rel).exists()
-            || manifest.steps.iter().any(|s| {
+            || manifest.top_level_steps().iter().any(|s| {
                 s.with
                     .as_ref()
                     .and_then(|w| w.get("out"))
@@ -690,7 +692,7 @@ fn free_step_name(
 ) -> String {
     let is_taken = |name: &str| {
         manifest
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(name))
             || extra_taken.iter().any(|s| s.eq_ignore_ascii_case(name))

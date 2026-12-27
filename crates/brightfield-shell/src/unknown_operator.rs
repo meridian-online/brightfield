@@ -20,7 +20,7 @@
 use std::path::Path;
 
 use arc::spec::{
-    AssetReading, Error, Manifest, OperatorRef, ProtocolReading, ReadOptions, StepKind,
+    AssetReading, Error, Manifest, OperatorRef, ProtocolReading, ReadOptions, Step, StepKind,
     MANIFEST_FILENAME,
 };
 use serde_yaml::{Mapping, Value};
@@ -201,6 +201,7 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
                     } else {
                         list.push(AssetReading {
                             name: name.to_string(),
+                            as_written: None,
                             kind: kind.to_string(),
                             created_by: creator.map(|c| vec![c.to_string()]).unwrap_or_default(),
                             changed_by: Vec::new(),
@@ -343,24 +344,24 @@ fn point_sql_at(raw: &mut Value, dir: &Path) -> Vec<(String, String)> {
 
 /// Give each stand-in step of `manifest` its operator and `with:` block again.
 fn put_back(manifest: &mut Manifest, unknown: &[Unknown]) {
-    let hooks = &mut manifest.hooks;
-    let every = manifest.steps.iter_mut().chain(
-        [
-            &mut hooks.on_init,
-            &mut hooks.on_success,
-            &mut hooks.on_failure,
-            &mut hooks.on_exit,
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    for step in every {
+    let restore = |step: &mut Step| {
         if let Some(u) = unknown.iter().find(|u| u.step == step.name) {
             step.command = None;
             step.op = Some(u.op.clone());
             step.with.clone_from(&u.with);
         }
-    }
+    };
+    manifest.top_level_steps_mut().iter_mut().for_each(restore);
+    let hooks = &mut manifest.hooks;
+    [
+        &mut hooks.on_init,
+        &mut hooks.on_success,
+        &mut hooks.on_failure,
+        &mut hooks.on_exit,
+    ]
+    .into_iter()
+    .flatten()
+    .for_each(restore);
 }
 
 #[cfg(test)]

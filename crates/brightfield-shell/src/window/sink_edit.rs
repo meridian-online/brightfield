@@ -41,7 +41,7 @@ fn read_saved(dir: &std::path::Path, step: &str) -> Result<Saved, String> {
         .map_err(|why| format!("Could not read the Protocol file: {why}"))?;
     let not_a_writer = || format!("{step} is not a step that writes a file.");
     let held = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|held| held.name == step)
         .ok_or_else(|| format!("{step} is not a step in the Protocol file."))?;

@@ -175,7 +175,7 @@ pub(crate) fn op_name(op: &str) -> &str {
 /// Whether `step` is a pipeline step declared in `manifest.steps` (as opposed
 /// to a lifecycle hook).
 fn is_pipeline_step(manifest: &Manifest, step: &Step) -> bool {
-    manifest.steps.iter().any(|candidate| {
+    manifest.top_level_steps().iter().any(|candidate| {
         candidate.name == step.name
             && candidate.sql == step.sql
             && candidate.check == step.check
@@ -556,7 +556,7 @@ fn step_declared_write(
 pub fn written_to(manifest: &Manifest, reading: &ProtocolReading, step: &str) -> Option<String> {
     let (all_conns, local_paths) = connection_maps(manifest);
 
-    if let Some(manifest_step) = manifest.steps.iter().find(|s| s.name == step) {
+    if let Some(manifest_step) = manifest.top_level_steps().iter().find(|s| s.name == step) {
         if let Some(conn) = step_declared_write(manifest_step, &all_conns, &local_paths) {
             return Some(conn);
         }
@@ -798,7 +798,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[0],
+                &manifest.top_level_steps()[0],
                 Some("SELECT 1 AS id;")
             ),
             Some("shop_db".to_string())
@@ -807,7 +807,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[1],
+                &manifest.top_level_steps()[1],
                 Some("CREATE TABLE t AS SELECT * FROM postgres_query('shop_db', 'SELECT 1');")
             ),
             Some("shop_db".to_string())
@@ -816,7 +816,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[2],
+                &manifest.top_level_steps()[2],
                 Some("-- mentions shop_db in a comment only\nCREATE TABLE ok AS SELECT 1 AS n;")
             ),
             None
@@ -825,7 +825,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[3],
+                &manifest.top_level_steps()[3],
                 Some("SELECT 1 AS id;")
             ),
             None
@@ -934,7 +934,7 @@ with:
 "#,
         )
         .unwrap();
-        manifest.steps.push(step);
+        manifest.top_level_steps_mut().push(step);
         assert_eq!(
             written_to(&manifest, &empty_reading(), "send"),
             Some("app".to_string())

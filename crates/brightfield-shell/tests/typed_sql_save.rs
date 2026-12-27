@@ -385,9 +385,9 @@ fn manifest_steps(folder: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(folder.join("arcform.yaml")).expect("the manifest reads");
     brightfield_protocol::parse_manifest_str(&text)
         .expect("the manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect()
 }
 
@@ -396,7 +396,7 @@ fn model(folder: &Path, name: &str) -> String {
     let text = std::fs::read_to_string(folder.join("arcform.yaml")).expect("the manifest reads");
     let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == name)
         .unwrap_or_else(|| panic!("no step {name} in the manifest"));

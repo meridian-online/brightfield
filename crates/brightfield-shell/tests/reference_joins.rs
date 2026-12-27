@@ -246,9 +246,9 @@ fn manifest_step_names(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("manifest reads");
     brightfield_protocol::parse_manifest_str(&text)
         .expect("manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect()
 }
 

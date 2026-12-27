@@ -633,7 +633,11 @@ pub fn local_writes_outside(dir: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut outside: Vec<PathBuf> = Vec::new();
-    for file in manifest.steps.iter().filter_map(|step| step.sql.as_deref()) {
+    for file in manifest
+        .top_level_steps()
+        .iter()
+        .filter_map(|step| step.sql.as_deref())
+    {
         let Ok(sql) = std::fs::read_to_string(dir.join(file)) else {
             continue;
         };

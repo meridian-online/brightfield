@@ -4889,7 +4889,7 @@ impl MeridianApp {
             }
         };
         let Some((op_ref, with, description_line)) = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|step| step.name == step_name)
             .and_then(|step| {

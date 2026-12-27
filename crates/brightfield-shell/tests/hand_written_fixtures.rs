@@ -77,10 +77,10 @@ fn every_manifest_loads_with_the_pinned_arc() {
         let manifest = arc::spec::Manifest::load(dir.path())
             .unwrap_or_else(|e| panic!("Manifest::load failed for '{shape}': {e}"));
         assert!(
-            !manifest.steps.is_empty(),
+            !manifest.top_level_steps().is_empty(),
             "fixture '{shape}' must declare at least one step"
         );
-        for step in &manifest.steps {
+        for step in manifest.top_level_steps() {
             if let Some(sql) = &step.sql {
                 assert!(
                     dir.path().join(sql).is_file(),

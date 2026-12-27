@@ -475,6 +475,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("html read-elements compiles in arc");
         assert!(html_sql.model.contains("LOAD webbed;"));
@@ -503,6 +504,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("xml read-elements compiles in arc");
         assert!(xml_sql.model.contains("LOAD webbed;"));

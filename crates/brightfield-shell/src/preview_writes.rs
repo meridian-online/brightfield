@@ -299,9 +299,10 @@ struct Without {
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 9] = [
+const PUBLISHERS: [(&str, &[&str]); 10] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
+    ("describe_write", &["dictionary", "schema", "lineage"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
@@ -669,7 +670,7 @@ pub(crate) fn strip_for_sample_secret_check(
     let mut raw: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
     let has_server = crate::preview_connections::has_server_connection(loaded);
     let has_writable_local = crate::preview_connections::has_writable_local_connection(loaded);
-    let has_db_write_op = loaded.steps.iter().any(|s| {
+    let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
         s.op.as_deref()
             .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
     });
@@ -741,7 +742,7 @@ pub(crate) fn strip_for_sample_secret_check(
     }
 
     let kept_steps: BTreeSet<&str> = loaded
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| {
             let needed = needs.needs(
@@ -806,7 +807,7 @@ impl Without {
 
         let has_server = crate::preview_connections::has_server_connection(&loaded);
         let has_writable_local = crate::preview_connections::has_writable_local_connection(&loaded);
-        let has_db_write_op = loaded.steps.iter().any(|s| {
+        let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
             s.op.as_deref()
                 .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
         });
@@ -848,7 +849,7 @@ impl Without {
                     }
                 }
             }
-            for step in &loaded.steps {
+            for step in loaded.top_level_steps() {
                 let sql = crate::preview_connections::step_sql_text(dir, step);
                 if crate::preview_connections::server_reached(
                     &loaded,
@@ -1120,7 +1121,8 @@ impl Without {
         }
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
-                // arc's reading says nothing of what a hook reads.
+                // A hook is not among the steps above: one is left out when it
+                // reads a file left unwritten or names a table left unmade.
                 if hooks
                     .get(hook)
                     .is_some_and(|step| waits(step) || mentions(&sql_of(step), &unmade))
@@ -1217,9 +1219,7 @@ impl Without {
         }
         let reading = reading_of(dir)?;
         let follow = repeated_with(&reading, ran.into_iter());
-        Ok(reading
-            .steps
-            .iter()
+        Ok(pipeline(&reading)
             .filter(|step| {
                 let mut tables = step.reads.iter().chain(&step.creates).chain(&step.changes);
                 tables.next().is_none() || follow.contains(&step.name)
@@ -1234,6 +1234,17 @@ impl Without {
 fn may_write(sql: &str) -> bool {
     let sql = sql.to_ascii_lowercase();
     sql.contains("copy") || sql.contains("export")
+}
+
+/// The pipeline steps of `reading`, in run order: its lifecycle hooks left out.
+/// A preview keeps or leaves out a hook by what it reads, apart from the steps.
+fn pipeline(
+    reading: &arc::spec::ProtocolReading,
+) -> impl Iterator<Item = &arc::spec::StepReading> + Clone {
+    reading
+        .steps
+        .iter()
+        .filter(|step| step.kind != arc::spec::StepKind::Hook)
 }
 
 /// arc's reading of the Protocol in `dir`.
@@ -1287,10 +1298,10 @@ fn held_for_run(
             reading,
             there.iter().chain(cut).chain(&stand).chain(&out).cloned(),
         );
-        for step in &reading.steps {
+        for step in pipeline(reading) {
             let repeats_one_that_stands = cut.contains(&step.name) && {
                 let follow = repeated_with(reading, std::iter::once(step.name.clone()));
-                let mut steps = reading.steps.iter();
+                let mut steps = pipeline(reading);
                 steps.any(|s| follow.contains(&s.name) && stand.contains(&s.name) && may_harm(s))
             };
             if again.contains(&step.name) && may_harm(step) || repeats_one_that_stands {
@@ -1320,12 +1331,10 @@ fn repeated_with(
     let mut again: BTreeSet<String> = again.collect();
     loop {
         let before = again.len();
-        let of = || reading.steps.iter().filter(|s| again.contains(&s.name));
+        let of = || pipeline(reading).filter(|s| again.contains(&s.name));
         let made: BTreeSet<&String> = of().flat_map(|step| &step.creates).collect();
         let changed: BTreeSet<&String> = of().flat_map(|step| &step.changes).collect();
-        let follows: Vec<String> = reading
-            .steps
-            .iter()
+        let follows: Vec<String> = pipeline(reading)
             .filter(|step| {
                 let mut reads = step.reads.iter();
                 reads.any(|table| made.contains(table) || changed.contains(table))
@@ -1354,14 +1363,12 @@ fn with_what_shares_their_tables(
     ran: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     loop {
-        let tables: BTreeSet<&String> = reading
-            .steps
-            .iter()
+        let tables: BTreeSet<&String> = pipeline(reading)
             .filter(|step| stand.contains(&step.name))
             .flat_map(|step| step.creates.iter().chain(&step.changes))
             .collect();
         let before = stand.len();
-        for step in &reading.steps {
+        for step in pipeline(reading) {
             let mut touches = step.reads.iter().chain(&step.creates).chain(&step.changes);
             if ran.contains(&step.name) && touches.any(|table| tables.contains(table)) {
                 stand.insert(step.name.clone());
@@ -1382,7 +1389,7 @@ fn with_what_reads_them(
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut unmade = BTreeSet::new();
     // In run order, so one pass meets each step after what it reads.
-    for step in &reading.steps {
+    for step in pipeline(reading) {
         let mut needs = step.reads.iter().chain(&step.changes);
         if out.contains(&step.name) || needs.any(|name| unmade.contains(name)) {
             out.insert(step.name.clone());

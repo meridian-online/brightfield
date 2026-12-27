@@ -467,9 +467,10 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // inside database are collected once and visible when classifying an `ATTACH` in an earlier
     // step (`a_writable_attached_inside_database_written_in_a_later_model_is_produced`).
     let mut sql_texts: HashMap<PathBuf, String> = HashMap::new();
-    let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(manifest.steps.len());
+    let mut step_sql_paths: Vec<Option<PathBuf>> =
+        Vec::with_capacity(manifest.top_level_steps().len());
     let mut seen_sql = HashSet::new();
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         let resolved_sql =
             step_sql_file(step).and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
         if let Some(sql_path) = &resolved_sql {
@@ -504,7 +505,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // and intermediate outputs, and SQL steps name their model files. Each step's `sql:` path is
     // also checked against the Protocol folder, as `protocol_archive` checks it on unpack.
     let mut processed_sql = HashSet::new();
-    for (step, sql_path) in manifest.steps.iter().zip(step_sql_paths) {
+    for (step, sql_path) in manifest.top_level_steps().iter().zip(step_sql_paths) {
         collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
         if let Some(sql_rel) = step_sql_file(step) {
             check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
@@ -965,7 +966,7 @@ fn collect_archive_entries(
 
     // 2. Every SQL file named by the manifest (steps and hooks) outside or inside `models/`.
     let all_steps = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
@@ -1678,7 +1679,7 @@ fn plan_bring_in_edits(
     //    files in the folder).
     let mut sql_paths: Vec<PathBuf> = Vec::new();
     let mut seen_sql: HashSet<PathBuf> = HashSet::new();
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         if let Some(sql_rel) = step_sql_file(step) {
             if let Some(sql_path) = resolve_sql_file(canonical_dir, sql_rel) {
                 if sql_path.starts_with(canonical_dir) && seen_sql.insert(sql_path.clone()) {
@@ -1858,8 +1859,7 @@ fn plan_manifest_operator_edit(
         if op_base != "parquet_export" {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
-                    matches!(op_base, "text_embed" | "umap_project")
-                        || looks_like_operator_file(canonical_dir, input)
+                    op_base == "umap_project" || looks_like_operator_file(canonical_dir, input)
                 });
                 if should_check && rewrite_str(val) {
                     changed += 1;
@@ -2060,7 +2060,7 @@ fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
         }
     }
     let all_steps = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
@@ -2142,13 +2142,11 @@ fn collect_operator_step(
         }
     }
 
-    // `input:` names a Parquet file for operators such as `text_embed` and `umap_project`, while
+    // `input:` names a Parquet file for operators such as `umap_project`, while
     // `parquet_export` takes a SQL table or view name (including schema-qualified `silver.orders`).
     if op_base != "parquet_export" {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-            if matches!(op_base, "text_embed" | "umap_project")
-                || looks_like_operator_file(canonical_dir, input)
-            {
+            if op_base == "umap_project" || looks_like_operator_file(canonical_dir, input) {
                 classify_source(canonical_dir, Path::new(""), input, produced, builder);
             }
         }
@@ -5069,16 +5067,17 @@ mod tests {
     fn operator_extension_and_input_file_and_file_size_bytes_copy_are_handled() {
         let temp = tempfile::tempdir().expect("tempdir");
 
-        // `text_embed@1` referencing a local extension over SEED_LIMIT blocks sharing.
+        // `finetype_validate@1` referencing a local extension over SEED_LIMIT blocks sharing.
         let embed_dir = temp.path().join("embed_proto");
         write_file(&embed_dir.join("data/corpus.parquet"), b"small");
+        write_file(&embed_dir.join("data/corpus.schema.json"), b"{}");
         write_sized_file(
             &embed_dir.join("subtoken.duckdb_extension"),
             SEED_LIMIT + 1024,
         );
         write_file(
             &embed_dir.join("arcform.yaml"),
-            b"name: embed_proto\nengine: duckdb\nsteps:\n  - name: embed\n    op: text_embed@1\n    with:\n      input: data/corpus.parquet\n      out: build/embedded.parquet\n      extension: subtoken.duckdb_extension\n      text_column: body\n",
+            b"name: embed_proto\nengine: duckdb\nsteps:\n  - name: embed\n    op: finetype_validate@1\n    with:\n      parquet: data/corpus.parquet\n      schema: data/corpus.schema.json\n      extension: subtoken.duckdb_extension\n",
         );
         let embed_plan = plan(&embed_dir).expect("plan succeeds");
         assert_eq!(

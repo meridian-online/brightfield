@@ -1347,7 +1347,7 @@ fn a_log_card_reads_a_model_tables_rows_and_a_joins() {
     assert!(
         arc::spec::Manifest::load(&dir)
             .expect("manifest loads")
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name == step_name),
         "materialised join step {step_name} is recorded in arcform.yaml"

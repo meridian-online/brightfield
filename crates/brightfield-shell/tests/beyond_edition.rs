@@ -640,7 +640,7 @@ fn a_step_whose_operator_arc_does_not_know_is_beyond_every_edition() {
     );
     let manifest = brightfield_shell::unknown_operator::load_manifest(&dir)
         .expect("Brightfield reads past it");
-    let step = &manifest.steps[1];
+    let step = &manifest.top_level_steps()[1];
     assert_eq!(step.op.as_deref(), Some("geocode@1"));
     assert_eq!(step.command, None);
     assert!(step.with.is_some(), "its with: block is kept");

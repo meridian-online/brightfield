@@ -617,7 +617,7 @@ pub fn load_protocol_through_arc_with_typed(
         } else {
             crate::one_step::typed_manifest_step(&step.name)?
         };
-        manifest.steps.push(manifest_step);
+        manifest.top_level_steps_mut().push(manifest_step);
         add_kept_step(&mut reading, step);
     }
     let graph_full = if sources.values().any(Result::is_err) {
@@ -687,6 +687,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
                 } else {
                     list.push(AssetReading {
                         name: name.to_string(),
+                        as_written: None,
                         kind: kind.to_string(),
                         created_by: creator.map(|c| vec![c.to_string()]).unwrap_or_default(),
                         changed_by: Vec::new(),
@@ -774,10 +775,18 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
                 index: 1,
                 line: 1,
                 byte_range: None,
+                form: if is_check {
+                    arc::spec::StatementForm::Query
+                } else {
+                    arc::spec::StatementForm::Create
+                },
                 reads: reads.clone(),
                 creates: creates.clone(),
                 changes: Vec::new(),
+                destroys: Vec::new(),
                 internal: Vec::new(),
+                file_destination: None,
+                dynamic_table_calls: false,
                 read_by: "brightfield".to_string(),
                 unread: None,
             }],
@@ -797,6 +806,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
     if !is_check && !reading.assets.iter().any(|a| a.name == table) {
         reading.assets.push(AssetReading {
             name: table,
+            as_written: None,
             kind: "table".to_string(),
             created_by: vec![step.name.clone()],
             changed_by: Vec::new(),
@@ -854,7 +864,7 @@ pub(crate) fn embedded_sources(
 ) -> Result<BTreeMap<StepId, Result<String, String>>, String> {
     let mut missing: Vec<&str> = Vec::new();
     let sources: BTreeMap<StepId, Result<String, String>> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter_map(|step| {
             let model = step
@@ -923,7 +933,7 @@ pub(crate) fn load_manifest_with_typed(
             sql_by_step.insert(step.name.clone(), crate::typed_sql::lineage_model(step));
             crate::one_step::typed_manifest_step(&step.name)?
         };
-        manifest.steps.push(manifest_step);
+        manifest.top_level_steps_mut().push(manifest_step);
         add_kept_step(&mut reading, step);
     }
     let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
@@ -1161,7 +1171,7 @@ fn read_protocol_in_memory(
     let mut staged_paths: Vec<(String, String)> = Vec::new();
     let mut source_errors: Vec<(String, String)> = Vec::new();
 
-    for (idx, step) in staged.steps.iter_mut().enumerate() {
+    for (idx, step) in staged.top_level_steps_mut().iter_mut().enumerate() {
         let Some(slot) = step
             .sql
             .as_mut()
@@ -1239,7 +1249,7 @@ fn overlay_source_errors(
     manifest: &brightfield_protocol::Manifest,
     sources: &BTreeMap<StepId, Result<String, String>>,
 ) {
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         let Some(model) = step
             .sql
             .as_deref()
