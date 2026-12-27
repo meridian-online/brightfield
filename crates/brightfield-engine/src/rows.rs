@@ -1726,28 +1726,39 @@ impl Session {
     }
 
     /// Whether `source` has a stable natural scan order according to DuckDB's
-    /// own bound logical plan (`json_serialize_plan`), so `row_number() OVER ()`
-    /// preserves natural insertion order across `LIMIT`/`OFFSET` batches for
-    /// base tables and plain projection/filter views while views containing
-    /// aggregations, distinct, joins, set operations, or pivots fall back to
-    /// `ORDER BY ALL` (`has_stable_source_order_uses_duckdb_logical_plan`).
+    /// own `EXPLAIN (FORMAT JSON)` plan, so `row_number() OVER ()` preserves
+    /// natural insertion order across `LIMIT`/`OFFSET` batches for base tables,
+    /// file-backed views (`READ_PARQUET`, `READ_CSV`, `READ_JSON`), and plain
+    /// projection/filter views while views containing aggregations, distinct,
+    /// joins, set operations, or pivots fall back to `ORDER BY ALL`
+    /// (`has_stable_source_order_uses_duckdb_plan`).
     fn has_stable_source_order(&self, source: &TableSource) -> bool {
         let (src_sql, _) = self.format_table_source(source);
-        let probe = format!("SELECT * FROM {src_sql}");
-        let sql = format!(
-            "SELECT CAST(json_serialize_plan('{}', optimize := false) AS VARCHAR)",
-            probe.replace('\'', "''")
-        );
-        let Ok(json) = self.conn.query_row(&sql, [], |row| row.get::<_, String>(0)) else {
+        let sql = format!("EXPLAIN (FORMAT JSON) SELECT * FROM {src_sql}");
+        let Ok(mut stmt) = self.conn.prepare(&sql) else {
             return false;
         };
-        let Ok(tree) = serde_json::from_str::<serde_json::Value>(&json) else {
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
             return false;
         };
-        let Some(plans) = tree.get("plans").and_then(serde_json::Value::as_array) else {
+        let mut physical_json: Option<String> = None;
+        let mut last_json: Option<String> = None;
+        for row in rows.flatten() {
+            if row.0 == "physical_plan" {
+                physical_json = Some(row.1);
+                break;
+            }
+            last_json = Some(row.1);
+        }
+        let Some(json) = physical_json.or(last_json) else {
             return false;
         };
-        !plans.is_empty() && plans.iter().all(logical_plan_has_stable_order)
+        let Ok(nodes) = serde_json::from_str::<Vec<serde_json::Value>>(&json) else {
+            return false;
+        };
+        !nodes.is_empty() && nodes.iter().all(explain_plan_has_stable_order)
     }
 
     /// Query a paged batch of rows and total count for an `input: table` widget,
@@ -1971,36 +1982,43 @@ fn mark_filter_truthiness_sql(
     }
 }
 
-/// Recursively check whether the logical operators in a DuckDB
-/// `json_serialize_plan` tree preserve scan order (rejecting aggregations,
-/// distinct, joins, set operations, pivots, and unknown operators; verified by
-/// `has_stable_source_order_uses_duckdb_logical_plan`).
-fn logical_plan_has_stable_order(node: &serde_json::Value) -> bool {
-    let Some(kind) = node.get("type").and_then(serde_json::Value::as_str) else {
+/// Recursively check whether the physical operators in a DuckDB
+/// `EXPLAIN (FORMAT JSON)` tree preserve scan order (allowing base/file scans,
+/// projections, filters, CTEs, ordering, and limits while rejecting
+/// aggregations, distinct, joins, set operations, windows, pivots, and unknown
+/// operators; verified by `has_stable_source_order_uses_duckdb_plan`).
+fn explain_plan_has_stable_order(node: &serde_json::Value) -> bool {
+    let Some(name) = node.get("name").and_then(serde_json::Value::as_str) else {
         return false;
     };
+    let children = node
+        .get("children")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
     let stable_self = matches!(
-        kind,
-        "LOGICAL_GET"
-            | "LOGICAL_PROJECTION"
-            | "LOGICAL_FILTER"
-            | "LOGICAL_EXPRESSION_GET"
-            | "LOGICAL_CHUNK_GET"
-            | "LOGICAL_COLUMN_DATA_SCAN"
-            | "LOGICAL_DUMMY_SCAN"
-            | "LOGICAL_EMPTY_RESULT"
-            | "LOGICAL_ORDER_BY"
-            | "LOGICAL_LIMIT"
-            | "LOGICAL_TOP_N"
-            | "LOGICAL_CTE_REF"
-            | "LOGICAL_MATERIALIZED_CTE"
-    );
+        name,
+        "SEQ_SCAN"
+            | "TABLE_SCAN"
+            | "COLUMN_DATA_SCAN"
+            | "EXPRESSION_SCAN"
+            | "DUMMY_SCAN"
+            | "EMPTY_RESULT"
+            | "CHUNK_SCAN"
+            | "CTE_SCAN"
+            | "PROJECTION"
+            | "FILTER"
+            | "ORDER_BY"
+            | "TOP_N"
+            | "LIMIT"
+            | "STREAMING_LIMIT"
+            | "LIMIT_PERCENT"
+            | "CTE"
+    ) || (children.is_empty()
+        && (name.starts_with("READ_") || name.ends_with("_SCAN")));
     if !stable_self {
         return false;
     }
-    node.get("children")
-        .and_then(serde_json::Value::as_array)
-        .is_none_or(|children| children.iter().all(logical_plan_has_stable_order))
+    children.iter().all(explain_plan_has_stable_order)
 }
 
 #[cfg(test)]
@@ -2548,19 +2566,28 @@ vconcat:
     }
 
     #[test]
-    fn has_stable_source_order_uses_duckdb_logical_plan() {
+    fn has_stable_source_order_uses_duckdb_plan() {
         let session = distinct_fixture_session();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let parquet_path = dir.path().join("rows.parquet");
+        let parquet_sql = parquet_path.to_string_lossy().replace('\'', "''");
         session
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE base_rows (is_distinct INTEGER, grp VARCHAR); \
                  INSERT INTO base_rows VALUES (3, 'a'), (1, 'b'), (2, 'a'); \
+                 COPY base_rows TO '{parquet_sql}' (FORMAT PARQUET); \
+                 CREATE VIEW parquet_view AS SELECT * FROM read_parquet('{parquet_sql}'); \
                  CREATE VIEW plain_with_distinct_col AS SELECT is_distinct, grp FROM base_rows; \
                  CREATE VIEW grouped_multiline AS SELECT grp, count(*) AS c FROM base_rows GROUP\nBY grp; \
-                 CREATE VIEW nested_grouped AS SELECT * FROM grouped_multiline;",
-            )
+                 CREATE VIEW nested_grouped AS SELECT * FROM grouped_multiline;"
+            ))
             .expect("create views");
         assert!(session.has_stable_source_order(&TableSource::plain("base_rows")));
+        assert!(
+            session.has_stable_source_order(&TableSource::plain("parquet_view")),
+            "parquet-backed view must preserve natural file scan order"
+        );
         assert!(
             session.has_stable_source_order(&TableSource::plain("plain_with_distinct_col")),
             "column name `is_distinct` must not falsely trigger ORDER BY ALL"
