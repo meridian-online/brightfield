@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use brightfield_engine::ColumnProfile;
 use brightfield_render::canvas_host::{Color, PixelSize};
@@ -90,6 +91,8 @@ struct Held {
     picture: Picture,
     /// Counts every picture landed, so a texture slot knows a new one.
     drawn: u64,
+    /// The live chart's picture-store revision when this thumbnail was composed.
+    pictures_rev: u64,
 }
 
 /// Where the last frame drew the section's controls, for a test to click.
@@ -133,7 +136,9 @@ pub struct ChangePane {
     pictures: BTreeMap<String, Held>,
     pictured_in: Mode,
     pictures_revision: u64,
-    in_flight: Option<(InFlight, Vec<String>)>,
+    pictures_asked_at: Option<Instant>,
+    picture_batches: u64,
+    in_flight: Option<(InFlight, Vec<String>, u64)>,
     generation: u64,
     wanted: Vec<String>,
     slots: Vec<Option<(String, Raster)>>,
@@ -176,6 +181,8 @@ impl ChangePane {
             pictures: BTreeMap::new(),
             pictured_in: Mode::Light,
             pictures_revision: 0,
+            pictures_asked_at: None,
+            picture_batches: 0,
             in_flight: None,
             generation: 0,
             wanted: Vec::new(),
@@ -250,6 +257,12 @@ impl ChangePane {
     #[must_use]
     pub fn picture_of(&self, id: &str) -> Option<&crate::pipeline::Composed> {
         self.pictures.get(id)?.picture.as_ref().ok()
+    }
+
+    /// How many thumbnail composition batches have been started (a test hook).
+    #[must_use]
+    pub const fn picture_batches_started(&self) -> u64 {
+        self.picture_batches
     }
 
     /// How many outcomes have a picture.
@@ -530,9 +543,10 @@ impl ChangePane {
     }
 
     fn poll(&mut self) {
-        let Some((in_flight, ids)) = self.in_flight.as_mut() else {
+        let Some((in_flight, ids, batch_rev)) = self.in_flight.as_mut() else {
             return;
         };
+        let batch_rev = *batch_rev;
         let mut over = false;
         loop {
             match in_flight.rx.try_recv() {
@@ -545,6 +559,7 @@ impl ChangePane {
                             Held {
                                 picture: landed.picture,
                                 drawn: self.generation,
+                                pictures_rev: batch_rev,
                             },
                         );
                     }
@@ -557,31 +572,43 @@ impl ChangePane {
             }
         }
         if over || in_flight.remaining == 0 {
-            let asked = self.in_flight.take().map(|(_, ids)| ids);
-            self.leave_unpictured(asked.unwrap_or_default());
+            let asked = self.in_flight.take().map(|(_, ids, _)| ids);
+            self.leave_unpictured(asked.unwrap_or_default(), batch_rev);
         }
     }
 
-    /// Note that those of `ids` with no picture will have none, so they are not
-    /// asked for each frame.
-    fn leave_unpictured(&mut self, ids: Vec<String>) {
+    /// Note that those of `ids` with no picture will have none for `pictures_rev`,
+    /// so they are not asked for each frame. Any earlier thumbnail stays drawn.
+    fn leave_unpictured(&mut self, ids: Vec<String>, pictures_rev: u64) {
         for id in ids {
-            self.pictures.entry(id).or_insert_with(|| Held {
-                picture: Err(String::new()),
-                drawn: 0,
-            });
+            self.pictures
+                .entry(id)
+                .and_modify(|h| h.pictures_rev = pictures_rev)
+                .or_insert_with(|| Held {
+                    picture: Err(String::new()),
+                    drawn: 0,
+                    pictures_rev,
+                });
         }
     }
 
-    /// The outcomes in view with no picture made or being made, in the order
-    /// they are listed. Empty while a batch that covers them runs.
+    /// The outcomes in view with no picture at the current picture revision, in
+    /// the order they are listed. Empty while a batch for that revision covers them.
     #[must_use]
     pub fn unpictured(&self) -> Vec<String> {
-        let making = self.in_flight.as_ref().map(|(_, ids)| ids.as_slice());
+        let making = self
+            .in_flight
+            .as_ref()
+            .filter(|(_, _, rev)| *rev == self.pictures_revision)
+            .map(|(_, ids, _)| ids.as_slice());
         let missing: Vec<String> = self
             .wanted
             .iter()
-            .filter(|id| !self.pictures.contains_key(*id))
+            .filter(|id| {
+                self.pictures
+                    .get(*id)
+                    .is_none_or(|h| h.pictures_rev != self.pictures_revision)
+            })
             .cloned()
             .collect();
         let covered = missing
@@ -594,36 +621,46 @@ impl ChangePane {
         }
     }
 
-    /// Drop cached outcome thumbnails when the live chart's picture store has
-    /// landed new pictures, so thumbnails redraw with them.
-    pub fn on_pictures_revision(&mut self, revision: u64) {
-        if self.pictures_revision != revision {
-            self.pictures_revision = revision;
-            self.pictures.clear();
-            self.in_flight = None;
+    /// Advance the target picture revision when the live chart's picture store
+    /// owes a redraw (either all pending pictures have landed or `REDRAW` has
+    /// elapsed since the last batch). Already-drawn thumbnails stay visible
+    /// until their replacements land.
+    pub fn on_pictures_store(&mut self, store: &PictureStore, ctx: &egui::Context) {
+        let rev = store.revision();
+        if rev == self.pictures_revision {
+            return;
         }
-    }
-
-    /// Record the picture revision a newly queued thumbnail batch was snapshotted at.
-    pub fn set_pictures_revision(&mut self, revision: u64) {
-        self.pictures_revision = revision;
+        match self.pictures_asked_at {
+            None => {
+                self.pictures_revision = rev;
+            }
+            Some(since) if store.owes_a_redraw(self.pictures_revision, since) => {
+                self.pictures_revision = rev;
+            }
+            Some(since) => {
+                let wait = crate::pictures::REDRAW.saturating_sub(since.elapsed());
+                ctx.request_repaint_after(wait);
+            }
+        }
     }
 
     /// Ask `worker` for the picture of each of `charts`, in order: of the plots
     /// `placements` names, or the whole page without it, with relative files
-    /// under `dir` and landed pictures from `pictures`.
+    /// under `dir` and landed pictures from `pictures` at `pictures_rev`.
     pub fn make_pictures(
         &mut self,
         charts: Vec<(String, Option<Spec>)>,
-        (dir, placements, pictures): (
+        (dir, placements, pictures, pictures_rev): (
             Option<PathBuf>,
             Option<Vec<PlotPlacement>>,
             Option<PictureStore>,
+            u64,
         ),
         mode: Mode,
         worker: &FourSquareWorker,
         ctx: &egui::Context,
     ) {
+        self.pictures_revision = pictures_rev;
         let mut ids = Vec::new();
         let mut jobs = Vec::new();
         let size = PICTURE * COMPOSED;
@@ -635,6 +672,7 @@ impl ChangePane {
                     Held {
                         picture: Err(String::new()),
                         drawn: 0,
+                        pictures_rev,
                     },
                 );
                 continue;
@@ -659,10 +697,14 @@ impl ChangePane {
         if jobs.is_empty() {
             return;
         }
+        self.pictures_asked_at = Some(Instant::now());
         // A window with no thread to draw on lists the outcomes in words.
         match worker.compose(self.generation, jobs, mode, ctx) {
-            Ok(in_flight) => self.in_flight = Some((in_flight, ids)),
-            Err(_) => self.leave_unpictured(ids),
+            Ok(in_flight) => {
+                self.picture_batches += 1;
+                self.in_flight = Some((in_flight, ids, pictures_rev));
+            }
+            Err(_) => self.leave_unpictured(ids, pictures_rev),
         }
     }
 
@@ -914,6 +956,7 @@ impl ChangePane {
         let Some(Held {
             picture: Ok(composed),
             drawn,
+            ..
         }) = self.pictures.get(id)
         else {
             return;
