@@ -361,6 +361,22 @@ pub struct ExplorerInput<'a, 'r> {
     /// Whether the explorer may read keyboard navigation keys this frame:
     /// `false` while an overlay owns the keyboard over the window.
     pub takes_keys: bool,
+    /// Optional suggested reference-dataset joins keyed by column name.
+    pub reference_joins:
+        Option<&'a BTreeMap<String, Vec<crate::reference_joins::ReferenceSuggestionItem>>>,
+}
+
+impl<'a> ExplorerInput<'a, '_> {
+    /// Suggested reference-dataset joins for `column`, or an empty slice.
+    #[must_use]
+    pub fn reference_joins_for(
+        &self,
+        column: &str,
+    ) -> &[crate::reference_joins::ReferenceSuggestionItem] {
+        self.reference_joins
+            .and_then(|map| map.get(column))
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 /// What the reader keeps of the explorer between frames: which cards are
@@ -429,6 +445,8 @@ pub enum ExplorerAction {
     KeepFilter,
     /// The filter bar's `Clear filter` was clicked.
     ClearFilter,
+    /// A reference-join suggestion's Join button inside an open card was clicked.
+    AcceptReferenceJoin(Box<crate::reference_joins::ReferenceJoinRequest>),
 }
 
 /// The filter bar as a frame drew it.
@@ -1254,6 +1272,7 @@ mod tests {
                     ..ExplorerFilter::default()
                 },
                 takes_keys: true,
+                reference_joins: None,
             };
             let mut out = None;
             let screen = egui::Rect::from_min_size(
@@ -2922,6 +2941,7 @@ mod tests {
             rebin_of: &no_rebins,
             filter: ExplorerFilter::default(),
             takes_keys: false,
+            reference_joins: None,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
         let _ = bench.ctx.run_ui(

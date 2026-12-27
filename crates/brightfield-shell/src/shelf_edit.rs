@@ -655,7 +655,6 @@ pub fn range_key(axis: PlotAxis) -> &'static str {
 /// A number as the file spells it: a whole number as an integer, so `0` is not
 /// written `0.0`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn number_value(n: f64) -> SpecValue {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         SpecValue::Integer(n as i64)
@@ -975,16 +974,17 @@ fn names_key(plot: &PlotNode, key: &str) -> bool {
 /// its colour held, as `column` takes its place.
 ///
 /// A domain and a pivot belong to the column they were set against: a new column
-/// takes a set domain out and a diverging scale's pivot is read afresh.
+/// takes a set domain out and a diverging scale's pivot is read afresh when the
+/// chart's data-coloured marks actually draw diverging (`diverging`).
 fn scale_leaves_column(
     spec: &Spec,
     plot: &ComponentPath,
     target: &PlotNode,
     column: &str,
     table: &[ColumnProfile],
+    diverging: bool,
 ) -> Vec<ChartEdit> {
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
     let unset = |key: &str| unset_key(spec, plot, key);
     let mut edits = Vec::new();
     // A domain the domain row writes goes, `Fixed` or two ends, as
@@ -1078,10 +1078,18 @@ fn paint_marks(
         .collect();
 
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let coloured_marks: Vec<MarkKind> = marks
+        .iter()
+        .enumerate()
+        .filter(|&(i, mark)| painted.contains(&i) || crate::shelf::mark_reads_colour_data(mark))
+        .map(|(_, mark)| mark.kind)
+        .collect();
+    let diverging = resolve_colour_scale_diverging(target, &spec.params)
+        && brightfield_render::scene::colour_diverging_applies(&coloured_marks);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
-    // and a written range are drawn without a scheme, so neither is given one.
+    // drawn by these marks and a written range are drawn without a scheme, so
+    // neither is given one.
     let names_scheme = !edits.is_empty()
         && ramp
         && !diverging
@@ -1096,7 +1104,9 @@ fn paint_marks(
     }
 
     if !edits.is_empty() {
-        edits.extend(scale_leaves_column(spec, plot, target, column, table));
+        edits.extend(scale_leaves_column(
+            spec, plot, target, column, table, diverging,
+        ));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
@@ -1364,7 +1374,6 @@ fn own_pair_value() -> SpecValue {
 }
 
 /// `#rrggbb` for a colour, alpha dropped.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn hex(c: [f32; 4]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))

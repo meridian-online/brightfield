@@ -54,11 +54,6 @@
   brightfield: 8 values, 1 to 8.27461, sum 34.6736 (#5bbf6d47)
   cause: hexagons
 - layer: 3
-  at: plot 7, color scale
-  mosaic: linear 1 to 1
-  brightfield: linear 0 to 1
-  cause: hexagons
-- layer: 3
   at: plot 8, mark 1 (contour), x cells
   mosaic: 0.12 wide
   brightfield: 0.99 wide

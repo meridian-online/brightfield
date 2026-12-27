@@ -35,6 +35,10 @@ pub(super) struct ModelDoc {
     pub(super) in_grid: Option<String>,
     /// The record of the last whole run Run started from the pane, read by the manifest's name.
     last_run: Option<brightfield_protocol::RunView>,
+    /// The `(run_id, possible_copies)` from the newest observed run record for
+    /// this Protocol folder (on open, after `run_model_protocol`, or when
+    /// returning from an opened table grid), read by [`MeridianApp::say_possible_copies`].
+    pub(super) observed_run_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
     /// What the toast said when that run landed, since the pane draws no strip to say it.
     last_run_said: Option<String>,
     /// The model table whose rows the grid holds while the pane waits behind it: `None` while the
@@ -161,6 +165,11 @@ impl ModelDoc {
         self.spine = None;
         self.reveal_spine = None;
         self.spine_model = None;
+    }
+
+    /// The id of the last run recorded on this model pane, if any.
+    pub(super) fn last_run_id(&self) -> Option<&str> {
+        self.last_run.as_ref().map(|run| run.run_id.as_str())
     }
 
     /// Update the cached Spine warning marks for committed join steps,
@@ -622,11 +631,13 @@ pub(super) fn draw_model_navigator_rail(
                 }
             }
             if spine_width == crate::spine::SpineWidth::Graph {
+                let empty_cte = std::collections::BTreeMap::new();
                 let input = crate::protocol::RailGraphInput {
                     graph: &model_graph,
                     statuses: &model_statuses,
                     marks: &model_marks,
                     row_counts: &model_row_counts,
+                    cte_measurements: &empty_cte,
                     warning_badges: &model_warning_badges,
                     picked_step: None,
                     override_hash: crate::protocol::hash_graph(&model_graph),
@@ -721,18 +732,20 @@ pub(super) fn draw_model_navigator_rail(
 /// The model pane, framed with its header band, into the whole of `ui`: its empty state when
 /// the model names no table, its item's body otherwise. While `adding` says sources are being added
 /// to its Protocol, the pane is drawn but writes nothing.
+///
+/// Returns `true` when a file edit pause or discovery pass fired and may have run silver steps.
 pub(super) fn draw_model_pane(
     ui: &mut egui::Ui,
     model: &mut ModelDoc,
     mode: Mode,
     adding: bool,
     requests: &mut Vec<Request>,
-) {
+) -> bool {
     let key = PaneKey::new(crate::model_pane::MODEL);
     let ModelDoc { doc, items, .. } = model;
     let Some(pane) = items.get_mut(&key) else {
         chrome::orphan_pane(ui, key, mode);
-        return;
+        return false;
     };
     let subject = pane.subject(&*doc);
     let mut body = chrome::pane_frame(ui, &subject, true, mode);
@@ -751,13 +764,14 @@ pub(super) fn draw_model_pane(
     if adding {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(DISCOVERY_POLL_MS));
-        return;
+        return false;
     }
     // The file view's pause, on the frame clock: a read that changed the model draws again at
     // once, and a pause still running draws again when it is out.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // seconds since start
     let now_ms = (ui.input(|i| i.time) * 1000.0) as u64;
+    let mut silver_maybe_ran = false;
     if doc.tick_file_edit(now_ms).is_some() {
+        silver_maybe_ran = true;
         ui.ctx().request_repaint();
     }
     if doc.file_edit_armed() {
@@ -767,12 +781,14 @@ pub(super) fn draw_model_pane(
     // Discovery's running pass, on its worker: a fold draws again at once, and a pass still running
     // is looked for again shortly.
     if doc.poll_discovery(now_ms).is_some() {
+        silver_maybe_ran = true;
         ui.ctx().request_repaint();
     }
     if doc.discovering() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(DISCOVERY_POLL_MS));
     }
+    silver_maybe_ran
 }
 
 /// How often a frame looks for discovery's running pass, in milliseconds.
@@ -798,12 +814,28 @@ impl MeridianApp {
         let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
             return true;
         };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("save-model"),
+                    Severity::Warning,
+                    "Could not save the model yet",
+                )
+                .body("A reference-join preview is running in this Protocol. Try again once it finishes."),
+            );
+            ctx.request_repaint();
+            return false;
+        }
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return true;
         };
         match model.doc.save_draft() {
-            Ok(()) => true,
+            Ok(()) => {
+                self.refresh_model_possible_copies();
+                true
+            }
             Err(why) => {
                 self.notifications.raise(
                     Notification::new(
@@ -844,7 +876,7 @@ impl MeridianApp {
     /// the model altitude, gated exactly as [`Self::home_key`] is. Only those keys are taken, so
     /// `h`, `j`, `k` and `l` go on to the window's own handlers.
     pub(super) fn model_keys(&mut self, ctx: &egui::Context) {
-        if !self.model.as_ref().is_some_and(ModelDoc::shown)
+        if !self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
         {
@@ -887,14 +919,26 @@ impl MeridianApp {
             .doc
             .reshape_writes_protocol_db(longname)
             .then(|| model.doc.protocol.dir.clone());
+        let writes_db = drain_dir.is_some();
         if let Some(dir) = drain_dir {
+            if self.reference_joins.preview_runs_in(&dir) {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    "Wait for the reference-join preview to finish, then try again.",
+                ));
+                return;
+            }
             self.join_workbench.worker.drain_dir(&dir);
+            self.reference_joins.drain_dir(&dir);
         }
         let Some(model) = self.model.as_mut() else {
             return;
         };
         if let Some(dispatched) = model.doc.perform_reshape(longname) {
             self.report_model_dispatch(ctx, dispatched);
+            if writes_db {
+                self.refresh_model_possible_copies();
+            }
         }
     }
 
@@ -1002,6 +1046,9 @@ impl MeridianApp {
         self.open_model_pane_with(ctx, protocol, runner, full_pass, true);
     }
 
+    /// Open the model pane over `protocol`, returning `true` when [`crate::model_pane::ModelPane::open`]
+    /// put the new pane in place and `false` when it failed and raised the error banner, leaving
+    /// the window's existing document and restriction state untouched.
     pub(super) fn open_model_pane_with(
         &mut self,
         ctx: &egui::Context,
@@ -1010,7 +1057,6 @@ impl MeridianApp {
         full_pass: bool,
         record_open: bool,
     ) -> bool {
-        self.restricted = None;
         let dir = protocol.dir.clone();
         match crate::model_pane::ModelPane::open(protocol, runner) {
             Ok(doc) => {
@@ -1036,6 +1082,7 @@ impl MeridianApp {
         self.restricted = None;
         let dir = doc.protocol.dir.clone();
         doc.set_before_run(self.join_workbench.worker.drain_handle());
+        doc.set_before_run_reference(self.reference_joins.drain_handle());
         // The open wrote the sample pass's model; the full pass lands while it shows.
         if full_pass {
             let discoverer = crate::discovery::Dovetail::new(doc.runner());
@@ -1074,11 +1121,16 @@ impl MeridianApp {
         };
         let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
-        self.model = Some(ModelDoc {
+        let observed_run_copies = arc::spec::Manifest::load(&dir)
+            .ok()
+            .and_then(|manifest| crate::run::records_newest_first(&dir, &manifest.name).next())
+            .map(|view| (view.run.run_id, view.run.possible_copies));
+        self.model = Some(Box::new(ModelDoc {
             doc,
             items: crate::model_pane::model_registry().instantiate(),
             in_grid: None,
             last_run: None,
+            observed_run_copies,
             last_run_said: None,
             grid_table: None,
             grid_join: None,
@@ -1094,11 +1146,12 @@ impl MeridianApp {
             known_groups,
             join_warnings: std::collections::BTreeMap::new(),
             last_auto_expanded_run_id: None,
-        });
+        }));
         // The canvas shows the model, so the ribbon shows the Model stage's commands rather
         // than Shape's, which a model with no grid open cannot take.
         self.ribbon
             .show_stage(brightfield_keys::ribbon::Stage::Model);
+        self.say_possible_copies();
         self.discard_replaced_staged(prev_staged);
         self.remember_own_protocol(&dir, false);
         if record_open {
@@ -1108,8 +1161,9 @@ impl MeridianApp {
             self.note_first_file_opened();
         }
         if !self.suppress_open_toast {
-            // The folder's name and not its path: a toast is as wide as its text and takes the clicks
-            // that land on it, so a long path covered the workbench's Quick Normalise buttons.
+            // The folder's name and not its path: even though toasts cap their width with wrapping
+            // and let clicks pass through, a long path would still visually cover the workbench's
+            // Quick Normalise buttons.
             self.toasts.push(Toast::new(
                 Severity::Success,
                 format!(
@@ -1191,6 +1245,7 @@ impl MeridianApp {
             .as_ref()
             .map(|m| (m.known_stages.clone(), m.known_groups.clone()));
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         // A reload is no new open: the ribbon keeps the tab the analyst left it on.
         let ribbon = self.ribbon;
         let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
@@ -1324,9 +1379,19 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        if action.writes_protocol_db() {
+        let writes_db = action.writes_protocol_db();
+        if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
                 self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
         }
         let Some(model) = self.model.as_mut() else {
@@ -1334,6 +1399,9 @@ impl MeridianApp {
         };
         let dispatched = model.doc.dispatch(action);
         self.report_model_dispatch(ctx, dispatched);
+        if writes_db {
+            self.refresh_model_possible_copies();
+        }
     }
 
     /// Carry out the organise sheet's changes: the model pane's own Keep and Drop, applied in
@@ -1347,12 +1415,21 @@ impl MeridianApp {
         if actions.is_empty() || self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        if actions
+        let writes_db = actions
             .iter()
-            .any(crate::model_inspector::ModelAction::writes_protocol_db)
-        {
+            .any(crate::model_inspector::ModelAction::writes_protocol_db);
+        if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
                 self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
         }
         let Some(model) = self.model.as_mut() else {
@@ -1361,6 +1438,43 @@ impl MeridianApp {
         for answer in model.doc.apply_joins(actions) {
             self.report_model_dispatch(ctx, answer);
         }
+        if writes_db {
+            self.refresh_model_possible_copies();
+        }
+    }
+
+    /// Refresh the open model pane's observed possible copies from the newest
+    /// run record in its folder and sync the warning banner, leaving a
+    /// dismissed banner dismissed when the run id and file list have not
+    /// changed. When a table grid is open over the same folder (with the model
+    /// pane waiting behind it), updates the grid's protocol model as well so
+    /// the banner reflects the new run immediately and after `back_to_model`.
+    pub(super) fn refresh_model_possible_copies(&mut self) {
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        let dir = model.doc.protocol.dir.clone();
+        let observed = arc::spec::Manifest::load(&dir)
+            .ok()
+            .and_then(|manifest| crate::run::records_newest_first(&dir, &manifest.name).next())
+            .map(|view| (view.run.run_id, view.run.possible_copies));
+        model.observed_run_copies.clone_from(&observed);
+        let same_dir = self
+            .protocol
+            .doc
+            .model
+            .manifest_dir()
+            .is_some_and(|held| held == dir)
+            || self
+                .protocol
+                .doc
+                .model
+                .source()
+                .is_some_and(|source| source.dir == dir);
+        if same_dir {
+            self.protocol.doc.model.set_observed_run_copies(observed);
+        }
+        self.say_possible_copies();
     }
 
     /// Say what came of a model action in a toast, or open the rows it names in the grid. A picker
@@ -1386,6 +1500,16 @@ impl MeridianApp {
                     ctx,
                     &brightfield_render::model_scene::Selection::Relationship(name),
                 );
+                return;
+            }
+            crate::model_pane::Dispatched::AcceptReferenceJoin(req) => {
+                if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                    self.request_reference_join(ctx, dir, *req);
+                }
+                return;
+            }
+            crate::model_pane::Dispatched::UndoReferenceJoin => {
+                self.undo_last_reference_join(ctx);
                 return;
             }
         };
@@ -1420,6 +1544,21 @@ impl MeridianApp {
         ctx: &egui::Context,
         target: &brightfield_render::model_scene::Selection,
     ) -> bool {
+        if matches!(
+            target,
+            brightfield_render::model_scene::Selection::Relationship(_)
+        ) && self
+            .model
+            .as_ref()
+            .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return false;
+        }
         let Some(mut model) = self.model.take() else {
             return false;
         };
@@ -1430,6 +1569,7 @@ impl MeridianApp {
             self.join_workbench
                 .worker
                 .drain_dir(&model.doc.protocol.dir);
+            self.reference_joins.drain_dir(&model.doc.protocol.dir);
         }
         let resolved_table: Result<String, String> = match target {
             brightfield_render::model_scene::Selection::Dataset(name) => Ok(name.clone()),
@@ -1587,6 +1727,11 @@ impl MeridianApp {
                     Ok(saved) => (saved, None),
                     Err(err) => (false, Some(err)),
                 };
+                let dismissed_possible_copies = self.last_possible_copies.clone().filter(|_| {
+                    !self.notifications.iter().any(|n| {
+                        n.id == NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER)
+                    })
+                });
                 let preserved_fold = self.protocol.doc.model.fold_state.clone();
                 let mut boot = Boot::of_opened_file(opened);
                 if has_saved_chart {
@@ -1646,8 +1791,21 @@ impl MeridianApp {
                 model.behind_step = None;
                 model.step_in_front = None;
                 model.grid_before_run = false;
+                if let Some((run_id, copies)) = self.protocol.doc.model.observed_run_copies() {
+                    model.observed_run_copies = Some((run_id.to_string(), copies.to_vec()));
+                }
                 model.in_grid = Some(showing);
                 self.model = Some(model);
+                let current_possible_copies = self.current_possible_copies();
+                if dismissed_possible_copies.is_some()
+                    && current_possible_copies == dismissed_possible_copies
+                {
+                    self.notifications
+                        .dismiss(NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER));
+                    self.last_possible_copies = dismissed_possible_copies;
+                } else {
+                    self.say_possible_copies();
+                }
                 self.notifications
                     .dismiss(NotificationId::new("open-model-grid"));
                 self.notifications
@@ -1913,7 +2071,17 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
+        if let Some((run_id, copies)) = self.protocol.doc.model.observed_run_copies() {
+            model.observed_run_copies = Some((run_id.to_string(), copies.to_vec()));
+        }
+        let dismissed_possible_copies = self.last_possible_copies.clone().filter(|_| {
+            !self
+                .notifications
+                .iter()
+                .any(|n| n.id == NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER))
+        });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
+        let preserved_ref_undo = self.reference_joins.take_undo_for(&model.doc.protocol.dir);
         self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
@@ -1926,6 +2094,9 @@ impl MeridianApp {
         model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);
+        self.reference_joins.restore_undo(preserved_ref_undo);
+        self.last_possible_copies = dismissed_possible_copies;
+        self.say_possible_copies();
         self.ribbon
             .show_stage(brightfield_keys::ribbon::Stage::Model);
         true
@@ -1965,10 +2136,23 @@ impl MeridianApp {
     /// banner says how it went.
     pub(super) fn run_model_protocol(&mut self, ctx: &egui::Context) -> bool {
         let banner = NotificationId::new("run-protocol");
+        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
+            return false;
+        };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return true;
+        }
+        self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
+        self.cancel_model_run_secrets();
         let Some(model) = self.model.as_mut() else {
             return false;
         };
-        let dir = model.doc.protocol.dir.clone();
         let name = arc::spec::Manifest::load(&dir).map_or_else(|_| display_name(&dir), |m| m.name);
         let finished = match model.doc.run_whole() {
             Ok(finished) => finished,
@@ -1988,6 +2172,9 @@ impl MeridianApp {
             .and_then(|record| brightfield_protocol::load_contract(record).ok())
             .filter(|view| view.run.protocol == name)
             .map(|view| view.run);
+        if let Some(run) = model.last_run.as_ref() {
+            model.observed_run_copies = Some((run.run_id.clone(), run.possible_copies.clone()));
+        }
         let succeeded = finished.succeeded
             && model
                 .last_run
@@ -2024,6 +2211,7 @@ impl MeridianApp {
             );
         }
         self.note_run_refusal(&finished);
+        self.say_possible_copies();
         self.record_telemetry_protocol_run(&dir, &finished);
         self.toasts.push(Toast::new(severity, said));
         self.refresh_share_dialog(&dir);
@@ -2043,5 +2231,141 @@ impl MeridianApp {
     #[must_use]
     pub fn model_pane_run(&self) -> Option<&brightfield_protocol::RunView> {
         self.model.as_ref().and_then(|m| m.last_run.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::window::REFUSED_TITLE;
+
+    const MINIMAL_MODEL: &str = "\
+version: 0.2.0.dev0
+name: shop
+datasets:
+- name: customers
+  source: customers.csv
+  fields:
+  - name: id
+    expression:
+      sql: id
+";
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "brightfield_model_pane_{label}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp protocol dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn empty_own_protocol(dir: &std::path::Path) -> crate::own_files::OwnProtocol {
+        crate::own_files::OwnProtocol {
+            dir: dir.to_path_buf(),
+            sources: Default::default(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn failed_model_pane_reopen_over_same_folder_does_not_raise_refused_step_banner() {
+        let temp = TempDir::new("reopen_refused_fail");
+        let dir = temp.path().to_path_buf();
+        let model_path = dir.join(crate::discovery::MODEL_FILE);
+        std::fs::write(&model_path, MINIMAL_MODEL).expect("write initial model");
+
+        let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+        let ctx = egui::Context::default();
+        let runner = crate::run::Runner::at("/nonexistent/arc");
+
+        assert!(
+            app.open_model_pane_with(&ctx, empty_own_protocol(&dir), runner.clone(), false, false),
+            "initial model pane open succeeds"
+        );
+        assert_eq!(
+            app.model_pane().map(|p| p.protocol.dir.clone()),
+            Some(dir.clone())
+        );
+
+        // Remove the model file on disk so the reopen fails inside `ModelPane::open` even though
+        // the old pane for the exact same folder is still open in the window.
+        std::fs::remove_file(&model_path).expect("remove model file");
+
+        let refused_step = dir.join("models/01_load_customers.sql");
+        app.land_model_pane(
+            &ctx,
+            &dir,
+            Ok(crate::own_files::Reopened {
+                protocol: empty_own_protocol(&dir),
+                refused: Some(refused_step),
+            }),
+            runner,
+            ProtocolOpenTelemetry::Internal,
+        );
+
+        assert_eq!(
+            app.model_pane().map(|p| p.protocol.dir.clone()),
+            Some(dir),
+            "failed reopen leaves the existing model pane in place"
+        );
+        assert!(
+            app.notifications()
+                .iter()
+                .any(|n| n.title == "Could not open that Protocol"),
+            "failed reopen raises the Protocol open error banner"
+        );
+        assert!(
+            app.refused().is_empty(),
+            "failed reopen must not record a refused step file: {:?}",
+            app.refused()
+        );
+        assert!(
+            !app.notifications().iter().any(|n| n.title == REFUSED_TITLE),
+            "failed reopen must not raise the refused-access banner beside the open error"
+        );
+    }
+
+    #[test]
+    fn failed_model_pane_open_preserves_existing_restricted_state() {
+        let temp = TempDir::new("open_fail_restricted");
+        let dir = temp.path();
+        let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+        let ctx = egui::Context::default();
+        let runner = crate::run::Runner::at("/nonexistent/arc");
+
+        let kept = crate::window::Restricted {
+            dir: dir.join("other"),
+            origin: "example.com".to_string(),
+            beyond: None,
+        };
+        app.restricted = Some(kept.clone());
+
+        assert!(
+            !app.open_model_pane_with(&ctx, empty_own_protocol(dir), runner, false, false),
+            "missing model.ossie.yaml fails ModelPane::open"
+        );
+        assert_eq!(
+            app.restricted,
+            Some(kept),
+            "a failed model-pane open must not clear the existing document's restriction state"
+        );
     }
 }

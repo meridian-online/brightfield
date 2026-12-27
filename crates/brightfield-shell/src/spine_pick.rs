@@ -441,7 +441,7 @@ pub(crate) fn read_columns(
         .map(|c| (c.table.clone(), c.source.clone()))
         .collect();
     let worker = (!asked.is_empty()).then(|| {
-        std::thread::spawn(move || {
+        crate::window::spawn_worker("spine-columns", move || {
             for (table, from) in asked {
                 if stop.is_stopped() {
                     return;

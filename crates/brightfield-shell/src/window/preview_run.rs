@@ -229,6 +229,7 @@ fn spawn(
     let wake = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("node-preview".to_string())
+        .stack_size(super::WORKER_STACK_BYTES)
         .spawn(move || {
             // Wake the window however the worker exits, including on a panic,
             // so a close waiting on this preview never hangs on an unpolled frame.
@@ -420,6 +421,7 @@ impl MeridianApp {
             .is_some_and(|source| source.dir == job.dir);
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
+            self.say_possible_copies();
         }
         if holds_folder {
             if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {

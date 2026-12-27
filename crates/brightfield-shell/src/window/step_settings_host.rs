@@ -103,10 +103,12 @@ impl MeridianApp {
         });
     }
 
-    /// Take what was typed in a Run parameters field, for the Protocol's next runs.
-    pub(super) fn apply_param_edit(&mut self, (name, value): &ParamEdit) {
+    /// Take what was typed in a Run parameters field, for the Protocol's next
+    /// runs, and ask `StepPane` to refresh its preview with the new values.
+    pub(super) fn apply_param_edit(&mut self, ctx: &egui::Context, (name, value): &ParamEdit) {
         if let Some(dir) = self.step_values_dir() {
             crate::run_params::give(&dir, name, value);
+            self.refresh_step_preview_for_params(ctx);
         }
     }
 

@@ -111,8 +111,6 @@ pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
         "axisX" | "axisY" | "axisFx" | "axisFy" => "custom axis layer",
         "gridX" | "gridY" | "gridFx" | "gridFy" => "custom gridline layer",
         "interval" => "drag selection",
-        "search" => "search box",
-        "table" => "table view",
         _ => return None,
     })
 }

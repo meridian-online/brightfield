@@ -17,8 +17,8 @@
   missing: A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated.
 - id: parameter-columns
   missing: A channel whose column is named by a parameter is not read.
-- id: inputs
-  missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
+- id: selection-options
+  missing: The selection options `include`, `empty` and `cross` are not yet applied when compiling a selection's predicate.
 - id: interactions
   missing: Brushing a split plot selects nothing.
 - id: gesture-columns

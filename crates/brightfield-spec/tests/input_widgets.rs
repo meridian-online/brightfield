@@ -65,38 +65,29 @@ options: [circle, square]
     );
 }
 
-/// a spec using `input: menu` earns no Unimplemented warning
-/// (Menu flipped Implemented), while the still-unbuilt kinds — search,
-/// table — keep warning honestly.
+/// Specs using `input: menu`, `input: slider`, `input: search`, or
+/// `input: table` earn no `Unimplemented` warning (pinned by
+/// `all_four_input_kinds_parse_without_unimplemented_warning`).
 #[test]
-fn menu_no_longer_warns_search_and_table_still_do() {
-    let menu = parse_spec(
-        r#"
-input: menu
-as: $k
-options: [a]
-"#,
-        Format::Yaml,
-    )
-    .expect("parses");
-    assert!(
-        !menu
-            .warnings
-            .iter()
-            .any(|w| matches!(w, ParseWarning::Unimplemented { .. })),
-        "input: menu is Implemented — no honesty warning, got {:?}",
-        menu.warnings
-    );
-
-    for name in ["search", "table"] {
-        let yaml = format!("input: {name}\nas: $k\n");
+fn all_four_input_kinds_parse_without_unimplemented_warning() {
+    for (name, extra) in [
+        ("menu", "options: [a]"),
+        ("slider", "min: 0\nmax: 10"),
+        ("search", "column: name"),
+        ("table", "from: t"),
+    ] {
+        let yaml = format!("input: {name}\nas: $k\n{extra}\n");
         let out = parse_spec(&yaml, Format::Yaml).expect("parses");
         assert!(
-            out.warnings.iter().any(|w| matches!(
+            !out.warnings.iter().any(|w| matches!(
                 w,
-                ParseWarning::Unimplemented { name: n, surface: NameSurface::Input, .. } if n == name
+                ParseWarning::Unimplemented {
+                    surface: NameSurface::Input,
+                    ..
+                }
             )),
-            "input: {name} still warns honestly"
+            "input: {name} is Implemented — no Unimplemented warning, got {:?}",
+            out.warnings
         );
     }
 }

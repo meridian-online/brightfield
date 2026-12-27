@@ -109,7 +109,8 @@ pub enum Condition {
     /// No run of the Protocol is under way.
     NotRunning,
     /// Run can hand each step the secrets it reads: false only where the run
-    /// hands `arc` none and one is missing.
+    /// hands `arc` none and a step that would run reads a secret (supplied or
+    /// not).
     SecretsSupplied,
     /// The rows of the table or view in focus can be read: it is the table
     /// the window holds, or the Protocol has a folder whose run holds them or

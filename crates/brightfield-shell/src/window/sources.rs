@@ -102,15 +102,20 @@ struct AddJob<'a> {
 fn add_and_open(
     mut protocol: crate::own_files::OwnProtocol,
     job: AddJob<'_>,
+    cancel: Option<&crate::own_files::OpenCancel>,
 ) -> Result<AddedProtocol, String> {
+    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
     let discoverer = crate::discovery::Dovetail::new(&job.runner);
-    let added = crate::own_files::add_sources_named_with(
+    let added = crate::own_files::add_sources_named_with_cancel(
         &mut protocol,
         job.paths,
         job.joins,
         job.name_as,
         &job.runner,
         &discoverer,
+        cancel,
     );
     if job.written && added.is_err() {
         for name in job.paths.iter().filter_map(|path| path.file_name()) {
@@ -119,13 +124,16 @@ fn add_and_open(
     }
     let added = added?;
     let _ = job.now_in.set(protocol.dir.clone());
+    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
     let canvas = if protocol.sources.tables.len() > 1 {
         crate::model_pane::ModelPane::open(protocol.clone(), job.runner)
             .map(|pane| AddedCanvas::Model(Box::new(pane)))
     } else {
         crate::data_file::open_one_table_in_mode(&protocol, job.mode)
             .and_then(|opened| Boot::of_one_source(opened, protocol.clone(), None, job.mode))
-            .map(|read| AddedCanvas::OneTable(Box::new(read)))
+            .map(AddedCanvas::OneTable)
     };
     Ok(AddedProtocol {
         protocol,
@@ -314,17 +322,27 @@ impl MeridianApp {
     /// rows', which needs that second table and would say to add one. The model's `A` is Add
     /// join's.
     ///
-    /// The key and the ribbon's keycaps both read this.
+    /// The key, the ribbon's keycaps and the status band's teaching all read this.
     #[must_use]
     pub fn add_sources_takes_the_key(&self) -> bool {
+        self.add_sources_takes_the_key_in(self.dispatch_context())
+    }
+
+    /// [`Self::add_sources_takes_the_key`] evaluated for `dispatch`, so a caller
+    /// that captured where the keys were before opening an overlay (such as
+    /// teaching after a pointer click) gets the same answer.
+    pub(super) fn add_sources_takes_the_key_in(
+        &self,
+        dispatch: brightfield_keys::DispatchContext,
+    ) -> bool {
         use brightfield_keys::{Condition, DispatchContext, Need};
         if self.front_door_is_live()
             || self.protocol_taking_sources().is_none()
-            || self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            || self.model.as_deref().is_some_and(super::ModelDoc::shown)
         {
             return false;
         }
-        match self.dispatch_context() {
+        match dispatch {
             DispatchContext::CanvasFocused => true,
             DispatchContext::GridFocused => !self
                 .situation()
@@ -667,7 +685,9 @@ impl MeridianApp {
         }
         // A preview of a step no run has reached runs it in the folder, over the database the add
         // runs the Protocol in.
-        if self.node_preview.runs_in(&protocol.dir) {
+        if self.node_preview.runs_in(&protocol.dir)
+            || self.reference_joins.preview_runs_in(&protocol.dir)
+        {
             self.say_open_failed(
                 ctx,
                 &chosen,
@@ -707,7 +727,7 @@ impl MeridianApp {
         let dir = asked.was.clone();
         let now_in = std::sync::Arc::new(std::sync::OnceLock::new());
         let renamed_to = std::sync::Arc::clone(&now_in);
-        let read = move || {
+        let read = move |cancel: Option<&crate::own_files::OpenCancel>| {
             let added = add_and_open(
                 protocol,
                 AddJob {
@@ -719,11 +739,12 @@ impl MeridianApp {
                     now_in: &renamed_to,
                     written,
                 },
+                cancel,
             );
             AddedRead { asked, added }
         };
         if !self.opens_on_a_worker {
-            let read = read();
+            let read = read(None);
             self.land_added(ctx, read);
             return true;
         }
@@ -733,7 +754,7 @@ impl MeridianApp {
         if self.begin_opening(
             ctx,
             &chosen,
-            Box::new(move || OpenRead::Added(Box::new(read()))),
+            Box::new(move |cancel| OpenRead::Added(Box::new(read(Some(cancel))))),
             true,
             ProtocolOpenTelemetry::Internal,
             AfterOpen::Nothing,

@@ -1,14 +1,15 @@
-//! Graph, table, chart, column, step-removal, inspector-fact, and breadcrumb
-//! queries on [`ProtocolModel`], plus outline column chords and the shelf
+//! Graph, table, chart, column, step-removal, inspector-fact, and header/title
+//! crumb queries on [`ProtocolModel`], plus outline column chords and the shelf
 //! column list.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brightfield_protocol::contract::CheckSection;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
+use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
-use brightfield_protocol::panel::{inspector_for, InspectorFacts};
+use brightfield_protocol::panel::{inspector_for, inspector_for_with_cte, InspectorFacts};
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::subject::RunState;
 
@@ -497,6 +498,28 @@ impl ProtocolModel {
         &self.tiles
     }
 
+    /// Update the display representation of `column` across the held table's columns, tiles, and
+    /// underlying `OneStepProtocol` source after its preference changed in the source record, so
+    /// subsequent in-place Protocol reloads (`adopt_saved_protocol`, `land_run`) keep it.
+    pub fn set_column_representation(
+        &mut self,
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        for facts in self.columns.iter_mut().chain(self.tiles.iter_mut()) {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
+        if let Some(source) = self.source.as_mut() {
+            for facts in source.columns.iter_mut().chain(source.tiles.iter_mut()) {
+                if facts.column == column {
+                    facts.representation = representation.clone();
+                }
+            }
+        }
+    }
+
     /// The spec Save would write, when this Protocol came from a data file.
     ///
     /// It survives the write: saving does not clear it, so saving twice writes
@@ -615,7 +638,7 @@ impl ProtocolModel {
     /// Whether `step` is a file-writing or publishing sink step (a generated
     /// `COPY ... TO` step, a SQL step whose model writes a file or whose run
     /// contract produced a file, directory, or remote output, or a publishing
-    /// operator in [`crate::preview_writes::is_publisher_op`]).
+    /// operator in `crate::preview_writes::is_publisher_op`).
     #[must_use]
     pub fn is_sink_step(&self, step: &str) -> bool {
         if self.generated.as_ref().is_some_and(|g| {
@@ -1432,7 +1455,42 @@ impl ProtocolModel {
         } else {
             &self.graph_full
         };
-        inspector_for(graph, &self.assets, &self.steps, &self.statuses, target)
+        inspector_for_with_cte(
+            graph,
+            &self.assets,
+            &self.steps,
+            &self.statuses,
+            Some(&self.cte_measurements),
+            target,
+        )
+    }
+
+    /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
+    /// for currently expanded CTE nodes.
+    #[must_use]
+    pub fn cte_measurements(&self) -> &BTreeMap<AssetId, CteMeasurement> {
+        &self.cte_measurements
+    }
+
+    /// Replace the cached CTE measurements (called when a read-only DuckDB
+    /// measurement finishes or when expanded CTEs are cleared).
+    pub fn set_cte_measurements(&mut self, measurements: BTreeMap<AssetId, CteMeasurement>) {
+        self.cte_measurements = measurements;
+    }
+
+    /// SQL source text for each step whose CTEs are currently expanded in
+    /// [`Self::fold_state`]. Empty when no CTEs are expanded.
+    #[must_use]
+    pub fn expanded_cte_sql(&self) -> BTreeMap<StepId, String> {
+        self.fold_state
+            .cte_expanded
+            .iter()
+            .filter_map(|step| {
+                self.sql_sources
+                    .get(step)
+                    .map(|sql| (step.clone(), sql.clone()))
+            })
+            .collect()
     }
 
     /// The checks the last run made of the asset `id`, in run order, each
@@ -2150,7 +2208,8 @@ COPY orders TO 'exports/orders.csv' (HEADER);
         let manifest = parse_manifest_str(yaml).expect("manifest parses");
         let sources = BTreeMap::from([("build_and_export".to_owned(), Ok(sql.to_owned()))]);
         let build = |run_is_preview: bool, with_file_asset: bool| {
-            let mut inputs = crate::protocol::load_manifest(&manifest, &sources);
+            let mut inputs = crate::protocol::load_manifest(&manifest, &sources)
+                .expect("load manifest through arc");
             inputs
                 .statuses
                 .insert("build_and_export".to_owned(), SeamStatus::Ok);

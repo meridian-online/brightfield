@@ -411,7 +411,7 @@ impl MeridianApp {
     /// would have nothing to list.
     pub(super) fn tab_seen_now(&self) -> TabSeen {
         let grid = !self.graph_on_canvas()
-            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(super::ModelDoc::shown)
             && (self.canvas_holds.view() == Some(NodeView::Grid)
                 || self.model_behind_grid()
                 || self.split_partner().is_some());
@@ -830,6 +830,11 @@ impl MeridianApp {
             }
             ExplorerAction::KeepFilter => self.keep_selection_as_filter(ctx),
             ExplorerAction::ClearFilter => self.charts.doc.clear_selection(),
+            ExplorerAction::AcceptReferenceJoin(req) => {
+                if let Some(dir) = self.active_reference_protocol_dir() {
+                    self.request_reference_join(ctx, dir, *req);
+                }
+            }
             ExplorerAction::ExpandMiniMap => {
                 let dispatch = self.dispatch_context();
                 if self.canvas_splits() {
@@ -878,6 +883,12 @@ pub(super) struct ColumnsTabInputs<'a> {
     pub(super) mini_map: Option<MiniMapDraw<'a>>,
     pub(super) mode: Mode,
     pub(super) takes_keys: bool,
+    pub(super) reference_joins: Option<
+        &'a std::collections::BTreeMap<
+            String,
+            Vec<crate::reference_joins::ReferenceSuggestionItem>,
+        >,
+    >,
 }
 
 /// Draw the Columns tab into `body`: an optional pinned auto-chart mini-map
@@ -896,6 +907,7 @@ pub(super) fn draw_columns_tab(
         mini_map,
         mode,
         takes_keys,
+        reference_joins,
     } = inputs;
     let sem = semantic(mode.is_dark());
     match feed {
@@ -1014,6 +1026,7 @@ pub(super) fn draw_columns_tab(
                 rebin_of: &rebin_of,
                 filter: explorer_filter,
                 takes_keys,
+                reference_joins,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
             let action = mini_action.or_else(|| drawn.action.clone());

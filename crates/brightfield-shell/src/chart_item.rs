@@ -794,6 +794,7 @@ impl ChartItem {
             doc.scale_switches.iter().any(|s| s.rect.contains(at))
                 || doc.normalise_switches.iter().any(|s| s.rect.contains(at))
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
+                || doc.page_inputs.contains_pointer(at)
         });
 
         // **A press on something drawn over the canvas is not the canvas's**,
@@ -1427,15 +1428,19 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
             let facts = doc.column_facts();
+            let generated_scale = doc.generated_scale(&read.source_column);
             Some(HoverReadout {
                 at,
                 lines: bin_hover_lines(
                     facts.shown(),
+                    generated_scale,
                     &layer.tick_formats,
-                    axis,
-                    expression.as_deref(),
-                    nonlinear_bin,
-                    normalised_stack,
+                    BinHoverAxis {
+                        axis,
+                        expression: expression.as_deref(),
+                        nonlinear_bin,
+                        normalised_stack,
+                    },
                     &read,
                 ),
             })
@@ -1461,18 +1466,30 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
     Some(BinProbe { bin_at, value_at })
 }
 
+/// Axis geometry of a hovered histogram bin.
+struct BinHoverAxis<'a> {
+    axis: Channel,
+    expression: Option<&'a str>,
+    nonlinear_bin: bool,
+    normalised_stack: bool,
+}
+
 /// The readout lines for a hovered histogram bin: the column's bin range at the
 /// bin step's precision, its count, and (for a stacked histogram) its group
 /// category.
 fn bin_hover_lines(
     shown: &crate::data_grid::Shown,
+    generated_scale: Option<crate::representation::Scale>,
     tick_formats: &brightfield_spec::layout::TickFormats,
-    axis: Channel,
-    expression: Option<&str>,
-    nonlinear_bin: bool,
-    normalised_stack: bool,
+    bin_axis: BinHoverAxis<'_>,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
+    let BinHoverAxis {
+        axis,
+        expression,
+        nonlinear_bin,
+        normalised_stack,
+    } = bin_axis;
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
         Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
         _ => None,
@@ -1492,20 +1509,29 @@ fn bin_hover_lines(
         ),
     };
     let raw_rep = shown.get(&read.source_column);
+    let mut restored_scaled_rep = None;
     let (rep, scaled_bin) = match expression {
         None => (raw_rep, false),
         Some(expr) => {
-            let matches_scale = raw_rep.and_then(|r| r.scale).is_some_and(|scale| {
+            let active_scale = raw_rep.and_then(|r| r.scale).or(generated_scale);
+            let matched = active_scale.filter(|scale| {
                 crate::representation::matches_scale_expression(
                     expr,
                     &read.source_column,
                     scale.divisor,
                 )
             });
-            if matches_scale {
-                (raw_rep, true)
-            } else {
-                (None, false)
+            match (matched, raw_rep) {
+                (Some(scale), Some(rep)) if rep.scale == Some(scale) => (Some(rep), true),
+                (Some(scale), Some(rep)) => {
+                    let restored =
+                        restored_scaled_rep.insert(crate::representation::Representation {
+                            scale: Some(scale),
+                            ..rep.clone()
+                        });
+                    (Some(&*restored), true)
+                }
+                _ => (None, false),
             }
         }
     };
@@ -1780,7 +1806,6 @@ fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
 /// The tinted rect for `part` on `channel`'s axis in window space, clamped
 /// strictly outside `data` so the axis line's 8 px hit reach into the data area
 /// draws no ink there.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_part_tint_rect(
     channel: Channel,
     part: AxisPart,
@@ -1897,7 +1922,6 @@ fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: Option<&str>) -
 
 /// Place the axis action tooltip hanging from `pointer`, clear of the axis's
 /// tick labels and strictly outside `data`.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_tooltip_anchor(
     channel: Channel,
     pointer: egui::Pos2,
@@ -1999,7 +2023,6 @@ fn axis_tooltip(
 /// Returns early when [`ChartDoc::axis_targets_live`] is false (presentation,
 /// captures, bandless and published dashboards; held by
 /// `no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard`).
-#[allow(clippy::cast_possible_truncation)]
 fn draw_axis_chrome(
     doc: &mut ChartDoc,
     ui: &mut egui::Ui,
@@ -2481,6 +2504,14 @@ impl Item<ChartDoc> for ChartItem {
             // regions switch takes the right of.
             doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
 
+            // Spec-declared inputs (`menu`, `slider`, `search`, `table`) drawn
+            // at the rects layout placed them in on the page. Drawn before
+            // `drive_gestures` so pointer presses on a page input register as
+            // `on_chrome` rather than starting a plot brush underneath.
+            if crate::inputs::draw_page_inputs(doc, ui, rect, mode) {
+                cx.request_repaint();
+            }
+
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
             //
@@ -2801,7 +2832,6 @@ struct HeadBounds {
 }
 
 impl HeadBounds {
-    #[allow(clippy::cast_possible_truncation)]
     fn for_plot(tile: egui::Rect, plot: &PlotHandle) -> Self {
         Self {
             tile,
@@ -2822,7 +2852,6 @@ impl HeadBounds {
 /// span, drops below the title's measured ink box (`title_box.y1 + inset`) so
 /// the control sits in the clear top margin above the plot frame rather than
 /// painting over the heading.
-#[allow(clippy::cast_possible_truncation)]
 fn head_control_top(
     bounds: HeadBounds,
     left: f32,
@@ -3366,7 +3395,6 @@ fn draw_regions_switches(
         }
         // The axes report their parts in the plot's own pixels from its
         // top-left corner, which is where the tile's rect starts.
-        #[allow(clippy::cast_possible_truncation)]
         let placed = |r: kurbo::Rect| {
             egui::Rect::from_min_max(
                 tile.min + egui::vec2(r.x0 as f32, r.y0 as f32),
@@ -3375,7 +3403,6 @@ fn draw_regions_switches(
         };
         // Below the tick labels the axis reports, or, on a map, which reports
         // none, below its graticule labels, which sit where tick labels do.
-        #[allow(clippy::cast_possible_truncation)]
         let labels_bottom =
             tile.top() + brightfield_render::axis::x_tick_labels_bottom(&plot.layout) as f32;
         let x_axis = plot.axes.x;
@@ -3387,7 +3414,6 @@ fn draw_regions_switches(
         let title = x_axis.and_then(|axis| axis.title).map(placed);
         // A sampled plot paints its notice band across the tile's foot, below
         // the tick labels and any x title, so the switch stops at its top.
-        #[allow(clippy::cast_possible_truncation)]
         let floor = if plot.sample.is_some() {
             let band = brightfield_render::sample_notice::NOTICE_BAND;
             tile.bottom()
@@ -5336,19 +5362,25 @@ mod tests {
     }
 
     /// **A plot placed smaller than its margins paints no band.** The parse
-    /// refuses a spec that declares such a plot, but the window can still
-    /// place one smaller than it declared, and then the data area is inverted.
-    /// No kind may panic there, and none may turn its locked axis into a band
-    /// across the margins — the axis-locked rectangle has no data area to span.
+    /// refuses a spec that declares such a plot, and [`ChartLayout`] collapses
+    /// a tile smaller than its margins to zero width and height inside the tile
+    /// rather than inverting it. No kind may panic there, and none may turn its
+    /// locked axis into a band across the margins — the axis-locked rectangle
+    /// has no data area to span. `within` also stays panic-free if handed an
+    /// inverted `(lo, hi)` directly.
     #[test]
     fn an_inverted_data_area_paints_nothing_and_does_not_panic() {
+        assert_eq!(within(-10.0, 60.0, 40.0, 30.0), (30.0, 30.0));
         for kind in ALL_BRUSH_KINDS {
             let mut plot = plot(ScaleSet::new(), kind);
             // Default margins are 40 + 20 across and 20 + 30 down.
             plot.rect = Rect::new(0.0, 0.0, 50.0, 40.0);
             plot.layout = ChartLayout::new(50.0, 40.0);
             let area = plot.data_area();
-            assert!(area.width < 0.0 && area.height < 0.0, "inverted: {area:?}");
+            assert!(
+                area.width == 0.0 && area.height == 0.0,
+                "collapsed: {area:?}"
+            );
             let painted = drag_rect(
                 &plot,
                 sweep(
@@ -5358,7 +5390,7 @@ mod tests {
             );
             assert!(
                 painted.width == 0.0 && painted.height == 0.0,
-                "{kind:?}: an inverted data area {area:?} painted {painted:?}"
+                "{kind:?}: a collapsed data area {area:?} painted {painted:?}"
             );
         }
     }
