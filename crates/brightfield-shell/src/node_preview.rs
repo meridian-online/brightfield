@@ -53,13 +53,15 @@ pub const NETWORK_OPS: &[&str] = &[
 /// its step's name.
 const ADDRESS_KEYS: [&str; 4] = ["url", "from", "service", "catalog"];
 
-/// The operators of [`NETWORK_OPS`] that arc runs on every run, whatever is on
-/// disk (`Operator::always_runs` in arc, at the pinned revision): the file one
-/// wrote last time does not stand in for it, since a run in the folder reads
-/// over the network again
-/// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`,
-/// `a_lake_descriptor_whose_file_is_on_disk_is_still_not_run`).
-const READS_EVERY_RUN: &[&str] = &["opendal_list", "lake_descriptor"];
+/// The operators of [`NETWORK_OPS`] that a run in the Protocol's folder reads
+/// over the network again, whatever is on disk: arc runs a store's listing on
+/// every run (`Operator::always_runs` in arc, at the pinned revision), so the
+/// file one wrote last time does not stand in for it
+/// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`). arc runs a
+/// `lake_descriptor` on every run too, but a preview leaves that step out as
+/// one that publishes a file, so its file on disk does stand in
+/// (`a_lake_descriptor_whose_file_is_on_disk_runs_in_the_folder`).
+const READS_EVERY_RUN: &[&str] = &["opendal_list"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -834,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lake_descriptor_whose_file_is_on_disk_is_still_not_run() {
+    fn a_lake_descriptor_whose_file_is_on_disk_runs_in_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("build")).unwrap();
         std::fs::write(dir.path().join("build/fips.json"), "{}").unwrap();
@@ -846,12 +848,10 @@ mod tests {
         );
         assert_eq!(
             preview_plan(dir.path(), &m, &Upstream::default()),
-            PreviewPlan::CannotSample {
-                source: "https://h/open.ducklake".to_string()
-            }
+            PreviewPlan::Run
         );
         let needs = Upstream::new(["a".to_string()], Vec::new());
-        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Isolated);
+        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Run);
     }
 
     #[test]

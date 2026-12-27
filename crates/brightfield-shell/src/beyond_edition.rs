@@ -428,6 +428,15 @@ pub fn names_the_registry(reference: &str) -> bool {
     )
 }
 
+/// Whether `reference` names a folder as arc reads a step's Protocol reference: a path that
+/// starts `./` or `../` and goes on to name one. An open asks for the folders this answers
+/// for, so that they are the folders the edition's check then reads
+/// (`a_reference_that_names_no_folder_is_not_asked_for` in `open_queue`).
+#[must_use]
+pub(crate) fn names_a_folder(reference: &str) -> bool {
+    matches!(child_reference(reference), Some(ChildReference::Folder(_)))
+}
+
 /// What `raw`, a step's reference to another Protocol, names. `None` for a reference arc refuses
 /// when it loads the step: a blank one, one with a space at either end, an absolute path, or one
 /// that is neither a path starting `./` or `../` nor a name in the registry, such as a bare

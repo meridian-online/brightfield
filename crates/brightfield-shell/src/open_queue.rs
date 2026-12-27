@@ -240,18 +240,6 @@ fn protocols_it_reaches(dir: &Path, grants: &crate::grants::Grants) -> Vec<PathB
     reached
 }
 
-/// Whether `reference` is a path that starts `./` or `../` and goes on to name a folder. A bare
-/// `./` or `../`, or one with space around it, is a reference arc refuses, and asking for the
-/// folder it would resolve to is asking for the folder around the Protocol's
-/// (`a_reference_that_names_no_folder_is_not_asked_for`).
-fn names_a_folder(reference: &str) -> bool {
-    reference.trim() == reference
-        && reference
-            .strip_prefix("./")
-            .or_else(|| reference.strip_prefix("../"))
-            .is_some_and(|rest| !rest.trim().is_empty())
-}
-
 /// The folder of each Protocol a step or a hook of the Protocol in `dir` runs by a path that
 /// starts `./` or `../`, as its file writes it, read without arc's validation of the file. The
 /// hooks are read because the edition's check reads them too
@@ -284,7 +272,7 @@ fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
             .get("with")
             .and_then(|with| with.get("protocol"))
             .and_then(serde_yaml::Value::as_str)
-            .filter(|reference| names_a_folder(reference));
+            .filter(|reference| crate::beyond_edition::names_a_folder(reference));
         if let (true, Some(reference)) = (runs_a_protocol, reference) {
             let folder = dir.join(reference);
             if !folders.contains(&folder) {
