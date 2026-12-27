@@ -787,12 +787,12 @@ fn capture_the_cursor(mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn the_versions_cursor_light_baseline() {
     let image = capture_the_cursor(Mode::Light, "versions_step_back_light");
-    egui_kittest::image_snapshot(&image, "versions_step_back_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "versions_step_back_light");
 }
 
 /// **The dark baseline:** the same frames, the ink moved.
 #[test]
 fn the_versions_cursor_dark_baseline() {
     let image = capture_the_cursor(Mode::Dark, "versions_step_back_dark");
-    egui_kittest::image_snapshot(&image, "versions_step_back_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "versions_step_back_dark");
 }

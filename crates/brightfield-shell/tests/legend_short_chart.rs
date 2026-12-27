@@ -391,7 +391,7 @@ fn baseline(name: &str, mode: Mode, attrs: &str) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// **The short chart's legend, a number column on colour — light.** A ramp

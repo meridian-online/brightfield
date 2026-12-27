@@ -228,12 +228,12 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn the_close_question_light_baseline() {
     let image = capture_the_question(Mode::Light, "close_question_light");
-    egui_kittest::image_snapshot(&image, "close_question_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "close_question_light");
 }
 
 /// **Dark.** The same window and the same script, the ink moved.
 #[test]
 fn the_close_question_dark_baseline() {
     let image = capture_the_question(Mode::Dark, "close_question_dark");
-    egui_kittest::image_snapshot(&image, "close_question_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "close_question_dark");
 }

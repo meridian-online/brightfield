@@ -1010,7 +1010,7 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(SnapshotOptions::default(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &SnapshotOptions::default());
 }
 
 /// The format row on short over a population axis that runs to 35,682: the preset's

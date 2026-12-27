@@ -456,7 +456,7 @@ fn system_dark_appearance_preferences_modal_baseline() {
         "Preferences modal text must have >= 4.5:1 contrast in Dark Mode"
     );
 
-    egui_kittest::image_snapshot(&image, "preferences_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "preferences_dark");
 }
 
 /// The real `brightfield-shot --theme dark` binary captures a dark window

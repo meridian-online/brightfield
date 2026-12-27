@@ -1374,7 +1374,7 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList, word: Option<&'stat
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 #[test]

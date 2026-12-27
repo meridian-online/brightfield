@@ -1421,12 +1421,12 @@ fn capture_the_versions_panel(mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn the_versions_panel_light_baseline() {
     let image = capture_the_versions_panel(Mode::Light, "versions_panel_light");
-    egui_kittest::image_snapshot(&image, "versions_panel_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "versions_panel_light");
 }
 
 /// **Dark:** the same frame and the same script, the ink moved.
 #[test]
 fn the_versions_panel_dark_baseline() {
     let image = capture_the_versions_panel(Mode::Dark, "versions_panel_dark");
-    egui_kittest::image_snapshot(&image, "versions_panel_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "versions_panel_dark");
 }
