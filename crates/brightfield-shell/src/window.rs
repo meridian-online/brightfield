@@ -2583,6 +2583,7 @@ impl MeridianApp {
         self.typed_front = None;
         self.charts.doc.take_making_check();
         self.operation.clear_check_state();
+        self.charts.doc.take_making_command();
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
@@ -3966,6 +3967,7 @@ mod chart_choice;
 mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
+mod command_host;
 mod credentials_state;
 mod cte_measure;
 mod dashboard_add_sheet;
@@ -4068,7 +4070,7 @@ pub use grants::{
 use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
     unheld_grid_headline, HeaderButtonDrawn, HeaderButtonsDrawn, QuarantineBadgeDrawn,
-    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
+    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION, UNHELD_HELD_BACK,
     UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{

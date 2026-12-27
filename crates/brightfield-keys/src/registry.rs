@@ -2010,6 +2010,24 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Propose a derive-column SQL expression from typed output examples for sample rows",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "B = by example; proposes a derive-column SQL expression from typed examples" }),
         },
+        // A step that runs a line of shell. It has no key: it is reached from
+        // the palette and the Shape tab, and it starts a program from outside
+        // the app, so it needs the full edition as a script's operator does.
+        // The palette matches a verb like this one on its long name and its
+        // help, so the help opens with the words the ribbon shows.
+        VerbEntry {
+            longname: "add-command-step",
+            label: "Run a command",
+            needs: crate::operations::OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
+            tier: CommandTier::View,
+            binding_specs: vec![],
+            scope_applicability: vec![Protocol, Dashboard, View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Run a command: add a step that runs a line of shell, with what it reads, what it produces and the programs it uses",
+            scores: None,
+        },
         // ---- the Versions panel's cursor: one row of the ledger's list of a
         //      chart's saved versions. The chart is drawn as the version under
         //      the cursor; Enter steps the chart back to it as an unsaved edit,
@@ -3415,6 +3433,7 @@ mod tests {
             "show-marked-rows",
             "add-check",
             "derive-by-example",
+            "add-command-step",
             "move-version-cursor-down",
             "move-version-cursor-up",
             "step-back-to-version",
@@ -4148,7 +4167,8 @@ mod tests {
             // Sentence case: after the first word, a capital opens a name
             // (Protocol, Brightfield, Ossie, Excel, CSV, JSON, Parquet, PDF, XML,
             // HTML, RSS, Atom, YAML, a Google Sheet / Google Sheets, OpenDocument,
-            // SAS, SPSS, Stata, Windows) and no other word.
+            // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R) and no
+            // other word.
             for word in v.label.split(' ').skip(1) {
                 let word = word.trim_end_matches(',');
                 assert!(
@@ -4177,7 +4197,11 @@ mod tests {
                             "Windows",
                             "HTTP",
                             "REST",
-                            "API"
+                            "API",
+                            "Python",
+                            "JavaScript",
+                            "TypeScript",
+                            "R"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

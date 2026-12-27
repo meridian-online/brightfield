@@ -118,7 +118,10 @@ fn corpus_loads_through_arcs_own_gate() {
     for name in CORPUS {
         let m = Manifest::from_yaml_str(&corpus(name))
             .unwrap_or_else(|e| panic!("{name}: arc refuses the corpus spec: {e}"));
-        assert!(!m.steps.is_empty(), "{name}: a corpus spec exercises steps");
+        assert!(
+            !m.top_level_steps().is_empty(),
+            "{name}: a corpus spec exercises steps"
+        );
     }
 }
 
@@ -299,7 +302,11 @@ fn seq_comments_reorder_moves_the_flush_header_with_its_item() {
     );
     // Re-parse: the moved item is now last, and still named by its header.
     let m = Manifest::from_yaml_str(&expected).expect("reordered spec loads");
-    let names: Vec<&str> = m.steps.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<&str> = m
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     assert_eq!(
         names,
         ["first", "third", "second"],

@@ -1603,6 +1603,7 @@ impl MeridianApp {
                         making.form().is_some() && making.spec.long_name != "join-tables"
                     })
                     || doc.making_check().is_some()
+                    || doc.making_command().is_some()
                     || doc.making_by_example().is_some()
                     || doc.making_operator().is_some()
                     || doc.making_settings().is_some();
@@ -1845,6 +1846,14 @@ impl MeridianApp {
                         {
                             UnheldGrid::NewerBrightfield
                         }
+                        None if self
+                            .restricted
+                            .as_ref()
+                            .and_then(|r| r.beyond.as_ref())
+                            .is_some_and(|beyond| !beyond.full_edition_runs_it()) =>
+                        {
+                            UnheldGrid::HeldBack
+                        }
                         None if self.restricted.as_ref().is_some_and(|r| r.beyond.is_some()) => {
                             UnheldGrid::BeyondEdition
                         }
@@ -1872,6 +1881,18 @@ impl MeridianApp {
                         }) =>
                         {
                             UnheldGrid::UnsavedOperator
+                        }
+                        None if model.node_step(&node).is_some_and(|step| {
+                            model.is_typed(step)
+                                && self
+                                    .charts
+                                    .doc
+                                    .typed_steps()
+                                    .iter()
+                                    .any(|t| t.name == step && t.command.is_some())
+                        }) =>
+                        {
+                            UnheldGrid::UnsavedCommand
                         }
                         None if model.source().is_none() && model.reading().is_some() => {
                             UnheldGrid::NotRun

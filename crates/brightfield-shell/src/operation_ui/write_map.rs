@@ -356,6 +356,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc accepts gdb write-map request");
         assert!(crate::generated::is_sink_model(&built.model));

@@ -186,7 +186,7 @@ pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
     for input in manifest.inputs.values() {
         files.insert(dir.join(&input.path));
     }
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         for rel in step
             .sql
             .iter()
@@ -350,7 +350,7 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
         return true;
     };
     let needed: BTreeSet<&str> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| {
             needs.needs(

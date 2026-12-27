@@ -232,6 +232,9 @@ impl MeridianApp {
         if self.charts.doc.making_check().is_some() {
             self.keep_check_form(ctx);
         }
+        if self.charts.doc.making_command().is_some() {
+            self.keep_command_form(ctx);
+        }
         if self.charts.doc.making_by_example().is_some() {
             self.keep_by_example_form(ctx);
         }
@@ -454,7 +457,8 @@ impl MeridianApp {
         // What a refusal left unrecorded leads the pending work, since what
         // was made before it was recorded and left it.
         let refused_first = self.charts.doc.pending_in_order().first().cloned();
-        // Whether that work is a step an operation made, an operator step, or a check step.
+        // Whether that work is a step an operation made, an operator step, a check step, or a
+        // command step.
         let refused_operation = matches!(
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
@@ -469,6 +473,11 @@ impl MeridianApp {
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.check.is_some())
+        );
+        let refused_command = matches!(
+            &refused_first,
+            Some(crate::app::PendingWork::Typed(name))
+                if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.command.is_some())
         );
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
@@ -527,6 +536,9 @@ impl MeridianApp {
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_check => {
                             ("Could not record the check step", why)
+                        }
+                        Some(crate::app::PendingWork::Typed(_)) if refused_command => {
+                            ("Could not record the command step", why)
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_operator => {
                             ("Could not record the operator step", why)
@@ -643,6 +655,38 @@ impl MeridianApp {
         }
     }
 
+    /// Append the kept command step `command` to the steps of the Protocol in
+    /// `dir`, as one write that keeps the state it replaces in the history. A
+    /// Protocol whose `steps:` is an empty list has the list replaced, since
+    /// there is no item to append after.
+    ///
+    /// # Errors
+    ///
+    /// Why the Protocol file could not be read, or arc's refusal of the write.
+    fn record_command(
+        &self,
+        dir: &std::path::Path,
+        command: &crate::command_form::CommandDraft,
+    ) -> Result<(), String> {
+        use arc::spec::{PathPart, SpecEdit};
+        let manifest_path = dir.join("arcform.yaml");
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let manifest = brightfield_protocol::parse_manifest_str(&text)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let item = command.step_item(&crate::operation::steps_sequence_indent(&text))?;
+        let path = vec![PathPart::from("steps")];
+        let edit = if manifest.top_level_steps().is_empty() {
+            SpecEdit::Replace {
+                path,
+                value: format!("\n{}", item.trim_end_matches('\n')),
+            }
+        } else {
+            SpecEdit::Append { path, item }
+        };
+        crate::manifest_edit::write(dir, &[edit], self.history.as_ref())
+    }
+
     /// **Record the work no file holds yet through arc, in the order it was
     /// made** ([`crate::app::ChartDoc::pending_in_order`]): the applied grid view as
     /// `Self::record_view` records it, and each kept statement as the SQL
@@ -705,6 +749,7 @@ impl MeridianApp {
                     else {
                         continue;
                     };
+                    // A command step is appended to the Protocol file's steps in one write.
                     // An operator step records through `arc operator record`; a check step
                     // writes its SQL file and appends a `check:` entry through arc; an operation
                     // step records through `arc operation record`; a SQL statement records
@@ -719,6 +764,8 @@ impl MeridianApp {
                             op.description.as_deref(),
                         )?;
                         self.apply_operator_secret_picks(&dir, &op.secret_picks);
+                    } else if let Some(command) = &step.command {
+                        self.record_command(&dir, command)?;
                     } else if let Some(check) = &step.check {
                         crate::operation::record_check(
                             &runner,
@@ -861,9 +908,10 @@ impl MeridianApp {
                         }
                     }
                     // A step this edition cannot run is recorded as authored, and said so as it is
-                    // added: the Protocol keeps it, and Brightfield Studio runs it.
+                    // added: the Protocol keeps it, and what runs it, where something does, is named.
                     let beyond = if let Some(op) = &step.operator {
-                        crate::beyond_edition::operator_step(
+                        crate::beyond_edition::operator_step_in(
+                            &dir,
                             &step.name,
                             &op.op_ref,
                             &op.with,
@@ -877,16 +925,16 @@ impl MeridianApp {
                         )
                     };
                     if let Some(beyond) = beyond {
-                        let body = if beyond.wants_newer() {
+                        let body = if beyond.full_edition_runs_it() {
+                            format!(
+                                "{} The step is kept, and Brightfield Studio runs it.",
+                                crate::beyond_edition::sentence(&beyond),
+                            )
+                        } else {
                             format!(
                                 "{} The step is kept. {}",
                                 crate::beyond_edition::sentence(&beyond),
                                 beyond.runs_it()
-                            )
-                        } else {
-                            format!(
-                                "{} The step is kept, and Brightfield Studio runs it.",
-                                crate::beyond_edition::sentence(&beyond),
                             )
                         };
                         self.notifications.raise(
@@ -1084,7 +1132,7 @@ impl MeridianApp {
         // A kept statement's name was fixed when it was kept, and it may be
         // recorded after this view, so the view's steps do not take it.
         let mut taken: std::collections::BTreeSet<String> = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .map(|s| s.name.clone())
             .chain(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()))

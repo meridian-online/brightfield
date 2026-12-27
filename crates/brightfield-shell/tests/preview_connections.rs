@@ -775,6 +775,56 @@ steps:
 }
 
 #[test]
+fn stand_in_preview_runs_a_kept_sql_hook() {
+    let dir = protocol_dir(
+        "stand-in-kept-sql-hook",
+        r#"name: kept_hook
+engine: duckdb
+db: local.duckdb
+hooks:
+  on_init:
+    name: init_hook
+    sql: models/init.sql
+steps:
+  - name: build_a
+    sql: models/a.sql
+  - name: export_a
+    sql: models/export.sql
+"#,
+        &[
+            (
+                "models/init.sql",
+                "CREATE OR REPLACE TABLE hook_ran AS SELECT 42 AS n;\n",
+            ),
+            (
+                "models/a.sql",
+                "CREATE OR REPLACE TABLE a AS SELECT n + 1 AS n FROM hook_ran;\n",
+            ),
+            ("models/export.sql", "COPY a TO 'out.csv' (HEADER);\n"),
+        ],
+    );
+
+    let finished = preview_writes::run(&dir, &runner());
+    assert!(
+        finished.succeeded,
+        "stand-in preview must run a kept in-folder SQL hook: {}",
+        finished.log
+    );
+    assert_eq!(
+        query_i64(&dir.join("local.duckdb"), "SELECT n FROM hook_ran"),
+        Some(42)
+    );
+    assert_eq!(
+        query_i64(&dir.join("local.duckdb"), "SELECT n FROM a"),
+        Some(43)
+    );
+    assert!(
+        !dir.join("out.csv").exists(),
+        "preview must still leave out the file-writing step"
+    );
+}
+
+#[test]
 fn preview_secret_check_fails_closed_when_database_cannot_be_read() {
     let server = CountingServer::start();
     let port = server.port;

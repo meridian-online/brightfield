@@ -1860,6 +1860,17 @@ impl MeridianApp {
             }
             return;
         }
+        // Enter is a new line in the command, so the chord alone keeps it.
+        if self.charts.doc.making_command().is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drop_command_form(ctx);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                self.keep_command_form(ctx);
+            }
+            return;
+        }
         if self.charts.doc.making_by_example().is_some() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.drop_by_example_form(ctx);
@@ -2050,6 +2061,7 @@ impl MeridianApp {
     pub(super) fn operation_frame(&mut self, ctx: &egui::Context) {
         self.spine_pick_frame(ctx);
         self.check_frame(ctx);
+        self.command_form_frame(ctx);
         self.by_example_frame(ctx);
         self.operator_form_frame(ctx);
         self.settings_form_frame(ctx);
@@ -2434,6 +2446,19 @@ impl MeridianApp {
             return Some(entry(
                 format!("check {} \u{b7} {verdict}", making.draft.name),
                 tone,
+            ));
+        }
+        if let Some(making) = self.charts.doc.making_command() {
+            if let Some(fault) = making.first_fault() {
+                return Some(entry(fault.to_string(), Tone::Warning));
+            }
+            return Some(entry(
+                format!(
+                    "{} \u{b7} {} \u{b7} ready to keep",
+                    crate::command_form::COMMAND_TITLE,
+                    making.draft.name
+                ),
+                Tone::Neutral,
             ));
         }
         if let Some(making) = self.charts.doc.making_by_example() {
@@ -3531,7 +3556,7 @@ impl MeridianApp {
     }
 
     /// Every step and table name already taken in the Protocol and kept steps.
-    fn taken_step_names(&self) -> BTreeSet<String> {
+    pub(super) fn taken_step_names(&self) -> BTreeSet<String> {
         let model = &self.protocol.doc.model;
         let mut taken: BTreeSet<String> = model
             .generated()
@@ -3743,6 +3768,7 @@ impl MeridianApp {
             operator: None,
             extensions: Vec::new(),
             join_config: None,
+            command: None,
             destination: None,
         });
         self.drop_check_form(ctx);
@@ -4767,9 +4793,15 @@ impl MeridianApp {
     /// [`crate::typed_sql::OperatorStep`]. Returns `true` when kept; otherwise
     /// leaves the form open with the first refusal on the status band.
     pub fn keep_operator_draft(&mut self, ctx: &egui::Context) -> bool {
-        let Some(making) = self.charts.doc.making_operator().cloned() else {
+        // A key is handled before the form is drawn, and the form is not drawn
+        // while its rail is closed, so what the slot's check reads on disk is
+        // asked again here
+        // (`a_script_changed_since_the_form_was_drawn_is_not_kept`).
+        let Some(making) = self.charts.doc.making_operator_mut() else {
             return false;
         };
+        making.revalidate_if_slot_check_moved();
+        let making = making.clone();
         if making.mode != crate::operator_form::OperatorFormMode::Create {
             return false;
         }
@@ -4889,7 +4921,7 @@ impl MeridianApp {
             }
         };
         let Some((op_ref, with, description_line)) = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|step| step.name == step_name)
             .and_then(|step| {
@@ -4986,6 +5018,7 @@ impl MeridianApp {
     pub(super) fn close_open_forms(&mut self, ctx: &egui::Context) {
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
+        self.drop_command_form(ctx);
         self.drop_by_example_form(ctx);
         self.drop_operator_form(ctx);
         self.drop_settings_form(ctx);
@@ -5001,9 +5034,13 @@ impl MeridianApp {
     /// form is open); otherwise leaves the form open with the first fault or
     /// arc's refusal on the status band.
     pub fn save_operator_edit(&mut self, ctx: &egui::Context) -> bool {
-        let Some(making) = self.charts.doc.making_operator().cloned() else {
+        // As in `keep_operator_draft`: the slot's check is asked again as the
+        // files stand now.
+        let Some(making) = self.charts.doc.making_operator_mut() else {
             return true;
         };
+        making.revalidate_if_slot_check_moved();
+        let making = making.clone();
         if making.mode != crate::operator_form::OperatorFormMode::Edit {
             return true;
         }

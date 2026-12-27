@@ -24,7 +24,7 @@
 use std::cell::RefCell;
 
 use crate::altitude::Altitude;
-use crate::availability::{Condition, Need, Requirement, Selected};
+use crate::availability::{Condition, Grant, Need, Requirement, Selected};
 use crate::registry::{
     BindingContext, BindingSpec, CommandTier, Drives, Scores, VerbEntry, VerbStatus,
 };
@@ -69,6 +69,22 @@ pub const OPERATOR_NEEDS_SPINE: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::AnotherTable)),
 ];
 
+/// The full edition, which an operator that starts a program from outside the
+/// app needs. It is said first, since nothing the window holds changes it.
+const FULL_EDITION: Requirement = Requirement::of(Need::Grant(Grant::FullEdition));
+/// As [`OPERATOR_NEEDS_PROTOCOL`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_PROTOCOL_FULL_EDITION: &[Requirement] = &[FULL_EDITION, EDITABLE_PROTOCOL];
+/// As [`OPERATOR_NEEDS_TABLE`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_TABLE_FULL_EDITION: &[Requirement] =
+    &[FULL_EDITION, EDITABLE_PROTOCOL, ROWS, RECORDED];
+/// As [`OPERATOR_NEEDS_SPINE`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_SPINE_FULL_EDITION: &[Requirement] = &[
+    FULL_EDITION,
+    EDITABLE_PROTOCOL,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
 /// Build a [`VerbEntry`] for a packaged operator slot.
 ///
 /// Operator slots are palette-, ribbon-, and menu-first (`binding_specs` is
@@ -104,6 +120,20 @@ fn protocol_operator(longname: &'static str, label: &'static str, help: &'static
         longname,
         label,
         OPERATOR_NEEDS_PROTOCOL,
+        Vec::new(),
+        vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        help,
+        None,
+    )
+}
+
+/// A `Protocol`-scoped operator that starts a program from outside the app,
+/// as one that runs a script the Protocol carries does.
+fn script_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
         Vec::new(),
         vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         help,
@@ -1328,25 +1358,30 @@ const OP_OPENDAL_FETCH_BUILT: bool = true;
 const OP_DLT_BUILT: bool = true;
 const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
-const OP_UV_BUILT: bool = false;
+const OP_UV_BUILT: bool = true;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
-const OP_RUN_PROTOCOL_BUILT: bool = false;
+const OP_RUN_PROTOCOL_BUILT: bool = true;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
 const OP_YDF_BUILT: bool = false;
+const OP_STATSFORECAST_BUILT: bool = false;
+const OP_SURPRISE_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
-const OP_TEXT_EMBED_BUILT: bool = false;
+const OP_IMAGE_EMBED_BUILT: bool = false;
+const OP_ANALYSE_TEXT_BUILT: bool = false;
+const OP_FIND_TOPICS_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = true;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
+const OP_DESCRIBE_WRITE_BUILT: bool = false;
 const OP_OPENDAL_LIST_BUILT: bool = true;
 const OP_STATISTICS_READ_BUILT: bool = true;
 const OP_PDF_READ_BUILT: bool = true;
 const OP_EVTX_READ_BUILT: bool = true;
-const OP_BUN_BUILT: bool = false;
-const OP_UVR_BUILT: bool = false;
+const OP_BUN_BUILT: bool = true;
+const OP_UVR_BUILT: bool = true;
 const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
@@ -1380,7 +1415,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_DLT_BUILT,
             Stage::Connect,
-            protocol_operator(
+            script_operator(
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
@@ -1407,7 +1442,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UV_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uv",
                 "Run a Python script",
                 "Execute a digest-pinned Python script in an isolated uv environment with declared dependencies and assets",
@@ -1477,6 +1512,24 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
+            OP_STATSFORECAST_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-statsforecast",
+                "Forecast a time series with statsforecast",
+                "Forecast the next periods of each time series in a Parquet file with ARIMA, ETS, Theta or a baseline, with prediction intervals",
+            ),
+        ),
+        (
+            OP_SURPRISE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-surprise",
+                "Recommend items to users with Surprise",
+                "Recommend the top items for each user from a Parquet file of their ratings, and write predicted ratings when asked",
+            ),
+        ),
+        (
             OP_UMAP_PROJECT_BUILT,
             Stage::Model,
             protocol_operator(
@@ -1486,12 +1539,30 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
-            OP_TEXT_EMBED_BUILT,
+            OP_IMAGE_EMBED_BUILT,
             Stage::Model,
             protocol_operator(
-                "op-text-embed",
-                "Embed text as vectors",
-                "Compute vector embeddings for a text column of a Parquet file with a DuckDB embedding extension",
+                "op-image-embed",
+                "Turn images into vectors",
+                "Turn the image files a column names into vectors that place each by what it shows, with a model downloaded once",
+            ),
+        ),
+        (
+            OP_ANALYSE_TEXT_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-analyse-text",
+                "Score sentiment and detect language",
+                "Add VADER sentiment scores and detected language columns for each row of a text column",
+            ),
+        ),
+        (
+            OP_FIND_TOPICS_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-find-topics",
+                "Find topics in text",
+                "Discover topics across a Parquet file's text column with latent Dirichlet allocation, writing the topics and each document's topic weights",
             ),
         ),
         (
@@ -1519,6 +1590,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-datapackage-describe",
                 "Describe a Data Package",
                 "Generate a Frictionless Data Package descriptor for a Parquet file using FineType profiling",
+            ),
+        ),
+        (
+            OP_DESCRIBE_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-describe-write",
+                "Write a data dictionary, schema or lineage",
+                "Write what each column of a table holds, a JSON Schema its rows pass, and which tables and files each step reads and makes",
             ),
         ),
         (
@@ -1560,7 +1640,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_BUN_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-bun",
                 "Run a JavaScript or TypeScript script",
                 "Execute a digest-pinned JavaScript or TypeScript file with Bun, its npm packages pinned and its assets declared",
@@ -1569,7 +1649,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UVR_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uvr",
                 "Run an R script",
                 "Execute a digest-pinned R script with uvr, its R version and CRAN packages pinned and its assets declared",

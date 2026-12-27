@@ -237,6 +237,10 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == crate::check_form::ADD_CHECK_VERB => {
                     taken = self.start_check_form(ctx);
                 }
+                // Opening the command form in the inspector's Operation section.
+                Request::Verb(verb) if verb.as_str() == crate::command_form::ADD_COMMAND_VERB => {
+                    taken = self.start_command_form(ctx);
+                }
                 // Opening the derive-by-example form in the inspector's Operation section.
                 Request::Verb(verb)
                     if verb.as_str() == crate::by_example::DERIVE_BY_EXAMPLE_VERB =>
@@ -807,7 +811,10 @@ impl MeridianApp {
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
                 StepEffect::Operation(_) => Some(Err((step.name.clone(), dir.clone()))),
-                StepEffect::Sql | StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
+                StepEffect::Sql
+                | StepEffect::Check { .. }
+                | StepEffect::Operator { .. }
+                | StepEffect::Command => None,
             }
         })();
         let (name, dir) = match found {
@@ -833,7 +840,7 @@ impl MeridianApp {
                 .ok()
                 .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
                 .and_then(|manifest| {
-                    let step = manifest.steps.iter().find(|s| s.name == name)?;
+                    let step = manifest.top_level_steps().iter().find(|s| s.name == name)?;
                     std::fs::read_to_string(dir.join(step.sql.as_ref()?)).ok()
                 });
             self.step_sql_read = Some((name.clone(), dir.clone(), text));
