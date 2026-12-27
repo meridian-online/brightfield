@@ -1178,7 +1178,7 @@ fn baseline_of(mut list: ColumnList, name: &str, mode: Mode) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 /// The scheme row with the cursor on it: the ramp of blues before the name, and

@@ -229,7 +229,7 @@ fn snapshot(mode: Mode, name: &str) {
             }
         });
     harness.run();
-    harness.snapshot(name);
+    crate::support::gpu_jitter::harness_snapshot(&mut harness, name);
 }
 
 #[test]

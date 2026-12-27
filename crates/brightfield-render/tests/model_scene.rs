@@ -43,10 +43,35 @@ fn snapshot_path(name: &str) -> PathBuf {
         .join(format!("{name}.png"))
 }
 
+/// The adapter name the hosted macOS runner's paravirtual GPU reports.
+const HOSTED_RUNNER: &str = "Apple Paravirtual device";
+
+/// Whether this process renders on the hosted macOS runner's paravirtual GPU,
+/// where pixel baseline comparisons against the reference Mac's PNGs are
+/// skipped.
+fn is_hosted_runner() -> bool {
+    static HOSTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HOSTED.get_or_init(|| {
+        brightfield_render::screen_lock::require_unlocked("model_scene::is_hosted_runner");
+        let instance = vello::wgpu::Instance::default();
+        pollster::block_on(instance.request_adapter(&vello::wgpu::RequestAdapterOptions::default()))
+            .is_ok_and(|adapter| adapter.get_info().name == HOSTED_RUNNER)
+    })
+}
+
 /// Compare with the committed PNG. A GPU and its driver may differ in the last bits of
 /// antialiasing, so a pixel only counts as different past a few levels, and the frame
-/// fails when more than half a percent of its pixels do.
+/// fails when more than half a percent of its pixels do. Pixel comparison is skipped
+/// on the hosted macOS runner's paravirtual GPU after checking the rendered buffer.
 fn assert_snapshot(name: &str, pixels: &[u8], (w, h): (u32, u32)) {
+    assert!(
+        w > 0 && h > 0 && pixels.len() == (w as usize) * (h as usize) * 4,
+        "{name}: invalid rendered buffer ({w}x{h}, {} bytes)",
+        pixels.len()
+    );
+    if is_hosted_runner() {
+        return;
+    }
     let path = snapshot_path(name);
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
         image::save_buffer(&path, pixels, w, h, image::ColorType::Rgba8).unwrap();
