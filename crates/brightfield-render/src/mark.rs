@@ -1144,6 +1144,29 @@ fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
     })
 }
 
+/// The two values a mark of `channel_map` is clear and solid at when its plot
+/// writes no `opacityDomain`, read from `raw`, the values of its opacity
+/// column: [`opacity_range`], and for a plot whose opacity scale runs along
+/// the logarithm the smallest value above zero and the largest, as a colour
+/// scale on the logarithm reads its ends. With no value above zero there is no
+/// logarithm to run along, and the ends are [`opacity_range`]'s.
+fn opacity_ends(channel_map: &ChannelMap, raw: &[Option<f64>]) -> Option<(f64, f64)> {
+    if channel_map.opacity_scale().is_log() {
+        let positive = raw
+            .iter()
+            .flatten()
+            .filter(|v| v.is_finite() && **v > 0.0)
+            .fold(None, |held: Option<(f64, f64)>, &v| {
+                let (min, max) = held.unwrap_or((v, v));
+                Some((min.min(v), max.max(v)))
+            });
+        if positive.is_some() {
+            return positive;
+        }
+    }
+    opacity_range(raw)
+}
+
 /// `channel_map` with the range of its opacity column over `batch` held, for a
 /// layer whose rows are drawn a panel at a time or narrowed by a mark filter.
 /// Preserves any range already held on `channel_map` (such as a faceted plot's
@@ -1154,7 +1177,7 @@ pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) 
         if let Some(range) = channel_map
             .opacity_column()
             .and_then(|col| column_as_f64(batch, col))
-            .and_then(|raw| opacity_range(&raw))
+            .and_then(|raw| opacity_ends(channel_map, &raw))
         {
             held.set_opacity_range(range);
         }
@@ -1172,7 +1195,7 @@ pub fn opacity_extent(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<(
         channel_map
             .opacity_column()
             .and_then(|col| column_as_f64(batch, col))
-            .and_then(|raw| opacity_range(&raw))
+            .and_then(|raw| opacity_ends(channel_map, &raw))
     })
 }
 
@@ -1188,15 +1211,15 @@ pub fn opacity_alphas(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<V
     }
 }
 
-/// The different values `column` holds over `batch`, as text. Text is in the
-/// order a colour scale lists its categories
-/// ([`crate::scale::order_categories`]), dates are oldest first, and numbers
-/// are lowest first, each written as a `symbolDomain` entry of that value is
-/// (`4` for a whole number, `4.5` otherwise). `None` when the batch has no
-/// such column, or the column is of another kind.
+/// The different values `column` holds over `batch`, as text. Text, and true
+/// or false written as `true` and `false`, is in the order a colour scale
+/// lists its categories ([`crate::scale::order_categories`]), dates are oldest
+/// first, and numbers are lowest first, each written as a `symbolDomain` entry
+/// of that value is (`4` for a whole number, `4.5` otherwise). `None` when the
+/// batch has no such column, or the column is of another kind.
 ///
-/// Only the different values are kept as it reads: a column of text is read
-/// in place, so a name is copied once however many rows hold it.
+/// A column of text is read in place, so a name is copied once however many
+/// rows hold it.
 #[must_use]
 pub fn distinct_categories(batch: &RecordBatch, column: &str) -> Option<Vec<String>> {
     use std::collections::BTreeSet;
@@ -1435,7 +1458,10 @@ impl MarkOpacity {
         let Some(raw) = column_as_f64(batch, col) else {
             return Self::None;
         };
-        let Some((lo, hi)) = channel_map.opacity_range().or_else(|| opacity_range(&raw)) else {
+        let Some((lo, hi)) = channel_map
+            .opacity_range()
+            .or_else(|| opacity_ends(channel_map, &raw))
+        else {
             return Self::Column(vec![None; raw.len()]);
         };
         // A plot that writes opacities or a form of its own for the scale is

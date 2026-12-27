@@ -465,6 +465,12 @@ fn a_plots_opacity_scale_sets_how_solid_its_dots_are() {
         &drawn("opacityDomain: [0.1, 100]\nopacityScale: log\n"),
         [1.0 / 3.0, 2.0 / 3.0, 0.799_31, 1.0],
     );
+    // Along the logarithm with no domain written: from the smallest value
+    // above zero to the largest.
+    close(
+        &drawn("opacityRange: [0.2, 1]\nopacityScale: log\n"),
+        [0.2, 0.6, 0.759_18, 1.0],
+    );
     // In five steps between the two opacities written.
     close(
         &drawn("opacityDomain: [0, 100]\nopacityRange: [0.2, 1]\nopacityScale: quantize\n"),

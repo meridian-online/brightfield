@@ -88,6 +88,14 @@ impl OpacityScale {
         self.domain
     }
 
+    /// Whether the scale runs along the logarithm (`opacityScale: log`). The
+    /// ends such a scale reads from a plot's rows are the smallest value above
+    /// zero and the largest, since zero has no logarithm to start from.
+    #[must_use]
+    pub fn is_log(&self) -> bool {
+        self.form == OpacityForm::Log
+    }
+
     /// Whether the plot writes no opacities and no form of its own: a value is
     /// then as solid as it is far along the domain.
     #[must_use]
@@ -101,7 +109,8 @@ impl OpacityScale {
     ///
     /// The opacities run from the first of the plot's `opacityRange` to its
     /// last, and from 0 to 1 without one. A `log` scale whose low end is not
-    /// above zero has no logarithm to run along and is drawn straight. A
+    /// above zero, or whose ends are one value, has no logarithm to run along
+    /// and is drawn straight. A
     /// `quantize` scale whose range lists more than its two ends has a step
     /// for each opacity listed, and [`OPACITY_STEPS`] steps spread between the
     /// two ends otherwise.
@@ -122,7 +131,7 @@ impl OpacityScale {
             self.alphas.iter().copied().map(at).collect()
         };
         match self.form {
-            OpacityForm::Log if min > 0.0 => Scale::LogSequential {
+            OpacityForm::Log if min > 0.0 && max > min => Scale::LogSequential {
                 domain_min: min,
                 domain_max: max,
                 stops,
@@ -139,11 +148,5 @@ impl OpacityScale {
                 stops,
             },
         }
-    }
-
-    /// How solid a mark is drawn at `value` on a scale over `ends`, 0 to 1.
-    #[must_use]
-    pub fn alpha(&self, ends: (f64, f64), value: f64) -> f32 {
-        self.over(ends, [0.0, 0.0, 0.0, 1.0]).map_continuous(value)[3]
     }
 }
