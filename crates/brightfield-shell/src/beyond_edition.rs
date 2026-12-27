@@ -301,16 +301,21 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("parquet_export", None),
     ("archive_extract", None),
     ("datapackage_describe", Some(FINETYPE)),
+    ("describe_write", Some(FINETYPE)),
     ("finetype_validate", Some(FINETYPE)),
     ("frictionless_validate", Some("uv")),
     ("splink", Some("uv")),
     ("ydf", Some("uv")),
+    ("statsforecast", Some("uv")),
+    ("surprise", Some("uv")),
+    ("find_topics", Some("uv")),
     ("dlt", Some("uv")),
     ("umap_project", Some("uv")),
-    ("text_embed", Some("uv")),
     ("uv", Some("uv")),
     ("bun", Some("bun")),
     ("uvr", Some("uvr")),
+    ("analyse_text", None),
+    ("image_embed", None),
     ("ducklake_publish", None),
     ("http_fetch", None),
     ("html_link_discover", None),
@@ -588,7 +593,7 @@ fn every_step_beyond_within(
     let mut referenced_secrets: BTreeSet<&str> = BTreeSet::new();
     let mut referenced_connections: BTreeSet<&str> = BTreeSet::new();
     let mut beyond: Vec<BeyondEdition> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .chain(hooks.on_init.iter())
         .chain(hooks.on_success.iter())
@@ -1300,7 +1305,7 @@ mod tests {
             "name: ext_upper\nengine: duckdb\nsteps:\n  - name: work\n    sql: models/step.sql\n    extensions: [spatial]\n",
         )
         .expect("upper manifest base parses");
-        upper_manifest.steps[0].extensions = vec!["SPATIAL".to_string()];
+        upper_manifest.top_level_steps_mut()[0].extensions = vec!["SPATIAL".to_string()];
         assert_eq!(
             beyond_edition(dir.path(), &upper_manifest, Edition::Managed),
             None

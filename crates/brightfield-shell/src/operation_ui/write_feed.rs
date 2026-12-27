@@ -379,6 +379,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc accepts atom write-feed request");
         assert!(crate::generated::is_sink_model(&built.model));
@@ -405,6 +406,7 @@ mod tests {
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc accepts rss write-feed request");
         assert!(rss.model.contains("<rss version=\"2.0\">"));

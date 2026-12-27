@@ -100,7 +100,10 @@ mod tests {
             "what stood before is kept byte for byte: {after}"
         );
         let manifest = brightfield_protocol::parse_manifest_str(&after).expect("loads");
-        assert_eq!(manifest.steps[1].command.as_deref(), Some("echo tidy"));
+        assert_eq!(
+            manifest.top_level_steps()[1].command.as_deref(),
+            Some("echo tidy")
+        );
         assert_eq!(
             manifest
                 .hooks

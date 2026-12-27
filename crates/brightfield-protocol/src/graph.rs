@@ -470,7 +470,7 @@ pub fn load_model_sources(
     manifest_dir: &Path,
 ) -> BTreeMap<StepId, Result<String, String>> {
     manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter_map(|step| {
             let model = step
@@ -1503,7 +1503,7 @@ pub fn build_graph(
 ) -> AssetGraph {
     let proto = manifest.name.clone();
     let irs: Vec<StepIr> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .enumerate()
         .map(|(i, s)| decode_step(s, i, sources))
@@ -1539,7 +1539,7 @@ pub fn build_graph_from_reading_unmarked(
         .map(|s| (s.name.as_str(), s))
         .collect();
     let irs: Vec<StepIr> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .enumerate()
         .map(|(i, s)| {
@@ -2906,10 +2906,14 @@ steps:
             index,
             line: 1,
             byte_range: None,
+            form: arc::spec::StatementForm::Other,
             reads: reads.iter().map(|s| (*s).to_string()).collect(),
             creates: creates.iter().map(|s| (*s).to_string()).collect(),
             changes: changes.iter().map(|s| (*s).to_string()).collect(),
             internal: Vec::new(),
+            destroys: Vec::new(),
+            file_destination: None,
+            dynamic_table_calls: false,
             read_by: "duckdb".to_string(),
             unread: None,
         }
@@ -2950,6 +2954,7 @@ steps:
     ) -> arc::spec::AssetReading {
         arc::spec::AssetReading {
             name: name.to_string(),
+            as_written: None,
             kind: kind.to_string(),
             created_by: created_by.iter().map(|s| (*s).to_string()).collect(),
             changed_by: changed_by.iter().map(|s| (*s).to_string()).collect(),
@@ -3080,10 +3085,14 @@ steps:
                     index: 1,
                     line: 3,
                     byte_range: Some((10, 42)),
+                    form: arc::spec::StatementForm::Other,
                     reads: Vec::new(),
                     creates: Vec::new(),
                     changes: Vec::new(),
                     internal: Vec::new(),
+                    destroys: Vec::new(),
+                    file_destination: None,
+                    dynamic_table_calls: false,
                     read_by: "nothing".to_string(),
                     unread: Some(warning.to_string()),
                 }],
@@ -3710,7 +3719,7 @@ with:
 "#,
         )
         .unwrap();
-        manifest.steps.insert(0, fetch_step);
+        manifest.top_level_steps_mut().insert(0, fetch_step);
 
         let g = build_graph(&manifest, &BTreeMap::new());
         assert!(

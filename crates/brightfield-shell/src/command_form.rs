@@ -765,7 +765,11 @@ mod tests {
         let text = format!("name: p\nengine: duckdb\nsteps:\n{item}");
         let manifest = brightfield_protocol::parse_manifest_str(&text)
             .unwrap_or_else(|e| panic!("arc loads the item: {e}\n{text}"));
-        manifest.steps.into_iter().next().expect("one step")
+        manifest
+            .top_level_steps()
+            .first()
+            .cloned()
+            .expect("one step")
     }
 
     #[test]
@@ -852,7 +856,7 @@ mod tests {
                     command: wc -l in.csv\n    preconditions:\n      - tool:\n          \
                     name: python3\n          version: $ARC_TOOL --version\n";
         let manifest = brightfield_protocol::parse_manifest_str(text).expect("arc loads it");
-        let step = &manifest.steps[0];
+        let step = &manifest.top_level_steps()[0];
         match &step.preconditions[0] {
             arc::spec::Precondition::Tool { tool } => {
                 assert_eq!(tool.version.as_deref(), Some("$ARC_TOOL --version"));

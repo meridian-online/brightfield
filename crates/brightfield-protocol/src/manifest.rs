@@ -141,17 +141,20 @@ steps:
     fn pds_manifest_parses_through_arcs_gate() {
         let m = parse_manifest_str(MINI).expect("parses");
         assert_eq!(m.name, "mini");
-        assert_eq!(m.steps.len(), 3);
-        assert_eq!(m.steps[1].sql.as_deref(), Some("models/t.sql"));
-        assert_eq!(m.steps[1].depends_on, vec!["build/a.csv".to_string()]);
-        assert_eq!(m.steps[1].produces, vec!["t".to_string()]);
+        assert_eq!(m.top_level_steps().len(), 3);
+        assert_eq!(m.top_level_steps()[1].sql.as_deref(), Some("models/t.sql"));
+        assert_eq!(
+            m.top_level_steps()[1].depends_on,
+            vec!["build/a.csv".to_string()]
+        );
+        assert_eq!(m.top_level_steps()[1].produces, vec!["t".to_string()]);
     }
 
     #[test]
     fn pds_manifest_op_version_split() {
         let m = parse_manifest_str(MINI).unwrap();
         assert_eq!(
-            m.steps[0].op_parts(),
+            m.top_level_steps()[0].op_parts(),
             Some(("http_fetch".to_string(), "1".to_string()))
         );
         // op without `@` degrades to version "?" on the accessor; whether a
@@ -161,8 +164,8 @@ steps:
             step.op_parts(),
             Some(("http_fetch".to_string(), "?".to_string()))
         );
-        assert_eq!(m.steps[0].with_str("out"), Some("build/a.csv"));
-        assert_eq!(m.steps[0].with_str("absent"), None);
+        assert_eq!(m.top_level_steps()[0].with_str("out"), Some("build/a.csv"));
+        assert_eq!(m.top_level_steps()[0].with_str("absent"), None);
     }
 
     #[test]

@@ -1671,7 +1671,7 @@ impl MeridianApp {
             if let Some(prev_table) = prev_grid {
                 let declared_in_manifest = |name: &str| {
                     arc::spec::Manifest::load(dir).is_ok_and(|manifest| {
-                        manifest.steps.iter().any(|s| {
+                        manifest.top_level_steps().iter().any(|s| {
                             s.name.eq_ignore_ascii_case(name)
                                 || s.produces.iter().any(|p| p.eq_ignore_ascii_case(name))
                         })

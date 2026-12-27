@@ -360,7 +360,7 @@ fn the_full_edition_finds_nothing_beyond_it() {
 fn a_finetype_operator_is_within_the_managed_edition() {
     let dir = protocol(
         "finetype_operator",
-        "name: typed\nengine: duckdb\nsteps:\n  - name: validate\n    op: finetype_validate@1\n    with:\n      parquet: build/out.parquet\n      schema: schema.finetype.json\n  - name: describe\n    op: datapackage_describe@1\n    with:\n      parquet: build/out.parquet\n      overrides: datapackage.overrides.json\n      out: build/datapackage.json\n",
+        "name: typed\nengine: duckdb\nsteps:\n  - name: validate\n    op: finetype_validate@1\n    with:\n      parquet: build/out.parquet\n      schema: schema.finetype.json\n  - name: describe\n    op: datapackage_describe@1\n    with:\n      parquet: build/out.parquet\n      overrides: datapackage.overrides.json\n      out: build/datapackage.json\n  - name: dictionary\n    op: describe_write@1\n    with:\n      input: orders\n      dictionary: build/dictionary.md\n",
         &[],
     );
     assert_eq!(found(&dir, Edition::Managed), None);
@@ -1093,7 +1093,7 @@ fn a_step_whose_operator_arc_does_not_know_is_beyond_every_edition() {
     );
     let manifest = brightfield_shell::unknown_operator::load_manifest(&dir)
         .expect("Brightfield reads past it");
-    let step = &manifest.steps[1];
+    let step = &manifest.top_level_steps()[1];
     assert_eq!(step.op.as_deref(), Some("geocode@1"));
     assert_eq!(step.command, None);
     assert!(step.with.is_some(), "its with: block is kept");

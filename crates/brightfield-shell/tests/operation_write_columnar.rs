@@ -108,7 +108,7 @@ fn write_columnar_switches_formats_clears_partition_and_runs_avro() {
     );
     let manifest = arc::spec::Manifest::load(win.dir()).expect("manifest loads");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == "orders_columnar_avro")
         .expect("saved step");
