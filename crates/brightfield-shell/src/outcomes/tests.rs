@@ -317,6 +317,54 @@ fn bars_turned_on_their_side_take_their_axes_with_them() {
     assert!(spec.get("yTickFormat").is_none(), "{text}");
 }
 
+/// A setting that names a side of the plot names the matching side once bars
+/// are turned, and turning them back gives the first one again.
+#[test]
+fn a_side_of_an_axis_turns_with_the_bars() {
+    let mut chart = Chart::open(&format!(
+        "{BARS}xInsetLeft: 4\nyInsetTop: 6\nxAxis: top\nyLabelAnchor: top\n"
+    ));
+    let sides = |chart: &Chart| {
+        let spec = serde_yaml::from_str::<serde_yaml::Value>(&chart.saved()).expect("yaml");
+        let mut held: Vec<String> = spec
+            .as_mapping()
+            .expect("a mapping")
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str()?, v)))
+            .filter(|(k, _)| k.starts_with(['x', 'y']))
+            .map(|(k, v)| format!("{k}: {}", serde_yaml::to_string(v).expect("yaml").trim()))
+            .collect();
+        held.sort();
+        held
+    };
+    let was = sides(&chart);
+    chart.keep(&chart.named("turn"));
+    assert_eq!(
+        sides(&chart),
+        [
+            "xInsetRight: 6",
+            "xLabelAnchor: right",
+            "yAxis: right",
+            "yInsetBottom: 4"
+        ]
+    );
+    chart.keep(&chart.named("turn"));
+    assert_eq!(sides(&chart), was);
+}
+
+/// Turning bars and turning them back leaves an axis with no title of its own
+/// as it was, where the other takes one from the shared defaults.
+#[test]
+fn a_shared_title_turned_and_back_blanks_no_other() {
+    let mut chart = Chart::open(&format!("{BARS}plotDefaults:\n  yLabel: Price\n"));
+    chart.keep(&chart.named("turn"));
+    chart.keep(&chart.named("turn"));
+    let text = chart.saved();
+    let spec = serde_yaml::from_str::<serde_yaml::Value>(&text).expect("yaml");
+    assert!(spec.get("xLabel").is_none(), "{text}");
+    assert_eq!(spec["yLabel"], "Price");
+}
+
 /// A number format the column's own type gives is on the chart already, so it
 /// is not offered, and the others are.
 #[test]

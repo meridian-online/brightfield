@@ -804,6 +804,46 @@ fn the_key_brings_back_a_field_scrolled_away() {
     assert!(!change.has_keys(&win.ctx), "the keys are not held on to");
 }
 
+/// A click on another row takes what was typed in an open field off the chart,
+/// whether that row opens a field of its own or is kept.
+#[test]
+fn another_row_clicked_takes_off_what_was_typed() {
+    let mut win = weather_bars("changeother");
+    for asks in [true, false] {
+        win.press("shift-e");
+        win.key(egui::Key::Tab);
+        win.key(egui::Key::Tab);
+        win.settle();
+        assert_eq!(part(&win), Some(Part::Y));
+        let mut turns = 0;
+        while win.app.change_section().unwrap().cursor() != Some("y-target") {
+            win.key(egui::Key::ArrowDown);
+            win.settle();
+            turns += 1;
+            assert!(turns < 60, "no target line on y");
+        }
+        win.press("enter");
+        win.type_text("3");
+        win.settle();
+        assert_eq!(marks(&win).len(), 3, "the line is drawn as it is typed");
+
+        let change = win.app.change_section().unwrap();
+        let rows = &change.drawn().rows;
+        let other = rows.iter().find(|(id, _, _)| {
+            id != "y-target" && change.outcome(id).unwrap().ask().is_some() == asks
+        });
+        let to = other.expect("another row in view").2.center();
+        win.click(to);
+        win.settle();
+        assert_eq!(marks(&win), bars("barY", false), "the line goes");
+        let change = win.app.change_section().unwrap();
+        assert_eq!(change.drawn().field.is_some(), asks);
+        win.press("escape");
+        win.press("escape");
+        assert_eq!(part(&win), None);
+    }
+}
+
 /// Enter on what the chart already says closes the field, and keeps nothing.
 #[test]
 fn a_value_the_chart_already_has_closes_its_field() {

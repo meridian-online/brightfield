@@ -515,6 +515,36 @@ fn axis_attribute(key: &str) -> Option<(char, &str)> {
         .then_some((first, rest))
 }
 
+/// The attribute of the other axis that an attribute of `axis` becomes when
+/// bars are turned. The start of one axis is the start of the other, so an
+/// inset at the left becomes one at the bottom.
+fn on_the_other_axis(axis: char, rest: &str) -> String {
+    let rest = match rest {
+        "InsetLeft" => "InsetBottom",
+        "InsetRight" => "InsetTop",
+        "InsetBottom" => "InsetLeft",
+        "InsetTop" => "InsetRight",
+        same => same,
+    };
+    format!("{}{rest}", if axis == 'x' { 'y' } else { 'x' })
+}
+
+/// `value` of an attribute that names a side of the plot, with the side it is
+/// on once bars are turned: an axis at the bottom goes to the left.
+fn turned_side(rest: &str, value: &SpecValue) -> SpecValue {
+    let SpecValue::String(side) = value else {
+        return value.clone();
+    };
+    let turned = match (rest, side.as_str()) {
+        ("Axis" | "LabelAnchor", "bottom") => "left",
+        ("Axis" | "LabelAnchor", "top") => "right",
+        ("Axis" | "LabelAnchor", "left") => "bottom",
+        ("Axis" | "LabelAnchor", "right") => "top",
+        _ => return value.clone(),
+    };
+    SpecValue::String(turned.to_string())
+}
+
 /// Bars turned on their side: the two channels change places, with the settings
 /// of the two axes, so a title or a format follows its axis, and a click on a
 /// bar still selects its category.
@@ -602,11 +632,25 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         let Some((axis, rest)) = axis_attribute(key) else {
             continue;
         };
-        let other = format!("{}{rest}", if axis == 'x' { 'y' } else { 'x' });
+        let other = on_the_other_axis(axis, rest);
+        // A null over a shared default says the default is not used here, and
+        // the other axis has no such default to say it of. A null `xAxis:` or
+        // `yAxis:` hides the axis, which goes with it.
+        let defaults = &facts.spec.plot_defaults.0;
+        if *value == SpecValue::Null
+            && rest != "Axis"
+            && defaults.contains_key(key)
+            && !defaults.contains_key(&other)
+        {
+            if plot.attributes.contains_key(&other) {
+                edits.push(shelf_edit::unset_key(facts.spec, facts.path, &other));
+            }
+            continue;
+        }
         edits.push(ChartEdit::SetPlotAttribute {
             plot: facts.path.clone(),
             key: other.clone(),
-            value: value.clone(),
+            value: turned_side(rest, value),
         });
         if !plot.attributes.contains_key(&other) {
             edits.push(shelf_edit::unset_key(facts.spec, facts.path, key));

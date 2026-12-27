@@ -491,8 +491,12 @@ impl ChangePane {
         self.cursor = Some(id);
     }
 
-    /// Keep `id`, or open its field.
+    /// Keep `id`, or open its field. A field already open closes, and what was
+    /// typed in it comes off the chart.
     fn pick(&mut self, id: &str) {
+        if self.asking.take().is_some() {
+            self.asked.push(Asked::PutBack);
+        }
         let asks = self.outcome(id).is_some_and(|o| o.ask().is_some());
         if asks {
             self.cursor = Some(id.to_string());
