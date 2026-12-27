@@ -1094,3 +1094,68 @@ fn model_pane_enables_run_when_unsupplied_secret_step_is_fresh_and_greys_when_st
         "Configure & run carries MODEL_RUN_NEEDS_SECRETS once the step is stale"
     );
 }
+
+#[test]
+fn model_pane_held_untrusted_spawns_no_runnable_secret_check() {
+    let token = "BF_FLOW_MODEL_UNTRUSTED_TOKEN";
+    let dir = own_files_model_with_secret_step("untrusted", token);
+
+    let store = Arc::new(MemorySecretStore::new());
+    let mut win = Window::new(vault(&store));
+    win.open(&dir, true);
+    win.until("the own-files Protocol to open in the model pane", |app| {
+        app.model_pane().is_some()
+    });
+    win.frame();
+    win.until(
+        "the initial model runnable-secrets check to settle",
+        |app| !app.model_secrets_check_pending(),
+    );
+    win.frame();
+
+    // Hold an unsaved Ossie file draft, revoke trust, and keep editing so `self.restricted` stays
+    // `None` while `held_untrusted()` is `Some(dir)`.
+    {
+        let pane = win.app.model_pane_mut().expect("model pane is open");
+        let draft = format!("# unsaved draft\n{}", pane.file_text());
+        pane.set_file_draft(draft);
+    }
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.untrust_open_protocol(&ctx),
+        "revoking trust on an open model Protocol with an unsaved draft asks first"
+    );
+    win.frame();
+    // Dismiss the close question (Keep editing) so the window stays on the untrusted model pane.
+    win.escape();
+    win.frame();
+    assert!(
+        win.app.restricted().is_none(),
+        "keeping the unsaved draft leaves the model pane open rather than reopening restricted"
+    );
+
+    // Editing a watched SQL file must not spawn `arc secrets check --runnable` once trust has been
+    // revoked in place, and Run must carry the untrusted refusal rather than MODEL_RUN_NEEDS_SECRETS.
+    std::fs::write(
+        dir.join("models/enrich.sql"),
+        "CREATE OR REPLACE TABLE enriched AS SELECT 99 AS id;\n-- untrusted edit\n",
+    )
+    .expect("edit secret-bearing step SQL");
+    win.frame();
+    assert!(
+        !win.app.model_secrets_check_pending(),
+        "an untrusted model Protocol must not start a runnable-secrets worker"
+    );
+    assert_ne!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
+        "Run must grey for lack of trust rather than MODEL_RUN_NEEDS_SECRETS"
+    );
+    assert!(
+        matches!(
+            win.app.availability_of(RUN_PROTOCOL),
+            Some(Availability::Missing(_))
+        ),
+        "Run remains greyed while untrusted"
+    );
+}

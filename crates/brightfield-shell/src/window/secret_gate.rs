@@ -573,7 +573,10 @@ impl MeridianApp {
             self.model_run_secrets.reset();
             return;
         };
-        if !self.runs_through_model_pane() || self.restricted.is_some() {
+        if !self.runs_through_model_pane()
+            || self.restricted.is_some()
+            || self.held_untrusted().is_some()
+        {
             self.model_run_secrets.cancel();
             return;
         }
@@ -658,7 +661,10 @@ impl MeridianApp {
     /// reads a secret (supplied or not), read from the cached worker check without starting `arc`
     /// on the UI thread. Fails closed while a check over a secret-declaring Protocol is in flight.
     pub(super) fn model_run_needs_secrets(&self) -> bool {
-        if !self.runs_through_model_pane() || self.restricted.is_some() {
+        if !self.runs_through_model_pane()
+            || self.restricted.is_some()
+            || self.held_untrusted().is_some()
+        {
             return false;
         }
         let Some(model) = self.model.as_ref() else {

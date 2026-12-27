@@ -152,8 +152,8 @@ pub(crate) struct ManifestSecretWatch {
     /// The Protocol's DuckDB path (whose `_arcform_state` records step freshness), when resolved.
     pub(crate) db: Option<PathBuf>,
     /// Files referenced by the manifest (step and hook `sql`/`check`/`measure` files, declared
-    /// inputs, `.env` files, and step `produces`/`depends_on` paths) whose changes can alter step
-    /// freshness or parameters.
+    /// inputs, `.env` files, step `produces`/`depends_on` paths, and `modified_after`/`fresh`
+    /// precondition paths) whose changes can alter step freshness or parameters.
     pub(crate) watched_files: Vec<PathBuf>,
 }
 
@@ -196,6 +196,17 @@ pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
             .chain(&step.depends_on)
         {
             files.insert(dir.join(rel));
+        }
+        for precondition in &step.preconditions {
+            match precondition {
+                arc::spec::Precondition::ModifiedAfter { modified_after } => {
+                    files.insert(dir.join(&modified_after.path));
+                }
+                arc::spec::Precondition::Fresh { fresh } => {
+                    files.insert(dir.join(&fresh.path));
+                }
+                arc::spec::Precondition::Command { .. } | arc::spec::Precondition::Tool { .. } => {}
+            }
         }
     }
     for hook in [
@@ -647,7 +658,7 @@ mod tests {
     #[test]
     fn manifest_secret_watch_tracks_sql_check_and_measure_paths_on_steps_and_hooks() {
         let dir = protocol(
-            "name: watched\nengine: duckdb\ndotenv: [.env]\ninputs:\n  raw:\n    path: data/raw.csv\nsecrets:\n  api:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_WATCH_TOKEN\nhooks:\n  on_init:\n    name: init_hook\n    sql: hooks/init.sql\n  on_exit:\n    name: exit_hook\n    sql: hooks/exit.sql\nsteps:\n  - name: build\n    sql: models/build.sql\n    secrets: [api]\n  - name: verify\n    check: checks/verify.sql\n    risk: Bad rows\n    secrets: [api]\n  - name: metric\n    measure: measures/metric.sql\n    secrets: [api]\n",
+            "name: watched\nengine: duckdb\ndotenv: [.env]\ninputs:\n  raw:\n    path: data/raw.csv\nsecrets:\n  api:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_WATCH_TOKEN\nhooks:\n  on_init:\n    name: init_hook\n    sql: hooks/init.sql\n  on_exit:\n    name: exit_hook\n    sql: hooks/exit.sql\nsteps:\n  - name: fetch\n    command: echo hi\n    secrets: [api]\n    preconditions:\n      - modified_after:\n          path: raw/modified.csv\n          period: 24h\n      - fresh:\n          path: raw/fresh.csv\n      - command: \"true\"\n  - name: build\n    sql: models/build.sql\n    secrets: [api]\n  - name: verify\n    check: checks/verify.sql\n    risk: Bad rows\n    secrets: [api]\n  - name: metric\n    measure: measures/metric.sql\n    secrets: [api]\n",
         );
         arc::spec::Manifest::load(dir.path()).expect("fixture manifest loads");
         let watch = manifest_secret_watch(dir.path());
@@ -657,6 +668,8 @@ mod tests {
             "data/raw.csv",
             "hooks/init.sql",
             "hooks/exit.sql",
+            "raw/modified.csv",
+            "raw/fresh.csv",
             "models/build.sql",
             "checks/verify.sql",
             "measures/metric.sql",
