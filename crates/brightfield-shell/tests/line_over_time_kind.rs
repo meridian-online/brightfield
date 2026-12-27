@@ -178,9 +178,9 @@ fn a_date_axis_draws_one_series_per_category() {
     let no_legend = |s: String| s.replace("  - legend: color\n", "");
     let split = paths(&table, no_legend);
     let one_series = paths(&table, |s| no_legend(s).replace("    stroke: 'g'\n", ""));
-    // Two series of three points are four segments; one series through all six
-    // rows is five. The lines only exist if the DATE axis drew them.
-    assert_eq!(one_series - split, 1, "split {split}, single {one_series}");
+    // A series is one path, so two draw one path more than all six rows as one
+    // series do. The lines only exist if the DATE axis drew them.
+    assert_eq!(split - one_series, 1, "split {split}, single {one_series}");
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn a_boolean_category_splits_the_line_too() {
     let no_legend = |s: String| s.replace("  - legend: color\n", "");
     let split = paths(&table, no_legend);
     let one_series = paths(&table, |s| no_legend(s).replace("    stroke: 'g'\n", ""));
-    assert_eq!(one_series - split, 1, "split {split}, single {one_series}");
+    assert_eq!(split - one_series, 1, "split {split}, single {one_series}");
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn an_integer_category_splits_the_line_too() {
     let no_legend = |s: String| s.replace("  - legend: color\n", "");
     let split = paths(&table, no_legend);
     let one_series = paths(&table, |s| no_legend(s).replace("    stroke: 'g'\n", ""));
-    assert_eq!(one_series - split, 1, "split {split}, single {one_series}");
+    assert_eq!(split - one_series, 1, "split {split}, single {one_series}");
     // With its legend it still composes without a fault.
     paths(&table, |s| s);
 }

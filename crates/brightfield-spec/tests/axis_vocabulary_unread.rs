@@ -27,6 +27,7 @@ use brightfield_spec::layout::{
     resolve_domains, resolve_fixed_domains, resolve_grid_lines, resolve_plot_insets,
     resolve_plot_scales, resolve_tick_counts, resolve_tick_formats,
 };
+use brightfield_spec::support::exception_for;
 use brightfield_spec::{
     parse_spec, parse_spec_path, ChartRef, Format, ParseWarning, PlotNode, Spec,
 };
@@ -36,7 +37,7 @@ use brightfield_spec::{
 // ---------------------------------------------------------------------------
 
 fn vendored_schema() -> serde_json::Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/mosaic-schema/v0.24.2.json");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/mosaic-schema/v0.36.0.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?} is not JSON: {e}"))
 }
@@ -107,12 +108,16 @@ fn a_plot_setting_every_schema_axis_attribute_is_told_about_each_unread_one() {
     let mut expected: Vec<&str> = SCHEMA_AXIS_ATTRIBUTES
         .iter()
         .copied()
-        .filter(|n| !READ_AXIS_ATTRIBUTES.contains(n))
+        .filter(|n| !READ_AXIS_ATTRIBUTES.contains(n) && exception_for(n).is_none())
         .collect();
     expected.sort_unstable();
     assert_eq!(warned, expected);
+    let left_out = SCHEMA_AXIS_ATTRIBUTES
+        .iter()
+        .filter(|n| exception_for(n).is_some())
+        .count();
     assert_eq!(
-        expected.len() + READ_AXIS_ATTRIBUTES.len(),
+        expected.len() + left_out + READ_AXIS_ATTRIBUTES.len(),
         SCHEMA_AXIS_ATTRIBUTES.len(),
         "each read name is a schema name"
     );

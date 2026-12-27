@@ -927,7 +927,7 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(SnapshotOptions::default(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &SnapshotOptions::default());
 }
 
 /// The title row with its field open on the derived title, selected: the sunken

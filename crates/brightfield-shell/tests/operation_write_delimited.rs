@@ -205,8 +205,9 @@ fn editing_fixed_width_sink_on_derived_table_keeps_column_text_editable() {
     win.settle();
     let derived_name = win.kept()[0].name.clone();
     win.save().expect("save derived step");
-    win.run_to_end();
 
+    // Leave the derived step unrun so no run database exists yet and
+    // `making.with.columns` stays empty when editing the saved sink.
     win.show_grid_of(&derived_name);
     win.settle();
     start_from_palette(&mut win);
@@ -226,21 +227,37 @@ fn editing_fixed_width_sink_on_derived_table_keeps_column_text_editable() {
     let sink_name = win.kept()[0].name.clone();
     win.save().expect("save fixed-width sink on derived table");
 
-    // Edit step on the saved fixed-width sink: the preview returns synthetic
-    // column `line`, which must not turn column editors into a `line`-only
-    // ComboBox or cause `+ Add column` to insert `"line"`.
-    let ctx = win.ctx.clone();
+    // Reopen without running so neither `column_profiles` nor a run database
+    // holds the derived table yet: Edit step opens with empty `begin.columns`,
+    // and the preview returns synthetic column `line`, which must not turn
+    // column editors into a `line`-only ComboBox or cause `+ Add column` to
+    // insert `"line"`.
+    let mut reopened = win.reopen();
+    let ctx = reopened.ctx.clone();
+    for _ in 0..600 {
+        if reopened.app.start_edit_step(&sink_name, &ctx) {
+            break;
+        }
+        assert!(reading_description(&reopened), "{:?}", reopened.said());
+        std::thread::sleep(Duration::from_millis(20));
+        reopened.run(Vec::new());
+    }
     assert!(
-        win.app.start_edit_step(&sink_name, &ctx),
-        "{:?}",
-        win.said()
+        reopened
+            .app
+            .making()
+            .expect("edit making")
+            .with
+            .columns
+            .is_empty(),
+        "unrun reopened derived step must exercise the empty-columns text-editor fallback"
     );
-    win.settle_reads();
-    assert_eq!(win.grid_columns(), vec!["line".to_string()]);
+    reopened.settle_reads();
+    assert_eq!(reopened.grid_columns(), vec!["line".to_string()]);
 
-    win.click_text("+ Add column");
-    win.settle();
-    let fields_json = win
+    reopened.click_text("+ Add column");
+    reopened.settle();
+    let fields_json = reopened
         .making()
         .and_then(|d| d.value("fields").map(str::to_owned))
         .expect("fields value after + Add column");

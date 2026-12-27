@@ -338,7 +338,8 @@ pub(crate) struct ChartStash {
     unread_chart: Option<std::path::PathBuf>,
     generated_text_saved: bool,
     protocol_tables: Vec<String>,
-    layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+    layer_profiles:
+        std::collections::BTreeMap<String, Option<Vec<brightfield_engine::ColumnProfile>>>,
     generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
     generated_title_units: std::collections::BTreeMap<String, String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
@@ -798,9 +799,10 @@ pub struct ChartDoc {
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
     /// Cached column profiles for secondary layer tables read by this chart,
-    /// keyed by lowercase table name. Cleared by [`ChartDoc::open`].
+    /// keyed by lowercase table name (`None` remembers a failed profile lookup
+    /// until the chart reloads or rebuilds). Cleared by [`ChartDoc::open`].
     pub(crate) layer_profiles:
-        std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+        std::collections::BTreeMap<String, Option<Vec<brightfield_engine::ColumnProfile>>>,
     /// What this document is drawn over, when it is a chart or dashboard read
     /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
     /// what its versions and an outside edit are read with. Set where such a
@@ -1697,6 +1699,7 @@ impl ChartDoc {
     pub(super) fn install_rebuilt_live(&mut self, live: LiveDashboard, composed: Composed) {
         self.page_inputs.clear();
         self.interval_drags.clear();
+        self.layer_profiles.retain(|_, v| v.is_some());
         self.live = Some(live);
         self.composed = composed;
         self.forget_gestures();

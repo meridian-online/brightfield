@@ -4,11 +4,6 @@
   brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
   cause: common-marks
 - layer: 3
-  at: plot 1, mark 2 (lineY), strokeOpacity
-  mosaic: '0.35'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 4 (text), text
   mosaic: '[2019]'
   brightfield: read, value unknown

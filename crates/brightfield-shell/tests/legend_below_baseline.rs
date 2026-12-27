@@ -148,7 +148,7 @@ fn baseline(name: &str, mode: Mode) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// **The hero coloured by a number column, its legend below — light.**

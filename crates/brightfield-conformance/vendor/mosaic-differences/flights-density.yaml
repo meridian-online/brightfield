@@ -9,11 +9,6 @@
   brightfield: 2.38 wide
   cause: cell-size
 - layer: 3
-  at: plot 1, mark 2 (contour), strokeOpacity
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 2 (contour), x cells
   mosaic: 0.0730691 wide
   brightfield: 0.239664 wide
