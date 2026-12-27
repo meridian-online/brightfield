@@ -890,11 +890,11 @@ fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
 
 /// Build the [`crate::column_mark::ColumnMarkIndex`] for the step SQL editor:
 /// retains per-table marks from `schema` (`ws.tables`) so qualified references
-/// (`a.id` vs `b.id`) and scoped completions never collide across tables,
-/// overlays preview output columns (`preview_facts`, keeping cast/computed
-/// storage types), and enriches columns with FineType labels and
-/// coordinate-pair metadata from `doc_facts` only when the table originates
-/// from `doc_table` (or when neither schema nor preview has landed yet).
+/// (`a.id` vs `b.id`) and scoped completions resolve per table, overlays
+/// preview output columns (`preview_facts`, keeping cast/computed storage
+/// types), and enriches columns with FineType labels and coordinate-pair
+/// metadata from `doc_facts` when the table originates from `doc_table` (or
+/// when neither schema nor preview has landed yet).
 fn step_editor_column_marks(
     schema: Option<&WarmSchema>,
     preview_facts: Option<&ColumnBandFacts>,

@@ -220,8 +220,8 @@ impl TypedReads {
 
     /// Build a relation-aware [`crate::column_mark::ColumnMarkIndex`] for the
     /// statement card from the tables `text` reads (starting a background load
-    /// for any readable Protocol step tables not cached yet), preserving
-    /// `loaded_facts`'s FineType labels and coordinate-pair metadata only for
+    /// for any readable Protocol step tables not cached yet), applying
+    /// `loaded_facts`'s FineType labels and coordinate-pair metadata to
     /// `self.source.root_table`.
     pub fn column_marks_for(
         &mut self,

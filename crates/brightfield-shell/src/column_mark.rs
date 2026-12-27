@@ -756,8 +756,8 @@ impl ColumnMarkIndex {
     /// Resolve the [`ColumnMark`] for a SQL completion row (`label`), preferring
     /// an explicit `qualifier_table` (e.g. `a.` or an alias resolved to `a`),
     /// then matching against `storage_detail` (the completion item's DuckDB
-    /// storage type) so same-named columns across joined tables never borrow an
-    /// unrelated table's mark.
+    /// storage type) so same-named columns across joined tables keep their own
+    /// relation's mark.
     #[must_use]
     pub fn resolve_completion(
         &self,

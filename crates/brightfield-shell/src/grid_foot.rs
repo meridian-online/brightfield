@@ -422,8 +422,8 @@ pub struct FootState {
 
 impl FootState {
     /// Reuse the cached [`ColumnMarkIndex`] while `facts` points to the same
-    /// [`crate::column_header::ColumnBandFacts`] allocation, rebuilding only
-    /// when facts change.
+    /// [`crate::column_header::ColumnBandFacts`] allocation, rebuilding when
+    /// facts change.
     pub(crate) fn column_marks_for(
         &mut self,
         facts: &std::rc::Rc<crate::column_header::ColumnBandFacts>,
