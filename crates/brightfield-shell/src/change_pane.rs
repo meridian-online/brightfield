@@ -577,8 +577,9 @@ impl ChangePane {
         }
     }
 
-    /// Note that those of `ids` with no picture will have none for `pictures_rev`,
-    /// so they are not asked for each frame. Any earlier thumbnail stays drawn.
+    /// Record a blank entry for those of `ids` without a picture at
+    /// `pictures_rev`, so they are not re-queued on later frames. Any earlier
+    /// thumbnail stays drawn.
     fn leave_unpictured(&mut self, ids: Vec<String>, pictures_rev: u64) {
         for id in ids {
             self.pictures
@@ -622,10 +623,13 @@ impl ChangePane {
     }
 
     /// Advance the target picture revision when the live chart's picture store
-    /// owes a redraw (either all pending pictures have landed or `REDRAW` has
-    /// elapsed since the last batch). Already-drawn thumbnails stay visible
-    /// until their replacements land.
+    /// owes a redraw (pending pictures have finished or `REDRAW` has elapsed
+    /// since the last batch) and no thumbnail batch is currently in flight.
+    /// Already-drawn thumbnails stay visible until their replacements land.
     pub fn on_pictures_store(&mut self, store: &PictureStore, ctx: &egui::Context) {
+        if self.in_flight.is_some() {
+            return;
+        }
         let rev = store.revision();
         if rev == self.pictures_revision {
             return;

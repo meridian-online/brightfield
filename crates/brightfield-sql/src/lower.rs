@@ -195,13 +195,69 @@ impl MarkLower for DefaultLowerer {
 /// Simple lowerer for marks with `data: { from: table }` or inline row arrays
 /// (`data: [{ ... }]`).
 ///
-/// Emits `QueryPlan::Source { table }` for named sources and
-/// `QueryPlan::InlineRows` for non-empty object/array inline rows. Returns
+/// Emits `QueryPlan::Source { table }` for named sources (or
+/// `QueryPlan::Singleton` for a literal-position `ruleX`/`ruleY` with no
+/// data-bound channels or filters, which draws one line without reading rows)
+/// and `QueryPlan::InlineRows` for non-empty object/array inline rows. Returns
 /// `UnsupportedMark` for marks without data or with empty/scalar inline data.
 pub struct SimpleLowerer;
 
+/// Whether `mark` is a `ruleX` or `ruleY` positioned at a single numeric
+/// literal with no data filter, selection filter, facets, or data-bound
+/// channels. `RuleRenderer` draws one line for such a mark without reading any
+/// columns from its batch, so lowering it to `QueryPlan::Singleton` avoids
+/// scanning the table or triggering automatic sampling on large tables.
+fn is_constant_rule(mark: &Mark, ctx: &LowerCtx<'_>) -> bool {
+    let pos_key = match mark.kind {
+        MarkKind::RuleX => "x",
+        MarkKind::RuleY => "y",
+        _ => return false,
+    };
+    if !ctx.facets.columns().is_empty() {
+        return false;
+    }
+    let Some(MarkData::From {
+        filter_by: None,
+        extras,
+        ..
+    }) = &mark.data
+    else {
+        return false;
+    };
+    if !extras.is_empty() {
+        return false;
+    }
+    let Some(ValueOrParamRef::Value(SpecValue::Integer(_) | SpecValue::Float(_))) =
+        mark.options.get(pos_key)
+    else {
+        return false;
+    };
+    mark.options.iter().all(|(k, v)| {
+        if k == pos_key {
+            return true;
+        }
+        match v {
+            ValueOrParamRef::Value(
+                SpecValue::Integer(_) | SpecValue::Float(_) | SpecValue::Bool(_),
+            ) => true,
+            ValueOrParamRef::Value(SpecValue::String(s)) => match k.as_str() {
+                "stroke" | "fill" => brightfield_spec::vocab::is_colour_literal(s),
+                "strokeDasharray" | "strokeLinecap" | "strokeLinejoin" | "mixBlendMode"
+                | "pointerEvents" => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    })
+}
+
 impl MarkLower for SimpleLowerer {
-    fn lower(&self, mark: &Mark, _ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        if is_constant_rule(mark, ctx) {
+            return Ok(QueryPlan::Singleton {
+                columns: vec!["1 AS __bf_rule".to_string()],
+            });
+        }
         match &mark.data {
             Some(MarkData::From { source, extras, .. }) => {
                 let base = QueryPlan::Source {
@@ -4580,5 +4636,47 @@ mod tests {
             SummaryLowerer.lower(&faceted_dot, &faceted_ctx),
             Err(EmitError::UnsupportedMark { .. })
         ));
+    }
+
+    #[test]
+    fn constant_rule_lowers_to_singleton_and_column_rule_reads_source() {
+        let ctx = make_ctx();
+        let literal_rule = make_mark_with_options(
+            MarkKind::RuleY,
+            vec![
+                ("y", SpecValue::Float(3.0)),
+                ("stroke", SpecValue::String("#888".to_string())),
+            ],
+        );
+        let plan = SimpleLowerer
+            .lower(&literal_rule, &ctx)
+            .expect("literal rule lowers");
+        assert!(matches!(plan, QueryPlan::Singleton { .. }), "{plan:?}");
+        assert!(!crate::emit::plan_returns_rows(&plan));
+
+        let column_rule = make_mark_with_options(
+            MarkKind::RuleY,
+            vec![("y", SpecValue::String("target".to_string()))],
+        );
+        let col_plan = SimpleLowerer
+            .lower(&column_rule, &ctx)
+            .expect("column rule lowers");
+        assert!(matches!(col_plan, QueryPlan::Source { .. }), "{col_plan:?}");
+        assert!(crate::emit::plan_returns_rows(&col_plan));
+
+        let stroke_col_rule = make_mark_with_options(
+            MarkKind::RuleY,
+            vec![
+                ("y", SpecValue::Float(3.0)),
+                ("stroke", SpecValue::String("category".to_string())),
+            ],
+        );
+        let stroke_plan = SimpleLowerer
+            .lower(&stroke_col_rule, &ctx)
+            .expect("stroke-column rule lowers");
+        assert!(
+            matches!(stroke_plan, QueryPlan::Source { .. }),
+            "{stroke_plan:?}"
+        );
     }
 }
