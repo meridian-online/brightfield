@@ -58,9 +58,12 @@ const ADDRESS_KEYS: [&str; 4] = ["url", "from", "service", "catalog"];
 /// every run (`Operator::always_runs` in arc, at the pinned revision), so the
 /// file one wrote last time does not stand in for it
 /// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`). arc runs a
-/// `lake_descriptor` on every run too, but a preview leaves that step out as
-/// one that publishes a file, so its file on disk does stand in
-/// (`a_lake_descriptor_whose_file_is_on_disk_runs_in_the_folder`).
+/// `lake_descriptor` on every run too, but a preview in the Protocol's folder
+/// leaves that step out as one that publishes a file, so there its file on
+/// disk does stand in
+/// (`a_lake_descriptor_whose_file_is_on_disk_runs_in_the_folder`). A preview
+/// in a scratch copy would run the step, so a node that needs one is not run
+/// in a copy (`a_node_on_a_lake_descriptor_is_not_run_in_a_copy`).
 const READS_EVERY_RUN: &[&str] = &["opendal_list"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
@@ -315,6 +318,14 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
     } else {
         PreviewPlan::Isolated
     };
+    // A scratch copy keeps a lake descriptor step the node needs, and arc runs
+    // it there: the copy leaves `build/` behind and has no file of the step's
+    // to stand in. So a node that needs one is not run in a copy.
+    if let (Some(source), PreviewPlan::Sample { .. } | PreviewPlan::Isolated) =
+        (needed_descriptor(manifest, needs), &plan)
+    {
+        return PreviewPlan::CannotSample { source };
+    }
     // A scratch copy starts with an empty database, so a node depending on
     // rows already landed by a server step cannot run inside a scratch copy.
     if let (Some(connection), PreviewPlan::Sample { .. } | PreviewPlan::Isolated) =
@@ -323,6 +334,25 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         return PreviewPlan::ReadsServer { connection };
     }
     plan
+}
+
+/// The catalogue of the first `lake_descriptor` step of `manifest` the node
+/// standing on `needs` needs, or the step's name when it names none.
+fn needed_descriptor(manifest: &arc::spec::Manifest, needs: &Upstream) -> Option<String> {
+    manifest.top_level_steps().iter().find_map(|step| {
+        let op = step.op.as_deref()?;
+        if op.split_once('@').map_or(op, |(name, _)| name) != "lake_descriptor"
+            || !needs.needs(&step.name, written_by(step).as_deref())
+        {
+            return None;
+        }
+        let catalog = step
+            .with
+            .as_ref()
+            .and_then(|with| with.get("catalog"))
+            .and_then(serde_yaml::Value::as_str);
+        Some(catalog.map_or_else(|| step.name.clone(), str::to_string))
+    })
 }
 
 /// The path of `url`, its query string and fragment taken off.
@@ -852,6 +882,34 @@ mod tests {
         );
         let needs = Upstream::new(["a".to_string()], Vec::new());
         assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Run);
+    }
+
+    #[test]
+    fn a_node_on_a_lake_descriptor_is_not_run_in_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("build")).unwrap();
+        std::fs::write(dir.path().join("build/fips.json"), "{}").unwrap();
+        // The listing the node does not need makes the plan a copy.
+        let m = manifest(
+            "name: p\nsteps:\n  - name: listing\n    op: opendal_list@1\n    with:\n      \
+             from: s3://bucket/raw/\n      to: raw/listing.parquet\n  \
+             - name: describe\n    op: lake_descriptor@1\n    with:\n      \
+             catalog: https://h/open.ducklake\n      table: census.fips\n      \
+             out: build/fips.json\n  \
+             - name: a\n    sql: models/a.sql\n",
+        );
+        let on_the_descriptor = Upstream::new(["describe".to_string()], Vec::new());
+        assert_eq!(
+            preview_plan(dir.path(), &m, &on_the_descriptor),
+            PreviewPlan::CannotSample {
+                source: "https://h/open.ducklake".to_string()
+            }
+        );
+        let elsewhere = Upstream::new(["a".to_string()], Vec::new());
+        assert_eq!(
+            preview_plan(dir.path(), &m, &elsewhere),
+            PreviewPlan::Isolated
+        );
     }
 
     #[test]
