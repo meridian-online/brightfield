@@ -202,9 +202,10 @@ impl PageTableModel {
     /// `from: $param` source table changed. Returns `Ok(Some(ClearSelect))`
     /// when a reload invalidated a previously published hover row.
     ///
-    /// Cache keys (`last_filter_sql`, `last_source_sql`) are committed only
-    /// after a successful reload; switching to a new source whose schema lacks
-    /// the prior sort column resets the sort and retries once.
+    /// Cache keys (`last_filter_sql`, `last_source_sql`) are committed after a
+    /// successful reload (`table_source_switch_resets_incompatible_sort_and_does_not_cache_errors`);
+    /// switching to a new source whose schema lacks the prior sort column
+    /// resets the sort and retries once.
     pub fn refresh(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
         let current_filter = session
             .compiled_filter_sql_excluding_self(self.filter_by.as_deref(), &self.contributor.0);

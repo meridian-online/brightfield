@@ -280,9 +280,8 @@ impl PageMenuModel {
                     self.cleared = false;
                 } else {
                     // Fall back to index 0 when `filterBy` narrows out the prior
-                    // choice, and return ClearSelect only if the session still
-                    // holds this contributor's clause (avoiding clearing a
-                    // replacement contributor's clause under `single` resolution).
+                    // choice, and return ClearSelect if the session still holds
+                    // this contributor's clause (`stale_menu_under_single_selection_does_not_clear_another_contributors_clause`).
                     self.selected = 0;
                     if !self.derived {
                         self.cleared = true;

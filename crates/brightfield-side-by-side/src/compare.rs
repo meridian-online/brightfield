@@ -207,8 +207,8 @@ pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
     }
 }
 
-/// Compare every captured `input: table` against Brightfield's live
-/// [`PageTableModel`] load (column schema, row count, and row values).
+/// Compare captured `input: table` widgets against Brightfield's live
+/// [`PageTableModel`] load (`tables_comparison_catches_mismatched_values_and_row_counts`).
 fn tables(dash: Option<&LiveDashboard>, mosaic: &Output, out: &mut Vec<Difference>) {
     let nodes = dash
         .map(|d| collect_input_nodes(d.spec()))
