@@ -2881,10 +2881,10 @@ fn collect_legends<'a>(component: &'a Component, path: &str, out: &mut Vec<Found
 /// The `as:` target is any selection: one `params:` declares, whatever its
 /// resolution, or a name it does not declare. A target declared as a plain
 /// value skips the legend with `LegendBindingNonSelection`. A legend whose
-/// plot has marks, none of which draws a plain column on its channel, is
-/// skipped with `LegendChannelMissing`; a plot with no marks at all, which
-/// only sets a scale's domain for the legend to show, is skipped with nothing
-/// said.
+/// plot has marks but no plain column on its channel is skipped with
+/// `LegendChannelMissing`, and one whose plot has no marks, and only sets a
+/// scale's domain for the legend to show, is skipped with nothing said
+/// (`a_legend_over_no_column_warns_only_when_its_plot_has_marks`).
 pub fn build_legend_bindings(spec: &Spec, warnings: &mut Vec<ParseWarning>) -> Vec<LegendBinding> {
     use crate::contributor::{contributor, Spares};
     use crate::layout::collect_plot_nodes;
