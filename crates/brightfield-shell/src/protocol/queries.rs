@@ -730,16 +730,45 @@ impl ProtocolModel {
         let run_id = self.run.as_ref().map(|r| r.run_id.clone());
         let dir = protocol_dir.or_else(|| self.protocol_dir());
 
-        // Prefer the run contract's recorded output asset when present.
-        let recorded = self.assets.values().find(|meta| {
-            meta.produced_by.as_deref() == Some(step)
-                && matches!(
-                    meta.contract_kind,
-                    ContractAssetKind::File
-                        | ContractAssetKind::Directory
-                        | ContractAssetKind::Remote
-                )
-        });
+        // Prefer the run contract's recorded output asset when present. For
+        // multi-file publishers such as `parquet_export` (which may emit both
+        // `dest` and a sidecar `.json` `descriptor_out`), prefer the primary
+        // export file over the JSON descriptor rather than whichever asset id
+        // sorts first.
+        let is_parquet_export = matches!(
+            self.step_seam_kind(step),
+            Some(SeamKind::Op { name, .. }) if name == "parquet_export"
+        );
+        let matching_assets: Vec<&brightfield_protocol::contract_graph::AssetMeta> = self
+            .assets
+            .values()
+            .filter(|meta| {
+                meta.produced_by.as_deref() == Some(step)
+                    && matches!(
+                        meta.contract_kind,
+                        ContractAssetKind::File
+                            | ContractAssetKind::Directory
+                            | ContractAssetKind::Remote
+                    )
+            })
+            .collect();
+        let recorded = if is_parquet_export && matching_assets.len() > 1 {
+            let ext_is = |meta: &&brightfield_protocol::contract_graph::AssetMeta,
+                          exts: &[&str]| {
+                meta.path.as_deref().is_some_and(|p| {
+                    let lower = p.to_ascii_lowercase();
+                    exts.iter().any(|ext| lower.ends_with(ext))
+                })
+            };
+            matching_assets
+                .iter()
+                .find(|m| ext_is(m, &[".parquet", ".pq"]))
+                .or_else(|| matching_assets.iter().find(|m| !ext_is(m, &[".json"])))
+                .or_else(|| matching_assets.first())
+                .copied()
+        } else {
+            matching_assets.first().copied()
+        };
         if let Some(meta) = recorded {
             if let Some(dest) = meta.path.as_deref().filter(|p| !p.is_empty()) {
                 if meta.contract_kind == ContractAssetKind::Remote || is_remote_destination(dest) {
@@ -2331,6 +2360,12 @@ COPY orders TO 'exports/orders.csv' (HEADER);
       "kind": "op",
       "op_ref": { "name": "google_sheets_write", "version_resolved": "1.0.0" },
       "status": { "state": "success" }
+    },
+    {
+      "name": "export_parquet",
+      "kind": "op",
+      "op_ref": { "name": "parquet_export", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
     }
   ],
   "assets": [
@@ -2376,6 +2411,28 @@ COPY orders TO 'exports/orders.csv' (HEADER);
       "row_count": null,
       "content_hash": null,
       "produced_by": "publish_sheet",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.json",
+      "kind": "file",
+      "name": "exports/orders.json",
+      "path": "exports/orders.json",
+      "bytes": 64,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_parquet",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.parquet",
+      "kind": "file",
+      "name": "exports/orders.parquet",
+      "path": "exports/orders.parquet",
+      "bytes": 4096,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_parquet",
       "consumed_by": []
     }
   ]
@@ -2424,6 +2481,20 @@ COPY orders TO 'exports/orders.csv' (HEADER);
                 .map(|s| s.target),
             Some(SinkOutputTarget::Remote {
                 uri: "https://docs.google.com/spreadsheets/d/abc123/edit#Summary".to_string(),
+            })
+        );
+
+        // Multi-output `parquet_export` prefers its primary `.parquet` file
+        // over its `.json` descriptor even though `.json` sorts earlier.
+        assert!(model.is_sink_step("export_parquet"));
+        assert_eq!(
+            model
+                .sink_output_summary("export_parquet", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/orders.parquet".to_string(),
+                full_path: dir.join("exports/orders.parquet"),
+                bytes: Some(4096),
             })
         );
 

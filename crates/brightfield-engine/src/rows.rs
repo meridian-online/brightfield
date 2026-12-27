@@ -1831,12 +1831,10 @@ impl Session {
                     Some(cols) if !cols.is_empty() => cols.len(),
                     _ => {
                         let probe = format!("SELECT {projection} FROM {src_sql} WHERE FALSE");
-                        let mut probe_stmt =
-                            self.conn.prepare(&probe).map_err(|e| fail(e.to_string()))?;
-                        let probe_arrow = probe_stmt
-                            .query_arrow(duckdb::params![])
-                            .map_err(|e| fail(e.to_string()))?;
-                        probe_arrow.get_schema().fields().len()
+                        crate::query_arrow_schema(&self.conn, &probe)
+                            .map_err(|e| fail(e.to_string()))?
+                            .fields()
+                            .len()
                     }
                 };
                 let ties = (1..=ncols)
@@ -1884,15 +1882,8 @@ impl Session {
         // batches so zero-row filtered results still report column names and
         // numeric types (verified by `table_input_page_preserves_schema_when_filtered_empty`).
         self.record_scan(&data_sql);
-        let mut stmt = self
-            .conn
-            .prepare(&data_sql)
-            .map_err(|e| fail(e.to_string()))?;
-        let arrow = stmt
-            .query_arrow(duckdb::params![])
-            .map_err(|e| fail(e.to_string()))?;
-        let schema = arrow.get_schema();
-        let batches: Vec<RecordBatch> = arrow.collect();
+        let (schema, batches) =
+            crate::query_arrow_batches(&self.conn, &data_sql).map_err(|e| fail(e.to_string()))?;
         let cols_meta: Vec<TableInputColumn> = schema
             .fields()
             .iter()
@@ -2355,6 +2346,21 @@ plot:
         assert_eq!(bg_cancellable.len(), 1);
         assert_eq!(bg_cancellable[0].num_columns(), 2);
         assert_eq!(bg_cancellable[0].num_rows(), 1);
+
+        let table_page = session
+            .table_input_page(&TableInputQuery {
+                source: &TableSource::plain("opened"),
+                columns: None,
+                filter_by: None,
+                self_source: "root/input[table]",
+                sort: Some(("name", false)),
+                offset: 0,
+                limit: 10,
+            })
+            .expect("table_input_page succeeds on GEOMETRY column");
+        assert_eq!(table_page.total_rows, 1);
+        assert_eq!(table_page.columns.len(), 2);
+        assert_eq!(table_page.rows.len(), 1);
     }
 
     #[test]

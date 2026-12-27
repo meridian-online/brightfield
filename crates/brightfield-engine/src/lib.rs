@@ -1161,7 +1161,12 @@ fn collect_marks_with_path(
 /// connection is in autocommit mode keeps the transaction open across schema
 /// export and chunk collection, and rolls it back via RAII on return or
 /// unwind (`geometry_column_reads_through_session_window_and_region_reader`).
-pub(crate) fn query_arrow_batches(
+///
+/// # Errors
+///
+/// Returns any DuckDB error raised while starting the transaction, preparing,
+/// or executing `sql`.
+pub fn query_arrow_batches(
     conn: &Connection,
     sql: &str,
 ) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
@@ -1177,7 +1182,12 @@ pub(crate) fn query_arrow_batches(
 /// Run a read-only SQL query and return its Arrow schema without collecting
 /// data chunks, under the same autocommit read-transaction guard as
 /// [`query_arrow_batches`].
-pub(crate) fn query_arrow_schema(
+///
+/// # Errors
+///
+/// Returns any DuckDB error raised while starting the transaction, preparing,
+/// or executing `sql`.
+pub fn query_arrow_schema(
     conn: &Connection,
     sql: &str,
 ) -> Result<duckdb::arrow::datatypes::SchemaRef, duckdb::Error> {

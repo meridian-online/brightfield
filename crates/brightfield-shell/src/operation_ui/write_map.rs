@@ -104,16 +104,23 @@ pub fn path_with_extension(path: &str, new_ext: &str, table: &str) -> String {
     format!("{trimmed}.{new_ext}")
 }
 
+const SEEDED_GDB_GEOMETRY_TYPE: &str = "seeded-gdb-geometry-type";
+
 fn switch_format(draft: &mut Draft, new_ext: &'static str) {
     let table = draft.on.as_deref().unwrap_or("export").to_string();
     let current = draft.value("path").unwrap_or_default().to_string();
     draft.set("path", path_with_extension(&current, new_ext, &table));
-    if new_ext == "gdb"
-        && draft
+    if new_ext == "gdb" {
+        if draft
             .value("geometry_type")
             .is_none_or(|v| v.trim().is_empty())
-    {
-        draft.set("geometry_type", "POINT".to_string());
+        {
+            draft.set("geometry_type", "POINT".to_string());
+            draft.form_mode = Some(SEEDED_GDB_GEOMETRY_TYPE);
+        }
+    } else if draft.form_mode == Some(SEEDED_GDB_GEOMETRY_TYPE) {
+        draft.set("geometry_type", String::new());
+        draft.form_mode = None;
     }
 }
 
@@ -246,6 +253,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         };
         if let Some(next) = choice_row(ui, choices, current_type) {
             draft.set("geometry_type", next.to_string());
+            draft.form_mode = None;
             event = FormEvent::Changed;
         }
     });
@@ -339,6 +347,28 @@ mod tests {
         assert!(crate::generated::is_sink_model(&built.model));
         assert!(built.model.contains("DRIVER 'OpenFileGDB'"));
         assert!(built.model.contains("GEOMETRY_TYPE 'POINT'"));
+
+        // Switching away from FileGDB clears the auto-seeded POINT type so
+        // non-point datasets do not inherit a stale POINT layer constraint.
+        switch_format(&mut draft, "gpkg");
+        assert_eq!(draft.value("path"), Some("exports/sites.gpkg"));
+        assert!(
+            draft
+                .request()
+                .args
+                .iter()
+                .all(|(k, _)| k != "geometry_type"),
+            "seeded geometry_type must clear when leaving .gdb: {:?}",
+            draft.request().args
+        );
+
+        // An explicitly picked geometry type survives switching away from .gdb.
+        switch_format(&mut draft, "gdb");
+        assert_eq!(draft.value("geometry_type"), Some("POINT"));
+        draft.set("geometry_type", "POLYGON".to_string());
+        draft.form_mode = None;
+        switch_format(&mut draft, "gpkg");
+        assert_eq!(draft.value("geometry_type"), Some("POLYGON"));
     }
 
     fn collect_drawn_text(shape: &egui::Shape, out: &mut Vec<String>) {
