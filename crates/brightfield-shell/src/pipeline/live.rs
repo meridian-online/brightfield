@@ -40,7 +40,9 @@ use super::compose::{
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
-use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed, GestureBinding};
+use super::{
+    compute_row_count, presenting_rows_mark, spec_data_files, AxisBound, Composed, GestureBinding,
+};
 use crate::chart_item::RegionDrawn;
 use crate::design::Mode;
 use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
@@ -119,6 +121,9 @@ pub struct LiveDashboard {
     /// contributor. Its clause does not say it, and the clause is held in this
     /// session, so the two are set aside and put back together.
     regions_drawn: Vec<RegionDrawn>,
+    /// How each legend's column writes a value, by the legend's path, as
+    /// [`Self::legend_bound`] found it.
+    legend_bounds: std::sync::Mutex<HashMap<String, AxisBound>>,
     /// The plots the last composition drew a legend at the right of, by path,
     /// each with the width its band took, or `None` before the first. The next composition carves its bands from
     /// these first, so a plot whose file and scales disagree about its legend
@@ -369,6 +374,7 @@ impl LiveDashboard {
                 pan_zoom_local: HashMap::new(),
                 pins: PlotPins::new(),
                 regions_drawn: Vec::new(),
+                legend_bounds: std::sync::Mutex::default(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -510,6 +516,7 @@ impl LiveDashboard {
                 pan_zoom_local: HashMap::new(),
                 pins: PlotPins::new(),
                 regions_drawn: Vec::new(),
+                legend_bounds: std::sync::Mutex::default(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -2327,9 +2334,41 @@ impl LiveDashboard {
             .into_iter()
             .map(|binding| {
                 let standing = self.standing_clause(&binding.selection, &binding.contributor);
-                crate::legend::LegendAct::new(binding, standing)
+                let bound = self.legend_bound(&binding);
+                crate::legend::LegendAct::new(binding, standing, bound)
             })
             .collect()
+    }
+
+    /// How the column `binding`'s legend filters by writes a value, read from
+    /// the type the first mark of the legend's plot that returns the column
+    /// gives it. A number where no mark returns it, as in a plot with no
+    /// marks. Asked of the engine once for each legend and kept, since a
+    /// dashboard's tables keep their types.
+    fn legend_bound(&self, binding: &brightfield_spec::analysis::LegendBinding) -> AxisBound {
+        let key = &binding.legend_path.0;
+        if let Some(bound) = self
+            .legend_bounds
+            .lock()
+            .ok()
+            .and_then(|b| b.get(key).copied())
+        {
+            return bound;
+        }
+        let session = self.coordinator.session();
+        let bound = brightfield_sql::collect_plot_groups(&self.spec)
+            .into_iter()
+            .filter(|group| group.plot_path == binding.plot_path.0)
+            .flat_map(|group| group.mark_indices)
+            .find_map(|mark| {
+                let schema = session.mark_schema(mark).ok()?;
+                let field = schema.field_with_name(&binding.column).ok()?;
+                Some(super::compose::axis_bound_from_type(field.data_type()))
+            });
+        if let (Some(bound), Ok(mut kept)) = (bound, self.legend_bounds.lock()) {
+            kept.insert(key.clone(), bound);
+        }
+        bound.unwrap_or_default()
     }
 
     /// The clause a click adds to or takes from: `contributor`'s own, or under

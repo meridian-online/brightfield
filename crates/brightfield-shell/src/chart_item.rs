@@ -4315,7 +4315,7 @@ enum Cut {
 
 /// Which way [`snap_to_pixel`] cuts one bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Toward {
+pub(crate) enum Toward {
     Down,
     Up,
     Nearest,
@@ -4327,7 +4327,7 @@ enum Toward {
 /// decimal spelling, so it prints as those digits and no float noise after
 /// them (`117.6`, not `117.60000000000001`). `v` is returned as it was when
 /// `pixel` is not a finite, positive span.
-fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
+pub(crate) fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
     if !(v.is_finite() && pixel.is_finite() && pixel > 0.0) {
         return v;
     }
@@ -4354,13 +4354,6 @@ fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
         }
     } + 0.0;
     format!("{whole}e{}", -digits).parse().unwrap_or(v)
-}
-
-/// [`snap_to_pixel`] to the nearest digit: `v` cut to the digits a pixel
-/// spanning `pixel` (in `v`'s units) can tell apart. How a value read off a
-/// legend's ramp is cut.
-pub(crate) fn snap_to_nearest_pixel(v: f64, pixel: f64) -> f64 {
-    snap_to_pixel(v, pixel, Toward::Nearest)
 }
 
 // ---------------------------------------------------------------------------

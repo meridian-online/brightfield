@@ -1123,8 +1123,15 @@ fn parts_within(parts: Vec<LegendPart>, room: egui::Rect) -> Vec<LegendPart> {
                     index,
                     rect: cut(rect)?,
                 },
-                LegendPart::Ramp { rect, horizontal } => LegendPart::Ramp {
+                // The ramp's own extent is kept, so a value is read along
+                // the ramp as it was laid out and not along what is left of it.
+                LegendPart::Ramp {
+                    rect,
+                    whole,
+                    horizontal,
+                } => LegendPart::Ramp {
                     rect: cut(rect)?,
+                    whole,
                     horizontal,
                 },
                 LegendPart::Step { index, rect } => LegendPart::Step {
@@ -1304,8 +1311,10 @@ fn paint_held_span(
 fn ramp_among(parts: &[LegendPart], legend: &LegendSpec) -> Option<RampDrawn> {
     let scale = RampScale::of(legend)?;
     parts.iter().find_map(|part| match part {
-        LegendPart::Ramp { rect, horizontal } => Some(RampDrawn {
-            rect: *rect,
+        LegendPart::Ramp {
+            whole, horizontal, ..
+        } => Some(RampDrawn {
+            rect: *whole,
             horizontal: *horizontal,
             scale,
         }),
@@ -1619,6 +1628,7 @@ fn below_block(
             let ramp = below_ramp(painter, &at, stops, &font, &name_at);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
+                whole: ramp,
                 horizontal: true,
             });
             below_value(painter, ramp, egui::Align::Min, *min, &font, ink, tick);
@@ -1634,6 +1644,7 @@ fn below_block(
             let ramp = below_ramp(painter, &at, stops, &font, &name_at);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
+                whole: ramp,
                 horizontal: true,
             });
             below_log_values(painter, ramp, (*min, *max), ticks, &font, ink, tick);
@@ -1648,6 +1659,7 @@ fn below_block(
             let ramp = below_ramp(painter, &at, stops, &font, &name_at);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
+                whole: ramp,
                 horizontal: true,
             });
             below_value(painter, ramp, egui::Align::Min, *min, &font, ink, tick);
@@ -2230,6 +2242,7 @@ fn number_legend(
             let ramp = draw_ramp(painter, origin, values.stops, strips);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
+                whole: ramp,
                 horizontal: false,
             });
             ramp_value(painter, ramp, egui::Align::Min, high.clone(), style);
@@ -3338,6 +3351,45 @@ mod tests {
             assert!(rects.iter().all(|(_, fill)| fill.a() == 255), "{rects:?}");
             assert_eq!(rects.len(), 3);
         }
+    }
+
+    /// A ramp a pane or a band shows part of takes the pointer on that part
+    /// alone, and its values are still read along the whole ramp: the edge of
+    /// the part shown is the value drawn there, and not the ramp's last.
+    #[test]
+    fn a_ramp_cut_by_its_room_reads_its_values_along_its_whole_length() {
+        let whole = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 12.0));
+        let drawn = DrawnLegend {
+            plot: Some(0),
+            plot_path: "root".to_string(),
+            legend: PlotLegend {
+                channel: LegendChannel::Color,
+                path: None,
+                spec: LegendSpec::Sequential {
+                    min: 0.0,
+                    max: 100.0,
+                    stops: vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+                },
+                name: None,
+                options: LegendOptions::default(),
+            },
+            rect: whole,
+            parts: vec![LegendPart::Ramp {
+                rect: whole,
+                whole,
+                horizontal: true,
+            }],
+        };
+        let left_half = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 12.0));
+        let cut = drawn.within(left_half);
+        assert!(matches!(
+            cut.parts[..],
+            [LegendPart::Ramp { rect, whole: kept, .. }] if rect == left_half && kept == whole
+        ));
+        let ramp = cut.ramp().expect("a ramp");
+        assert_eq!(ramp.rect, whole);
+        let at_edge = ramp_fraction(ramp.rect, ramp.horizontal, egui::pos2(100.0, 6.0));
+        assert!((ramp.scale.value_at(at_edge) - 50.0).abs() < 1e-6);
     }
 
     /// The range a legend's selection holds is painted over that part of its

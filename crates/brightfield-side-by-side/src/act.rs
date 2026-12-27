@@ -582,7 +582,15 @@ fn legend(action: &Action, dash: &LiveDashboard, plot: Option<&str>) -> Doing {
         "click" => {
             name(&selection.value).map(|name| act.names_clause(vec![ScalarValue::Text(name)]))
         }
-        "brush" => numbers(&selection.value).map(|[lo, hi]| act.span_clause(lo, hi)),
+        // Mosaic holds a time in milliseconds, and a legend over a column of
+        // times is drawn here in microseconds.
+        "brush" => numbers(&selection.value).map(|[lo, hi]| {
+            let unit = match act.bound {
+                AxisBound::Time { .. } => 1000.0,
+                AxisBound::Number => 1.0,
+            };
+            act.span_clause(lo * unit, hi * unit)
+        }),
         other => return Doing::Unable(format!("a legend takes no {other}")),
     };
     match predicate {

@@ -421,3 +421,66 @@ fn a_click_on_a_legend_is_not_a_click_on_its_plot() {
     assert_eq!(stage.held("mine"), ["\"kind\" = 'b'"]);
     assert_eq!(stage.rows(1), 2);
 }
+
+/// A legend over a column of dates or times publishes dates and times, which
+/// the views that filter by its selection can compare with the column: a
+/// range brushed along an opacity ramp, and a row of a symbol legend.
+#[test]
+fn a_legend_over_a_column_of_times_filters_by_times() {
+    let spec = |channel: &str, column: &str| {
+        format!(
+            "data:\n  t:\n    query: >-\n      SELECT i AS n, DATE '2024-01-01' + CAST(i AS INTEGER) AS day,\n      \
+             TIMESTAMP '2024-01-01 00:00:00' + to_days(CAST(i % 2 AS INTEGER)) AS seen\n      \
+             FROM range(11) r(i)\n\
+             hconcat:\n- width: 420\n  height: 300\n  plot:\n  \
+             - {{ mark: dot, data: {{ from: t }}, x: n, y: n, {channel}: {column}, r: 6 }}\n  \
+             - {{ legend: {channel}, as: $pick }}\n\
+             - width: 300\n  height: 300\n  plot:\n  \
+             - {{ mark: dot, data: {{ from: t, filterBy: $pick }}, x: n, y: n }}\n"
+        )
+    };
+    let fault = |stage: &Stage| {
+        let doc = stage.app.chart_doc();
+        doc.interaction_fault().map(|fault| format!("{fault:?}"))
+    };
+
+    let mut stage = Stage::open(&spec("opacity", "day"));
+    assert_eq!(stage.rows(1), 11);
+    // An opacity ramp starts at zero, the first microsecond of 1970, so the
+    // eleven days of 2024 all stand in its last point: its lower half holds
+    // none of them and its upper half holds them all.
+    for (from, to, kept) in [(0.0, 0.5, 0), (0.5, 1.0, 11)] {
+        let (from, to) = (stage.legend_ramp(0, from), stage.legend_ramp(0, to));
+        stage.drag(from, to);
+        let held = stage.held("pick");
+        assert!(
+            matches!(&held[..], [clause] if clause.matches("make_timestamp(").count() == 2),
+            "{held:?}"
+        );
+        assert_eq!(fault(&stage), None);
+        assert_eq!(stage.rows(1), kept, "under {held:?}");
+    }
+    let outside = stage.legend_ramp(0, 0.2);
+    stage.click(outside, PLAIN);
+    assert!(stage.held("pick").is_empty());
+    assert_eq!(stage.rows(1), 11);
+
+    let mut stage = Stage::open(&spec("symbol", "seen"));
+    let labels = stage.legend_labels(0);
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    let first = stage.legend_entry(0, &labels[0]);
+    stage.click(first, PLAIN);
+    assert_eq!(stage.held("pick").len(), 1);
+    assert_eq!(fault(&stage), None);
+    assert_eq!(
+        stage.rows(1),
+        6,
+        "the even rows, under {:?}",
+        stage.held("pick")
+    );
+    assert_eq!(stage.legend_dimmed(0), [false, true]);
+    let first = stage.legend_entry(0, &labels[0]);
+    stage.click(first, PLAIN);
+    assert!(stage.held("pick").is_empty());
+    assert_eq!(stage.rows(1), 11);
+}

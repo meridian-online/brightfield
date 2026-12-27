@@ -70,7 +70,7 @@ use crate::design::Mode;
 use crate::pick::{DrawnMark, Pick};
 
 /// How an Arrow column type writes its brushed interval bounds.
-fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
+pub(super) fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
     use arrow::datatypes::DataType;
     match dt {
         DataType::Date32 | DataType::Date64 => AxisBound::Time { zoned: false },

@@ -238,8 +238,12 @@ pub enum LegendPart {
     /// A ramp. The domain's low end is at the ramp's left when `horizontal`
     /// and at its foot otherwise.
     Ramp {
-        /// The ramp.
+        /// What of the ramp a pointer can be over: the ramp, cut at the room
+        /// it was drawn in.
         rect: egui::Rect,
+        /// The whole ramp, which its values are read along, however much of
+        /// it the room shows.
+        whole: egui::Rect,
         /// Whether the ramp runs along the page.
         horizontal: bool,
     },

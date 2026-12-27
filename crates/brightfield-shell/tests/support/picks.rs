@@ -230,6 +230,7 @@ impl Stage {
                 LegendPart::Ramp {
                     rect,
                     horizontal: true,
+                    ..
                 } => Some(egui::pos2(
                     rect.left() + fraction * rect.width(),
                     rect.center().y,
@@ -237,6 +238,7 @@ impl Stage {
                 LegendPart::Ramp {
                     rect,
                     horizontal: false,
+                    ..
                 } => Some(egui::pos2(
                     rect.center().x,
                     rect.bottom() - fraction * rect.height(),

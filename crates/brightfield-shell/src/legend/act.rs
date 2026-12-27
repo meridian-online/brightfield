@@ -19,6 +19,8 @@ use brightfield_spec::analysis::LegendBinding;
 use brightfield_sql::ir::ScalarValue;
 
 use super::LegendSpec;
+use crate::chart_item::{snap_to_pixel, Toward};
+use crate::pipeline::AxisBound;
 
 /// The opacity a row is drawn at while its legend's selection holds names and
 /// the row's is not among them.
@@ -83,6 +85,9 @@ fn number(value: &ScalarValue) -> Option<f64> {
         ScalarValue::Float(f) => Some(*f),
         ScalarValue::Int(i) => Some(*i as f64),
         ScalarValue::RawNumber(text) => text.parse().ok(),
+        // A time's microseconds, the unit a ramp over a column of times is
+        // drawn in.
+        ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => Some(*us as f64),
         _ => None,
     }
 }
@@ -108,17 +113,44 @@ pub struct LegendAct {
     /// What the selection holds of the legend's column: the legend's own
     /// clause, or under a selection that keeps one clause whichever stands.
     pub held: Option<LegendHeld>,
+    /// How the legend's column writes a value: as a number, or as a time
+    /// whose legend is drawn in microseconds.
+    pub bound: AxisBound,
 }
 
 impl LegendAct {
     /// The act of `binding`, with `standing` the clause its clicks add to or
-    /// take from.
+    /// take from and `bound` how its column writes a value.
     #[must_use]
-    pub fn new(binding: LegendBinding, standing: Option<&SqlPredicate>) -> Self {
+    pub fn new(binding: LegendBinding, standing: Option<&SqlPredicate>, bound: AxisBound) -> Self {
         let column = crate::sql_ident::quote(&binding.column);
         Self {
             held: standing.and_then(|clause| LegendHeld::of(&column, clause)),
             binding,
+            bound,
+        }
+    }
+
+    /// `v`, a value a ramp reads, as the legend's column holds it: a number,
+    /// or the time that many microseconds stand for.
+    fn bound_value(&self, v: f64) -> ScalarValue {
+        match self.bound {
+            AxisBound::Number => ScalarValue::Float(v),
+            AxisBound::Time { zoned: false } => ScalarValue::TimestampMicros(v.round() as i64),
+            AxisBound::Time { zoned: true } => ScalarValue::TimestampTzMicros(v.round() as i64),
+        }
+    }
+
+    /// The row labelled `label` as the legend's column holds it. A column of
+    /// times labels a row with its microseconds, which are published as that
+    /// time. Any other label is published as text, which DuckDB reads as the
+    /// column's own type.
+    #[must_use]
+    pub fn name_value(&self, label: &str) -> ScalarValue {
+        match (self.bound, label.parse::<i64>()) {
+            (AxisBound::Time { zoned: false }, Ok(us)) => ScalarValue::TimestampMicros(us),
+            (AxisBound::Time { zoned: true }, Ok(us)) => ScalarValue::TimestampTzMicros(us),
+            _ => ScalarValue::Text(label.to_string()),
         }
     }
 
@@ -158,8 +190,8 @@ impl LegendAct {
     pub fn span_clause(&self, lo: f64, hi: f64) -> SqlPredicate {
         SqlPredicate::Interval {
             column: self.column(),
-            lo: ScalarValue::Float(lo.min(hi)),
-            hi: ScalarValue::Float(lo.max(hi)),
+            lo: self.bound_value(lo.min(hi)),
+            hi: self.bound_value(lo.max(hi)),
             meta: None,
         }
     }
@@ -197,7 +229,7 @@ pub fn entry_click(act: &LegendAct, label: &str, adding: bool) -> Option<Interac
         .iter()
         .find(|value| value_text(value) == label)
         .cloned()
-        .unwrap_or_else(|| ScalarValue::Text(label.to_string()));
+        .unwrap_or_else(|| act.name_value(label));
     match brightfield_model::toggle::after_click(&chosen, Some(&hit), adding) {
         Some(values) => Some(act.choose(values)),
         None => act.held.is_some().then(|| act.clear()),
@@ -337,7 +369,7 @@ pub fn ramp_span(ramp: egui::Rect, horizontal: bool, from: f64, to: f64) -> egui
 /// A ramp as it was drawn: where it is, which way it runs, and its scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RampDrawn {
-    /// The ramp's rect.
+    /// The whole ramp's rect, whatever part of it a pane shows.
     pub rect: egui::Rect,
     /// Whether it runs along the page.
     pub horizontal: bool,
@@ -355,18 +387,17 @@ impl RampDrawn {
         }
     }
 
-    /// The value under `at`, cut to the digits a point of the ramp can tell
-    /// apart, so the clause reads as the hand placed it.
-    #[must_use]
-    pub fn value_under(&self, at: egui::Pos2) -> f64 {
-        let t = ramp_fraction(self.rect, self.horizontal, at);
+    /// The value at the fraction `t` of the ramp's length, cut to the digits
+    /// a point of the ramp can tell apart, so the clause reads as the hand
+    /// placed it. `toward` is which way the cut goes.
+    fn value_at(&self, t: f64, toward: Toward) -> f64 {
         let step = 1.0 / f64::from(self.length().max(1.0));
         let value = self.scale.value_at(t);
         let (before, after) = (
             self.scale.value_at((t - step / 2.0).max(0.0)),
             self.scale.value_at((t + step / 2.0).min(1.0)),
         );
-        crate::chart_item::snap_to_nearest_pixel(value, (after - before).abs())
+        snap_to_pixel(value, (after - before).abs(), toward)
     }
 
     /// The part of the ramp the range from `lo` to `hi` covers.
@@ -382,8 +413,10 @@ impl RampDrawn {
 }
 
 /// What a drag along a ramp from `from` to `to` publishes: the range between
-/// the values under its two ends. `None` for a drag whose ends are under one
-/// value, which covers no range.
+/// the values under its two ends. Each end is cut outward, the low one down
+/// and the high one up, so a drag over the whole ramp keeps the rows at the
+/// ramp's two ends (`a_drag_over_the_whole_ramp_keeps_the_values_at_its_ends`).
+/// `None` for a drag whose ends are under one value, which covers no range.
 #[must_use]
 pub fn ramp_brush(
     act: &LegendAct,
@@ -391,8 +424,15 @@ pub fn ramp_brush(
     from: egui::Pos2,
     to: egui::Pos2,
 ) -> Option<Interaction> {
-    let (a, b) = (ramp.value_under(from), ramp.value_under(to));
-    (a.is_finite() && b.is_finite() && a != b).then(|| act.brush(a, b))
+    let (a, b) = (
+        ramp_fraction(ramp.rect, ramp.horizontal, from),
+        ramp_fraction(ramp.rect, ramp.horizontal, to),
+    );
+    let (lo, hi) = (
+        ramp.value_at(a.min(b), Toward::Down),
+        ramp.value_at(a.max(b), Toward::Up),
+    );
+    (lo.is_finite() && hi.is_finite() && lo < hi).then(|| act.brush(lo, hi))
 }
 
 /// What a click on a ramp at `at` publishes: a click off the brushed range
@@ -429,6 +469,7 @@ mod tests {
                 contributor: ComponentPath("root/plot[1]#all".to_string()),
             },
             standing,
+            AxisBound::Number,
         )
     }
 
@@ -629,5 +670,92 @@ mod tests {
             (lo - 3.16).abs() < 0.05 && (hi - 31.6).abs() < 0.5,
             "{lo} {hi}"
         );
+    }
+
+    /// Each end of a brushed range is cut away from the range, so a drag from
+    /// one end of the ramp to the other, or past both, keeps the lowest value
+    /// and the highest the ramp was drawn over.
+    #[test]
+    fn a_drag_over_the_whole_ramp_keeps_the_values_at_its_ends() {
+        let ramp = RampDrawn {
+            rect: egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(120.0, 12.0)),
+            horizontal: true,
+            scale: RampScale::Linear {
+                min: 2.117,
+                max: 7.834,
+            },
+        };
+        for (from, to) in [(10.0, 130.0), (130.0, 10.0), (-40.0, 400.0)] {
+            let Some(Interaction::Select {
+                predicate: SqlPredicate::Interval { lo, hi, .. },
+                ..
+            }) = ramp_brush(
+                &act("v", None),
+                &ramp,
+                egui::pos2(from, 5.0),
+                egui::pos2(to, 5.0),
+            )
+            else {
+                panic!("a range");
+            };
+            let (lo, hi) = (number(&lo).unwrap(), number(&hi).unwrap());
+            assert!(lo <= 2.117 && hi >= 7.834, "{lo} {hi}");
+            // By less than a point of the ramp.
+            assert!(2.117 - lo < 0.05 && hi - 7.834 < 0.05, "{lo} {hi}");
+        }
+    }
+
+    /// A legend over a column of times is drawn in microseconds, and what it
+    /// publishes is a time: a range's two ends, and a row's label. The range
+    /// is read back from the clause as the microseconds it was drawn in.
+    #[test]
+    fn a_legend_over_a_column_of_times_publishes_times() {
+        for (zoned, lo) in [
+            (false, "make_timestamp(1000000)"),
+            (true, "make_timestamp(1000000) AT TIME ZONE 'UTC'"),
+        ] {
+            let mut on = act("day", None);
+            on.bound = AxisBound::Time { zoned };
+            let span = on.span_clause(1_000_000.0, 2_000_000.4);
+            let text = span.to_string();
+            assert!(
+                text.starts_with(&format!(
+                    "(\"day\" >= {lo} AND \"day\" <= make_timestamp(2000000)"
+                )),
+                "{text}"
+            );
+            assert_eq!(
+                LegendHeld::of("\"day\"", &span),
+                Some(LegendHeld::Span(1_000_000.0, 2_000_000.0))
+            );
+            // A row labelled with its microseconds is that time, chosen and
+            // then found again as chosen.
+            let chosen = entry_click(&on, "1000000", false);
+            let Some(Interaction::Select { predicate, .. }) = &chosen else {
+                panic!("a choice");
+            };
+            assert!(
+                predicate.to_string().contains("make_timestamp(1000000)"),
+                "{predicate}"
+            );
+            let mut held = act("day", Some(predicate));
+            held.bound = AxisBound::Time { zoned };
+            assert_eq!(
+                dimmed(&["1000000", "2000000"], held.held.as_ref()),
+                [false, true]
+            );
+            assert_eq!(
+                published(entry_click(&held, "1000000", false)).as_deref(),
+                Some("clear")
+            );
+            // A label that is no count of microseconds is published as text.
+            assert_eq!(on.name_value("north"), text_value("north"));
+        }
+        // A column of numbers publishes a row's label as text, digits or not.
+        assert_eq!(act("year", None).name_value("2024"), text_value("2024"));
+    }
+
+    fn text_value(name: &str) -> ScalarValue {
+        ScalarValue::Text(name.to_string())
     }
 }
