@@ -146,8 +146,9 @@ impl Upstream {
     }
 
     /// `self` widened to include any enclosing block whose inner step is needed
-    /// and, when `reading` is provided, steps that produce assets read by a
-    /// needed block's condition or list.
+    /// (along with its sibling inner steps, which travel with the block) and,
+    /// when `reading` is provided, steps that produce assets read by a needed
+    /// block's condition, list, or kept siblings.
     pub(crate) fn with_enclosing_blocks(
         &self,
         dir: &Path,
@@ -158,15 +159,21 @@ impl Upstream {
             return self.clone();
         }
         let mut widened = self.clone();
+        let add_block = |widened: &mut Self, block: &arc::spec::Step| -> bool {
+            let mut changed = widened.steps.insert(block.name.clone());
+            for child in block.steps.as_deref().unwrap_or(&[]) {
+                changed |= widened.steps.insert(child.name.clone());
+            }
+            changed
+        };
         for block in manifest.blocks() {
-            let inner_needed = block
-                .steps
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .any(|child| widened.needs(&child.name, file_written(dir, child).as_deref()));
+            let inner_needed =
+                widened.steps.contains(&block.name)
+                    || block.steps.as_deref().unwrap_or(&[]).iter().any(|child| {
+                        widened.needs(&child.name, file_written(dir, child).as_deref())
+                    });
             if inner_needed {
-                widened.steps.insert(block.name.clone());
+                add_block(&mut widened, block);
             }
         }
         if let Some(reading) = reading {
@@ -191,7 +198,7 @@ impl Upstream {
                     {
                         widened.steps.insert(s.name.clone());
                         if let Some(block) = manifest.block_of(&s.name) {
-                            widened.steps.insert(block.name.clone());
+                            add_block(&mut widened, block);
                         }
                         added = true;
                     }

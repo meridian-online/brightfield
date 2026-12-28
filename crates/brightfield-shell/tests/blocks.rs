@@ -1320,6 +1320,67 @@ steps:
         !sibling_labels.contains(&"data/AAPL.csv") && !sibling_labels.contains(&"data/MSFT.csv"),
         "produced inline for_each outputs must not travel as sources: {sibling_labels:?}"
     );
+
+    // 7. Two `for_each` blocks with different inline `values:` sharing one SQL template file:
+    //    both blocks' inputs travel and both blocks' outputs are recognised as produced.
+    let shared_sql_dir = protocol(
+        "share_for_each_two_blocks_shared_sql",
+        "\
+name: for_each_shared_sql
+db: build/p.duckdb
+steps:
+  - name: us
+    for_each:
+      values: [AAPL]
+      key: ticker
+    steps:
+      - name: export_us
+        sql: models/export.sql
+  - name: uk
+    for_each:
+      values: [VOD]
+      key: ticker
+    steps:
+      - name: export_uk
+        sql: models/export.sql
+  - name: load_uk
+    sql: models/load_uk.sql
+",
+        &[
+            ("data/AAPL.csv", "p\n100\n"),
+            ("data/VOD.csv", "p\n200\n"),
+            ("build/VOD.csv", "p\n200\n"),
+            (
+                "models/export.sql",
+                "COPY (SELECT * FROM read_csv('data/{{ticker}}.csv')) TO 'build/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+            ),
+            (
+                "models/load_uk.sql",
+                "CREATE OR REPLACE TABLE uk_co AS SELECT * FROM read_csv('build/VOD.csv');\n",
+            ),
+        ],
+    );
+    let shared_plan =
+        share_protocol::plan(&shared_sql_dir).expect("share plan reads shared template SQL");
+    assert_eq!(
+        shared_plan.blocker(),
+        None,
+        "shared SQL template across two for_each blocks must not block Share: {:?}",
+        shared_plan.sources
+    );
+    let shared_labels: Vec<&str> = shared_plan
+        .sources
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert!(
+        shared_labels.contains(&"data/AAPL.csv") && shared_labels.contains(&"data/VOD.csv"),
+        "inputs from both for_each blocks sharing one SQL file must travel: {shared_labels:?}"
+    );
+    assert!(
+        !shared_labels.iter().any(|l| l.contains("build/VOD.csv")),
+        "output produced by second for_each block must not appear as a source: {shared_labels:?}"
+    );
 }
 
 /// A SQL step inside a block opens read-only in `StepPane` (since `arc sql rewrite` refuses

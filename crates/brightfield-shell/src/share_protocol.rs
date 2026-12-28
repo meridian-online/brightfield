@@ -562,11 +562,13 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // files. Each step's `sql:` path, `for_each.file`, `wait.for.file`, and inline `only_if` /
     // `wait.for.query` file literals are also checked against the Protocol folder, as
     // `protocol_archive` checks them on unpack.
-    let mut processed_sql = HashSet::new();
+    let mut processed_sql: HashSet<(PathBuf, Option<String>)> = HashSet::new();
     for (step, sql_path) in steps.iter().zip(step_sql_paths) {
-        let enclosing_for_each = manifest
-            .block_of(&step.name)
-            .and_then(|block| block.for_each.as_ref());
+        let enclosing_block = manifest.block_of(&step.name);
+        let enclosing_for_each = enclosing_block.and_then(|block| block.for_each.as_ref());
+        let for_each_key = enclosing_block
+            .filter(|block| block.for_each.is_some())
+            .map(|block| block.name.clone());
         collect_operator_step(
             &canonical_dir,
             step,
@@ -604,7 +606,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
             );
         }
         if let Some(sql_path) = sql_path {
-            if processed_sql.insert(sql_path.clone()) {
+            if processed_sql.insert((sql_path.clone(), for_each_key)) {
                 if let Some(text) = sql_texts.get(&sql_path) {
                     collect_sql_text(
                         &canonical_dir,
