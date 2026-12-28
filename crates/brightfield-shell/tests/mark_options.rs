@@ -136,7 +136,7 @@ fn mark_options_produce_no_advisory_notes_and_infer_sqrt_radius_scale() {
 }
 
 #[test]
-fn sampling_an_opacity_column_is_refused_while_constant_opacity_is_allowed() {
+fn sampling_an_opacity_column_is_refused_unless_the_plot_writes_its_ends() {
     let dir = std::env::temp_dir().join(format!("bf-mark-opts-sample-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let rate = SampleRate::from_modulus(2).expect("power of two");
@@ -146,28 +146,36 @@ fn sampling_an_opacity_column_is_refused_while_constant_opacity_is_allowed() {
         .collect();
 
     for option in ["opacity", "fillOpacity", "strokeOpacity"] {
-        let compose = |value: &str| {
-            let spec = dir.join(format!("{option}_{value}.yaml"));
+        let compose = |value: &str, keys: &str| {
+            let spec = dir.join(format!("{option}_{value}_{}.yaml", keys.len()));
             std::fs::write(
                 &spec,
                 format!(
                     "data:\n  t:\n{rows}\
                      plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
-                     {option}: {value}\n"
+                     {option}: {value}\n{keys}"
                 ),
             )
             .expect("write spec");
             compose_spec_sampled(spec.to_str().unwrap(), Some(rate))
         };
-        let err = compose("w")
-            .err()
-            .expect("sampling a plot with an opacity column must be refused");
-        assert!(
-            err.contains("refusing to sample") && err.contains(&format!("Drop {option} from")),
-            "expected the {option} column to be refused, got: {err}"
-        );
-        compose("0.5").unwrap_or_else(|e| {
+        // The ends are read from the rows drawn, whatever else the plot writes
+        // of its opacity scale.
+        for keys in ["", "opacityRange: [0.2, 1]\n", "opacityScale: log\n"] {
+            let err = compose("w", keys)
+                .err()
+                .expect("sampling a plot with an opacity column must be refused");
+            assert!(
+                err.contains("refusing to sample") && err.contains(&format!("Drop {option} from")),
+                "expected the {option} column to be refused under {keys:?}, got: {err}"
+            );
+        }
+        compose("0.5", "").unwrap_or_else(|e| {
             panic!("a constant {option} does not depend on the sample and stays allowed: {e}")
+        });
+        // The plot writes the two ends, so a sample moves no row's opacity.
+        compose("w", "opacityDomain: [0, 200]\n").unwrap_or_else(|e| {
+            panic!("a {option} column held to the plot's own ends stays allowed: {e}")
         });
     }
 

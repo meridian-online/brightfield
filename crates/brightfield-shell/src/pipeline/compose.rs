@@ -2503,14 +2503,17 @@ fn red_green_palette_checks(
     )]
 }
 
-/// The opacity options `maps` read from a column, by their names in the file.
-/// Each is scaled to the range of the rows drawn, so a sample would move it.
+/// The opacity options `maps` read from a column and scale to the range of the
+/// rows drawn, by their names in the file: a sample would move each. A plot
+/// that writes `opacityDomain` holds all three to those two ends, so none of
+/// its options is among them.
 fn opacity_options_from_columns<'a>(
     maps: impl Iterator<Item = &'a ChannelMap> + Clone,
 ) -> Vec<&'static str> {
     let from_column = |option: &Option<brightfield_spec::layout::NumberOrColumn>| {
         option.as_ref().is_some_and(|o| o.column().is_some())
     };
+    let maps = maps.filter(|map| map.opacity_scale().domain().is_none());
     let mut options = Vec::new();
     if maps.clone().any(|map| map.opacity_column().is_some()) {
         options.push("opacity");
