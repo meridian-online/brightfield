@@ -1086,12 +1086,59 @@ steps:
         },
         "previewing an inner step whose enclosing block's condition reads a server must report ReadsServer"
     );
-    // An unrelated local step still previews without naming `pg`.
+    // An unrelated local step previews in an isolated scratch copy (dropping the unneeded block)
+    // without naming `pg`.
     let unrelated_needs = Upstream::new(["unrelated".to_string()], []);
     assert_eq!(
         node_preview::preview_plan(&dir, &manifest, &unrelated_needs),
-        PreviewPlan::Run,
-        "unrelated local step does not depend on the server-gated block"
+        PreviewPlan::Isolated,
+        "unrelated local step drops the unneeded block in an isolated preview"
+    );
+
+    // For a Protocol with a purely local block and an independent SQL step, the independent step
+    // plans as `Isolated` and `sample_run` succeeds by dropping the unneeded block.
+    let local_dir = protocol(
+        "preview_local_block_unrelated_step",
+        "\
+name: local_block_iso
+db: build/p.duckdb
+steps:
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: independent
+    sql: models/independent.sql
+",
+        &[
+            (
+                "models/make_u.sql",
+                "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/independent.sql",
+                "CREATE OR REPLACE TABLE w AS SELECT 2 AS id;\n",
+            ),
+        ],
+    );
+    let local_manifest = Manifest::load(&local_dir).expect("local manifest loads");
+    let indep_needs = Upstream::new(["independent".to_string()], []);
+    assert_eq!(
+        node_preview::preview_plan(&local_dir, &local_manifest, &indep_needs),
+        PreviewPlan::Isolated,
+        "independent step beside a local-only block must plan as Isolated"
+    );
+    let sample_scratch = scratch().join("work").join("local_block_iso_sample");
+    let _ = std::fs::remove_dir_all(&sample_scratch);
+    std::fs::create_dir_all(&sample_scratch).expect("sample scratch dir");
+    let sample_dir = node_preview::sample_run(&local_dir, &runner(), &sample_scratch, &indep_needs)
+        .expect("isolated sample_run succeeds after dropping the unneeded local block");
+    let sample_db = sample_dir.join("build/p.duckdb");
+    assert!(
+        sample_db.is_file(),
+        "sample database written at {}",
+        sample_db.display()
     );
 }
 

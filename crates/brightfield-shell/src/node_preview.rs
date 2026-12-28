@@ -410,9 +410,17 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         }
         fetches.push(step.source);
     }
+    // A Protocol holding a block or wait that this node does not need runs in
+    // a scratch copy so `sample_run` drops the unneeded block/wait instead of
+    // handing it to `arc run`, which does not execute blocks or waits yet.
+    let has_unneeded_block_or_wait = manifest
+        .in_run_order()
+        .into_iter()
+        .any(|step| (step.is_block() || step.wait.is_some()) && !needs.needs(&step.name, None));
     let plan = if !fetches.is_empty() {
         PreviewPlan::Sample { fetches }
-    } else if network_steps(dir, manifest, &Upstream::default()).is_empty()
+    } else if !has_unneeded_block_or_wait
+        && network_steps(dir, manifest, &Upstream::default()).is_empty()
         && !manifest
             .leaves()
             .into_iter()
