@@ -928,22 +928,75 @@ fn spine_list_ui_with_filter(
                 if row.role == SpineRole::Caption || (in_group && row.depth <= 1) {
                     in_group = false;
                 }
-                let section_indent = if inside_open_drawer {
-                    f32::from(row.depth.saturating_sub(1).min(2)) * spacing::SPACE_3
-                } else if in_group {
-                    spacing::SPACE_3
+                let plain_section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
+                let muted = (style.muted)(row);
+                let (record, clicks) = if inside_open_drawer {
+                    let row_left = ui.cursor().left();
+                    let drawer_indent =
+                        f32::from(row.depth.saturating_sub(1).min(2)) * spacing::SPACE_3;
+                    let through_width =
+                        row.lanes
+                            .through
+                            .iter()
+                            .copied()
+                            .max()
+                            .map_or(0.0, |max_lane| {
+                                use meridian_egui::MeridianUi;
+                                let t = ui.tokens();
+                                plain_section_indent
+                                    + 2.0 * t.gutter_pad
+                                    + f32::from(max_lane.saturating_add(1)) * t.gutter_lane
+                            });
+                    let row_indent = drawer_indent.max(through_width);
+                    let mut nested = row.clone();
+                    nested.lanes = crate::spine::Lanes {
+                        node: Some(0),
+                        ..Default::default()
+                    };
+                    let (record, clicks) = spine_row(
+                        ui,
+                        &nested,
+                        (style.shows)(row),
+                        ((style.senses_click)(row), muted, style.folds),
+                        (1, timed, row_indent),
+                        (style.step_menu)(row),
+                        mode,
+                    );
+                    if !row.lanes.through.is_empty() {
+                        let alpha = if muted {
+                            ui.visuals().disabled_alpha()
+                        } else if row.dimmed {
+                            FILTER_DIM_ALPHA
+                        } else {
+                            1.0
+                        };
+                        let full_rect = egui::Rect::from_x_y_ranges(
+                            row_left..=record.rect.right(),
+                            record.rect.y_range(),
+                        );
+                        let painter = ui.painter().with_clip_rect(full_rect);
+                        let _ = paint_through_lanes(
+                            ui,
+                            &painter,
+                            full_rect,
+                            plain_section_indent,
+                            &row.lanes.through,
+                            alpha,
+                            mode,
+                        );
+                    }
+                    (record, clicks)
                 } else {
-                    0.0
+                    spine_row(
+                        ui,
+                        row,
+                        (style.shows)(row),
+                        ((style.senses_click)(row), muted, style.folds),
+                        (step_lanes, timed, plain_section_indent),
+                        (style.step_menu)(row),
+                        mode,
+                    )
                 };
-                let (record, clicks) = spine_row(
-                    ui,
-                    row,
-                    (style.shows)(row),
-                    ((style.senses_click)(row), (style.muted)(row), style.folds),
-                    (step_lanes, timed, section_indent),
-                    (style.step_menu)(row),
-                    mode,
-                );
                 rows.push(record);
                 if clicks.row {
                     clicked = Some(i);
@@ -3557,8 +3610,10 @@ mod tests {
         );
 
         // A table revealed inside an open plumbing drawer (e.g. during table pick)
-        // stays nested to the right of its outcome row.
-        let outcome = SpineRow {
+        // stays nested to the right of its outcome row while any passing section
+        // through-lane stays aligned at the section's gutter x-coordinate across
+        // outcome -> drawer -> revealed table -> consumer.
+        let mut outcome = SpineRow {
             label: "orders".to_string(),
             kind: "table".to_string(),
             depth: 1,
@@ -3582,12 +3637,14 @@ mod tests {
             fold: None,
             lanes: crate::spine::Lanes {
                 node: Some(0),
+                to_below: vec![0],
                 ..Default::default()
             },
             marks: Vec::new(),
             shown: None,
         };
         let mut open_drawer = drawer.clone();
+        open_drawer.lanes.through = vec![0];
         open_drawer.fold = Some(SpineFold {
             family: "asset.demo.orders".to_string(),
             kind: SpineFoldKind::Drawer,
@@ -3599,30 +3656,71 @@ mod tests {
         revealed_table.depth = 3;
         revealed_table.id = Some("asset.demo.raw_orders".to_string());
         revealed_table.step = Some("raw_orders".to_string());
+        revealed_table.lanes = crate::spine::Lanes {
+            node: None,
+            through: vec![0],
+            from_above: Vec::new(),
+            to_below: Vec::new(),
+        };
+        let mut consumer = outcome.clone();
+        consumer.label = "orders_clean".to_string();
+        consumer.id = Some("asset.demo.orders_clean".to_string());
+        consumer.step = Some("clean_orders".to_string());
+        consumer.lanes = crate::spine::Lanes {
+            node: Some(0),
+            from_above: vec![0],
+            ..Default::default()
+        };
+        outcome.lanes.from_above.clear();
         let pick_spine = Spine {
-            rows: vec![outcome, open_drawer, revealed_table],
+            rows: vec![outcome, open_drawer, revealed_table, consumer],
         };
         let mut pick_rows = Vec::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.allocate_ui(egui::vec2(248.0, 200.0), |ui| {
+        let pick_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 240.0), |ui| {
                 pick_rows = spine_list_ui(ui, &pick_spine, &style, Mode::Light).rows;
             });
         });
-        let orders_name_left = pick_rows
-            .iter()
-            .find(|r| r.label == "orders")
-            .expect("orders row")
-            .name_rect
-            .left();
-        let raw_name_left = pick_rows
-            .iter()
-            .find(|r| r.label == "raw_orders")
-            .expect("raw_orders row")
-            .name_rect
-            .left();
+        let pick_row = |label: &str| {
+            pick_rows
+                .iter()
+                .find(|r| r.label == label)
+                .unwrap_or_else(|| panic!("expected row {label:?}"))
+        };
+        let orders_row = pick_row("orders");
+        let drawer_row = pick_row("2 ingest steps");
+        let raw_row = pick_row("raw_orders");
+        let consumer_row = pick_row("orders_clean");
         assert!(
-            raw_name_left > orders_name_left + spacing::SPACE_3,
-            "table revealed inside an open drawer must stay nested right of its outcome row: raw={raw_name_left} orders={orders_name_left}"
+            raw_row.name_rect.left() > orders_row.name_rect.left() + spacing::SPACE_3,
+            "table revealed inside an open drawer must stay nested right of its outcome row: raw={} orders={}",
+            raw_row.name_rect.left(),
+            orders_row.name_rect.left()
         );
+        let expected_lane_x =
+            orders_row.rect.left() + control::GUTTER_PAD + control::GUTTER_LANE / 2.0;
+        let has_vertical_segment_in = |rect: egui::Rect, x: f32| {
+            pick_out.shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } => {
+                    (a.x - x).abs() < 0.5
+                        && (b.x - x).abs() < 0.5
+                        && (b.y - a.y).abs() > 4.0
+                        && a.y >= rect.top() - 1.0
+                        && b.y <= rect.bottom() + 1.0
+                }
+                _ => false,
+            })
+        };
+        for (name, rect) in [
+            ("orders", orders_row.rect),
+            ("open_drawer", drawer_row.rect),
+            ("raw_orders", raw_row.rect),
+            ("orders_clean", consumer_row.rect),
+        ] {
+            assert!(
+                has_vertical_segment_in(rect, expected_lane_x),
+                "lane 0 vertical segment in {name} ({rect:?}) must align at x={expected_lane_x}"
+            );
+        }
     }
 }

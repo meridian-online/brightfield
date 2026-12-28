@@ -397,9 +397,40 @@ pub(super) fn rows_output(n: u64) -> String {
 /// [`SpineRole::StageHeader`] and [`SpineRole::GroupHeader`] row
 /// (`stage_header_leaves_no_dangling_vertical_lane`).
 fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
+    // Identify hidden tables revealed inside an open plumbing drawer (during
+    // `SpinePick`) so they pass enclosing section lanes straight through in
+    // `lanes.through` rather than opening cross-indent edges.
+    let mut in_open_drawer: Vec<bool> = Vec::with_capacity(rows.len());
+    let mut open_drawer_depth: Option<u8> = None;
+    for row in rows.iter() {
+        let nested = match row.role {
+            SpineRole::PlumbingDrawer => {
+                open_drawer_depth = row
+                    .fold
+                    .as_ref()
+                    .is_some_and(|f| !f.folded)
+                    .then_some(row.depth);
+                false
+            }
+            SpineRole::DrawerStep => false,
+            SpineRole::Asset | SpineRole::Step | SpineRole::Model => {
+                let inside = open_drawer_depth.is_some_and(|d| row.depth > d);
+                if !inside {
+                    open_drawer_depth = None;
+                }
+                inside
+            }
+            _ => {
+                open_drawer_depth = None;
+                false
+            }
+        };
+        in_open_drawer.push(nested);
+    }
+
     let mut visible_row: BTreeMap<&AssetId, usize> = BTreeMap::new();
     for (at, row) in rows.iter().enumerate() {
-        if row.role == SpineRole::Asset {
+        if row.role == SpineRole::Asset && !in_open_drawer[at] {
             if let Some(id) = &row.id {
                 if folded.graph.nodes.contains_key(id) {
                     visible_row.entry(id).or_insert(at);
@@ -415,6 +446,7 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
             SpineRole::Step => {
                 current_parent = Some((at, row.depth));
             }
+            SpineRole::Asset if in_open_drawer[at] => {}
             SpineRole::Asset => {
                 if let Some((step_idx, step_depth)) = current_parent {
                     if row.depth == step_depth.saturating_add(1) && row.step.is_none() {
@@ -492,10 +524,11 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
         .iter()
         .enumerate()
         .map(|(at, row)| {
-            matches!(
-                row.role,
-                SpineRole::Asset | SpineRole::Step | SpineRole::Model
-            )
+            (!in_open_drawer[at]
+                && matches!(
+                    row.role,
+                    SpineRole::Asset | SpineRole::Step | SpineRole::Model
+                ))
             .then_some(at)
         })
         .collect();
