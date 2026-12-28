@@ -97,13 +97,16 @@ impl fmt::Debug for Sent {
 }
 
 /// What opens a [`DatabaseSession`]: the connections `arc` will attach
-/// read-only, any resolved secrets keyed by environment variable name, and
-/// optionally the Protocol's DuckDB file path for `QueryIn::DuckDb` joins.
+/// read-only, any resolved secrets keyed by environment variable name,
+/// optionally the Protocol's DuckDB file path for `QueryIn::DuckDb` joins,
+/// and optionally the Protocol folder (`dir`) against which relative local
+/// database paths resolve.
 #[derive(Clone)]
 pub struct Opening {
     pub connections: BTreeMap<String, Connection>,
     pub secrets: BTreeMap<String, Sent>,
     pub protocol: Option<PathBuf>,
+    pub dir: Option<PathBuf>,
 }
 
 impl fmt::Debug for Opening {
@@ -113,6 +116,7 @@ impl fmt::Debug for Opening {
             .field("connections", &self.connections)
             .field("secrets", &secret_keys)
             .field("protocol", &self.protocol)
+            .field("dir", &self.dir)
             .finish()
     }
 }
@@ -451,9 +455,9 @@ impl DatabaseSession {
     ///
     /// If `id` has not been written to the child yet (because the session is
     /// still opening), it is cancelled locally and answered on the next
-    /// [`Self::poll`] without ever being sent.
+    /// [`Self::poll`] without ever being sent, even if `{"ready": true}` has
+    /// already arrived on the reader thread.
     pub fn cancel(&mut self, id: RequestId) {
-        self.pump();
         if let Some(pos) = self.pending_send.iter().position(|req| req.id == id) {
             self.pending_send.remove(pos);
             self.in_flight.remove(&id);
@@ -467,6 +471,7 @@ impl DatabaseSession {
             (self.wake)();
             return;
         }
+        self.pump();
         if !self.in_flight.contains_key(&id) {
             return;
         }
@@ -548,16 +553,17 @@ impl DatabaseSession {
                 self.ready_answers.push((id, decoded));
             }
             TransportEvent::ClosedCleanly => {
-                if self.in_flight.is_empty() && self.pending_send.is_empty() {
-                    self.state = SessionState::Ended(None);
-                } else {
+                if !self.in_flight.is_empty() || !self.pending_send.is_empty() {
                     let err = DatabaseError {
                         code: DatabaseErrorCode::Failed,
                         message: "the database session ended before answering".to_string(),
                     };
-                    self.state = SessionState::Ended(Some(err.clone()));
                     self.fail_all_outstanding(&err);
                 }
+                // Keep a clean exit (such as arc's idle timeout) recoverable
+                // so the next `ask` reopens cleanly without replaying any
+                // unanswered request.
+                self.state = SessionState::Ended(None);
                 self.teardown_transport();
             }
             TransportEvent::Crashed(err) => {
@@ -744,26 +750,10 @@ impl Drop for DatabaseSession {
 }
 
 /// Base directory against which `arc database serve` resolves relative local
-/// database paths: the Protocol folder inferred from `opening.protocol` (the
-/// ancestor holding `arcform.yaml`, else the database file's parent), or this
-/// process's current working directory when no Protocol is involved.
+/// database paths: the explicit Protocol folder `opening.dir` when supplied,
+/// or this process's current working directory when no Protocol folder is set.
 fn base_dir_for_opening(opening: &Opening) -> Option<PathBuf> {
-    if let Some(proto_db) = opening.protocol.as_deref() {
-        if let Some(parent) = proto_db.parent() {
-            if parent.join(arc::spec::MANIFEST_FILENAME).is_file() {
-                return Some(parent.to_path_buf());
-            }
-            if let Some(grandparent) = parent.parent() {
-                if grandparent.join(arc::spec::MANIFEST_FILENAME).is_file() {
-                    return Some(grandparent.to_path_buf());
-                }
-            }
-            if !parent.as_os_str().is_empty() {
-                return Some(parent.to_path_buf());
-            }
-        }
-    }
-    std::env::current_dir().ok()
+    opening.dir.clone().or_else(|| std::env::current_dir().ok())
 }
 
 /// Wrap a caller's `Fn() + Send + 'static` wake closure so multiple worker
@@ -782,9 +772,9 @@ fn shared_wake(wake: impl Fn() + Send + 'static) -> Arc<dyn Fn() + Send + Sync +
 /// resolved against `base_dir` before taking their parent folder.
 fn hold_local_folders(opening: &Opening, base_dir: Option<&Path>) -> Option<GrantHold<'static>> {
     let mut folders = Vec::new();
-    if let Some(base) = base_dir {
-        if opening.protocol.is_some() {
-            folders.push(base.to_path_buf());
+    if let Some(dir) = opening.dir.as_deref() {
+        if !dir.as_os_str().is_empty() {
+            folders.push(dir.to_path_buf());
         }
     }
     if let Some(parent) = opening.protocol.as_deref().and_then(Path::parent) {
@@ -986,20 +976,26 @@ fn read_session_stdout<R: Read>(
                 let parsed: Value = match serde_json::from_str(trimmed) {
                     Ok(v) => v,
                     Err(e) => {
-                        if !ready_seen {
-                            let msg = scrub_with_values(
-                                &format!("database session sent invalid JSON during opening: {e}"),
-                                &secret_values,
-                            );
-                            let _ = events_tx.send(TransportEvent::OpeningFailed(DatabaseError {
-                                code: DatabaseErrorCode::Failed,
-                                message: msg,
-                            }));
-                            wake();
-                            terminal_sent = true;
-                            break;
-                        }
-                        continue;
+                        let msg = scrub_with_values(
+                            &format!(
+                                "database session sent invalid JSON{}: {e}",
+                                if ready_seen { "" } else { " during opening" }
+                            ),
+                            &secret_values,
+                        );
+                        let err = DatabaseError {
+                            code: DatabaseErrorCode::Failed,
+                            message: msg,
+                        };
+                        let event = if ready_seen {
+                            TransportEvent::Crashed(err)
+                        } else {
+                            TransportEvent::OpeningFailed(err)
+                        };
+                        let _ = events_tx.send(event);
+                        wake();
+                        terminal_sent = true;
+                        break;
                     }
                 };
                 if !ready_seen {
@@ -1031,9 +1027,28 @@ fn read_session_stdout<R: Read>(
                 }
 
                 let Some(id) = parsed.get("id").and_then(Value::as_u64) else {
-                    // Lines without a request id (e.g. future notification lines)
-                    // are ignored here.
-                    continue;
+                    if let Some(err_val) = parsed.get("error") {
+                        let mut err = parse_wire_error(err_val);
+                        err.message = scrub_with_values(&err.message, &secret_values);
+                        let _ = events_tx.send(TransportEvent::Crashed(err));
+                        wake();
+                        terminal_sent = true;
+                        break;
+                    }
+                    if parsed.get("replaced_secrets").is_some() {
+                        continue;
+                    }
+                    let msg = scrub_with_values(
+                        "database session sent an unexpected line without a request id",
+                        &secret_values,
+                    );
+                    let _ = events_tx.send(TransportEvent::Crashed(DatabaseError {
+                        code: DatabaseErrorCode::Failed,
+                        message: msg,
+                    }));
+                    wake();
+                    terminal_sent = true;
+                    break;
                 };
                 let payload = if let Some(err_val) = parsed.get("error") {
                     let mut err = parse_wire_error(err_val);
@@ -1573,6 +1588,7 @@ mod tests {
             connections: BTreeMap::new(),
             secrets: BTreeMap::from([("SHOP_PASSWORD".to_string(), sent.clone())]),
             protocol: None,
+            dir: None,
         };
         let sent_dbg = format!("{sent:?}");
         let opening_dbg = format!("{opening:?}");
@@ -1624,6 +1640,7 @@ mod tests {
                 ),
             ]),
             protocol: None,
+            dir: None,
         };
         let scrubbed = scrub_secrets("failed with abc-private-token and also abc", &opening);
         assert_eq!(scrubbed, "failed with [redacted] and also [redacted]");

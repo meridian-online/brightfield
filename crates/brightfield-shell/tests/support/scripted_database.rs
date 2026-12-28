@@ -70,6 +70,7 @@ impl Script {
                 connections,
                 secrets: BTreeMap::new(),
                 protocol: None,
+                dir: None,
             },
             open_error: None,
             replies: HashMap::new(),

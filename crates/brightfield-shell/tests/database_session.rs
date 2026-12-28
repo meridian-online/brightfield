@@ -274,6 +274,7 @@ fn dropping_a_session_ends_arc_and_deletes_the_samples() {
         connections,
         secrets: BTreeMap::new(),
         protocol: None,
+        dir: None,
     };
 
     let mut session = DatabaseSession::open(&Runner::at(wrapper), opening, || {});
@@ -431,6 +432,7 @@ fn a_child_that_dies_is_reported_once_with_its_reason() {
         connections,
         secrets,
         protocol: None,
+        dir: None,
     };
 
     let mut session = DatabaseSession::open(&Runner::at(script_path), opening, || {});
@@ -494,6 +496,7 @@ fn a_session_that_ended_when_idle_opens_again_on_the_next_request() {
         connections,
         secrets: BTreeMap::new(),
         protocol: None,
+        dir: None,
     };
 
     let mut session = DatabaseSession::open(&Runner::at(script_path), opening, || {});
@@ -574,6 +577,7 @@ fn no_secret_is_in_the_childs_arguments_or_environment() {
         connections,
         secrets,
         protocol: None,
+        dir: None,
     };
 
     let mut session = DatabaseSession::open(&Runner::at(script_path), opening, || {});
@@ -619,6 +623,7 @@ fn a_real_sqlite_file_is_listed_through_arc() {
         connections,
         secrets: BTreeMap::new(),
         protocol: None,
+        dir: None,
     };
 
     let mut session = DatabaseSession::open(&real_runner(), opening, || {});
@@ -709,13 +714,17 @@ fn an_opening_error_fails_queued_requests_once_with_its_code() {
 fn relative_sqlite_path_resolves_against_the_protocol_folder() {
     let dir = tempfile::tempdir().expect("tempdir");
     let proto_dir = dir.path().join("shop_proto");
-    std::fs::create_dir_all(proto_dir.join("build")).expect("proto build dir");
+    // Place the Protocol's working database outside the Protocol folder, as arc
+    // does by default under `~/.arcform/db/<key>/<name>.duckdb`.
+    let external_db_dir = dir.path().join("arcform-db-store/abc123");
+    std::fs::create_dir_all(&proto_dir).expect("proto dir");
+    std::fs::create_dir_all(&external_db_dir).expect("external db dir");
     std::fs::write(
         proto_dir.join("arcform.yaml"),
         "name: shop_proto\nengine: duckdb\nsteps: []\n",
     )
     .expect("manifest");
-    let proto_db = proto_dir.join("build/shop_proto.duckdb");
+    let proto_db = external_db_dir.join("shop_proto.duckdb");
     duckdb::Connection::open(&proto_db).expect("create protocol db");
 
     make_sqlite_db(
@@ -733,6 +742,7 @@ fn relative_sqlite_path_resolves_against_the_protocol_folder() {
         connections,
         secrets: BTreeMap::new(),
         protocol: Some(proto_db),
+        dir: Some(proto_dir),
     };
 
     let mut session = DatabaseSession::open(&real_runner(), opening, || {});
@@ -773,6 +783,7 @@ fn ask_on_routes_requests_to_the_named_connection() {
         connections,
         secrets: BTreeMap::new(),
         protocol: None,
+        dir: None,
     };
 
     let mut session = DatabaseSession::open(&real_runner(), opening, || {});
@@ -822,4 +833,223 @@ fn ask_on_routes_requests_to_the_named_connection() {
         Ok(Answer::Described(desc)) => assert_eq!(desc.name, "invoices"),
         other => panic!("unexpected sales describe answer: {other:?}"),
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_idle_exit_with_an_in_flight_request_fails_it_once_and_reopens_on_next_ask() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let spawns_file = dir.path().join("spawns.log");
+    // Spawn 1 reads a request and exits 0 without answering (racing an idle
+    // exit); spawn 2 answers normally.
+    let script_path = write_executable_script(
+        dir.path(),
+        "idle-race-arc.sh",
+        &format!(
+            "#!/bin/sh\n\
+             echo spawned >> \"{0}\"\n\
+             count=$(wc -l < \"{0}\" | tr -d ' ')\n\
+             IFS= read -r _opening\n\
+             printf '{{\"ready\":true}}\\n'\n\
+             IFS= read -r req\n\
+             if [ \"$count\" -eq 1 ]; then\n\
+               exit 0\n\
+             fi\n\
+             id=$(printf '%s\\n' \"$req\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+             printf '{{\"id\":%s,\"ok\":[]}}\\n' \"$id\"\n",
+            spawns_file.display()
+        ),
+    );
+
+    let mut connections = BTreeMap::new();
+    connections.insert(
+        "shop".to_string(),
+        sqlite_connection(&dir.path().join("s.sqlite")),
+    );
+    let opening = Opening {
+        connections,
+        secrets: BTreeMap::new(),
+        protocol: None,
+        dir: None,
+    };
+
+    let mut session = DatabaseSession::open(&Runner::at(script_path), opening, || {});
+    poll_until_state(&mut session, |s| matches!(s, SessionState::Ready));
+
+    let id1 = session.ask(Request::Tables);
+    let first = poll_until_answers(&mut session, 1);
+    assert_eq!(first[0].0, id1);
+    assert!(matches!(
+        first[0].1,
+        Err(DatabaseError {
+            code: DatabaseErrorCode::Failed,
+            ..
+        })
+    ));
+    // Clean exit stays recoverable for the next request.
+    assert_eq!(session.state(), &SessionState::Ended(None));
+    assert!(session.poll().is_empty(), "in-flight failure reported once");
+
+    let id2 = session.ask(Request::Tables);
+    let second = poll_until_answers(&mut session, 1);
+    assert_eq!(second[0].0, id2);
+    assert!(matches!(second[0].1, Ok(Answer::Tables(ref rows)) if rows.is_empty()));
+    assert_eq!(
+        std::fs::read_to_string(&spawns_file)
+            .expect("spawns log")
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn malformed_json_and_null_id_errors_after_ready_fail_outstanding_requests() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    // Case 1: invalid JSON after ready fails the in-flight request instead of hanging.
+    let (server_in, client_out) = std::io::pipe().expect("stdin pipe");
+    let (client_in, mut server_out) = std::io::pipe().expect("stdout pipe");
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server_in);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let _ = writeln!(server_out, r#"{{"ready":true}}"#);
+        let _ = server_out.flush();
+        line.clear();
+        let _ = reader.read_line(&mut line);
+        let _ = writeln!(server_out, "not-valid-json");
+        let _ = server_out.flush();
+        // Keep stdout open briefly so only the parse error (not EOF) drives failure.
+        std::thread::sleep(Duration::from_millis(200));
+    });
+
+    let mut connections = BTreeMap::new();
+    connections.insert("shop".to_string(), sqlite_connection(Path::new("s.sqlite")));
+    let opening = Opening {
+        connections,
+        secrets: BTreeMap::new(),
+        protocol: None,
+        dir: None,
+    };
+    let mut session = DatabaseSession::over(opening.clone(), client_out, client_in, || {});
+    let req_id = session.ask(Request::Tables);
+    let got = poll_until_answers(&mut session, 1);
+    assert_eq!(got[0].0, req_id);
+    match &got[0].1 {
+        Err(err) => {
+            assert_eq!(err.code, DatabaseErrorCode::Failed);
+            assert!(err.message.contains("invalid JSON"), "{}", err.message);
+        }
+        Ok(other) => panic!("expected invalid JSON failure, got {other:?}"),
+    }
+    assert!(matches!(session.state(), SessionState::Ended(Some(_))));
+
+    // Case 2: null-id error (as arc emits for oversized >16 MiB lines) fails the in-flight request.
+    let (server_in, client_out) = std::io::pipe().expect("stdin pipe");
+    let (client_in, mut server_out) = std::io::pipe().expect("stdout pipe");
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server_in);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let _ = writeln!(server_out, r#"{{"ready":true}}"#);
+        let _ = server_out.flush();
+        line.clear();
+        let _ = reader.read_line(&mut line);
+        let _ = writeln!(
+            server_out,
+            r#"{{"id":null,"error":{{"code":"refused","message":"request line exceeds the 16 MiB limit"}}}}"#
+        );
+        let _ = server_out.flush();
+        std::thread::sleep(Duration::from_millis(200));
+    });
+
+    let mut session = DatabaseSession::over(opening, client_out, client_in, || {});
+    let req_id = session.ask(Request::Tables);
+    let got = poll_until_answers(&mut session, 1);
+    assert_eq!(got[0].0, req_id);
+    match &got[0].1 {
+        Err(err) => {
+            assert_eq!(err.code, DatabaseErrorCode::Refused);
+            assert!(err.message.contains("16 MiB"), "{}", err.message);
+        }
+        Ok(other) => panic!("expected null-id refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn cancelling_a_queued_request_after_ready_arrives_cancels_locally_without_sending() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let (server_in, client_out) = std::io::pipe().expect("stdin pipe");
+    let (client_in, mut server_out) = std::io::pipe().expect("stdout pipe");
+    let received_after_opening = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let received_for_thread = Arc::clone(&received_after_opening);
+    let (ready_sent_tx, ready_sent_rx) = std::sync::mpsc::channel::<()>();
+
+    let server_thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(server_in);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        // Wait until the test has queued its request before sending `ready`.
+        let _ = ready_sent_rx.recv();
+        let _ = writeln!(server_out, r#"{{"ready":true}}"#);
+        let _ = server_out.flush();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    received_for_thread
+                        .lock()
+                        .unwrap()
+                        .push(line.trim().to_string());
+                }
+            }
+        }
+    });
+
+    let mut connections = BTreeMap::new();
+    connections.insert("shop".to_string(), sqlite_connection(Path::new("s.sqlite")));
+    let opening = Opening {
+        connections,
+        secrets: BTreeMap::new(),
+        protocol: None,
+        dir: None,
+    };
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wakes_for_cb = Arc::clone(&wakes);
+    let mut session = DatabaseSession::over(opening, client_out, client_in, move || {
+        wakes_for_cb.fetch_add(1, Ordering::Relaxed);
+    });
+
+    // Queue while Opening, then release Ready and wait until the reader thread
+    // has enqueued TransportEvent::Ready before calling cancel without poll().
+    let req_id = session.ask(Request::Tables);
+    ready_sent_tx.send(()).expect("release ready");
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while wakes.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(wakes.load(Ordering::Relaxed) >= 1, "ready event queued");
+
+    session.cancel(req_id);
+    let got = poll_until_answers(&mut session, 1);
+    assert_eq!(got[0].0, req_id);
+    assert!(matches!(
+        got[0].1,
+        Err(DatabaseError {
+            code: DatabaseErrorCode::Cancelled,
+            ..
+        })
+    ));
+    assert_eq!(session.state(), &SessionState::Ready);
+
+    drop(session);
+    let _ = server_thread.join();
+    assert!(
+        received_after_opening.lock().unwrap().is_empty(),
+        "cancelled pending request must never be sent to server: {:?}",
+        received_after_opening.lock().unwrap()
+    );
 }
