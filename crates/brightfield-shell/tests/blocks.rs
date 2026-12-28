@@ -1383,7 +1383,7 @@ steps:
     );
 
     // 8. Outside templated path with inline `for_each.values` (existing files outside the
-    //    Protocol folder): refused as a blocker with nothing in `to_bring_in`, because
+    //    Protocol folder): refused as a blocker with an empty `to_bring_in` list, because
     //    `bring_in` cannot rewrite a `{{ticker}}` template literal.
     let outside_root = scratch()
         .join("work")
