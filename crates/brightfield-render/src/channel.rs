@@ -1567,8 +1567,9 @@ impl ChannelMap {
     /// that has one — the question a surface asks to find out
     /// whether the picture in front of it is a stack.
     ///
-    /// Every channel [`splitting_channels`] names makes a stack, and the first
-    /// answers for it. A `fill` column on a mark that does not bin is a colour
+    /// A channel [`splitting_channels`] names makes a stack, and the first of them
+    /// answers for it (`a_binned_rect_split_by_any_channel_is_drawn_stacked`). A
+    /// `fill` column on a mark that does not bin is a colour
     /// and not a stack, and an ungrouped rect bound to `[0, 1]` stack edges under
     /// `stackOffset: normalize` has no group
     /// (`ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group`).

@@ -2329,7 +2329,8 @@ impl LiveDashboard {
     /// the expression with its params still named, so that the charts it
     /// filters follow them; text that leaves the page holds their present
     /// values instead. The table it was read over is not called `source` there,
-    /// so that name is left out too.
+    /// so that name is left out too, except from an expression that holds a query
+    /// of its own ([`without_source`]).
     #[must_use]
     pub fn clause_sql(&self, clause: &Predicate) -> String {
         without_source(&interpolate_params(
