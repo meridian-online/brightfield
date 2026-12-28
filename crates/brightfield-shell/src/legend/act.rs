@@ -808,19 +808,26 @@ mod tests {
     /// is read back from the clause as the microseconds it was drawn in.
     #[test]
     fn a_legend_over_a_column_of_times_publishes_times() {
-        for (zoned, lo) in [
-            (false, "make_timestamp(1000000)"),
-            (true, "make_timestamp(1000000) AT TIME ZONE 'UTC'"),
-        ] {
+        let instant = |zoned: bool, micros: i64| {
+            let naive = format!("make_timestamp({micros})");
+            if zoned {
+                format!("CAST({naive}::VARCHAR || '+00' AS TIMESTAMPTZ)")
+            } else {
+                naive
+            }
+        };
+        for zoned in [false, true] {
             let mut on = act("day", None);
             on.bound = AxisBound::Time { zoned };
             let span = on.span_clause(1_000_000.0, 2_000_000.4);
             let text = span.to_string();
-            assert!(
-                text.starts_with(&format!(
-                    "(\"day\" >= {lo} AND \"day\" <= make_timestamp(2000000)"
-                )),
-                "{text}"
+            assert_eq!(
+                text,
+                format!(
+                    "(\"day\" >= {} AND \"day\" <= {})",
+                    instant(zoned, 1_000_000),
+                    instant(zoned, 2_000_000)
+                )
             );
             assert_eq!(
                 LegendHeld::of("\"day\"", &span),

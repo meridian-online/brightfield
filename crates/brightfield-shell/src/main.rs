@@ -92,9 +92,9 @@ struct Args {
     /// colour scale are drawn as the complete render draws them, from what was
     /// measured over the unsampled rows. A plot is REFUSED before the window
     /// opens when one of those could not be measured, when a sampled mark feeds
-    /// a quantile colour scale, or when it has an opacity column or a radius
-    /// column without both `rDomain` and `rRange`: the sampled render would
-    /// draw a value differently from the complete one.
+    /// a quantile colour scale, or when it has an opacity column without
+    /// `opacityDomain` or a radius column without both `rDomain` and `rRange`:
+    /// the sampled render would draw a value differently from the complete one.
     force_sample: Option<brightfield_sql::ir::SampleRate>,
 }
 
@@ -159,10 +159,10 @@ Options:
                                   in the plot's own ink. Refuses a quantile colour
                                   scale over the sampled rows, an axis or colour
                                   scale that could not be measured over every
-                                  row, an opacity column, a radius column without
-                                  both rDomain and rRange, and a data file, whose
-                                  dashboard has no authored plot to push the
-                                  rate into.
+                                  row, an opacity column without opacityDomain,
+                                  a radius column without both rDomain and
+                                  rRange, and a data file, whose dashboard has
+                                  no authored plot to push the rate into.
   --shot-after <N>                Render N frames, capture the window to
                                   --shot-out, then exit. Exit 0 means the PNG
                                   landed; for unattended smoke tests.

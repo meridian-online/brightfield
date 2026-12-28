@@ -1533,7 +1533,7 @@ pub(super) fn compose_from_results(
                         names.push(option);
                         faults.push(format!(
                             "{option} is an opacity column anchored to the drawn rows, which a \
-                             sample would rescale"
+                             sample would rescale unless the plot writes opacityDomain"
                         ));
                     }
                     let names = names.join(", ");

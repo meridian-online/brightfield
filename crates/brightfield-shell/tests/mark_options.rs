@@ -166,7 +166,9 @@ fn sampling_an_opacity_column_is_refused_unless_the_plot_writes_its_ends() {
                 .err()
                 .expect("sampling a plot with an opacity column must be refused");
             assert!(
-                err.contains("refusing to sample") && err.contains(&format!("Drop {option} from")),
+                err.contains("refusing to sample")
+                    && err.contains(&format!("Drop {option} from"))
+                    && err.contains("unless the plot writes opacityDomain"),
                 "expected the {option} column to be refused under {keys:?}, got: {err}"
             );
         }
