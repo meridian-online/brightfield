@@ -57,8 +57,9 @@ The band under a plot keeps its 44 points and the plot's width whatever the lege
 ## Which plot a legend belongs to
 
 - **A legend in a plot's own list** belongs to that plot.
-- **A standalone legend with `for:`** belongs to the plot of that name. Where two plots share the name it means the later one. A `for:` that is a `$param` names no plot.
-- **A standalone legend with no `for:`** belongs to the file's one plot that has something to show on its channel: a colour scale, an opacity column or `opacityDomain`, a symbol column or `symbolDomain`. With several such plots it belongs to none and is not drawn.
+- **A standalone legend with `for:`** belongs to the plot of that name. A `for:` that is a `$param` names no plot.
+- **Two plots of one name.** A plot's name is meant to be its own. Where two plots with marks share a name, a legend `for:` it is drawn at each of them, and its selection reads one: the later plot that draws a plain column on the legend's channel, or failing one the later plot. A click on the legend drawn at the other does nothing. Where two plots with no marks share a name, the legend shows the later one.
+- **A standalone legend with no `for:`** is matched among the plots that have marks. It belongs to the file's one such plot that has something to show on its channel: a colour scale, an opacity column or `opacityDomain`, a symbol column or `symbolDomain`. With several such plots it belongs to none and is not drawn. A legend meant for a plot with no marks has to name it by `for:`.
 - **A plot's legend on one channel is one legend.** A colour legend under the plot comes first, then one in the plot's own list, then a standalone one that names the plot, then an unnamed standalone one.
 - **The plot's rows are read for an opacity or a symbol legend only when the file holds a legend on that channel that could be the plot's**, so a page without one reads nothing for it on each composition.
 
