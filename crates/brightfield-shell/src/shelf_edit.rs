@@ -904,12 +904,26 @@ pub fn put_colour_layer(
     }
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let painted = colour_painted(target, layer_index)?;
     let marks = marks_of(target);
+    if let Some(counts_rows) = painted
+        .iter()
+        .find_map(|&i| summary::colour_splits(marks[i], column))
+    {
+        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
+    }
+    paint_marks(spec, plot, &painted, column, table)
+}
+
+/// The marks a colour put on the layer at `layer_index` of `plot` paints: the
+/// ones that read the selection, or the layer's first in a layer without one.
+fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, ShelfRefusal> {
+    let marks = marks_of(plot);
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
     }
-    let layers = shelf_layers(target);
-    let painted = if layers.len() <= 1 && layer_index == 0 {
+    let layers = shelf_layers(plot);
+    Ok(if layers.len() <= 1 && layer_index == 0 {
         let highlighted: Vec<usize> = (0..marks.len())
             .filter(|&i| reads_selection(marks[i]))
             .collect();
@@ -933,22 +947,25 @@ pub fn put_colour_layer(
         } else {
             highlighted
         }
-    };
+    })
+}
 
-    if let Some(counts_rows) = painted
-        .iter()
-        .find_map(|&i| summary::colour_splits(marks[i], column))
-    {
-        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
-    }
-    paint_marks(spec, plot, &painted, column, table)
+/// Whether [`put_colour_layer`] takes `column` on the layer at `layer_index` of
+/// `plot`, rather than refusing it for splitting the layer's summary.
+pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) -> bool {
+    let marks = marks_of(plot);
+    colour_painted(plot, layer_index).is_ok_and(|painted| {
+        painted
+            .iter()
+            .all(|&i| summary::colour_splits(marks[i], column).is_none())
+    })
 }
 
 /// The edit that takes `key` off the plot at `plot`: its line taken out, or,
 /// where `plotDefaults:` holds the key, a null written on the plot. A default has
 /// no line of the plot's own to take out, and the null, which draws as no key,
 /// stands over it.
-fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
+pub(crate) fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
     if spec.plot_defaults.0.contains_key(key) {
         ChartEdit::SetPlotAttribute {
             plot: plot.clone(),
@@ -964,7 +981,7 @@ fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
 }
 
 /// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
-fn names_key(plot: &PlotNode, key: &str) -> bool {
+pub(crate) fn names_key(plot: &PlotNode, key: &str) -> bool {
     plot.attributes
         .get(key)
         .is_some_and(|value| *value != SpecValue::Null)
@@ -2621,6 +2638,30 @@ mod layer_tests {
         assert_eq!(layers[2].table.as_deref(), Some("targets"));
         assert_eq!(layers[2].kind, MarkKind::Dot);
         assert_eq!(column_of(marks_of(p)[2], "x"), None);
+    }
+
+    /// Choosing a column replaces the calculation in its own cell and leaves the
+    /// one on the other axis as it was written.
+    #[test]
+    fn a_column_put_on_one_axis_leaves_the_others_calculation() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: stores }\n    x: { sql: revenue / 2 }\n    \
+             y: { sql: revenue * $k, label: Scaled }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let before = plot_at_path(&spec, "root").expect("plot").clone();
+        let plot = ComponentPath("root".to_string());
+        let table = [col("revenue", "DOUBLE"), col("cost", "DOUBLE")];
+        put_column(&mut spec, &plot, PlotAxis::X, "cost", &table).expect("the column goes on x");
+        let after = plot_at_path(&spec, "root").expect("plot");
+        assert_eq!(column_of(marks_of(after)[0], "x"), Some("cost"));
+        assert!(marks_of(&before)[0].options.contains_key("y"));
+        assert_eq!(
+            marks_of(after)[0].options.get("y"),
+            marks_of(&before)[0].options.get("y")
+        );
     }
 
     #[test]

@@ -43,7 +43,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use brightfield_spec::analysis::{ComponentPath, SpecAnalysis};
-use brightfield_spec::ast::{Component, MarkData, Spec, SpecValue};
+use brightfield_spec::ast::{BinOperand, Component, MarkData, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_spec::vocab::MarkKind;
 #[cfg(test)]
@@ -295,7 +295,13 @@ pub struct Session {
     /// the parent plot path of the contributing component (v2
     /// decision 4 — string equality with subscriber's parent plot path
     /// drives crossfilter self-exclusion in compile_selection).
+    ///
+    /// A selection holds the clauses of those it includes too, so this is
+    /// worked out from `contributions` (`Session::set_selection_state`).
     selection_state: HashMap<String, Vec<(ComponentPath, Predicate)>>,
+    /// Each clause as it was given: the selection, the contributor and the
+    /// clause, the newest last.
+    contributions: Vec<(String, ComponentPath, Predicate)>,
     /// The automatic pre-aggregation layer's session state: prepared cube
     /// serves, materialised TEMP cubes, and the executed-SQL log. See
     /// [`preagg`].
@@ -324,6 +330,12 @@ pub struct Session {
     /// what it counted, `None` where DuckDB refused it. See
     /// `Session::bar_sum_marks`.
     bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
+    /// What a navigated axis holds, by the mark's query at full extent and the
+    /// axis's column, so a drag describes each query once. `None` where DuckDB
+    /// could not say, which holds until the next gesture.
+    axis_kinds: RefCell<
+        HashMap<(String, String), Option<brightfield_sql::navigation_filter_pass::AxisKind>>,
+    >,
     /// Cached `(min, max)` bounds for data-derived input sliders, keyed by
     /// `(sql_source, column, compiled_filter_sql)` so repeated compositions and
     /// slider drags do not re-scan the base table when source and filter are
@@ -364,6 +376,13 @@ pub struct Session {
     /// [`LoadOptions::given_labels`]: columns the profile labels without
     /// asking the type source.
     given_labels: BTreeMap<String, String>,
+    /// Where the session's extensions come from, and whether one may be
+    /// fetched: what [`Session::load_transform_extensions`] goes by.
+    extensions: Extensions,
+    may_install: bool,
+    /// Each extension a channel's transform has asked for, and why it is not
+    /// here when it is not.
+    transform_extensions: BTreeMap<&'static str, Result<(), String>>,
     /// Where [`Session::profile_sources_counting_scans`] and
     /// [`Session::begin_scan_tally`] collect what the statements they enclose
     /// cost. `None` — the state a caller that did not ask to count leaves it
@@ -476,6 +495,44 @@ impl SqlCache {
     }
 }
 
+/// The repository `datasketches` comes from, its publisher's: for DuckDB 2.0,
+/// DuckDB's own repositories hold only a copy that refuses to load. The name,
+/// the address and the keys are the ones `arc` registers, so a machine holds
+/// one entry for this publisher whichever of the two asked first.
+const TRUST_QUERY_FARM: &str = "SET allow_extension_repositories = 'allowed'; \
+     CREATE OR REPLACE EXTENSION REPOSITORY query_farm \
+     WITH PREFIX 'https://duckdb-extensions.query.farm' \
+     USING PUBLIC KEY \
+     'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwDrhV7fERQExCTYqwcpyAGEVUeWZFGuC0x4+oZquZvd0u0Y+1jNedBSAk3j8zAiwDLpab3qpB8+XHXA4Xe/MJSOop97G1u5zlwUHz3N1upkl7mRbLF9fwzc+aPTprpnI9EoQAdHXrMWRFEGeStTR/GFsc2E2uwN47KkQuU8ZVQIFrQfo8XZjam/PW4lWFkBDCeEfmBOXmx58u9/xzOMHQElJua3gbyfXqm+BDQmQ6tmo+CU0B+l19Yt9aJx5rlDT7h4ymBdx6bczEx8dOfLswI+g9G+igjdCNmNimfvajJF39soN6s+t8Q7Ai/zV7In2F0hiP+JY9yZ76DmW79mKRwIDAQAB', \
+     'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmWRL7Nbf52fA+tthCdnEvkg3tZ3rbiGYbPp76W+sf+ys+hlIEaHKzs9Hu7l+OlDcmFQdtooFEmX836BV4cedEOQ0Y/8TuXOaGuDkpJiBfErQUn2M61kjDXw4nBXZqKeJwWK3remBUsSWdrgj3Dx654yQTzz/FthThtQWhAQ/izmkqPu4YgA58R9G0IFR7/n6UAWaIBmnvjH55fw43jOOUQtN/JsiI4Gs8pT6xUU0TzBnXB2+0AeR9jYZpnw6yFcrT+9RuDHMLAjcSXfCI+ftvCYZnZDqL9c719o58vBp6WsE/FKhxaZVjjxno1bdtEJYlKOLEtTmr3bfh5/QXrVfiQIDAQAB';";
+
+/// Install the extension `name` from where it is published.
+///
+/// On a connection of its own: adding a repository with its keys pinned needs
+/// `allow_extension_repositories`, which cannot be put back while a database is
+/// open, so the session's own is left as it was. What is installed goes in the
+/// folder `session` loads from.
+fn install_extension(session: &Connection, name: &str) -> duckdb::Result<()> {
+    let folder: String = session.query_row(
+        "SELECT coalesce(current_setting('extension_directory'), '')",
+        [],
+        |row| row.get(0),
+    )?;
+    let conn = Connection::open_in_memory()?;
+    if !folder.is_empty() {
+        conn.execute_batch(&format!(
+            "SET extension_directory = '{}';",
+            folder.replace('\'', "''")
+        ))?;
+    }
+    if name == "datasketches" {
+        conn.execute_batch(TRUST_QUERY_FARM)?;
+        conn.execute_batch("INSTALL datasketches FROM query_farm;")
+    } else {
+        conn.execute_batch(&format!("INSTALL {name};"))
+    }
+}
+
 impl Session {
     /// Access DDL warnings from the load phase.
     pub fn ddl_warnings(&self) -> &[ParseWarning] {
@@ -563,6 +620,13 @@ impl Session {
         &self.selection_state
     }
 
+    /// Each clause as it was given, the newest last: what to give a session
+    /// again to put its selections back. [`Self::current_selections`] also
+    /// lists a clause under each selection that includes its own.
+    pub fn selection_contributions(&self) -> &[(String, ComponentPath, Predicate)] {
+        &self.contributions
+    }
+
     /// The predicate `contributor` currently holds in selection `name`, if
     /// any — a read-only lookup into the live per-contributor store.
     /// `contributor` is the `ComponentPath` payload string (the parent
@@ -573,12 +637,22 @@ impl Session {
     /// brush/point interactors (same `(selection, contributor)` identity), so
     /// any gesture that replaces or removes it is observed here instead of
     /// silently desynchronising a mirror.
+    ///
+    /// A clause held through a selection `name` includes is given only when
+    /// `contributor` holds none in `name` itself.
     pub fn contributor_predicate(&self, name: &str, contributor: &str) -> Option<&Predicate> {
-        self.selection_state
-            .get(name)?
+        let own = self
+            .contributions
             .iter()
-            .find(|(path, _)| path.0 == contributor)
-            .map(|(_, predicate)| predicate)
+            .find(|(selection, path, _)| selection == name && path.0 == contributor)
+            .map(|(_, _, predicate)| predicate);
+        own.or_else(|| {
+            self.selection_state
+                .get(name)?
+                .iter()
+                .find(|(path, _)| path.0 == contributor)
+                .map(|(_, predicate)| predicate)
+        })
     }
 
     /// Swap the session's `spec` / `analysis` / `mark_index_map` IN PLACE while
@@ -612,6 +686,7 @@ impl Session {
         // every pre-aggregation cube and serve, which were derived from the
         // old spec's plans (a cube never survives the state it came from).
         self.invalidate_derived_state();
+        self.load_transform_extensions();
         self.read_source_facts();
     }
 
@@ -631,6 +706,7 @@ impl Session {
     fn invalidate_derived_state(&mut self) {
         self.cache.clear();
         self.sql_cache.invalidate();
+        self.axis_kinds.get_mut().clear();
         self.facts_cache.clear();
         self.bar_sums.borrow_mut().clear();
         self.column_min_max_cache.borrow_mut().clear();
@@ -802,9 +878,76 @@ impl Session {
         self.source_facts.geometry_keys = keys;
     }
 
+    /// Load the extensions the spec's transforms need, each once. One that is
+    /// not to be had is remembered, and [`Session::emit_for_mark`] gives the
+    /// reason for the marks that need it; the rest of the page draws.
+    pub(crate) fn load_transform_extensions(&mut self) {
+        let needed: BTreeSet<&'static str> = (0..self.mark_index_map.len())
+            .flat_map(|index| self.mark_extensions(index))
+            .collect();
+        for name in needed {
+            if self.transform_extensions.contains_key(name) {
+                continue;
+            }
+            let loaded = if self.extensions == Extensions::BuiltIn {
+                if extensions::is_built_in(name) {
+                    Ok(())
+                } else {
+                    Err("it is not built into this edition".to_string())
+                }
+            } else {
+                let load = match name {
+                    "datasketches" => "LOAD datasketches FROM query_farm;".to_string(),
+                    _ => format!("LOAD {name};"),
+                };
+                // Loaded before it is installed, so the network is asked once
+                // on a machine and not once a session.
+                let mut loaded = self.conn.execute_batch(&load);
+                if loaded.is_err() && self.may_install {
+                    loaded = install_extension(&self.conn, name)
+                        .and_then(|()| self.conn.execute_batch(&load));
+                }
+                loaded.map_err(|e| e.to_string())
+            };
+            self.transform_extensions.insert(name, loaded);
+        }
+    }
+
+    /// The extensions the channels of the mark at `index` are worked out with.
+    fn mark_extensions(&self, index: usize) -> BTreeSet<&'static str> {
+        collect_marks(&self.spec)
+            .get(index)
+            .into_iter()
+            .flat_map(|mark| mark.options.values())
+            .filter_map(|value| match value {
+                ValueOrParamRef::Value(SpecValue::Transform(t)) => Some(t.expr.extensions()),
+                ValueOrParamRef::Value(SpecValue::Bin {
+                    operand: BinOperand::Expression(sql),
+                    ..
+                }) => Some(brightfield_spec::transform::extensions_in(sql)),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// Refuse the mark at `index` when it needs an extension the session does
+    /// not have.
+    pub(crate) fn require_extensions(&self, index: usize) -> Result<(), EngineError> {
+        for name in self.mark_extensions(index) {
+            if let Some(Err(reason)) = self.transform_extensions.get(name) {
+                return Err(EngineError::TransformUnavailable {
+                    extension: name.to_string(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Read the table each `from: $param` names now, and ask DuckDB which
-    /// columns a grid is cut over are dates, which decides how each is cut
-    /// ([`SourceFacts`]). A column DuckDB cannot describe is left out, and its
+    /// values a bin or a grid is cut over are dates, which decides how each is
+    /// cut ([`SourceFacts`]). A value DuckDB cannot describe is left out, and its
     /// mark's own query then says why. Everything derived from the old answer
     /// is dropped when the answer changes.
     pub(crate) fn read_source_facts(&mut self) {
@@ -831,11 +974,14 @@ impl Session {
                 facts.tables.insert(name.to_string(), table.clone());
             }
         }
-        for operand in brightfield_sql::lower::grid_operands(&self.spec, &facts) {
+        let binned = brightfield_sql::bins::binned_operands(&self.spec, &facts);
+        let gridded = brightfield_sql::lower::grid_operands(&self.spec, &facts);
+        for operand in binned.into_iter().chain(gridded).collect::<BTreeSet<_>>() {
             let (table, value) = &operand;
+            let value = brightfield_sql::emit::interpolate_params(value, &self.param_state);
             let kind = self.conn.query_row(
                 &format!(
-                    "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\")",
+                    "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\" AS source)",
                     table.replace('"', "\"\"")
                 ),
                 [],
@@ -860,6 +1006,26 @@ impl Session {
     #[must_use]
     pub fn table_read<'a>(&'a self, from: &'a str) -> &'a str {
         self.source_facts.table(from, &self.spec.params)
+    }
+
+    /// The spec's brushes, each with what it compares on its plot's axes in the
+    /// units those axes are drawn in.
+    #[must_use]
+    pub fn brushable_bindings(&self) -> Vec<brightfield_spec::analysis::BrushableBinding> {
+        brightfield_spec::analysis::build_brushable_bindings_over(&self.spec, &|from, value| {
+            let read = (self.table_read(from).to_string(), value.to_string());
+            self.source_facts.dates.contains(&read)
+        })
+    }
+
+    /// The spec's declared pans and zooms, each with what it compares on its
+    /// plot's axes in the units those axes are drawn in.
+    #[must_use]
+    pub fn pan_zoom_bindings(&self) -> Vec<brightfield_spec::analysis::PanZoomBinding> {
+        brightfield_spec::analysis::build_pan_zoom_bindings_over(&self.spec, &|from, value| {
+            let read = (self.table_read(from).to_string(), value.to_string());
+            self.source_facts.dates.contains(&read)
+        })
     }
 
     /// The tables [`Session::set_geometry_keys`] named.

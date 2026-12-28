@@ -188,6 +188,61 @@ pub struct SelectionNode {
     pub options: IndexMap<String, SpecValue>,
 }
 
+impl SelectionNode {
+    fn switched_on(&self, key: &str) -> bool {
+        matches!(self.options.get(key), Some(SpecValue::Bool(true)))
+    }
+
+    /// `empty: true`: with no clause the selection holds no rows, where one
+    /// without it holds every row.
+    #[must_use]
+    pub fn holds_nothing_when_empty(&self) -> bool {
+        self.switched_on("empty")
+    }
+
+    /// Whether a plot is left out of the clause it made itself. A
+    /// `crossfilter` always does, whatever its `cross:` says.
+    #[must_use]
+    pub fn leaves_out_own_clause(&self) -> bool {
+        self.select == SelectionResolution::Crossfilter || self.switched_on("cross")
+    }
+
+    /// The selections `include:` names, whose clauses this one also holds.
+    #[must_use]
+    pub fn includes(&self) -> Vec<&str> {
+        match self.options.get("include") {
+            Some(SpecValue::Param(param)) => vec![param.0.as_str()],
+            Some(SpecValue::Array(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    SpecValue::Param(param) => Some(param.0.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The selections that hold each clause `name` is given: itself, then each that
+/// includes it, directly or through another.
+#[must_use]
+pub fn selections_holding(params: &IndexMap<String, ParamNode>, name: &str) -> Vec<String> {
+    let mut holding = vec![name.to_string()];
+    let mut at = 0;
+    while let Some(included) = holding.get(at).cloned() {
+        for (other, node) in params {
+            if let ParamNode::Selection(node) = node {
+                if node.includes().contains(&included.as_str()) && !holding.contains(other) {
+                    holding.push(other.clone());
+                }
+            }
+        }
+        at += 1;
+    }
+    holding
+}
+
 /// A lifted structural reference to a param or selection. Produced at parse
 /// time from `"$name"` string forms and `{param: name}` object forms at
 /// positions on the lift surface.
@@ -316,6 +371,52 @@ pub struct Interactor {
     pub status: ImplStatus,
     /// All option slots. Each value may be a lifted ParamRef.
     pub options: IndexMap<String, ValueOrParamRef<SpecValue>>,
+}
+
+impl Interactor {
+    /// The options a pan or zoom holds for each axis, x's first.
+    pub const AXIS_OPTIONS: [(&'static str, &'static str); 2] = [("x", "y"), ("xfield", "yfield")];
+
+    /// This interactor as it reads a plot whose x and y have changed places:
+    /// its kind on the other axis, and each `x` or `y` it names under
+    /// `channels:` the other. A pan or zoom's own `x:`, `y:`, `xfield:` and
+    /// `yfield:` change places too, so it moves the selection it moved. `None`
+    /// where the turned one is the same as this.
+    #[must_use]
+    pub fn turned(&self) -> Option<Self> {
+        let mut turned = self.clone();
+        if let Some(kind) = self.kind.on_the_other_axis() {
+            turned.kind = kind;
+            turned.status = kind.status();
+        }
+        let turn = |name: &mut SpecValue| {
+            if let SpecValue::String(name) = name {
+                match name.as_str() {
+                    "x" => *name = "y".to_string(),
+                    "y" => *name = "x".to_string(),
+                    _ => {}
+                }
+            }
+        };
+        match turned.options.get_mut("channels") {
+            Some(ValueOrParamRef::Value(SpecValue::Array(names))) => {
+                names.iter_mut().for_each(turn);
+            }
+            Some(ValueOrParamRef::Value(name)) => turn(name),
+            _ => {}
+        }
+        if self.kind.pans() {
+            for (x, y) in Self::AXIS_OPTIONS {
+                let (on_x, on_y) = (
+                    turned.options.shift_remove(x),
+                    turned.options.shift_remove(y),
+                );
+                turned.options.extend(on_x.map(|v| (y.to_string(), v)));
+                turned.options.extend(on_y.map(|v| (x.to_string(), v)));
+            }
+        }
+        (turned != *self).then_some(turned)
+    }
 }
 
 /// An input widget node.
@@ -601,11 +702,9 @@ pub enum SpecValue {
     /// aggregate is a scalar, and each reaches a positional channel through
     /// its OWN pair resolver (`parse::transforms::binned_histogram`,
     /// `parse::transforms::banded_aggregate`) rather than through
-    /// `AGGREGATE_CHANNEL_FIELDS`, which stays `fill`/`r`. So neither lift can
-    /// quieten the other's diagnostic: `seattle-temp.yaml`'s `y1: {max: …}` is
-    /// on an interval channel no lowerer computes and keeps warning, while
-    /// `sorted-bars.yaml`'s `x: {sum: gold}` over `y: nationality` is the band
-    /// idiom `BarLowerer` groups.
+    /// `AGGREGATE_CHANNEL_FIELDS`, which stays `fill`/`r`. A shape neither
+    /// takes, such as `seattle-temp.yaml`'s `y1: {max: …}`, is held as a
+    /// [`Self::Transform`].
     Bin {
         /// What is binned: a source column, or an expression over the source's
         /// columns.
@@ -638,6 +737,10 @@ pub enum SpecValue {
         /// `limit:`, when the spec wrote one.
         limit: Option<u64>,
     },
+    /// A channel computed by a SQL expression or a transform that none of the
+    /// forms above hold: `y: { median: v }`, `x: { sql: "a / b" }`. Lifted by
+    /// [`crate::transform::read_channel`].
+    Transform(Box<crate::transform::ComputedChannel>),
 }
 
 /// The values a positional [`SpecValue::Bin`] cuts into bins.

@@ -9,6 +9,7 @@ use indexmap::IndexMap;
 
 use super::shape_words::{Curve, Marker};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use crate::transform::computed_column;
 
 /// An option that takes one number for the whole mark or a column of them.
 #[derive(Debug, Clone, PartialEq)]
@@ -187,12 +188,17 @@ impl MarkStyle {
             SpecValue::String(word) => Some(word.trim().to_ascii_lowercase()),
             _ => None,
         };
+        // An expression is read from the column it is returned in.
+        let computed = |key: &str| {
+            matches!(value(key), Some(SpecValue::Transform(_))).then(|| computed_column(key))
+        };
         // A mark that draws bins or a fit has no row of the file's to read a
         // column from.
         let summary = mark.kind.draws_a_summary();
         let either = |key: &str| {
-            value(key)
-                .and_then(NumberOrColumn::read)
+            computed(key)
+                .map(NumberOrColumn::Column)
+                .or_else(|| value(key).and_then(NumberOrColumn::read))
                 .filter(|read| !summary || read.column().is_none())
         };
         let plain = |key: &str| value(key).and_then(number);
@@ -223,7 +229,7 @@ impl MarkStyle {
             marker_start: marker("markerStart"),
             marker_mid: marker("markerMid"),
             marker_end: marker("markerEnd"),
-            series: Series::read(value("z")),
+            series: computed("z").map_or_else(|| Series::read(value("z")), Series::Column),
             thresholds: plain("thresholds").filter(|count| *count >= 1.0),
             bin_width: plain("binWidth").filter(|width| *width > 0.0),
         }
@@ -386,6 +392,13 @@ mod tests {
         assert_eq!(style.stroke_width, Some(NumberOrColumn::Number(6.0)));
         assert_eq!(style.stroke_opacity, Some(NumberOrColumn::Number(0.5)));
         assert_eq!(style.columns().collect::<Vec<_>>(), ["share"]);
+    }
+
+    #[test]
+    fn an_expression_is_read_from_the_column_it_is_returned_in() {
+        let style = style("  fillOpacity: { sql: a / 10 }\n  z: { sql: upper(b) }\n");
+        assert_eq!(style.columns().collect::<Vec<_>>(), ["__bf_ch_fillOpacity"]);
+        assert_eq!(style.series, Series::Column("__bf_ch_z".into()));
     }
 
     #[test]

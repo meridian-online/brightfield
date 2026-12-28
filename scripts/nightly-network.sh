@@ -58,6 +58,13 @@
 #       - the Splink form's step run through `uv`, which resolves Splink from
 #         the network. It needs `uv` on PATH.
 #
+#   crates/brightfield-engine/tests/mosaic_transform_oracle.rs
+#     centroids_and_outlines_give_mosaics_rows
+#     sketches_give_mosaics_rows
+#       - the transforms that need an extension give the rows Mosaic's SQL
+#         gives, and opening a chart with a sketch installs `datasketches` from
+#         Query.Farm.
+#
 #   the conformance binary, with --require-all
 #       - each published Mosaic example compared with what Mosaic made of it.
 #         Seven read their data with DuckDB's spatial extension, which a
@@ -174,6 +181,7 @@ case "$mode" in
       "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
       "international_addresses|-p brightfield-shell --test shell|operator_matching_forms::international_addresses_run_with_the_real_model|1|libpostal"
       "splink_run|-p brightfield-shell --test shell|operator_matching_forms::splink_runs_and_writes_the_scored_pairs|1"
+      "engine_mosaic_transforms|-p brightfield-engine --test mosaic_transform_oracle||2"
     )
     ;;
   drift)

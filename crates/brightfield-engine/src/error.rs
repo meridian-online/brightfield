@@ -142,6 +142,16 @@ pub enum EngineError {
         reason: String,
     },
 
+    /// A channel's transform needs a DuckDB extension this session does not
+    /// have, so its mark is not drawn. The page's other marks are.
+    #[error("this chart needs the DuckDB '{extension}' extension: {reason}")]
+    TransformUnavailable {
+        /// The extension the transform is worked out with.
+        extension: String,
+        /// Why the session does not have it.
+        reason: String,
+    },
+
     /// A remote data source's SQL executed and failed — the network fetch
     /// itself is the cause (unreachable host, connection refused, an HTTP
     /// error from the far end). Raised for a failing source DDL at load

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::vocab::is_picture_address;
 use kurbo::{Affine, Circle, Rect, Shape, Stroke};
 use peniko::{Blob, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use vello::Scene;
@@ -141,21 +142,6 @@ impl Pictures {
     pub fn get(&self, src: &str) -> Option<&Picture> {
         self.held.get(src)?.as_deref()
     }
-}
-
-/// Whether a constant `src` is an address and not a column's name, as Plot tells
-/// them apart: a path (`./a.png`, `/a.png`) or one that starts with `blob:`,
-/// `data:`, `file:`, `http:` or `https:`.
-#[must_use]
-pub fn is_picture_address(src: &str) -> bool {
-    if src.trim_start_matches('.').starts_with('/') {
-        return true;
-    }
-    src.split_once(':').is_some_and(|(scheme, _)| {
-        ["blob", "data", "file", "http", "https"]
-            .iter()
-            .any(|known| scheme.eq_ignore_ascii_case(known))
-    })
 }
 
 /// The `src` of each row of `batch`, or of all of them when the file writes one

@@ -8,21 +8,13 @@
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
-  missing: An option written on the mark is not read, such as an inset on one side, a title, a tip or a clip.
+  missing: An option written on the mark is not read, such as an inset on one side, a title, a tip, a clip or the `y1` and `y2` of an area.
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
 - id: written-labels
   missing: 'Labels listed in the spec itself as `text: [''2019'']` are not drawn.'
-- id: channel-expressions
-  missing: A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated.
-- id: parameter-columns
-  missing: A channel whose column is named by a parameter is not read.
-- id: selection-options
-  missing: The selection options `include`, `empty` and `cross` are not yet applied when compiling a selection's predicate.
 - id: interactions
   missing: Brushing a split plot selects nothing.
-- id: gesture-columns
-  missing: A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing.
 - id: legends
   missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
@@ -30,11 +22,11 @@
 - id: hexagons
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
-  missing: 'The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for.'
+  missing: 'The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for.'
 - id: grouping-column
-  missing: The column `z` that splits a line, or `null` to keep it whole, is not read.
+  missing: The column `z` that splits a line or a stack, or `null` to keep it whole, is not read.
 - id: scale-options
-  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
+  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. A colour scale does not start at zero for `colorZero`.
 - id: scale-types
   missing: No size, opacity or symbol scale is made for the mark, because its channel is not read.
 - id: facet-of-one-side

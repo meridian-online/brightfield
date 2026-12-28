@@ -56,6 +56,18 @@ impl Server {
                             }
                             ("200 OK", png())
                         }
+                        p if p.starts_with("/burst-") && p.ends_with(".png") => {
+                            while !gate.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            let idx: u64 = p
+                                .trim_start_matches("/burst-")
+                                .trim_end_matches(".png")
+                                .parse()
+                                .unwrap_or(0);
+                            std::thread::sleep(Duration::from_millis(idx * 15));
+                            ("200 OK", png())
+                        }
                         "/large.png" => ("200 OK", vec![0; 11 * 1024 * 1024]),
                         "/silent.png" => {
                             std::thread::sleep(Duration::from_secs(120));
@@ -254,4 +266,216 @@ fn a_map_of_pictures_is_laid_out_as_any_map() {
     }
     let words = |c: &Composed| c.scene.encoding().resources.glyph_runs.len();
     assert_eq!(words(&pictures), words(&vectors));
+}
+
+/// Opening the Change section over an `image` mark chart reuses the page's
+/// picture store rather than issuing duplicate requests, draws no missing-picture
+/// note once the page's picture has landed, and redraws thumbnails when a
+/// still-loading picture finishes landing.
+#[test]
+fn the_change_section_draws_a_charts_pictures_without_asking_again() {
+    use crate::support::scenes::Window;
+    use brightfield_shell::outcomes::Part;
+
+    let server = Server::start(false);
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("people.yaml");
+    std::fs::write(&path, server.chart(&["/a.png"])).expect("written");
+    let mut boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+        .expect("the chart opens live");
+    boot.stacked_tiles = Some(0);
+    let mut win = Window::open_with_runner(boot, None);
+    assert_eq!(
+        drawn(&win.app.chart_doc().composed),
+        0,
+        "picture still held back"
+    );
+
+    // Open the Change section via Shift+E while the page's picture is still in flight.
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART,
+    ));
+    win.settle();
+    win.press("shift-e");
+    let change = win.app.change_section().expect("Change section opened");
+    let space_chip = change
+        .drawn()
+        .parts
+        .iter()
+        .find(|(p, _)| *p == Part::Space)
+        .expect("Space part chip")
+        .1
+        .center();
+    // Switch to Space so outcomes keep the image mark intact (e.g. grid/title).
+    win.click(space_chip);
+    win.settle();
+
+    let outcome_id = {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            win.settle();
+            if let Some(change) = win.app.change_section() {
+                if let Some((id, _, _)) = change
+                    .drawn()
+                    .rows
+                    .iter()
+                    .find(|(id, _, _)| change.picture_of(id).is_some())
+                {
+                    break id.clone();
+                }
+            }
+            assert!(Instant::now() < deadline, "thumbnail never composed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    assert_eq!(
+        drawn(
+            win.app
+                .change_section()
+                .unwrap()
+                .picture_of(&outcome_id)
+                .unwrap()
+        ),
+        0,
+        "thumbnail has no portrait before it lands"
+    );
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        1,
+        "Change section thumbnails sent no extra requests while picture was pending"
+    );
+
+    // Now let the picture land on the live page; thumbnails must redraw with it
+    // without issuing any new HTTP request.
+    server.open.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        win.settle();
+        let page_drawn = drawn(&win.app.chart_doc().composed);
+        let thumb = win
+            .app
+            .change_section()
+            .and_then(|c| c.picture_of(&outcome_id));
+        if page_drawn == 1 && thumb.is_some_and(|t| drawn(t) == 1) {
+            let thumb = thumb.unwrap();
+            assert!(
+                notes(thumb).is_empty(),
+                "thumbnail should report no missing pictures: {:?}",
+                notes(thumb)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thumbnail never redrew after picture landed (page_drawn={page_drawn})"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        1,
+        "re-drawing Change section thumbnails added zero HTTP requests"
+    );
+}
+
+/// Landing several pictures in quick succession neither blanks already-drawn
+/// Change section thumbnails nor starts a new batch per landing.
+#[test]
+fn landing_many_pictures_keeps_thumbnails_drawn_and_batches_recomposition() {
+    use crate::support::scenes::Window;
+    use brightfield_shell::outcomes::Part;
+
+    let server = Server::start(false);
+    let paths: Vec<String> = (0..8).map(|i| format!("/burst-{i}.png")).collect();
+    let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("burst.yaml");
+    std::fs::write(&path, server.chart(&path_refs)).expect("written");
+    let mut boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+        .expect("the chart opens live");
+    boot.stacked_tiles = Some(0);
+    let mut win = Window::open_with_runner(boot, None);
+
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART,
+    ));
+    win.settle();
+    win.press("shift-e");
+    let space_chip = win
+        .app
+        .change_section()
+        .expect("Change section opened")
+        .drawn()
+        .parts
+        .iter()
+        .find(|(p, _)| *p == Part::Space)
+        .expect("Space part chip")
+        .1
+        .center();
+    win.click(space_chip);
+    win.settle();
+
+    let outcome_id = {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            win.settle();
+            if let Some(change) = win.app.change_section() {
+                if let Some((id, _, _)) = change
+                    .drawn()
+                    .rows
+                    .iter()
+                    .find(|(id, _, _)| change.picture_of(id).is_some())
+                {
+                    break id.clone();
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "initial thumbnail never composed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let batches_before = win.app.change_section().unwrap().picture_batches_started();
+
+    // Release all 8 staggered pictures; verify the already-drawn thumbnail stays
+    // present on every frame and final redraw includes all 8 with far fewer
+    // batches than landings.
+    server.open.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        win.settle();
+        let change = win.app.change_section().expect("Change section open");
+        let thumb = change
+            .picture_of(&outcome_id)
+            .expect("already-drawn thumbnail must never blank out while pictures land");
+        if drawn(&win.app.chart_doc().composed) == 8 && drawn(thumb) == 8 {
+            assert!(
+                notes(thumb).is_empty(),
+                "final thumbnail should report no missing pictures: {:?}",
+                notes(thumb)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thumbnail never redrew with all 8 pictures (page={}, thumb={})",
+            drawn(&win.app.chart_doc().composed),
+            drawn(thumb)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let batches_added =
+        win.app.change_section().unwrap().picture_batches_started() - batches_before;
+    assert!(
+        batches_added <= 3,
+        "8 staggered landings should coalesce into at most 3 thumbnail batches, got {batches_added}"
+    );
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        8,
+        "each of the 8 pictures was requested only once"
+    );
 }

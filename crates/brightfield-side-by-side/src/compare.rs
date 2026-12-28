@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use arrow::compute::kernels::cast_utils::string_to_timestamp_nanos;
 use brightfield_model::inputs::table::PageTableModel;
 use brightfield_render::channel::parse_font_size_str;
 use brightfield_render::mark::parse_colour_literal;
@@ -672,7 +673,25 @@ pub fn same_scale(a: &Scale, b: &Scale) -> bool {
         && a.domain
             .iter()
             .zip(&b.domain)
-            .all(|(a, b)| same_value(a, b))
+            .all(|(a, b)| same_value(a, b) || same_day(a, b) || same_number(a, b))
+}
+
+/// Whether Brightfield's name for a category is the day Mosaic holds as an
+/// instant: a band scale of dates is written in text here.
+fn same_day(theirs: &Value, ours: &Value) -> bool {
+    let (Some(ms), Some(written)) = (theirs.as_i64(), ours.as_str()) else {
+        return false;
+    };
+    string_to_timestamp_nanos(written).is_ok_and(|ns| ns / 1_000_000 == ms)
+}
+
+/// Whether Brightfield's name for a category is the number Mosaic holds: a band
+/// scale of numbers is written in text here.
+fn same_number(theirs: &Value, ours: &Value) -> bool {
+    let (Some(number), Some(written)) = (theirs.as_f64(), ours.as_str()) else {
+        return false;
+    };
+    written.parse::<f64>().is_ok_and(|ours| ours == number)
 }
 
 fn described(s: &Scale) -> String {
@@ -780,6 +799,43 @@ mod tests {
         assert_eq!(dense_line_at([0.5, 1.5, 2.5]), none);
         assert_eq!(dense_line_at([1.5, 2.5, 3.5]), ["a mark, x cells"]);
         assert_eq!(dense_line_at([0.25, 0.75, 1.25]), ["a mark, x cells"]);
+    }
+
+    #[test]
+    fn a_band_of_dates_is_the_days_mosaic_holds() {
+        let band = |domain| Scale {
+            kind: "band".to_string(),
+            domain,
+        };
+        let theirs = band(vec![json!(1_325_376_000_000_i64)]);
+        assert!(same_scale(&theirs, &band(vec![json!("2012-01-01")])));
+        assert!(!same_scale(&theirs, &band(vec![json!("2012-02-01")])));
+        assert!(!same_scale(&theirs, &band(vec![json!("January")])));
+    }
+
+    #[test]
+    fn a_band_of_numbers_is_the_numbers_mosaic_holds() {
+        let band = |domain| Scale {
+            kind: "band".to_string(),
+            domain,
+        };
+        let theirs = band(vec![json!(1950), json!(1955.5)]);
+        assert!(same_scale(
+            &theirs,
+            &band(vec![json!("1950"), json!("1955.5")])
+        ));
+        assert!(!same_scale(
+            &theirs,
+            &band(vec![json!("1955.5"), json!("1950")])
+        ));
+        assert!(!same_scale(
+            &theirs,
+            &band(vec![json!("1950"), json!("1956")])
+        ));
+        assert!(!same_scale(
+            &theirs,
+            &band(vec![json!("1950"), json!("late")])
+        ));
     }
 
     #[test]

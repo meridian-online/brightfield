@@ -54,6 +54,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `asset_gate.rs` | A run waiting for the downloaded packs its steps read: the preflight, the Download question and the download ahead of the run. |
 | `boot.rs` | What the window boots on: the `Boot` that says which documents a spec, a data file or a Protocol opens as, what the canvas holds over them, and the size the window asks for. |
 | `canvas_panes.rs` | The canvas's panes: a region's occupant, the pane group of a hero and the grid beside it, the split, the pane header's crumbs and counts, and the banner at the canvas's top. |
+| `change_host.rs` | Opening, closing and answering the Inspector's Change section (`crate::change_pane`) and its keys. |
 | `chart_choice.rs` | Chart over any table or view: which chart a node opens, the Which chart sheet and New chart. |
 | `chart_rename_sheet.rs` | Rename chart: the name field over the chart on the canvas and what follows the new name. |
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
@@ -226,6 +227,14 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `walk.rs` | `Walker` and its `Value` to typed-AST traversal methods, plot/mark/interactor/input warning emission, and plot-attribute key tables and deferral checks. |
 | `warnings.rs` | `ParseWarning`, `ChartRef`, and `Display` formatting for every parse warning. |
 
+A channel's expression or transform has a module in two crates (`docs/channel-transforms.md`):
+
+| Module | Holds |
+| --- | --- |
+| `crates/brightfield-spec/src/transform.rs` | `ComputedChannel`, `ChannelExpr`, `TransformCall`, `TransformName` and the list of transforms, their SQL, `channel_output`, `read_channel`, `takes_aggregate`, `draws_bin_span`, and the search of SQL text for aggregates and windows. |
+| `crates/brightfield-sql/src/computed.rs` | The plans of a mark with a computed channel: row by row, or grouped. |
+| `crates/brightfield-sql/src/bins.rs` | A bin's low and high edges over numbers and dates, and which values a spec bins. |
+
 ## The protocol crate's grouping and filtering modules
 
 In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) support `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
@@ -269,6 +278,7 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | `panes.rs` | `MIN_CHART_EXTENT`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridSort` and `SortField` re-exports). |
 | `save.rs` | `VERSION_REFUSED`, `NO_STORE`, `ChartSaveError`, `SaveText`, `SteppedBack`, `VersionShown`, `version_spec`, saving, canonical edit paths, and Versions panel cursor/step-back navigation. |
 | `shelf_edit.rs` | `NAMED_CHARTS_REFUSAL`, worker-backed shelf page loading (`ShelfWorker`, `ShelfLoad`), shelf previews, shelf undo (`ShelfUndo`), expression/SQL column scanners, and plot/axis shelf editing. |
+| `shelf_edit/change.rs` | Previewing, keeping and picturing an outcome of the Inspector's Change section (`preview_change`, `keep_change`, `changed_spec`). |
 
 `crates/brightfield-shell/src/pipeline.rs` holds the pipeline module doc comment, `mod` declarations and `pub use` re-exports, `COMPOSITION_FILE_READS`, `GestureBinding`, `ParamControl`, `IntervalControl`, `Composed`, `RowCount`, `MarkFault`, one-shot composition entry points (`compose_spec`, `compose_spec_str`, `compose`, `compose_with`, and variants), `spec_data_files`, ghost/subset row-count helpers, control extractors, and cross-module tests. Its four child modules under `crates/brightfield-shell/src/pipeline/` hold:
 

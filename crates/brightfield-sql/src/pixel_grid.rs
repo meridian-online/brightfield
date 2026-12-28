@@ -40,6 +40,9 @@ const MOST_CELLS: u32 = 4096;
 pub struct GridAxis {
     /// The column, quoted.
     pub column: String,
+    /// What a calculated column is calculated from, as a selection's range on it
+    /// names it. `None` for a column of the table.
+    pub calculated: Option<String>,
     /// The two ends as SQL, where the plot or a selection sets them; the
     /// column's own least and greatest values otherwise.
     pub ends: Option<(String, String)>,
@@ -123,7 +126,9 @@ impl PixelGrid {
                 meta,
             } => {
                 for axis in [&mut self.x, &mut self.y] {
-                    if column == axis.column || quoted_name(&column) == axis.column {
+                    let quoted = quoted_name(&column);
+                    let named = |name: &String| *name == column || *name == quoted;
+                    if named(&axis.column) || axis.calculated.as_ref().is_some_and(named) {
                         if axis.ends.is_none() {
                             axis.ends = Some((lo.to_sql_literal(), hi.to_sql_literal()));
                         }
@@ -413,6 +418,7 @@ impl MarkLower for PixelGridLowerer {
                 .unwrap_or_else(|| format!("round({pixels} / nullif({pixel}, 0))"));
             GridAxis {
                 column,
+                calculated: None,
                 ends: match ctx.domains.axis(on) {
                     DomainReading::Ends { lo, hi, .. } => Some((lo.to_string(), hi.to_string())),
                     _ => None,

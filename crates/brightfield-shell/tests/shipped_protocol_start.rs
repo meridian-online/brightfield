@@ -2018,11 +2018,10 @@ fn the_retail_start_has_a_choropleth_beside_its_country_bar() {
 /// **A press on a backdrop country under the earthquake map's axis is the axis's.** The countries
 /// drawn behind the points answer no press, with no tip and no selection of their own, so a click
 /// where x's line reaches into the data area over Antarctica, with no earthquake under it, opens
-/// x's `range`, as it does over open sea.
+/// what x could become, as it does over open sea.
 #[test]
 fn a_press_on_a_backdrop_country_under_the_axis_is_the_axis() {
-    use brightfield_shell::shelf::{ListTab, RANGE_ROW};
-    use brightfield_workbench::channel::ShelfChannel;
+    use brightfield_shell::outcomes::Part;
     let _config = datasets_into_scratch("earthquake_axis_press");
     let start = starts::find(starts::USGS_EARTHQUAKES).expect("the shipped set has it");
     let protocol = start.protocol.as_ref().expect("it is a Protocol start");
@@ -2074,14 +2073,9 @@ fn a_press_on_a_backdrop_country_under_the_axis_is_the_axis() {
     win.input(vec![button(true)]);
     win.input(vec![button(false)]);
     win.settle();
-    let open = win
-        .app
-        .protocol_model()
-        .column_list()
-        .and_then(|list| Some((list.channel(), list.tab(), list.setting_cursor()?.name)));
     assert_eq!(
-        open,
-        Some((ShelfChannel::X, ListTab::Settings, RANGE_ROW)),
+        win.app.change_section().map(|change| change.part()),
+        Some(Part::X),
         "a click on a backdrop country in x's line reach at {at:?}"
     );
 }

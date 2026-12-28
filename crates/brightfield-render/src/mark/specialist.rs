@@ -94,6 +94,11 @@ impl SpecialistOptions {
                 // The parser lifts a `$param` to `ValueOrParamRef::Param` for
                 // the keys it lists, and holds it as a value for the others.
                 let value = match mark.options.get(key)? {
+                    // A calculated option is a column of the mark's own rows.
+                    ValueOrParamRef::Value(SpecValue::Transform(_)) => {
+                        let column = brightfield_spec::transform::computed_column(key);
+                        return Some((key, SpecValue::String(column)));
+                    }
                     ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => {
                         match params.get(&p.0)? {
                             ParamNode::Value(v) => v,

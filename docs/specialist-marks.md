@@ -25,7 +25,7 @@ What differs on purpose is DEV-0029 in `DEVIATIONS.md`.
 | `sphere`, `graticule` | `mark/globe.rs` |
 | `image` | `mark/image.rs`, from pictures the shell reads (`brightfield-shell`'s `pictures.rs`) |
 
-`SpecialistOptions` holds the options only these marks read, with each `$param` replaced by its value, so a menu bound to a waffle's `unit` or a vector's `rotate` changes the picture. The opacities, the stroke and its dashes, blending, paint order, `dx` and `dy` are read and painted as every other mark's are (`MarkStyle`, `paint.rs`).
+`SpecialistOptions` holds the options only these marks read, with each `$param` replaced by its value, so a menu bound to a waffle's `unit` or a vector's `rotate` changes the picture. An option with a value for each row (`length`, `rotate`, `src`, a picture's `width` and `height`, `z`) can also be calculated, and is read from the column its result comes back in; `docs/channel-transforms.md` says how. The opacities, the stroke and its dashes, blending, paint order, `dx` and `dy` are read and painted as every other mark's are (`MarkStyle`, `paint.rs`).
 
 ## Rulings
 
@@ -35,7 +35,7 @@ What differs on purpose is DEV-0029 in `DEVIATIONS.md`.
 - **The length scale holds across small charts.** The marks placed by a point split by `fx` and `fy`, and a vector's default length scale is worked out over every panel, so the same length means the same value in each.
 - **One query for `rasterTile`.** Mosaic fetches tiles around the view so a pan is quick in a browser. Here DuckDB is in the process, so the visible grid is one query, and `dim`, which orders the tiles fetched ahead, changes nothing.
 - **A dense line is the same each time.** Mosaic leaves the order of two points of one line in one column to the database. They are ordered by exact position here.
-- **A written axis holds against a brush.** `denseLine` and `rasterTile` cover the brushed range of their own columns. Where the plot writes `xDomain` or `yDomain` the grid keeps it, and the brush on that axis changes nothing, as in Mosaic.
+- **A written axis holds against a brush.** `denseLine` and `rasterTile` cover the brushed range of their own columns, calculated ones included. Where the plot writes `xDomain` or `yDomain` the grid keeps it, and the brush on that axis changes nothing, as in Mosaic.
 - **Colours are set as a dot's are.** `colorDomain`, `colorRange`, `colorReverse` and the ramp's steps set the colours of the marks drawn as shapes. `denseLine` and `rasterTile` take the colours a plot writes for categories, and keep their ramp.
 - **A rounded axis rounds the grid.** Where the plot sets `xNice` or `yNice`, the cells of `denseLine` and `rasterTile` cover the range rounded by d3's rule, as in Mosaic, and not the data's own range. A log, symlog or date axis is not rounded here, so its grid is not either.
 - **A globe shows the whole globe.** A plot holding `sphere` or `graticule` takes Plot's frame for its projection, not the extent of its data, until the reader pans or zooms. A `graticule` mark replaces the grid drawn behind a map by itself, so a map never has two grids.

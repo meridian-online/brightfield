@@ -73,6 +73,7 @@ use meridian_design::chrome::{OverlayTokens, INK_DARK, INK_LIGHT, OVERLAY_DARK, 
 use meridian_design::semantic::{semantic, Role};
 use meridian_design::{control, radius, spacing, typography, Elevation};
 
+use crate::app::PartRequest;
 use crate::app::{
     AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, ChartDoc, HoverReadout, NormaliseSwitchDrawn,
     RegionsSwitchDrawn, ScaleSwitchDrawn, ShelfListState, UnmatchedNoteDrawn, CHART,
@@ -81,6 +82,7 @@ use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
+use crate::outcomes::Part;
 use crate::pick::{as_value, Pick};
 use crate::pipeline::{
     AxisBound, AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
@@ -374,10 +376,11 @@ struct Pan {
 /// The chart pane. See the module docs for what this one type replaces.
 pub struct ChartItem {
     drag: Option<Drag>,
-    /// The axis part a press landed on, until the button comes up. The press
-    /// is the canvas's no longer (no brush starts from it), and the click is
-    /// asked of the window on the release, if the pointer is still on the part.
-    axis_press: Option<crate::pipeline::AxisHit>,
+    /// The part of the chart a press landed on, until the button comes up. No
+    /// brush starts from a press on an axis, the legend or the title. The click
+    /// is asked of the window on the release, if the pointer is still on the
+    /// part.
+    part_press: Option<PartPress>,
     /// Whether the primary button was down over the raster last frame — the
     /// edge detector the drag state machine runs on.
     was_down: bool,
@@ -626,7 +629,7 @@ impl ChartItem {
     pub fn new() -> Self {
         Self {
             drag: None,
-            axis_press: None,
+            part_press: None,
             was_down: false,
             pan: None,
             was_secondary_down: false,
@@ -766,6 +769,11 @@ impl ChartItem {
         let input = surface_input(ctx, frame_page);
         let hovered = input.hovered;
         let pointer = input.pointer_pos;
+        // The legend may be drawn past the raster's edge, under it or at its
+        // right, so a point on it is read on the page without being cut to it.
+        // Past the hero pane there is no page, so a legend the pane cuts off
+        // takes no click there: `a_legend_cut_off_by_its_pane_takes_no_click`.
+        let legend_pointer = hand_on_page(at, frame_page);
         let drag_pointer = hand_on_page(at, drag_page);
         let pan_pointer = hand_on_page(at, pan_page);
         let down = matches!(
@@ -812,11 +820,13 @@ impl ChartItem {
         // The drag state machine: press starts a brush in the plot under
         // the pointer, release commits it. Edge-triggered on the button.
         if down && !self.was_down && !on_chrome && !covered {
-            // `frame_by` is `Some` wherever `pointer` is — the pointer is
-            // page-local against the box that offset named — and taken
-            // together rather than unwrapped so the press cannot latch an
-            // origin the page was not read in.
-            if let Some((p, by)) = pointer.zip(frame_by) {
+            if legend_pointer.is_some_and(|p| on_hero_legend(doc, p)) {
+                self.part_press = Some(PartPress::Named(Part::Legend));
+            } else if let Some((p, by)) = pointer.zip(frame_by) {
+                // `frame_by` is `Some` wherever `pointer` is — the pointer is
+                // page-local against the box that offset named — and taken
+                // together rather than unwrapped so the press cannot latch an
+                // origin the page was not read in.
                 if let Some(plot) = plot_at(&doc.composed.plots, p) {
                     // Pressing on a tile selects the column it draws, whatever
                     // else the press goes on to do. It is here, on the press
@@ -829,12 +839,15 @@ impl ChartItem {
                     // the selection is left empty — see
                     // `ChartDoc::select_tile`.
                     doc.select_tile(plot);
-                    // **A press on an axis part is a way into that axis's
-                    // settings**, and the canvas under it never hears it: no
-                    // brush starts from a title. Asked before the brush is,
-                    // because a press that opened a row is not also a sweep.
-                    let axis = axis_target_under(doc, plot, p);
-                    self.axis_press = axis;
+                    // **A press on an axis, the legend or the title is a way
+                    // into what that part could become**, and the canvas under
+                    // it never hears it: no brush starts from a title. Asked
+                    // before the brush is, because it is not also a sweep.
+                    let chrome = chrome_part_under(doc, plot, p);
+                    let on_chrome_part = chrome.is_some();
+                    self.part_press = chrome.or_else(|| {
+                        (doc.axis_targets_live && plot == HERO_PLOT).then_some(PartPress::Body(p))
+                    });
                     let handle = &doc.composed.plots[plot];
                     let has_pan = !handle.pan_zoom.is_empty();
                     let has_brush = brush_of(handle).is_some();
@@ -842,7 +855,7 @@ impl ChartItem {
                         .gestures
                         .iter()
                         .any(|g| gesture_for(g.kind) != GestureClass::Rest);
-                    if axis.is_none() && doc.is_live() {
+                    if !on_chrome_part && doc.is_live() {
                         if has_pan && !has_brush {
                             // A plot that declares pan/zoom and no brush pans
                             // on a plain primary drag. If it also declares a
@@ -892,13 +905,17 @@ impl ChartItem {
         } else if down {
             if let Some(mut pan) = self.pan.filter(|p| p.primary) {
                 if let Some(p) = pan_pointer {
+                    // A press that may yet be a click on the marks holds the
+                    // pan until the hand has moved past one.
+                    let may_click = matches!(self.part_press, Some(PartPress::Body(_)));
                     let past_slop = pan.moved
-                        || self.drag.is_none()
+                        || (self.drag.is_none() && !may_click)
                         || (p.x - pan.start.x).abs() > 3.0
                         || (p.y - pan.start.y).abs() > 3.0;
                     let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
                     if past_slop && (dx.abs() > f64::EPSILON || dy.abs() > f64::EPSILON) {
                         self.drag = None;
+                        self.part_press = None;
                         let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
                             let lock = handle.declared_pan_lock()?;
                             let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
@@ -931,19 +948,18 @@ impl ChartItem {
                 }
             }
         }
-        // **The click on an axis part is the release**, as a button's is, and
-        // it is asked of the window then rather than on the press: the list it
-        // opens is drawn as a card that backs out
-        // of any click it sees land off it, and a list opened on the press frame
-        // would see this very click's release. The pointer must still be on the
-        // part the press began on.
+        // **The click on a part of the chart is the release**, as a button's
+        // is, and it is asked of the window then rather than on the press: a
+        // press on the marks may be the start of a sweep, which is not a
+        // click. The pointer must still be on the part the press began on.
         if released {
-            if let Some(pressed) = self.axis_press.take() {
-                let still = pointer.and_then(|p| axis_target_under(doc, HERO_PLOT, p));
-                if still
-                    .is_some_and(|hit| (hit.channel, hit.part) == (pressed.channel, pressed.part))
-                {
-                    doc.request_axis(pressed);
+            if let Some(pressed) = self.part_press.take() {
+                let over = match pressed {
+                    PartPress::Named(Part::Legend) => legend_pointer,
+                    _ => pointer,
+                };
+                if let Some(request) = over.and_then(|p| part_clicked(doc, pressed, p)) {
+                    doc.request_part(request);
                     repaint = true;
                 }
             }
@@ -1292,6 +1308,106 @@ fn axis_target_under(
     Some(hit)
 }
 
+/// What a press on the hero landed on, held until its release says whether it
+/// was a click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PartPress {
+    /// A part of an axis.
+    Axis(AxisHit),
+    /// The title, or the legend.
+    Named(Part),
+    /// Anywhere else on the plot, at this point.
+    Body(kurbo::Point),
+}
+
+/// How far the pointer may move between a press and its release for the two to
+/// be a click on the plot, in logical pixels: a sweep moves further.
+const CLICK_REACH: f64 = 3.0;
+
+/// **The part of the hero drawn outside its marks at `p`**: an axis part, the
+/// title or the legend, while the window draws the shelf band
+/// ([`ChartDoc::axis_targets_live`]).
+fn chrome_part_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> Option<PartPress> {
+    if let Some(hit) = axis_target_under(doc, plot, p) {
+        return Some(PartPress::Axis(hit));
+    }
+    if !doc.axis_targets_live || plot != HERO_PLOT {
+        return None;
+    }
+    let handle = doc.composed.plots.get(plot)?;
+    let local = kurbo::Point::new(p.x - handle.rect.x, p.y - handle.rect.y);
+    handle
+        .title_box
+        .is_some_and(|title| title.contains(local))
+        .then_some(PartPress::Named(Part::Title))
+}
+
+/// Whether `p` is on the hero's legend, which stands beside the plot's own box
+/// or under it. A file may keep a band for a legend the chart has none to draw
+/// in, and that band is not one.
+fn on_hero_legend(doc: &ChartDoc, p: kurbo::Point) -> bool {
+    let Some(handle) =
+        doc.composed.plots.get(HERO_PLOT).filter(|plot| {
+            doc.axis_targets_live && crate::legend::LegendSpec::of_plot(plot).is_some()
+        })
+    else {
+        return false;
+    };
+    [handle.legend_right, handle.legend_below]
+        .into_iter()
+        .flatten()
+        .any(|r| p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height)
+}
+
+/// **The part a press and its release at `p` clicked**, or `None` when the
+/// pointer left what it pressed.
+///
+/// On the plot itself, a click is on the marks where one is under the pointer.
+/// A plot whose marks cannot be asked what is under a point takes every click
+/// on it as one on its marks, since those are what fills it. The search box is
+/// given the keys unless the click was also a selection's, whose keys stay the
+/// chart's.
+fn part_clicked(doc: &mut ChartDoc, pressed: PartPress, p: kurbo::Point) -> Option<PartRequest> {
+    let request = |part, lead, keys| PartRequest { part, lead, keys };
+    match pressed {
+        PartPress::Axis(was) => {
+            let hit = axis_target_under(doc, HERO_PLOT, p)?;
+            let part = match hit.channel {
+                Channel::X => Part::X,
+                _ => Part::Y,
+            };
+            ((hit.channel, hit.part) == (was.channel, was.part))
+                .then(|| request(part, Some(hit.part), true))
+        }
+        PartPress::Named(Part::Legend) => {
+            on_hero_legend(doc, p).then(|| request(Part::Legend, None, true))
+        }
+        PartPress::Named(part) => (chrome_part_under(doc, HERO_PLOT, p) == Some(pressed))
+            .then(|| request(part, None, true)),
+        PartPress::Body(was) => {
+            if (p - was).hypot() > CLICK_REACH {
+                return None;
+            }
+            let handle = doc.composed.plots.get(HERO_PLOT)?;
+            let mut clicked = handle
+                .gestures
+                .iter()
+                .filter(|g| gesture_for(g.kind) == GestureClass::Point)
+                .peekable();
+            let selects = clicked.peek().is_some();
+            let answers = handle.hover.is_some()
+                || answering_shapes(handle).is_some()
+                || clicked.any(|g| g.pick.is_some());
+            let part = if !answers || mark_under(doc, HERO_PLOT, p) {
+                Part::Marks
+            } else {
+                Part::Space
+            };
+            Some(request(part, None, !selects))
+        }
+    }
+}
+
 /// Cheap, query-free mark checks at `p` (page-local logical pixels): an element
 /// a click would choose, or an interactive/tipped shape.
 fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
@@ -1304,12 +1420,14 @@ fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
     }) {
         return true;
     }
-    let shapes_answer = handle.gestures.iter().any(|b| b.kind == BrushKind::Shape);
-    handle
-        .shapes
-        .as_ref()
-        .filter(|s| s.tip || shapes_answer)
-        .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+    answering_shapes(handle).is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+}
+
+/// `handle`'s shapes where they answer the pointer, with a tip or a selection.
+/// A map's countries that do neither say nothing of what is under a point.
+fn answering_shapes(handle: &PlotHandle) -> Option<&ShapeLayer> {
+    let selects = handle.gestures.iter().any(|b| b.kind == BrushKind::Shape);
+    handle.shapes.as_ref().filter(|s| s.tip || selects)
 }
 
 /// Whether a mark of `plot` is under `p` (page-local logical pixels): the
@@ -1354,6 +1472,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             expression: Option<String>,
             nonlinear_bin: bool,
             normalised_stack: bool,
+            on_time: bool,
             probe: BinProbe,
         },
     }
@@ -1383,6 +1502,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                     expression: expression.clone(),
                     nonlinear_bin,
                     normalised_stack: plot.stack_offset == StackOffset::Normalize,
+                    on_time: matches!(plot.scales.get(*axis), Some(Scale::Time { .. })),
                     probe,
                 }
             }
@@ -1418,6 +1538,13 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                             .iter()
                             .find(|(_, col)| col == &cell.column)
                             .map(|(label, _)| label.as_str());
+                        let label = label.or_else(|| {
+                            layer
+                                .labels
+                                .iter()
+                                .find(|(column, _)| column == &cell.column)
+                                .map(|(_, label)| label.as_str())
+                        });
                         hover_line(facts.shown(), &layer, label, &cell.column, &cell.value)
                     })
                     .collect(),
@@ -1428,6 +1555,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             expression,
             nonlinear_bin,
             normalised_stack,
+            on_time,
             probe,
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
@@ -1444,6 +1572,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                         expression: expression.as_deref(),
                         nonlinear_bin,
                         normalised_stack,
+                        on_time,
                     },
                     &read,
                 ),
@@ -1470,12 +1599,29 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
     Some(BinProbe { bin_at, value_at })
 }
 
+/// A date or a time in microseconds since 1970, as DuckDB writes one: a date
+/// alone when it falls at midnight.
+fn moment(micros: f64) -> String {
+    let Some(at) = chrono::DateTime::from_timestamp_micros(micros as i64) else {
+        return tip_number(micros);
+    };
+    let midnight = at.time() == chrono::NaiveTime::MIN;
+    at.format(if midnight {
+        "%Y-%m-%d"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    })
+    .to_string()
+}
+
 /// Axis geometry of a hovered histogram bin.
 struct BinHoverAxis<'a> {
     axis: Channel,
     expression: Option<&'a str>,
     nonlinear_bin: bool,
     normalised_stack: bool,
+    /// The bin is a stretch of time.
+    on_time: bool,
 }
 
 /// The readout lines for a hovered histogram bin: the column's bin range at the
@@ -1493,6 +1639,7 @@ fn bin_hover_lines(
         expression,
         nonlinear_bin,
         normalised_stack,
+        on_time,
     } = bin_axis;
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
         Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
@@ -1548,6 +1695,11 @@ fn bin_hover_lines(
         read.high,
         read.step,
     );
+    let range = if on_time {
+        format!("{} to {}", moment(read.low), moment(read.high))
+    } else {
+        range
+    };
     let mut lines = vec![
         format!("{}: {range}", read.source_column),
         format!(
@@ -3186,7 +3338,7 @@ fn draw_normalise_switches(
             bounds,
             clip,
             scale_rect,
-            (i, group, plot.stack_offset),
+            (i, plot.column_label(group), plot.stack_offset),
             mode,
         ) else {
             continue;
@@ -3222,7 +3374,10 @@ fn regions_state_label(on: bool) -> &'static str {
 /// so two plots' switches on one page read differently.
 fn regions_hover(plot: &PlotHandle) -> String {
     match (plot.x_column.as_deref(), plot.y_column.as_deref()) {
-        (Some(x), Some(y)) => format!("regions: {x} by {y}"),
+        (Some(x), Some(y)) => {
+            let (x, y) = (plot.column_label(x), plot.column_label(y));
+            format!("regions: {x} by {y}")
+        }
         _ => "regions".to_string(),
     }
 }
@@ -4164,6 +4319,7 @@ mod tests {
             mark: 0,
             channels: Vec::new(),
             tooltip_channels: Vec::new(),
+            labels: Vec::new(),
             tick_formats: brightfield_spec::layout::TickFormats::default(),
             kind: HoverKind::Rows,
         };
@@ -4214,6 +4370,7 @@ mod tests {
             y_column: Some("y".to_string()),
             group_column: None,
             fill_column: None,
+            column_labels: Vec::new(),
             stack_offset: StackOffset::None,
             sample: None,
             rows_past: brightfield_render::past_ends::PastEnds::default(),
@@ -4221,6 +4378,7 @@ mod tests {
                 mark: 0,
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tooltip_channels: Vec::new(),
+                labels: Vec::new(),
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
                 kind: HoverKind::Rows,
             }),
@@ -6033,7 +6191,11 @@ plot:
     /// offset.
     #[test]
     fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
-        let yaml = r#"
+        for x in [
+            "at",
+            "{ sql: '\"at\" + INTERVAL 1 HOUR - INTERVAL 1 HOUR' }",
+        ] {
+            let yaml = r#"
 params:
   brush: { select: crossfilter }
 data:
@@ -6041,7 +6203,7 @@ data:
     query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
 hconcat:
   - plot:
-      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { mark: dot, data: { from: t }, x: X_CHANNEL, y: v }
       - { select: intervalX, as: $brush }
     width: 480
     height: 240
@@ -6049,54 +6211,89 @@ hconcat:
       - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
     width: 480
     height: 240
-"#;
-        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
-        dash.coordinator()
-            .session_mut()
-            .set_time_zone("Australia/Sydney")
-            .expect("set Sydney time zone");
-        let composed = dash.present().expect("dashboard presents");
-        let plot0 = &composed.plots[0];
-        let binding = &plot0.gestures[0];
-        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+"#
+        .replace("X_CHANNEL", x);
+            let mut dash =
+                crate::pipeline::LiveDashboard::load_str(&yaml, None).expect("spec loads");
+            dash.coordinator()
+                .session_mut()
+                .set_time_zone("Australia/Sydney")
+                .expect("set Sydney time zone");
+            let composed = dash.present().expect("dashboard presents");
+            let plot0 = &composed.plots[0];
+            let binding = &plot0.gestures[0];
+            assert_eq!(binding.x_bound, AxisBound::Time { zoned: true }, "{x}");
 
-        let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
-        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
-        let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
-        let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+            let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+            let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+            let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
+            let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
 
-        let drag = Drag {
-            plot: 0,
-            start: kurbo::Point::new(px_of(10), mid_y),
-            current: kurbo::Point::new(px_of(14), mid_y),
-            by: egui::Vec2::ZERO,
-            move_from: None,
-        };
-        let interaction =
-            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
-        let Interaction::Select { ref predicate, .. } = interaction else {
-            panic!("expected Select interaction, got {interaction:?}");
-        };
-        let SqlPredicate::Interval { lo, hi, .. } = predicate else {
-            panic!("expected Interval predicate, got {predicate:?}");
-        };
-        assert!(
-            matches!(lo, ScalarValue::TimestampTzMicros(_))
-                && matches!(hi, ScalarValue::TimestampTzMicros(_)),
-            "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
-        );
+            let drag = Drag {
+                plot: 0,
+                start: kurbo::Point::new(px_of(10), mid_y),
+                current: kurbo::Point::new(px_of(14), mid_y),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+            let interaction =
+                resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+            let Interaction::Select { ref predicate, .. } = interaction else {
+                panic!("expected Select interaction, got {interaction:?}");
+            };
+            let SqlPredicate::Interval { lo, hi, .. } = predicate else {
+                panic!("expected Interval predicate, got {predicate:?}");
+            };
+            assert!(
+                matches!(lo, ScalarValue::TimestampTzMicros(_))
+                    && matches!(hi, ScalarValue::TimestampTzMicros(_)),
+                "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
+            );
 
-        let after = dash.apply(interaction).expect("brush applies");
-        assert!(
-            after.plots[0].committed_rect.is_some(),
-            "committed brush ink must draw for TimestampTzMicros bounds"
-        );
-        let filtered = dash
-            .coordinator()
-            .session_mut()
-            .execute_mark(1)
-            .expect("filtered mark executes");
-        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+            let after = dash.apply(interaction).expect("brush applies");
+            assert!(
+                after.plots[0].committed_rect.is_some(),
+                "committed brush ink must draw for TimestampTzMicros bounds"
+            );
+            let filtered = dash
+                .coordinator()
+                .session_mut()
+                .execute_mark(1)
+                .expect("filtered mark executes");
+            assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14], "{x}");
+        }
+    }
+
+    /// A calculated axis publishes in the type its rows are returned in, for a
+    /// brush and a pan alike. A date cut as a number is an axis of numbers.
+    #[test]
+    fn a_calculated_time_axis_is_published_as_the_time_it_is_drawn_in() {
+        let zoned = AxisBound::Time { zoned: true };
+        for (x, bound) in [
+            ("{ sql: '\"at\" + INTERVAL 1 HOUR' }", zoned),
+            ("{ bin: at, interval: day }", zoned),
+            ("{ bin: at, interval: number }", AxisBound::Number),
+        ] {
+            let yaml = r#"
+params:
+  brush: { select: crossfilter }
+  xs: { select: intersect }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: X_CHANNEL, y: { max: v } }
+  - { select: intervalX, as: $brush }
+  - { select: panZoomX, x: $xs }
+width: 400
+height: 240
+"#
+            .replace("X_CHANNEL", x);
+            let composed = crate::pipeline::compose_spec_str(&yaml, None).expect("spec composes");
+            let plot = &composed.plots[0];
+            assert_eq!(plot.gestures[0].x_bound, bound, "brush over {x}");
+            assert_eq!(plot.pan_zoom[0].x_bound, bound, "pan over {x}");
+        }
     }
 
     /// A `TIMESTAMPTZ` column on the y axis (`intervalY` and `intervalXY`)
@@ -6291,5 +6488,56 @@ height: 240
         let composed = crate::pipeline::compose_spec_str(yaml, None).expect("spec composes");
         let binding = &composed.plots[0].gestures[0];
         assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+    }
+
+    /// On bars a click selects, a click above a short one is on the empty space,
+    /// as it is for the selection, which such a click clears.
+    #[test]
+    fn a_click_above_a_short_bar_is_on_the_space() {
+        let text = "data:\n  t:\n    - { kind: a, n: 2 }\n    - { kind: b, n: 10 }\nplot:\n  \
+                    - { mark: barY, data: { from: t }, x: kind, y: n }\n  \
+                    - { select: toggleX, as: $picked }\nwidth: 400\nheight: 300\n";
+        let mut live = crate::pipeline::LiveDashboard::load_str(text, None).expect("it loads");
+        let composed = live.present().expect("it draws");
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        let area = doc.composed.plots[HERO_PLOT].data_area();
+        let mut clicked = |across: f64, down: f64| {
+            let p = kurbo::Point::new(area.x + area.width * across, area.y + area.height * down);
+            part_clicked(&mut doc, PartPress::Body(p), p).expect("a click")
+        };
+        assert_eq!(clicked(0.25, 0.3).part, Part::Space, "above the short bar");
+        assert_eq!(clicked(0.25, 0.95).part, Part::Marks, "on the short bar");
+        assert_eq!(clicked(0.75, 0.3).part, Part::Marks, "on the tall bar");
+        assert!(!clicked(0.75, 0.3).keys, "the selection keeps the keys");
+    }
+
+    /// Shapes with a tip are asked what is under a click. Shapes with none
+    /// cannot say, so a click among them is on the marks.
+    #[test]
+    fn a_click_on_shapes_that_answer_nothing_is_on_the_marks() {
+        let part = |tip: &str, across: f64| {
+            let text = format!(
+                "data:\n  t:\n    - {{ v: 1.5, geom: '{{\"type\":\"Polygon\",\"coordinates\":\
+                 [[[0,0],[10,0],[10,30],[0,30],[0,0]]]}}' }}\n    \
+                 - {{ v: 2.5, geom: '{{\"type\":\"Polygon\",\"coordinates\":\
+                 [[[30,0],[40,0],[40,30],[30,30],[30,0]]]}}' }}\nplot:\n  \
+                 - {{ mark: geo, data: {{ from: t }}, fill: v{tip} }}\nwidth: 400\nheight: 300\n"
+            );
+            let mut live = crate::pipeline::LiveDashboard::load_str(&text, None).expect("loads");
+            let composed = live.present().expect("it draws");
+            let mut doc = ChartDoc::headless(composed);
+            doc.attach_live(live);
+            let area = doc.composed.plots[HERO_PLOT].data_area();
+            assert!(doc.composed.plots[HERO_PLOT].shapes.is_some());
+            let p = kurbo::Point::new(area.x + area.width * across, area.y + area.height * 0.5);
+            part_clicked(&mut doc, PartPress::Body(p), p)
+                .expect("a click")
+                .part
+        };
+        assert_eq!(part(", tip: true", 0.5), Part::Space, "between the shapes");
+        assert_eq!(part(", tip: true", 0.15), Part::Marks, "on a shape");
+        assert_eq!(part("", 0.15), Part::Marks);
+        assert_eq!(part("", 0.5), Part::Marks);
     }
 }

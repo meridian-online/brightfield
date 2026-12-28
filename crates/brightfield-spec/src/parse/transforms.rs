@@ -4,6 +4,7 @@
 
 use crate::ast::{AggregateFunc, BinOperand, SpecValue};
 use crate::layout::NumberOrColumn;
+use crate::transform::{names_a_column, FIELD_CHANNELS, PLACING_CHANNELS};
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -25,9 +26,9 @@ pub const AGGREGATE_CHANNEL_FIELDS: &[&str] = &["fill", "r"];
 pub(super) const CHANNEL_TRANSFORM_KEYS: &[&str] = &["sql"];
 
 /// The mark channels a renderer maps to ink. A single-key map on one of these
-/// is a request to *compute* the channel — `x: {bin: t}`, `y: {count:}` — and
-/// no lowerer computes any of them, so each one is a hole in the drawing
-/// rather than an ignored knob.
+/// is a request to *compute* the channel (`x: {bin: t}`, `y: {count:}`), so
+/// one that cannot be read leaves a hole in the drawing and is not an ignored
+/// knob.
 ///
 /// Deliberately narrower than [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`],
 /// which also carries scalars (`bins`, `binWidth`, `thresholds`, `geometry`,
@@ -37,14 +38,18 @@ pub(super) const RENDERED_CHANNEL_FIELDS: &[&str] = &[
     "x", "y", "x1", "y1", "x2", "y2", "fill", "stroke", "size", "text",
 ];
 
+/// Mark options whose map is not a value a channel is computed from: the order
+/// of a band, the extra channels by name, and the tooltip's own options.
+pub(super) const NOT_CHANNEL_FIELDS: &[&str] = &["sort", "channels", "tip", "filter"];
+
 /// The two positional channels a `bin` + `count` pair can occupy, in the order
 /// [`binned_histogram`] tries them: `bin` on `x` counting on `y` (a `rectY`
 /// histogram), then the transpose (`rectX`).
 const BIN_COUNT_AXES: [(&str, &str); 2] = [("x", "y"), ("y", "x")];
 
 /// The modifier keys a `{bin: col, …}` map may carry and still be lifted.
-/// Anything else means the author asked for something the lowerer does not do,
-/// and the pair is left uncomputed rather than half-honoured.
+/// Anything else means the author asked for something the histogram's lowerer
+/// does not do, and the pair is read as two transforms of its own.
 const BIN_MODIFIER_KEYS: &[&str] = &["steps"];
 
 /// The channels that, bound to a COLUMN, split a binned rect into groups. `z`
@@ -105,15 +110,16 @@ pub(super) struct BandedAggregate {
 }
 
 /// Resolve a mark's positional `bin` + `count` pair, or `None` when the mark
-/// is not the histogram idiom brightfield computes.
+/// is not the plain histogram its lowerer draws.
 ///
-/// Every condition below is a refusal that keeps a spec's uncomputed-transform
-/// diagnostic rather than drawing something wrong:
+/// A pair refused here is still drawn: each channel is read as a transform of
+/// its own ([`crate::transform`]). The conditions keep the plain histogram to
+/// what its lowerer can carry:
 ///
 /// - **The mark kind** must bin positionally ([`MarkKind::bins_positionally`]).
 /// - **Both halves** must be present, on opposite positional axes. A lone
 ///   `x: {bin: t}` has nothing to aggregate and a lone `y: {count:}` has
-///   nothing to group by; either alone keeps warning.
+///   nothing to group by.
 /// - **The `bin` map's keys** must be `bin`, `steps`, or a
 ///   [`BIN_MODIFIER_KEYS`] entry. An unrecognised modifier refuses the lift
 ///   rather than dropping it: honouring the `bin` and ignoring the modifier
@@ -121,10 +127,8 @@ pub(super) struct BandedAggregate {
 /// - **No grouping channel the lowerer cannot carry**
 ///   ([`binned_grouping_is_unsupported`]). A `fill:` naming a column is
 ///   carried: `RectLowerer` adds it to the GROUP BY and stacks the segments it
-///   produces. `z` and `stroke` are not, and lifting a mark that binds either
-///   would collapse its groups into one bar per bin — the right TOTAL, with the
-///   composition the author asked for silently gone. A different chart, drawn
-///   confidently.
+///   produces. Lifting a mark split by any other channel would collapse its
+///   groups into one bar per bin, so its two halves are read as transforms.
 pub(super) fn binned_histogram(
     kind: MarkKind,
     parent: &serde_yaml::Mapping,
@@ -153,8 +157,8 @@ pub(super) fn binned_histogram(
 /// `y: {avg: wind}` with `x: month` on a `lineY` — which lowers to one
 /// `GROUP BY` on the plain column and one aggregate call.
 ///
-/// Like [`binned_histogram`], every condition below is a refusal that keeps a
-/// spec's uncomputed-transform diagnostic rather than drawing something wrong:
+/// As in [`binned_histogram`], a mark refused here is still drawn, from
+/// transforms read a channel at a time. The conditions:
 ///
 /// - **The mark kind** must draw a summary on that axis
 ///   ([`MarkKind::summary_axes`]). An aggregate on a bar's band axis is a
@@ -166,10 +170,9 @@ pub(super) fn binned_histogram(
 ///   `x1`/`x2` already has both ends written; aggregating over it would throw
 ///   one of them away.
 /// - **No grouping channel beyond the band itself**
-///   ([`mark_is_grouped_beyond`]). Mosaic STACKS a bar split by a second
-///   column and brightfield does not, so lifting one would collapse the
-///   stacks into a single bar — the right TOTAL with the composition silently
-///   gone, which is the same failure the binned rect refuses.
+///   ([`mark_is_grouped_beyond`]). This form holds one group column, so a bar
+///   split by a second would collapse into one bar: the right TOTAL with the
+///   composition silently gone. Read as transforms, both columns are groups.
 /// - **A column-taking aggregate must name its column.** A bare `{sum:}` has
 ///   nothing to sum; degrading it to a count would answer a question nobody
 ///   asked.
@@ -578,18 +581,11 @@ fn mark_source_name(parent: &serde_yaml::Mapping) -> Option<&str> {
 /// Whether a mark binds a grouping channel the binned-rect lowerer does not
 /// carry — the refusal [`binned_histogram`] turns on.
 ///
-/// `fill: species`, a field name on the one grouping channel with a renderer
-/// behind it, is carried and so is NOT a refusal: the lowerer groups by it and
-/// the rect stacks the segments. The other bindings in
-/// `GROUPING_CHANNEL_FIELDS` still refuse, each for its own reason:
-///
-/// - **`z`**, whatever its value. `brightfield-render`'s `Channel` has no `z`
-///   variant, so no colour, no stack order and no legend could be recovered
-///   from it downstream.
-/// - **`stroke`** naming a field. A rect is drawn as a fill and reads no
-///   per-row stroke column, so a split on it would be invisible.
-/// - **A non-string binding on a colour channel** (a map, a `$param`, a
-///   number) — not a colour constant, and not a column name either.
+/// `fill: species` is carried and so is NOT a refusal: the lowerer groups by it
+/// and the rect stacks the segments. Any other channel holding a column splits
+/// the bars too ([`crate::transform::splitting_channels`]), and so does a value
+/// that is not a string on `z`, `fill` or `stroke`. A mark refused here is read
+/// as two transforms, whose grouping takes every channel.
 ///
 /// A name that is BOTH a colour keyword and a column classifies as a colour
 /// constant here, and is reported one level up by `shadowed_colour` rather
@@ -602,7 +598,23 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
             Some(serde_yaml::Value::String(s)) => *field != "fill" && !is_colour_literal(s),
             Some(_) => true,
         }
+    }) || parent.iter().any(|(key, value)| {
+        matches!((key.as_str(), value.as_str()), (Some(key), Some(name))
+            if key != "fill"
+                && FIELD_CHANNELS.contains(&key)
+                && !PLACING_CHANNELS.contains(&key)
+                && dollar_ident(name).is_none()
+                && names_a_column(key, name))
     })
+}
+
+/// Whether a channel's map names an expression or a transform. One that cannot
+/// be read as its transform has a warning of its own.
+fn names_a_transform(val: &serde_yaml::Value) -> bool {
+    matches!(val, serde_yaml::Value::Mapping(map) if map.keys().any(|key| {
+        key.as_str()
+            .is_some_and(|key| key == "sql" || crate::transform::TransformName::from_wire(key).is_some())
+    }))
 }
 
 /// Whether `val` asks a mark for what it draws without being asked: a raster
@@ -640,11 +652,12 @@ pub(super) fn consumed_option_shape_is_readable(
                     })
         );
     }
-    // A split is by a column named in the file. `facet` is read where it says
+    // A split is by a column or a value of each row. `facet` is read where it says
     // whether the mark is split, and not where it says how (`exclude`, `super`).
     match key {
         "fx" | "fy" => {
-            return maybe_lift(val).is_none() && val.as_str().is_some_and(|s| !s.is_empty())
+            return maybe_lift(val).is_none()
+                && (val.as_str().is_some_and(|s| !s.is_empty()) || names_a_transform(val))
         }
         "facet" => {
             return matches!(
@@ -653,6 +666,11 @@ pub(super) fn consumed_option_shape_is_readable(
             ) || matches!(val.as_str(), Some("auto" | "include"))
         }
         _ => {}
+    }
+    // A raster is coloured by a summary of each cell's rows, and not by one
+    // colour or by a column that splits them.
+    if (mark_name, key) == ("raster", "fill") {
+        return names_a_transform(val);
     }
     if maybe_lift(val).is_some() {
         return true;
@@ -678,6 +696,9 @@ pub(super) fn consumed_option_shape_is_readable(
             key,
             "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
         );
+        if names_a_transform(val) && (takes_a_column || key == "z") {
+            return key == "z" || !summarises;
+        }
         if summarises
             && takes_a_column
             && NumberOrColumn::read(&written).is_some_and(|read| read.column().is_some())
@@ -695,13 +716,39 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
+        ("dot", "r") => {
+            is_finite_number(val)
+                || matches!(val, serde_yaml::Value::String(_))
+                || names_a_transform(val)
+        }
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
         // The two shapes Plot has names for; a shape written as code is not drawn.
         ("vector" | "vectorX" | "vectorY" | "spike", "shape") => {
             matches!(val.as_str(), Some("arrow" | "spike"))
         }
+        // One value for the whole mark, where a calculation has one for each row.
+        // A picture's own width and height are its rows'.
+        (
+            _,
+            "anchor"
+            | "bandwidth"
+            | "dim"
+            | "gap"
+            | "imageRendering"
+            | "interpolate"
+            | "multiple"
+            | "normalize"
+            | "origin"
+            | "pad"
+            | "pixelSize"
+            | "preserveAspectRatio"
+            | "round"
+            | "rx"
+            | "ry"
+            | "unit",
+        )
+        | ("denseLine" | "rasterTile", "width" | "height") => !names_a_transform(val),
         // A hexbin is coloured by a summary of each hexagon's rows, and not by
         // one colour or by a column that splits them.
         ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
@@ -724,6 +771,7 @@ pub(super) fn consumed_option_shape_is_readable(
         },
         (_, "opacity") => {
             is_finite_number(val)
+                || names_a_transform(val)
                 || matches!(val, serde_yaml::Value::String(s) if !s.trim().ends_with('%'))
         }
         _ => true,
@@ -874,9 +922,8 @@ mod tests {
         );
     }
 
-    /// Every refusal, in one place. Each leaves the channels as plain objects,
-    /// which is what keeps the uncomputed-transform diagnostic firing. The
-    /// one grouping channel the lowerer CAN carry — a column-valued `fill` —
+    /// Every refusal, in one place. Each leaves the channels to be read as
+    /// transforms of their own. The one grouping channel the lowerer CAN carry — a column-valued `fill` —
     /// is pinned separately, as a LIFT rather than a refusal, in
     /// [`a_column_valued_fill_still_lifts_the_bin_as_a_stack`].
     #[test]
@@ -903,11 +950,11 @@ mod tests {
             "mark: rectY\nx: { bin: delay }\ny: { count: }\nz: version\nfill: steelblue\n",
             "`z` is Mosaic's grouping channel",
         );
-        // A field-valued `stroke`: a rect draws no per-row stroke, so a
-        // split on it would be invisible.
+        // A field-valued `stroke` splits the bars, which the plain histogram
+        // does for `fill` alone.
         refused(
             "mark: rectY\nx: { bin: delay }\ny: { count: }\nstroke: version\nfill: steelblue\n",
-            "a rect reads no per-row stroke column",
+            "a split by `stroke` is read as two transforms",
         );
         // A non-string binding on a colour channel (here a map): not a
         // colour constant, and not a column name either.
@@ -1094,10 +1141,8 @@ mod tests {
         // rephrased freely, it just may not assert either of these.
         assert!(
             !said.contains("z: "),
-            "must not offer `z:` as the remedy — it is dead advice. `z` is a \
-             GROUPING_CHANNEL_FIELD, so it refuses the lift, and nothing in the \
-             render path reads it: a spec that takes the advice draws a blank \
-             frame. Measured, not reasoned — {said}"
+            "must not offer `z:` as the remedy: it splits the bars and cannot \
+             colour them: {said}"
         );
         assert!(
             !said.contains("uncomputed"),
@@ -1391,21 +1436,22 @@ mod tests {
                 !crate::analysis::mark_could_summarise(parsed, "x"),
                 "{mark}"
             );
+            // It is computed under a name of its own instead.
             assert!(
-                out.warnings.iter().any(|w| matches!(
-                    w,
-                    ParseWarning::UnconsumedChannelTransform { channel, transform }
-                        if channel == "x" && transform == "sum"
-                )),
+                matches!(
+                    parsed.options.get("x"),
+                    Some(ValueOrParamRef::Value(SpecValue::Transform(_)))
+                ),
                 "{mark}: {:?}",
-                out.warnings
+                parsed.options.get("x")
             );
+            assert!(out.warnings.is_empty(), "{mark}: {:?}", out.warnings);
         }
     }
 
     /// A label worked out over the groups is lifted with the axis it stands on,
-    /// and the group's own name may label it. With no summary on an axis there
-    /// are no groups to work a label out over, so it is reported as not drawn.
+    /// and the group's own name may label it. With no summary on an axis it is
+    /// calculated as any other channel is, over the rows that share a point.
     #[test]
     fn a_label_is_summarised_with_the_axis_it_stands_on() {
         let label_of = |mark: &str| {
@@ -1437,10 +1483,10 @@ mod tests {
             )
         );
         let (label, named) = label_of("{ mark: text, x: weather, y: wind, text: { avg: wind } }");
-        assert!(named, "a label with no groups is reported");
-        assert!(!matches!(
+        assert!(!named, "a label over the rows of each point is calculated");
+        assert!(matches!(
             label,
-            Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+            Some(ValueOrParamRef::Value(SpecValue::Transform(_)))
         ));
     }
 

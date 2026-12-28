@@ -230,6 +230,50 @@ hconcat:
     assert_eq!(stage.rows(2), 5);
 }
 
+/// A computed axis pans as a column does: the clause compares its expression,
+/// so it filters a chart that draws only the source's columns, and the plot's
+/// own query is narrowed to the column the axis is returned in.
+#[test]
+fn a_computed_axis_pans_and_filters_linked_views() {
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 0, b: 0 }
+    - { a: 2, b: 2 }
+    - { a: 5, b: 5 }
+    - { a: 8, b: 8 }
+    - { a: 10, b: 10 }
+hconcat:
+  - width: 320
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: { sql: a * 2 }, y: b }
+      - { select: panZoomX, x: $xs }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t, filterBy: $xs }, x: a, y: b }
+";
+    let mut stage = Stage::open(SPEC);
+    assert_eq!(stage.rows(1), 5);
+    let centre = stage.at(0, On::Number(10.0), On::Number(5.0));
+    stage.zoom(centre, 240.0);
+
+    let xs = stage.held("xs");
+    assert!(xs.len() == 1 && xs[0].contains("a * 2"), "{xs:?}");
+    assert!(stage.rows(1) < 5, "the linked chart kept every row");
+    let nav = stage
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .navigation_extents()
+        .clone();
+    let x = nav["root/hconcat[0]"].x.as_ref().expect("x is navigated");
+    assert_eq!(x.column, "__bf_ch_x");
+}
+
 #[test]
 fn linked_plots_follow_shared_selections_on_settle_and_replace_stale_clauses() {
     const SPEC: &str = "\

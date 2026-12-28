@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::{MarkData, SpecValue};
+use brightfield_spec::ast::{selections_holding, MarkData, SpecValue};
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::emit::collect_marks;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
@@ -202,9 +202,31 @@ impl Session {
         predicate: Predicate,
     ) {
         let single = self.is_single(name);
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| !single && p != &contributor);
-        entries.push((contributor, predicate));
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || (!single && path != &contributor));
+        self.contributions
+            .push((name.to_string(), contributor, predicate));
+        self.refresh_holders(name);
+    }
+
+    /// Work out again what `name` and each selection that includes it hold: the
+    /// clauses given to it and to each selection it includes, the newest last.
+    /// One plot may hold a clause in two of them, and each is kept.
+    fn refresh_holders(&mut self, name: &str) {
+        for holder in selections_holding(&self.spec.params, name) {
+            let mut entries: Vec<(ComponentPath, Predicate)> = self
+                .contributions
+                .iter()
+                .filter(|(origin, _, _)| {
+                    selections_holding(&self.spec.params, origin).contains(&holder)
+                })
+                .map(|(_, path, predicate)| (path.clone(), predicate.clone()))
+                .collect();
+            if self.is_single(&holder) {
+                entries.drain(..entries.len().saturating_sub(1));
+            }
+            self.selection_state.insert(holder, entries);
+        }
     }
 
     /// Whether the selection `name` holds one clause at a time, so that one
@@ -235,12 +257,14 @@ impl Session {
     /// interaction published it.
     pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
         let single = self.is_single(name);
-        let Some(entries) = self.selection_state.get_mut(name) else {
-            return false;
-        };
-        let held = entries.len();
-        entries.retain(|(p, _)| !single && p != &contributor);
-        entries.len() < held
+        let before = self.contributions.len();
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || (!single && path != &contributor));
+        let held = self.contributions.len() < before;
+        if held {
+            self.refresh_holders(name);
+        }
+        held
     }
 
     /// Parse a two-number finite `[lo, hi]` parameter value as
@@ -285,13 +309,30 @@ impl Session {
             }
             self.invalidate_derived_state();
         }
+        if self.facts_follow(name) {
+            self.read_source_facts();
+        }
+    }
+
+    /// Whether what the session has read about its tables may change with the
+    /// param `name`: a mark reads the table it names, or a bin or a grid is cut
+    /// over an expression that holds a param, which may now name another column.
+    fn facts_follow(&self, name: &str) -> bool {
         let names_a_table = collect_marks(&self.spec).iter().any(|mark| {
             matches!(&mark.data, Some(MarkData::From { source, .. })
                 if brightfield_spec::ast::table_param(source) == Some(name))
         });
-        if names_a_table {
-            self.read_source_facts();
-        }
+        let cut_by_a_param =
+            |cut: Vec<(String, String)>| cut.iter().any(|(_, value)| value.contains('$'));
+        names_a_table
+            || cut_by_a_param(brightfield_sql::bins::binned_operands(
+                &self.spec,
+                &self.source_facts,
+            ))
+            || cut_by_a_param(brightfield_sql::lower::grid_operands(
+                &self.spec,
+                &self.source_facts,
+            ))
     }
 
     /// Re-execute all marks subscribing to the named parameter.

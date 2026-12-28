@@ -61,6 +61,7 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `open-run-log` | `cmd-shift-l` | 3 / 4 / 2 | L for log: opens the console on the run log |
 | `open-run-quality` | `cmd-shift-m` | 3 / 2 / 5 | ⇧⌘M is Problems in VS Code: opens the console on the last run's problems |
 | `open-chart-versions` | `cmd-shift-y` | 2 / 2 / 3 | ⌘Y is history in Safari and Chrome, and Shift keeps it off redo: opens the console on the chart's versions |
+| `change-chart` | `shift-e` | 4 / 3 / 2 | shift-e = the wider edit beside `e`, which goes to the shelf: lists what a part of the chart could become |
 | `show-connect-tab` | `alt-c` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Connect tab |
 | `show-shape-tab` | `alt-s` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Shape tab |
 | `show-model-tab` | `alt-m` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Model tab |
