@@ -607,3 +607,51 @@ fn a_click_on_a_row_filters_and_a_click_on_the_legends_name_opens_its_section() 
     assert_eq!(doc.take_part_request().map(|r| r.part), Some(Part::Legend));
     assert_eq!(held(&mut doc), ["\"kind\" = 'b'"], "nothing published");
 }
+
+/// A plot filtered by its own opacity legend, brushed over a span no row lies
+/// in, goes on listing its opacity and symbol legends by their columns' names,
+/// with the ramp still there to click off the span and clear it.
+#[test]
+fn a_brush_on_an_opacity_ramp_that_holds_no_rows_leaves_the_plots_legends() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: dot, data: { from: t, filterBy: $pick }, x: year, y: n, opacity: v, \
+               symbol: kind, r: 6 }\n  \
+           - { legend: opacity, as: $pick }\n  \
+           - { legend: symbol }\n",
+        "",
+    ));
+    let listed = |stage: &Stage| -> Vec<(LegendChannel, Option<String>)> {
+        stage
+            .legends()
+            .iter()
+            .map(|drawn| (drawn.legend.channel, drawn.legend.name.clone()))
+            .collect()
+    };
+    let before = listed(&stage);
+    assert_eq!(
+        before,
+        [
+            (LegendChannel::Opacity, Some("v".to_string())),
+            (LegendChannel::Symbol, Some("kind".to_string())),
+        ]
+    );
+    let symbols = stage.legend_labels(1);
+    assert_eq!(stage.rows(0), 5);
+
+    // The ramp runs from 0 to 90, so 0.4 to 0.5 of the way along is 36 to 45,
+    // between the rows at 30 and 50.
+    let (from, to) = (stage.legend_ramp(0, 0.4), stage.legend_ramp(0, 0.5));
+    stage.drag(from, to);
+    let (lo, hi) = ends(&stage.held("pick"), "v");
+    assert!(30.0 < lo && hi < 50.0, "{lo} {hi}");
+    assert_eq!(stage.rows(0), 0, "the span holds no row");
+    assert_eq!(listed(&stage), before, "the legends of the emptied plot");
+    assert_eq!(stage.legend_labels(1), symbols);
+
+    let outside = stage.legend_ramp(0, 0.9);
+    stage.click(outside, PLAIN);
+    assert!(stage.held("pick").is_empty());
+    assert_eq!(stage.rows(0), 5);
+    assert_eq!(listed(&stage), before);
+}

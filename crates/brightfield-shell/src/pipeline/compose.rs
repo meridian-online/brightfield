@@ -1719,16 +1719,25 @@ pub(super) fn compose_from_results(
             // a legend over either: the first opacity column and the values it
             // is clear and solid at, and the values of the symbol column when
             // a mark's rows hold it. Read only for a plot the file could put
-            // such a legend on, so a page without one reads no rows for it.
+            // such a legend on, so a page without one reads no rows for it. A
+            // plot its selection emptied is read without that selection, as
+            // its marks are, so its legends stay where they were.
             let legend_on = |channel| {
                 crate::legend::could_govern(plot_node.copied(), &standalone_legends, channel)
+            };
+            let legend_rows = |mi: usize| {
+                unselected
+                    .get(mi)
+                    .and_then(Option::as_ref)
+                    .map(|unselected| &unselected.rows)
+                    .or_else(|| batches.get(mi).and_then(Option::as_ref))
             };
             let opacity_data = legend_on(brightfield_spec::vocab::LegendChannel::Opacity)
                 .then(|| {
                     drawn.iter().find_map(|&mi| {
                         let (column, _) =
                             brightfield_render::mark::opacity_legend_column(&channel_maps[mi])?;
-                        let batch = batches.get(mi).and_then(Option::as_ref)?;
+                        let batch = legend_rows(mi)?;
                         let ends =
                             brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
                         Some((column.to_string(), ends))
@@ -1745,7 +1754,7 @@ pub(super) fn compose_from_results(
                 })
                 .and_then(|column| {
                     drawn.iter().find_map(|&mi| {
-                        let batch = batches.get(mi).and_then(Option::as_ref)?;
+                        let batch = legend_rows(mi)?;
                         brightfield_render::mark::distinct_categories(batch, &column)
                     })
                 });
