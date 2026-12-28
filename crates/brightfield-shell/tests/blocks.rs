@@ -527,6 +527,52 @@ fn removing_the_only_step_in_a_block_removes_the_block_and_its_sql_file() {
     assert!(!dir.join("models/sole_step.sql").exists());
 }
 
+/// Removing both steps of a two-step block in turn exercises the deduplicated-checkpoint path:
+/// the first removal writes an arc history entry matching `arcform.yaml`, so removing the
+/// remaining sole step skips the duplicate checkpoint and still removes the block and its SQL
+/// file cleanly.
+#[test]
+fn removing_both_steps_of_a_block_in_turn_removes_the_block_and_both_sql_files() {
+    let dir = protocol(
+        "remove_both_inner_steps",
+        "name: block_rm_both\nengine: duckdb\nsteps:\n  - name: seed\n    sql: models/seed.sql\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: first_inner\n        sql: models/first_inner.sql\n      - name: second_inner\n        sql: models/second_inner.sql\n",
+        &[
+            (
+                "models/seed.sql",
+                "CREATE OR REPLACE TABLE seed AS SELECT 1 AS x;\n",
+            ),
+            (
+                "models/first_inner.sql",
+                "CREATE OR REPLACE TABLE a AS SELECT 2 AS y;\n",
+            ),
+            (
+                "models/second_inner.sql",
+                "CREATE OR REPLACE TABLE b AS SELECT 3 AS z;\n",
+            ),
+        ],
+    );
+
+    let first =
+        operation::remove_step(&runner(), &dir, "first_inner").expect("removes first inner step");
+    assert_eq!(first, StepRemoval::Removed { left_behind: None });
+    assert!(!dir.join("models/first_inner.sql").exists());
+    assert!(dir.join("models/second_inner.sql").is_file());
+
+    let second = operation::remove_step(&runner(), &dir, "second_inner")
+        .expect("removes second (now sole) inner step even with deduplicated history checkpoint");
+    assert_eq!(second, StepRemoval::Removed { left_behind: None });
+
+    let after = Manifest::load(&dir).expect("loads after");
+    let names: Vec<&str> = after
+        .in_run_order()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["seed"]);
+    assert!(dir.join("models/seed.sql").is_file());
+    assert!(!dir.join("models/second_inner.sql").exists());
+}
+
 /// Reopening an own-files Protocol whose manifest keeps a block or wait step that the pinned
 /// arc cannot execute yet carries on over the last run's tables instead of failing the open,
 /// while a genuine SQL failure still reports an error.

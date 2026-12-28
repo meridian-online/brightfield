@@ -1739,7 +1739,7 @@ fn block_still_held_sole_step(
     let Some(ids) = history_ids(runner, dir) else {
         return false;
     };
-    let Some((checkpoint, _)) = delete_entries(before, &ids) else {
+    let Some(checkpoint) = delete_checkpoint(before, &ids) else {
         return false;
     };
     let shown = arc_with_args(runner, dir, &["history", "show", checkpoint]);
@@ -1799,6 +1799,27 @@ fn delete_entries<'a>(before: &[String], ids: &'a [String]) -> Option<(&'a str, 
     };
     let new = |id: &String| !before.contains(id);
     (new(older) && new(newer) && before.ends_with(kept)).then_some((older, newer))
+}
+
+/// The pre-delete history checkpoint id for a single `arc edit-protocol delete`
+/// (`delete_checkpoint_handles_deduplicated_checkpoint`).
+///
+/// Normally `arc` records two new entries (checkpoint then save, [`delete_entries`]).
+/// When `arcform.yaml` already matched the newest history entry before the delete,
+/// `arc` skips the duplicate checkpoint and records a single new save entry; in that
+/// case the entry right before the save (the newest entry of `before`) holds the
+/// text `arc` read.
+fn delete_checkpoint<'a>(before: &[String], ids: &'a [String]) -> Option<&'a str> {
+    if let Some((checkpoint, _)) = delete_entries(before, ids) {
+        return Some(checkpoint);
+    }
+    let [kept @ .., save] = ids else {
+        return None;
+    };
+    let is_new = !before.contains(save);
+    (is_new && !kept.is_empty() && before.ends_with(kept))
+        .then(|| kept.last().map(String::as_str))
+        .flatten()
 }
 
 /// The file `relative` names inside `dir`, when it is a path inside it written relative to it:
@@ -2609,6 +2630,37 @@ mod removal_tests {
         // An entry gone from the middle is not pruning.
         assert_eq!(
             delete_entries(&before, &ids(&["a", "c", "d", "x", "y"])),
+            None
+        );
+    }
+
+    #[test]
+    fn delete_checkpoint_handles_deduplicated_checkpoint() {
+        let before = ids(&["a", "b", "c", "d"]);
+        // Two new entries: checkpoint then save.
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "x", "y"])),
+            Some("x")
+        );
+        // Deduplicated checkpoint: one new save entry, without and with pruning.
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "y"])),
+            Some("d")
+        );
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["b", "c", "d", "y"])),
+            Some("d")
+        );
+        // Empty prior history cannot deduplicate a checkpoint.
+        assert_eq!(delete_checkpoint(&[], &ids(&["y"])), None);
+        // Nothing new, extra edits, or an entry gone from the middle are refused.
+        assert_eq!(delete_checkpoint(&before, &before), None);
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "p", "q", "y"])),
+            None
+        );
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "c", "d", "y"])),
             None
         );
     }
