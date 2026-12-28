@@ -609,6 +609,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
                     collect_sql_text(
                         &canonical_dir,
                         text,
+                        in_for_each,
                         &written_catalogs,
                         &mut produced,
                         &mut builder,
@@ -624,6 +625,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
             collect_sql_text(
                 &canonical_dir,
                 text,
+                false,
                 &written_catalogs,
                 &mut produced,
                 &mut builder,
@@ -2293,7 +2295,14 @@ fn check_inline_sql_paths(
         }
     }
     if !has_outside {
-        collect_sql_text(canonical_dir, sql, written_catalogs, produced, builder);
+        collect_sql_text(
+            canonical_dir,
+            sql,
+            false,
+            written_catalogs,
+            produced,
+            builder,
+        );
     }
 }
 
@@ -2619,6 +2628,7 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
 fn collect_sql_text(
     canonical_dir: &Path,
     text: &str,
+    in_for_each: bool,
     written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
@@ -2629,16 +2639,26 @@ fn collect_sql_text(
     for file_ref in refs {
         match file_ref {
             SqlFileRef::Output { path, kind } => {
+                let expanded = expand_template_placeholders(&path, in_for_each);
                 if matches!(
-                    classify_uri(&path),
+                    classify_uri(&expanded),
                     SourceKind::Remote(_) | SourceKind::InMemory
                 ) {
                     continue;
                 }
-                if absolute_local(&path) || escapes(Path::new(""), &path) {
+                if absolute_local(&expanded) || escapes(Path::new(""), &expanded) {
                     continue;
                 }
-                let resolved = resolve_with_symlinks(&canonical_dir.join(&path));
+                if expanded.contains('*') {
+                    record_produced_target(
+                        canonical_dir,
+                        &expanded,
+                        !matches!(kind, OutputKind::File),
+                        produced,
+                    );
+                    continue;
+                }
+                let resolved = resolve_with_symlinks(&canonical_dir.join(expanded.as_ref()));
                 if resolved.starts_with(canonical_dir) {
                     match kind {
                         OutputKind::WholeDir => produced.insert_whole_dir(resolved),
@@ -2653,7 +2673,8 @@ fn collect_sql_text(
             }
             SqlFileRef::Source(literal) => {
                 handled.insert(literal.clone());
-                classify_source(canonical_dir, Path::new(""), &literal, produced, builder);
+                let expanded = expand_template_placeholders(&literal, in_for_each);
+                classify_source(canonical_dir, Path::new(""), &expanded, produced, builder);
             }
             SqlFileRef::Attach {
                 path,
@@ -2666,13 +2687,17 @@ fn collect_sql_text(
                 if let Some(dp) = &data_path {
                     handled.insert(dp.clone());
                 }
+                let expanded_path = expand_template_placeholders(&path, in_for_each);
+                let expanded_dp = data_path
+                    .as_deref()
+                    .map(|dp| expand_template_placeholders(dp, in_for_each));
                 classify_attach(
                     canonical_dir,
                     AttachTarget {
-                        raw: &path,
+                        raw: &expanded_path,
                         read_only,
                         alias: alias.as_deref(),
-                        data_path: data_path.as_deref(),
+                        data_path: expanded_dp.as_deref(),
                         attach_type: attach_type.as_deref(),
                     },
                     written_catalogs,

@@ -1079,6 +1079,62 @@ steps:
             .any(|l| l.contains("AAPL.csv") || l.contains("MSFT.csv")),
         "per-item fetched files on disk must be recognised as produced, not travelling sources: {output_labels:?}"
     );
+
+    // 3. A `for_each` SQL step reading per-item input CSVs (`data/{{ticker}}.csv`) and writing
+    //    per-item output CSVs (`build/companies/{{ticker}}.csv`) read later by name and by glob.
+    let sql_dir = protocol(
+        "share_for_each_sql_templates",
+        "\
+name: list_sql
+db: build/p.duckdb
+steps:
+  - name: transform_each
+    for_each:
+      values: [AAPL, MSFT]
+      key: ticker
+    steps:
+      - name: copy_item
+        sql: models/copy_item.sql
+  - name: load_glob
+    sql: models/load_glob.sql
+  - name: load_direct
+    sql: models/load_direct.sql
+",
+        &[
+            ("data/AAPL.csv", "p\n100\n"),
+            ("data/MSFT.csv", "p\n200\n"),
+            ("build/companies/AAPL.csv", "p\n100\n"),
+            ("build/companies/MSFT.csv", "p\n200\n"),
+            (
+                "models/copy_item.sql",
+                "COPY (SELECT * FROM read_csv('data/{{ticker}}.csv')) TO 'build/companies/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+            ),
+            (
+                "models/load_glob.sql",
+                "CREATE OR REPLACE TABLE all_co AS SELECT * FROM read_csv('build/companies/*.csv');\n",
+            ),
+            (
+                "models/load_direct.sql",
+                "CREATE OR REPLACE TABLE aapl_co AS SELECT * FROM read_csv('build/companies/AAPL.csv');\n",
+            ),
+        ],
+    );
+    let sql_plan = share_protocol::plan(&sql_dir).expect("share plan reads for_each SQL");
+    assert_eq!(
+        sql_plan.blocker(),
+        None,
+        "for_each SQL template inputs and outputs must not block Share: {:?}",
+        sql_plan.sources
+    );
+    let sql_labels: Vec<&str> = sql_plan.sources.iter().map(|s| s.label.as_str()).collect();
+    assert!(
+        sql_labels.contains(&"data/AAPL.csv") && sql_labels.contains(&"data/MSFT.csv"),
+        "expected per-item SQL input CSVs to travel: {sql_labels:?}"
+    );
+    assert!(
+        !sql_labels.iter().any(|l| l.contains("build/companies")),
+        "per-item SQL output CSVs must be recognised as produced, not travelling sources: {sql_labels:?}"
+    );
 }
 
 /// A SQL step inside a block opens read-only in `StepPane` (since `arc sql rewrite` refuses

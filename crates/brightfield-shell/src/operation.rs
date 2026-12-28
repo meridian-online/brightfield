@@ -1643,7 +1643,15 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     if let Some(after) = &after {
         let after_steps = after.in_run_order();
         let left: Vec<&str> = after_steps.iter().map(|s| s.name.as_str()).collect();
-        if left == expected {
+        let block_unchanged = target_name == name
+            || block_still_held_sole_step(
+                runner,
+                dir,
+                history_before.as_deref(),
+                target_name,
+                name,
+            );
+        if left == expected && block_unchanged {
             let mut left_behind = None;
             for step in before_steps
                 .iter()
@@ -1713,6 +1721,40 @@ fn history_ids(runner: &Runner, dir: &Path) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// Verify from arc's pre-delete history checkpoint that deleting `block` on behalf
+/// of removing its sole inner step `step` did not also sweep away another inner step
+/// added concurrently between our read and arc's delete.
+fn block_still_held_sole_step(
+    runner: &Runner,
+    dir: &Path,
+    before: Option<&[String]>,
+    block: &str,
+    step: &str,
+) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    let Some(ids) = history_ids(runner, dir) else {
+        return false;
+    };
+    let Some((checkpoint, _)) = delete_entries(before, &ids) else {
+        return false;
+    };
+    let shown = arc_with_args(runner, dir, &["history", "show", checkpoint]);
+    if !shown.succeeded {
+        return false;
+    }
+    let Ok(manifest) = brightfield_protocol::parse_manifest_str(&shown.stdout) else {
+        return false;
+    };
+    let sole = manifest
+        .blocks()
+        .find(|b| b.name == block)
+        .and_then(|b| b.steps.as_deref())
+        .is_some_and(|inner| inner.len() == 1 && inner[0].name == step);
+    sole
 }
 
 /// **Put `arcform.yaml` back as arc found it before the delete**, through `arc history restore`,
