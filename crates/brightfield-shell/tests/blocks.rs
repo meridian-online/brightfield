@@ -972,6 +972,115 @@ steps:
     );
 }
 
+/// Share's plan treats `{{column}}` placeholders inside a `for_each` block as glob patterns:
+/// matching local input files travel (with no false missing-file blocker), and per-item fetched
+/// outputs on disk are recognised as produced rather than travelling sources when read by a later
+/// glob or direct path.
+#[test]
+fn share_plan_expands_for_each_template_inputs_and_recognises_template_outputs() {
+    // 1. A `for_each` step reading author-supplied per-item files (`data/{{quarter}}.zip`).
+    let input_dir = protocol(
+        "share_for_each_template_inputs",
+        "\
+name: list_inputs
+db: build/p.duckdb
+steps:
+  - name: unpack_each
+    for_each:
+      values: [2025q1, 2025q2]
+      key: quarter
+    steps:
+      - name: unpack
+        op: archive_extract@1
+        with:
+          archive: \"data/{{quarter}}.zip\"
+          dest: \"build/unpacked/{{quarter}}/\"
+          pattern: 'csv$'
+  - name: load_all
+    sql: models/load_all.sql
+",
+        &[
+            ("data/2025q1.zip", "zip1"),
+            ("data/2025q2.zip", "zip2"),
+            (
+                "models/load_all.sql",
+                "CREATE OR REPLACE TABLE all_rows AS SELECT * FROM read_csv('build/unpacked/*/rows.csv');\n",
+            ),
+        ],
+    );
+    let input_plan = share_protocol::plan(&input_dir).expect("share plan reads");
+    assert_eq!(
+        input_plan.blocker(),
+        None,
+        "matching per-item template inputs and produced template outputs must not block Share: {:?}",
+        input_plan.sources
+    );
+    let input_labels: Vec<&str> = input_plan
+        .sources
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert!(
+        input_labels.contains(&"data/2025q1.zip") && input_labels.contains(&"data/2025q2.zip"),
+        "expected both per-item input zips to travel: {input_labels:?}"
+    );
+
+    // 2. A `for_each` step fetching to `build/prices/{{ticker}}.csv` with fetched files already
+    //    on disk and a later SQL step reading `build/prices/*.csv` and `build/prices/AAPL.csv`.
+    let output_dir = protocol(
+        "share_for_each_template_outputs",
+        "\
+name: list_outputs
+db: build/p.duckdb
+steps:
+  - name: fetch_each
+    for_each:
+      values: [AAPL, MSFT]
+      key: ticker
+    steps:
+      - name: fetch
+        op: http_fetch@1
+        with:
+          url: \"https://example.org/{{ticker}}.csv\"
+          out: \"build/prices/{{ticker}}.csv\"
+  - name: load_prices
+    sql: models/load_prices.sql
+  - name: load_aapl
+    sql: models/load_aapl.sql
+",
+        &[
+            ("build/prices/AAPL.csv", "p\n100\n"),
+            ("build/prices/MSFT.csv", "p\n200\n"),
+            (
+                "models/load_prices.sql",
+                "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('build/prices/*.csv');\n",
+            ),
+            (
+                "models/load_aapl.sql",
+                "CREATE OR REPLACE TABLE aapl AS SELECT * FROM read_csv('build/prices/AAPL.csv');\n",
+            ),
+        ],
+    );
+    let output_plan = share_protocol::plan(&output_dir).expect("share plan reads");
+    assert_eq!(
+        output_plan.blocker(),
+        None,
+        "fetched per-item outputs must not block Share: {:?}",
+        output_plan.sources
+    );
+    let output_labels: Vec<&str> = output_plan
+        .sources
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert!(
+        !output_labels
+            .iter()
+            .any(|l| l.contains("AAPL.csv") || l.contains("MSFT.csv")),
+        "per-item fetched files on disk must be recognised as produced, not travelling sources: {output_labels:?}"
+    );
+}
+
 /// A hand-written `b6/1` run log is adopted, with a step skipped by `condition_no`
 /// (or `upstream_skipped`) read as not run rather than up to date; and editing an
 /// inner step's SQL on disk marks the run out of date.

@@ -286,6 +286,9 @@ struct Produced {
     whole_dirs: HashSet<PathBuf>,
     partial_dirs: HashSet<PathBuf>,
     partitioned_dirs: HashSet<PathBuf>,
+    /// Glob patterns produced by `for_each` steps (each `{{column}}` replaced with `*`),
+    /// stored as `(canonical_prefix, glob_parts)`.
+    patterns: Vec<(PathBuf, Vec<String>)>,
 }
 
 impl Produced {
@@ -295,6 +298,7 @@ impl Produced {
             whole_dirs: HashSet::new(),
             partial_dirs: HashSet::new(),
             partitioned_dirs: HashSet::new(),
+            patterns: Vec::new(),
         }
     }
 
@@ -314,18 +318,40 @@ impl Produced {
         self.partitioned_dirs.insert(path);
     }
 
+    fn insert_pattern(&mut self, prefix: PathBuf, parts: Vec<String>) {
+        self.patterns.push((prefix, parts));
+    }
+
+    fn matches_pattern(&self, resolved: &Path) -> bool {
+        self.patterns.iter().any(|(prefix, pat_parts)| {
+            let Ok(rel) = resolved.strip_prefix(prefix) else {
+                return false;
+            };
+            let rel_parts: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            !rel_parts.is_empty() && glob_parts_match(pat_parts, &rel_parts)
+        })
+    }
+
     /// Whether `resolved` is directly produced by an earlier step (exact file, exact partial or
-    /// partitioned folder, or any path beneath a whole-produced folder).
+    /// partitioned folder, a `for_each` output pattern, or any path beneath a whole-produced
+    /// folder).
     fn contains_direct(&self, resolved: &Path) -> bool {
         self.files.contains(resolved)
             || self.partial_dirs.contains(resolved)
             || self.partitioned_dirs.contains(resolved)
             || self.whole_dirs.iter().any(|dir| resolved.starts_with(dir))
+            || self.matches_pattern(resolved)
     }
 
     /// Whether a file expanded from a glob was written by an earlier step (an exact produced file,
-    /// a file beneath a whole or split folder, or a file inside a `key=value` subdirectory of a
-    /// partitioned folder).
+    /// a `for_each` output pattern, a file beneath a whole or split folder, or a file inside a
+    /// `key=value` subdirectory of a partitioned folder).
     fn contains_glob_match(&self, resolved: &Path) -> bool {
         self.files.contains(resolved)
             || self
@@ -337,6 +363,7 @@ impl Produced {
                 .partitioned_dirs
                 .iter()
                 .any(|dir| is_in_partition_subdir(dir, resolved))
+            || self.matches_pattern(resolved)
     }
 
     /// Whether a produced path could satisfy the glob anchored at `prefix` with segments `parts`:
@@ -396,6 +423,35 @@ impl Produced {
                 && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
                 && (!requires_subdir || tail.len() > 1 || tail[0] == "**")
         };
+        if self.patterns.iter().any(|(pat_prefix, pat_parts)| {
+            if pat_prefix == prefix {
+                glob_parts_match(parts, pat_parts) || glob_parts_match(pat_parts, parts)
+            } else if let Ok(rel) = pat_prefix.strip_prefix(prefix) {
+                let mut combined: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                combined.extend(pat_parts.iter().cloned());
+                glob_parts_match(parts, &combined)
+            } else if let Ok(rel) = prefix.strip_prefix(pat_prefix) {
+                let mut combined: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                combined.extend(parts.iter().cloned());
+                glob_parts_match(pat_parts, &combined)
+            } else {
+                false
+            }
+        }) {
+            return true;
+        }
         self.whole_dirs
             .iter()
             .chain(self.partial_dirs.iter())
@@ -508,7 +564,16 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // `protocol_archive` checks them on unpack.
     let mut processed_sql = HashSet::new();
     for (step, sql_path) in steps.iter().zip(step_sql_paths) {
-        collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
+        let in_for_each = manifest
+            .block_of(&step.name)
+            .is_some_and(|block| block.for_each.is_some());
+        collect_operator_step(
+            &canonical_dir,
+            step,
+            in_for_each,
+            &mut produced,
+            &mut builder,
+        );
         if let Some(sql_rel) = step_sql_file(step) {
             check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
         }
@@ -2232,11 +2297,37 @@ fn check_inline_sql_paths(
     }
 }
 
+/// Replace `{{column}}` template placeholders in a `for_each` path with `*` so Share treats
+/// per-item paths as patterns matching arc's `block::as_pattern`.
+fn expand_template_placeholders(path: &str, in_for_each: bool) -> std::borrow::Cow<'_, str> {
+    if !in_for_each || !path.contains("{{") {
+        return std::borrow::Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        if let Some(close) = after_open.find("}}") {
+            if close > 0 {
+                out.push('*');
+                rest = &after_open[close + 2..];
+                continue;
+            }
+        }
+        out.push_str("{{");
+        rest = after_open;
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 /// Record remote URLs, local inputs, and local intermediate outputs declared by an operator step's
 /// `with:` (`operator_inputs_and_produces_are_classified`).
 fn collect_operator_step(
     canonical_dir: &Path,
     step: &arc::spec::Step,
+    in_for_each: bool,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
@@ -2245,6 +2336,14 @@ fn collect_operator_step(
     };
     let op = step.op.as_deref().unwrap_or_default();
     let op_base = op.split('@').next().unwrap_or(op);
+    let classify_input = |raw: &str, produced: &Produced, builder: &mut PlanBuilder| {
+        let expanded = expand_template_placeholders(raw, in_for_each);
+        classify_source(canonical_dir, Path::new(""), &expanded, produced, builder);
+    };
+    let record_output = |raw: &str, force_dir: bool, produced: &mut Produced| {
+        let expanded = expand_template_placeholders(raw, in_for_each);
+        record_produced_target(canonical_dir, &expanded, force_dir, produced);
+    };
 
     for key in ["url", "from"] {
         if let Some(value) = with.get(key).and_then(serde_yaml::Value::as_str) {
@@ -2297,7 +2396,7 @@ fn collect_operator_step(
             continue;
         }
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
-            classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            classify_input(path, produced, builder);
         }
     }
 
@@ -2311,7 +2410,7 @@ fn collect_operator_step(
     };
     for key in extra_inputs {
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
-            classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            classify_input(path, produced, builder);
         }
     }
 
@@ -2330,7 +2429,7 @@ fn collect_operator_step(
                     | "reduce_columns"
             ) || looks_like_operator_file(canonical_dir, input)
             {
-                classify_source(canonical_dir, Path::new(""), input, produced, builder);
+                classify_input(input, produced, builder);
             }
         }
     }
@@ -2338,11 +2437,11 @@ fn collect_operator_step(
     if let Some(reads) = with.get("reads") {
         match reads {
             serde_yaml::Value::String(path) => {
-                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                classify_input(path, produced, builder);
             }
             serde_yaml::Value::Sequence(items) => {
                 for path in items.iter().filter_map(serde_yaml::Value::as_str) {
-                    classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                    classify_input(path, produced, builder);
                 }
             }
             _ => {}
@@ -2352,7 +2451,7 @@ fn collect_operator_step(
     if let Some(inputs) = with.get("inputs").and_then(serde_yaml::Value::as_sequence) {
         for input in inputs {
             if let Some(path) = input.get("path").and_then(serde_yaml::Value::as_str) {
-                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                classify_input(path, produced, builder);
             }
         }
     }
@@ -2371,68 +2470,68 @@ fn collect_operator_step(
                 if !members.is_empty() {
                     for member in members {
                         let member_path = format!("{target}/{member}");
-                        record_produced_target(canonical_dir, &member_path, false, produced);
+                        record_output(&member_path, false, produced);
                     }
                     continue;
                 }
             }
-            record_produced_target(canonical_dir, target, is_extract_dest, produced);
+            record_output(target, is_extract_dest, produced);
         }
     }
 
     if op_base == "describe_write" {
         for key in ["dictionary", "schema", "lineage"] {
             if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
-                record_produced_target(canonical_dir, target, false, produced);
+                record_output(target, false, produced);
             }
         }
     }
     if op_base == "surprise" {
         if let Some(target) = with.get("predictions").and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, false, produced);
+            record_output(target, false, produced);
         }
     }
     if op_base == "find_topics" {
         if let Some(target) = with.get("weights").and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, false, produced);
+            record_output(target, false, produced);
         }
     }
     if matches!(op_base, "sklearn_mlp" | "ydf") {
         if let Some(target) = with.get("model").and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, true, produced);
+            record_output(target, true, produced);
         }
     }
     if op_base == "model_store" {
         if let Some(target) = with.get("store").and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, true, produced);
+            record_output(target, true, produced);
         }
     }
     if op_base == "hmmlearn" {
         for key in ["parameters", "log_likelihoods"] {
             if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
-                record_produced_target(canonical_dir, target, false, produced);
+                record_output(target, false, produced);
             }
         }
     }
     if op_base == "highs" {
         if let Some(target) = with.get("summary").and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, false, produced);
+            record_output(target, false, produced);
         }
     }
     if op_base == "reduce_columns" {
         if let Some(target) = with.get("fit").and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, false, produced);
+            record_output(target, false, produced);
         }
     }
 
     if let Some(produces) = with.get("produces") {
         match produces {
             serde_yaml::Value::String(target) => {
-                record_produced_target(canonical_dir, target, false, produced);
+                record_output(target, false, produced);
             }
             serde_yaml::Value::Sequence(items) => {
                 for target in items.iter().filter_map(serde_yaml::Value::as_str) {
-                    record_produced_target(canonical_dir, target, false, produced);
+                    record_output(target, false, produced);
                 }
             }
             _ => {}
@@ -2448,7 +2547,7 @@ fn looks_like_operator_file(canonical_dir: &Path, text: &str) -> bool {
         || canonical_dir.join(text).exists()
 }
 
-/// Add an inside, non-remote operator output path to `produced`.
+/// Add an inside, non-remote operator output path (or `for_each` glob pattern) to `produced`.
 fn record_produced_target(
     canonical_dir: &Path,
     target: &str,
@@ -2459,6 +2558,30 @@ fn record_produced_target(
         || absolute_local(target)
         || escapes(Path::new(""), target)
     {
+        return;
+    }
+    if target.contains('*') {
+        let mut prefix_rel = PathBuf::new();
+        let mut parts = Vec::new();
+        let mut saw_glob = false;
+        for component in Path::new(target).components() {
+            if let Component::Normal(seg) = component {
+                let s = seg.to_string_lossy();
+                if saw_glob || s.contains('*') || s.contains('?') || s.contains('[') {
+                    saw_glob = true;
+                    parts.push(s.into_owned());
+                } else {
+                    prefix_rel.push(seg);
+                }
+            }
+        }
+        if force_dir || target.ends_with('/') {
+            parts.push("**".to_string());
+        }
+        let prefix = resolve_with_symlinks(&canonical_dir.join(prefix_rel));
+        if prefix.starts_with(canonical_dir) && !parts.is_empty() {
+            produced.insert_pattern(prefix, parts);
+        }
         return;
     }
     let resolved = resolve_with_symlinks(&canonical_dir.join(target));
