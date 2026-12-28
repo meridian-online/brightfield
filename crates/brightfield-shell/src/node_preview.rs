@@ -634,6 +634,21 @@ pub fn sample_run(
     needs: &Upstream,
 ) -> Result<PathBuf, String> {
     let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    let block_reading = (manifest.blocks().next().is_some()).then(|| {
+        arc::spec::read_protocol(
+            dir,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .ok()
+    });
+    let widened = needs.with_enclosing_blocks(
+        dir,
+        &manifest,
+        block_reading.as_ref().and_then(Option::as_ref),
+    );
+    let needs = &widened;
     let fetches = network_steps(dir, &manifest, needs);
     if let Some(step) = fetches.iter().find(|step| !step.sampleable) {
         return Err(not_sampleable(&step.source));
@@ -704,21 +719,6 @@ pub fn sample_run(
         }
     }
     // Last first, so each index still names its step or block.
-    let block_reading = (manifest.blocks().next().is_some()).then(|| {
-        arc::spec::read_protocol(
-            dir,
-            &arc::spec::ReadOptions {
-                duckdb: crate::run::reading_duckdb(),
-            },
-        )
-        .ok()
-    });
-    let widened = needs.with_enclosing_blocks(
-        dir,
-        &manifest,
-        block_reading.as_ref().and_then(Option::as_ref),
-    );
-    let needs = &widened;
     let sampled: BTreeSet<&str> = fetches.iter().map(|step| step.name.as_str()).collect();
     let mut edits: Vec<arc::spec::SpecEdit> = Vec::new();
     // top level: builds SpecEdit::Delete indices for unneeded top-level steps and blocks in the copy.

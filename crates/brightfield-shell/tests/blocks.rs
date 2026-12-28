@@ -1081,6 +1081,116 @@ steps:
     );
 }
 
+/// A SQL step inside a block opens read-only in `StepPane` (since `arc sql rewrite` refuses
+/// steps inside blocks) and records its enclosing block so the top bar explains where to edit it.
+#[test]
+fn inner_block_sql_step_opens_read_only_in_step_pane() {
+    let dir = protocol(
+        "step_pane_inner_read_only",
+        "\
+name: block_sql_ro
+db: build/p.duckdb
+steps:
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: make_t
+        sql: models/make_t.sql
+  - name: top_step
+    sql: models/top_step.sql
+",
+        &[
+            (
+                "models/make_t.sql",
+                "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/top_step.sql",
+                "CREATE OR REPLACE TABLE top_t AS SELECT * FROM t;\n",
+            ),
+        ],
+    );
+    let mut win = open_window(&dir);
+    let click_step = |win: &mut scenes::Window, step: &str| {
+        let row = win
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.matches_step(step))
+            .cloned()
+            .unwrap_or_else(|| panic!("no spine row for {step}"));
+        let target = row.step_rect.unwrap_or(row.rect);
+        win.click(target.center());
+        win.settle();
+    };
+    click_step(&mut win, "make_t");
+    let inner_buf = win
+        .app
+        .step_sql_buffer("make_t")
+        .expect("inner step buffer loaded");
+    assert!(
+        !inner_buf.writable,
+        "SQL step inside a block must open read-only"
+    );
+    assert_eq!(inner_buf.in_block.as_deref(), Some("gate"));
+
+    // A top-level SQL step in the same Protocol remains writable.
+    click_step(&mut win, "top_step");
+    let top_buf = win
+        .app
+        .step_sql_buffer("top_step")
+        .expect("top-level step buffer loaded");
+    assert!(top_buf.writable, "top-level SQL step remains writable");
+    assert_eq!(top_buf.in_block, None);
+}
+
+/// Trying to open Edit step on a file-writing step inside a block refuses before opening a form
+/// and names the enclosing block.
+#[test]
+fn editing_a_sink_step_inside_a_block_refuses_before_opening_a_form() {
+    let dir = protocol(
+        "edit_sink_in_block",
+        "\
+name: block_sink_edit
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: export_rows
+        sql: models/export_rows.sql
+",
+        &[
+            (
+                "models/seed.sql",
+                "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/export_rows.sql",
+                "-- generated: arc 0.3.0\n-- operation: {\"operation\":\"write-file\",\"values\":{\"table\":\"seed\",\"path\":\"exports/seed.csv\"}}\nCOPY (SELECT * FROM seed) TO 'exports/seed.csv' (HEADER, FORMAT CSV);\n",
+            ),
+        ],
+    );
+    let mut win = open_window(&dir);
+    let ctx = win.ctx.clone();
+    let started = win.app.start_edit_sink_step("export_rows", &ctx);
+    assert!(!started, "must refuse editing a sink step inside a block");
+    assert!(
+        win.app.open_overlay().is_none(),
+        "must not open a form when refusing an inner sink edit"
+    );
+    let status = win
+        .app
+        .operation_said()
+        .expect("refusal written to operation status band");
+    assert!(
+        status.contains("gate") && status.contains("arcform.yaml"),
+        "refusal should name the enclosing block and manifest: {status}"
+    );
+}
+
 /// A hand-written `b6/1` run log is adopted, with a step skipped by `condition_no`
 /// (or `upstream_skipped`) read as not run rather than up to date; and editing an
 /// inner step's SQL on disk marks the run out of date.

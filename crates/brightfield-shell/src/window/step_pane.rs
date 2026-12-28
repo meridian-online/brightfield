@@ -71,8 +71,11 @@ pub struct StepSqlBuffer {
     /// consecutive `Cmd+S` overwrites disk. Cleared by any edit or reload.
     pub conflict_armed: bool,
     /// Whether this buffer may be edited and saved (false on restricted or
-    /// read-only Protocols).
+    /// read-only Protocols, model-written steps, and steps inside a block).
     pub writable: bool,
+    /// Enclosing block name when this step sits inside a block (so it opens
+    /// read-only until block SQL rewrites are supported).
+    pub in_block: Option<String>,
     /// Relative or absolute path to the backing SQL file on disk, or `None`
     /// for an unsaved `TypedStep`.
     pub path: Option<PathBuf>,
@@ -1299,10 +1302,14 @@ fn canonical_dir_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, String)> {
+fn resolve_manifest_step_sql_path(
+    dir: &Path,
+    step: &str,
+) -> Option<(PathBuf, String, Option<String>)> {
     let manifest_text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
     let manifest: arc::spec::Manifest = serde_yaml::from_str(&manifest_text).ok()?;
     let entry = manifest.leaves().into_iter().find(|s| s.name == step)?;
+    let block = manifest.block_of(step).map(|b| b.name.clone());
     let rel = entry
         .sql
         .as_deref()
@@ -1310,7 +1317,7 @@ fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, St
         .or(entry.measure.as_deref())?;
     let abs = dir.join(rel);
     let text = std::fs::read_to_string(&abs).ok()?;
-    Some((PathBuf::from(rel), text))
+    Some((PathBuf::from(rel), text, block))
 }
 
 fn verified_step_file_in_dir(dir: &Path, rel_or_abs: &Path) -> Result<PathBuf, String> {
@@ -1366,9 +1373,29 @@ impl MeridianApp {
                 .is_some_and(|source| source.model_grid.is_some())
     }
 
+    /// The enclosing block name when `step` sits inside a block in the open Protocol.
+    fn step_enclosing_block(&self, step: &str) -> Option<String> {
+        if let Some(reading) = self.protocol.doc.model.reading() {
+            if let Some(block) = reading
+                .steps
+                .iter()
+                .find(|s| s.name == step)
+                .and_then(|s| s.block.as_deref())
+            {
+                return Some(block.to_string());
+            }
+        }
+        let dir = self.step_protocol_dir()?;
+        let text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
+        let manifest: arc::spec::Manifest = serde_yaml::from_str(&text).ok()?;
+        manifest.block_of(step).map(|b| b.name.clone())
+    }
+
     /// Whether `step`'s SQL may be edited and saved here.
     fn step_writable(&self, step: &str) -> bool {
-        self.step_sql_writable() && !self.model_writes_step(step)
+        self.step_sql_writable()
+            && !self.model_writes_step(step)
+            && self.step_enclosing_block(step).is_none()
     }
 
     /// Run `swap`, which replaces the window's document with one of the same Protocol by way of
@@ -1655,12 +1682,25 @@ impl MeridianApp {
             .iter()
             .map(|t| (t.name.clone(), t.statement.clone()))
             .collect();
+        let manifest_blocks = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+            .ok()
+            .and_then(|text| serde_yaml::from_str::<arc::spec::Manifest>(&text).ok());
         for (step, buf) in &mut self.step_pane.buffers {
-            buf.writable = writable && !(over_a_model && crate::own_files::is_model_step(step));
+            let in_block = manifest_blocks
+                .as_ref()
+                .and_then(|m| m.block_of(step).map(|b| b.name.clone()));
+            buf.in_block = in_block;
+            buf.writable = writable
+                && !(over_a_model && crate::own_files::is_model_step(step))
+                && buf.in_block.is_none();
             if buf.dirty {
                 continue;
             }
-            if let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) {
+            if let Some((rel, disk, block)) = resolve_manifest_step_sql_path(&dir, step) {
+                buf.in_block = block;
+                buf.writable = writable
+                    && !(over_a_model && crate::own_files::is_model_step(step))
+                    && buf.in_block.is_none();
                 buf.path = Some(rel);
                 buf.saved = disk.clone();
                 buf.current = disk;
@@ -1766,16 +1806,20 @@ impl MeridianApp {
                     dirty: false,
                     conflict_armed: false,
                     writable,
+                    in_block: None,
                     path: None,
                 })
             } else if let Some(dir) = self.step_protocol_dir() {
-                resolve_manifest_step_sql_path(&dir, step).map(|(rel, text)| StepSqlBuffer {
-                    saved: text.clone(),
-                    current: text,
-                    dirty: false,
-                    conflict_armed: false,
-                    writable,
-                    path: Some(rel),
+                resolve_manifest_step_sql_path(&dir, step).map(|(rel, text, in_block)| {
+                    StepSqlBuffer {
+                        saved: text.clone(),
+                        current: text,
+                        dirty: false,
+                        conflict_armed: false,
+                        writable: writable && in_block.is_none(),
+                        in_block,
+                        path: Some(rel),
+                    }
                 })
             } else {
                 None
@@ -2338,10 +2382,10 @@ impl MeridianApp {
         let Some(dir) = self.step_protocol_dir() else {
             return Err("No open Protocol folder".to_owned());
         };
-        let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) else {
+        let Some((rel, disk, in_block)) = resolve_manifest_step_sql_path(&dir, step) else {
             return Err(format!("Could not read SQL file for {step}"));
         };
-        let writable = self.step_writable(step);
+        let writable = self.step_writable(step) && in_block.is_none();
         self.step_pane.buffers.insert(
             step.to_owned(),
             StepSqlBuffer {
@@ -2350,6 +2394,7 @@ impl MeridianApp {
                 dirty: false,
                 conflict_armed: false,
                 writable,
+                in_block,
                 path: Some(rel),
             },
         );
@@ -2609,10 +2654,21 @@ impl MeridianApp {
                 let model_writes = self
                     .model_writes_step(step)
                     .then_some(MODEL_WRITES_THIS_STEP);
+                let in_block_notice = self.step_pane.buffers.get(step).and_then(|buf| {
+                    let block = buf.in_block.as_deref()?;
+                    let file = buf
+                        .path
+                        .as_ref()
+                        .map_or_else(|| "its SQL file".to_string(), |p| p.display().to_string());
+                    Some(format!(
+                        "Read-only: {step} sits inside block {block}. Edit {file} directly."
+                    ))
+                });
                 if let Some(notice) = conflict_msg
                     .as_deref()
                     .or(save_err.as_deref())
                     .or(model_writes)
+                    .or(in_block_notice.as_deref())
                 {
                     let tone_ink = if conflict_msg.is_some() {
                         chrome::tone_colour(Tone::Warning, mode)
