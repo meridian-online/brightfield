@@ -113,8 +113,8 @@ fn yaml_steps(manifest: &Value) -> Vec<&Value> {
 }
 
 /// Remove steps (or blocks) whose names are in `left_out` from `steps`, descending
-/// into blocks. Removing a block adds its inner steps to `left_out`, and stripping
-/// all inner steps of a block drops the block and adds the block's name to `left_out`.
+/// into blocks. Removing a block adds its inner steps to `left_out`, and a block
+/// left empty after stripping inner steps is dropped with its name added to `left_out`.
 fn retain_steps_without(steps: &mut Vec<Value>, left_out: &mut BTreeSet<String>) {
     let mut kept = Vec::with_capacity(steps.len());
     for mut step in std::mem::take(steps) {
