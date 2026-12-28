@@ -1594,27 +1594,18 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    // Removing the only step inside a block would leave an empty block (which arc
-    // refuses), so delete the enclosing block entry instead.
-    let target_name = before
-        .block_of(name)
-        .filter(|block| block.steps.as_ref().is_some_and(|inner| inner.len() <= 1))
-        .map_or(name, |block| block.name.as_str());
-    let Some(parts) = step_path(&before, target_name) else {
+    // Removing a block removes the block and its inner steps; removing the sole
+    // step inside a block deletes the enclosing block entry so arc does not
+    // refuse an empty block.
+    let (target_name, removed_names) = crate::protocol::removal_scope_from_manifest(
+        &before,
+        name,
+        &std::collections::BTreeSet::new(),
+    );
+    let Some(parts) = step_path(&before, &target_name) else {
         return Ok(StepRemoval::Gone);
     };
     let before_steps = before.in_run_order();
-    // Removing a block removes both the block and its inner steps.
-    let removed_names: std::collections::BTreeSet<&str> = before_steps
-        .iter()
-        .filter(|s| {
-            s.name == target_name
-                || before
-                    .block_of(&s.name)
-                    .is_some_and(|block| block.name == target_name)
-        })
-        .map(|s| s.name.as_str())
-        .collect();
     // The history as it stands, so the entries arc's delete adds are known for its own.
     let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
         &brightfield_protocol::HistoryStore::Arcform,
@@ -1648,7 +1639,7 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
                 runner,
                 dir,
                 history_before.as_deref(),
-                target_name,
+                &target_name,
                 name,
             );
         if left == expected && block_unchanged {

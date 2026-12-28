@@ -885,12 +885,25 @@ impl MeridianApp {
         }
         let model = &self.protocol.doc.model;
         if self.charts.doc.is_removing(step) {
-            let read: Vec<String> = self
+            let remaining: Vec<String> = self
                 .charts
                 .doc
                 .removing_steps()
                 .into_iter()
-                .filter(|other| model.readers_of(other).iter().any(|r| r == step))
+                .filter(|other| other.as_str() != step)
+                .collect();
+            let remaining_set = model.expanded_removing(&remaining);
+            let step_scope = model.removal_scope_of(step, &remaining_set);
+            let read: Vec<String> = remaining
+                .into_iter()
+                .filter(|other| {
+                    let other_scope =
+                        model.removal_scope_of(other, &std::collections::BTreeSet::new());
+                    model
+                        .readers_of_set(&other_scope)
+                        .iter()
+                        .any(|r| step_scope.contains(r))
+                })
                 .collect();
             if read.is_empty() {
                 self.notifications.dismiss(banner);
@@ -903,10 +916,13 @@ impl MeridianApp {
             }
             return;
         }
+        let removing: Vec<String> = self.charts.doc.removing_steps();
+        let already_removing = model.expanded_removing(&removing);
+        let scope = model.removal_scope_of(step, &already_removing);
         let readers: Vec<String> = model
-            .readers_of(step)
+            .readers_of_set(&scope)
             .into_iter()
-            .filter(|r| !self.charts.doc.is_removing(r))
+            .filter(|r| !already_removing.contains(r))
             .collect();
         if readers.is_empty() {
             self.notifications.dismiss(banner);

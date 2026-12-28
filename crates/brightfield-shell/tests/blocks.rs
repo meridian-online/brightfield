@@ -646,6 +646,225 @@ fn removing_both_steps_of_a_block_in_turn_removes_the_block_and_both_sql_files()
     assert!(!dir.join("models/second_inner.sql").exists());
 }
 
+/// Removing a block whose inner step creates a table read by a later step is refused naming
+/// that reader, and removing the sole inner step of a `for_each` block is likewise refused
+/// when a later step reads the block's `<block>_items` table, leaving the manifest and SQL
+/// files unchanged.
+#[test]
+fn removing_a_block_or_its_sole_step_refuses_when_later_steps_read_it() {
+    let empty = std::collections::BTreeSet::new();
+
+    // 1. Hand-written Protocol (in-memory `ProtocolReading` path): removing block `gate`
+    //    expands to `make_u` and finds downstream reader `read_u`.
+    let gate_dir = protocol(
+        "remove_block_read_by_later_step",
+        "\
+name: block_rm_refused
+db: build/p.duckdb
+steps:
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: read_u
+    sql: models/read_u.sql
+",
+        &[
+            (
+                "models/make_u.sql",
+                "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/read_u.sql",
+                "CREATE OR REPLACE TABLE downstream AS SELECT * FROM u;\n",
+            ),
+        ],
+    );
+    let win_gate = open_window(&gate_dir);
+    let gate_model = win_gate.app.protocol_model();
+    let gate_scope = gate_model.removal_scope_of("gate", &empty);
+    assert!(gate_scope.contains("gate") && gate_scope.contains("make_u"));
+    assert_eq!(gate_model.readers_of_set(&gate_scope), vec!["read_u"]);
+
+    // 2. Hand-written Protocol: removing sole inner step `per_item` of `for_each` block
+    //    `fetch_each` expands to `fetch_each` and finds downstream reader `read_items`.
+    let items_dir = protocol(
+        "remove_sole_inner_step_with_items_reader",
+        "\
+name: for_each_rm_refused
+db: build/p.duckdb
+steps:
+  - name: fetch_each
+    for_each:
+      values: [a, b]
+      key: item
+    steps:
+      - name: per_item
+        sql: models/per_item.sql
+  - name: read_items
+    sql: models/read_items.sql
+",
+        &[
+            (
+                "models/per_item.sql",
+                "CREATE OR REPLACE TABLE each_row AS SELECT '{{item}}' AS item;\n",
+            ),
+            (
+                "models/read_items.sql",
+                "CREATE OR REPLACE TABLE summary AS SELECT * FROM fetch_each_items;\n",
+            ),
+        ],
+    );
+    let win_items = open_window(&items_dir);
+    let items_model = win_items.app.protocol_model();
+    let sole_scope = items_model.removal_scope_of("per_item", &empty);
+    assert!(sole_scope.contains("fetch_each") && sole_scope.contains("per_item"));
+    assert_eq!(items_model.readers_of_set(&sole_scope), vec!["read_items"]);
+
+    // 3. Own-files Protocol opened through its standalone CSV (where `d d` removal is live):
+    //    pressing `d d` on block `gate` whose inner table is read by `read_u`, or on sole inner
+    //    step `per_item` whose `fetch_each_items` is read by `read_items`, raises
+    //    `REMOVE_STEP_REFUSED` naming the reader and leaves `arcform.yaml` and SQL untouched.
+    let csv_dir = scratch().join("work").join("own_block_rm_csv");
+    let _ = std::fs::remove_dir_all(&csv_dir);
+    std::fs::create_dir_all(&csv_dir).expect("csv dir");
+    let csv_path = csv_dir.join("own_block_rm.csv");
+    std::fs::write(&csv_path, "id,val\n1,10\n2,20\n").expect("write csv");
+
+    scenes::scratch();
+    let mut win = scenes::Window::open(Boot::empty());
+    win.settle();
+    win.open_path(&csv_path);
+    let own_dir = win
+        .app
+        .own_protocol()
+        .expect("standalone CSV opens as an own-files Protocol")
+        .dir
+        .clone();
+    let base_manifest =
+        std::fs::read_to_string(own_dir.join("arcform.yaml")).expect("read generated manifest");
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(&base_manifest).expect("parse yaml");
+    let extra_steps: serde_yaml::Sequence = serde_yaml::from_str(
+        "\
+- name: gate
+  only_if: \"SELECT true\"
+  steps:
+    - name: make_u
+      sql: models/03_make_u.sql
+- name: read_u
+  sql: models/04_read_u.sql
+- name: fetch_each
+  for_each:
+    values: [a, b]
+    key: item
+  steps:
+    - name: per_item
+      sql: models/05_per_item.sql
+- name: read_items
+  sql: models/06_read_items.sql
+",
+    )
+    .expect("parse extra steps");
+    doc.get_mut("steps")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+        .expect("manifest steps sequence")
+        .extend(extra_steps);
+    let augmented_manifest = serde_yaml::to_string(&doc).expect("serialise manifest");
+    std::fs::write(own_dir.join("arcform.yaml"), &augmented_manifest).expect("write manifest");
+    std::fs::write(
+        own_dir.join("models/03_make_u.sql"),
+        "CREATE OR REPLACE TABLE \"make_u\" AS\nSELECT * FROM own_block_rm;\n",
+    )
+    .expect("write make_u");
+    std::fs::write(
+        own_dir.join("models/04_read_u.sql"),
+        "CREATE OR REPLACE TABLE \"read_u\" AS\nSELECT * FROM make_u;\n",
+    )
+    .expect("write read_u");
+    std::fs::write(
+        own_dir.join("models/05_per_item.sql"),
+        "CREATE OR REPLACE TABLE \"per_item\" AS\nSELECT * FROM own_block_rm;\n",
+    )
+    .expect("write per_item");
+    std::fs::write(
+        own_dir.join("models/06_read_items.sql"),
+        "CREATE OR REPLACE TABLE \"read_items\" AS\nSELECT * FROM fetch_each_items;\n",
+    )
+    .expect("write read_items");
+
+    // Reopen the standalone CSV so the window loads the own-files Protocol with the blocks.
+    let mut win = scenes::Window::open(Boot::empty());
+    win.settle();
+    win.open_path(&csv_path);
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    let own_before = std::fs::read_to_string(own_dir.join("arcform.yaml")).expect("read yaml");
+    let click_step = |win: &mut scenes::Window, step: &str| {
+        let row = win
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.matches_step(step))
+            .cloned()
+            .unwrap_or_else(|| panic!("no spine row for {step}"));
+        win.click(row.rect.center());
+        win.settle();
+    };
+
+    click_step(&mut win, "gate");
+    win.press("d d");
+    let gate_banner = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == brightfield_shell::window::REMOVE_STEP_REFUSED)
+        .unwrap_or_else(|| {
+            panic!(
+                "removing block gate must be refused (selected={:?}, removable={:?}, source={}, notifs={:?})",
+                win.app.protocol_model().selected_step(),
+                win.app.protocol_model().removable_step(),
+                win.app.protocol_model().source().is_some(),
+                win.app
+                    .notifications()
+                    .iter()
+                    .map(|n| (&n.title, &n.body))
+                    .collect::<Vec<_>>()
+            )
+        })
+        .body
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        gate_banner.contains("read_u"),
+        "refusal banner must name downstream reader read_u: {gate_banner}"
+    );
+
+    click_step(&mut win, "per_item");
+    win.press("d d");
+    let items_banner = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == brightfield_shell::window::REMOVE_STEP_REFUSED)
+        .expect("removing sole inner step per_item must be refused")
+        .body
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        items_banner.contains("read_items"),
+        "refusal banner must name downstream reader read_items: {items_banner}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(own_dir.join("arcform.yaml")).expect("read yaml after"),
+        own_before
+    );
+    assert!(own_dir.join("models/03_make_u.sql").is_file());
+    assert!(own_dir.join("models/05_per_item.sql").is_file());
+}
+
 /// Reopening an own-files Protocol whose manifest keeps a block or wait step that the pinned
 /// arc cannot execute yet carries on over the last run's tables instead of failing the open,
 /// while a genuine SQL failure still reports an error.

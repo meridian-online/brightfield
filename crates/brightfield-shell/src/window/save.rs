@@ -967,10 +967,32 @@ impl MeridianApp {
                             self.charts.doc.typed_steps(),
                         )?,
                     };
+                    let manifest_fallback = inputs
+                        .reading
+                        .is_none()
+                        .then(|| arc::spec::Manifest::load(&dir).ok())
+                        .flatten();
+                    let scope_for = |step: &str,
+                                     already: &std::collections::BTreeSet<String>|
+                     -> std::collections::BTreeSet<String> {
+                        if let Some(reading) = inputs.reading.as_ref() {
+                            crate::protocol::removal_scope_from_reading(reading, step, already)
+                        } else if let Some(manifest) = manifest_fallback.as_ref() {
+                            crate::protocol::removal_scope_from_manifest(manifest, step, already).1
+                        } else {
+                            std::collections::BTreeSet::from([step.to_string()])
+                        }
+                    };
+                    let mut removing_all = std::collections::BTreeSet::new();
+                    for pending in self.charts.doc.removing_steps() {
+                        let expanded = scope_for(&pending, &removing_all);
+                        removing_all.extend(expanded);
+                    }
+                    let scope = scope_for(&name, &std::collections::BTreeSet::new());
                     let readers: Vec<String> =
-                        crate::protocol::readers_in(&inputs.graph_full, &name)
+                        crate::protocol::readers_of_set_in(&inputs.graph_full, &scope)
                             .into_iter()
-                            .filter(|r| !self.charts.doc.is_removing(r))
+                            .filter(|r| !removing_all.contains(r))
                             .collect();
                     if !readers.is_empty() {
                         return Err(readers_sentence(&name, &readers));
