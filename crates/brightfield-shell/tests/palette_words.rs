@@ -963,7 +963,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present; unbuilt slots (ducklake_publish, splink)
+    // Built production slots are present; unbuilt slots (ducklake_publish, ydf)
     // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
