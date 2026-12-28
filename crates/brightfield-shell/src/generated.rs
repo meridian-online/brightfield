@@ -2439,6 +2439,12 @@ pub fn generated_protocol_of_one_source(
         .iter()
         .flat_map(|step| &step.produces)
         .map(|t| t.to_lowercase())
+        .chain(
+            manifest
+                .blocks()
+                .filter(|block| block.for_each.is_some())
+                .map(|block| format!("{}_items", block.name.to_lowercase())),
+        )
         .chain([source.name.to_lowercase()])
         .collect();
     let models = recorded.iter().map(|s| {

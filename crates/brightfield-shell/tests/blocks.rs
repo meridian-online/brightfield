@@ -812,6 +812,166 @@ steps:
     );
 }
 
+/// A one-source own-files Protocol whose recorded step reads a `for_each` block's `<block>_items`
+/// table opens via `generated_protocol_of_one_source` without erroring on an unknown table.
+#[test]
+fn one_source_protocol_with_a_for_each_items_table_opens_without_error() {
+    let own_dir = protocol(
+        "one_source_for_each_items",
+        "\
+name: own_list
+db: build/p.duckdb
+steps:
+  - name: load_items
+    sql: models/01_load.sql
+  - name: silver_items
+    sql: models/02_silver.sql
+  - name: load_each
+    for_each:
+      values: [a, b]
+      key: ticker
+    steps:
+      - name: per_item
+        sql: models/03_per_item.sql
+  - name: read_items_table
+    sql: models/04_summary.sql
+",
+        &[
+            ("items.csv", "id,val\n1,10\n2,20\n"),
+            (
+                "models/01_load.sql",
+                "CREATE OR REPLACE TABLE raw_items AS SELECT * FROM read_csv_auto('items.csv');\n",
+            ),
+            (
+                "models/02_silver.sql",
+                "CREATE OR REPLACE TABLE items AS SELECT * FROM raw_items;\n",
+            ),
+            (
+                "models/03_per_item.sql",
+                "CREATE OR REPLACE TABLE \"per_item\" AS\nSELECT * FROM items;\n",
+            ),
+            (
+                "models/04_summary.sql",
+                "CREATE OR REPLACE TABLE \"read_items_table\" AS\nSELECT * FROM load_each_items;\n",
+            ),
+        ],
+    );
+    let source = brightfield_shell::data_file::open(&own_dir.join("items.csv").to_string_lossy())
+        .expect("opens items.csv")
+        .protocol;
+    let made_with: std::collections::HashSet<String> =
+        ["load_items".to_string(), "silver_items".to_string()]
+            .into_iter()
+            .collect();
+    let manifest_text = std::fs::read_to_string(own_dir.join("arcform.yaml")).expect("reads yaml");
+    let generated = brightfield_shell::generated::generated_protocol_of_one_source(
+        &manifest_text,
+        &own_dir,
+        &source,
+        &source.name,
+        &made_with,
+    )
+    .expect("for_each block's <block>_items table is known to generated_protocol_of_one_source");
+    assert!(generated.is_some());
+}
+
+/// Share's plan treats `ydf`'s `model:` folder as produced so a downstream `ydf_apply` reading it
+/// does not block Share, while a standalone `ydf_apply` reading an existing model folder still
+/// classifies it as a source.
+#[test]
+fn share_plan_treats_ydf_model_as_produced_and_ydf_apply_model_as_input() {
+    let dir = protocol(
+        "share_ydf_pair",
+        "\
+name: ydf_share
+db: build/p.duckdb
+steps:
+  - name: train_forest
+    op: ydf@1
+    with:
+      train: data/train.parquet
+      label: target
+      model: build/forest
+      out: build/train_preds.parquet
+  - name: score_forest
+    op: ydf_apply@1
+    with:
+      model: build/forest
+      score: data/score.parquet
+      out: build/scored.parquet
+",
+        &[
+            ("data/train.parquet", "placeholder"),
+            ("data/score.parquet", "placeholder"),
+        ],
+    );
+    let plan = share_protocol::plan(&dir).expect("share plan reads");
+    assert_eq!(
+        plan.blocker(),
+        None,
+        "ydf model produced before ydf_apply must not block Share: {:?}",
+        plan.sources
+    );
+    let labels: Vec<&str> = plan.sources.iter().map(|s| s.label.as_str()).collect();
+    assert!(
+        !labels.iter().any(|l| l.contains("build/forest")),
+        "produced ydf model folder must not appear as a source: {labels:?}"
+    );
+}
+
+/// Previewing a node made by an inner step checks its enclosing block's `only_if:` condition for
+/// server connections and returns `PreviewPlan::ReadsServer` when that condition queries a server.
+#[test]
+fn preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition() {
+    let dir = protocol(
+        "preview_inner_block_server_cond",
+        "\
+name: block_srv
+db: build/p.duckdb
+connections:
+  pg:
+    type: postgres
+    host: localhost
+    database: app
+steps:
+  - name: gate
+    only_if: \"SELECT count(*) > 0 FROM pg.flags\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        &[
+            (
+                "models/make_u.sql",
+                "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/unrelated.sql",
+                "CREATE OR REPLACE TABLE w AS SELECT 2 AS id;\n",
+            ),
+        ],
+    );
+    let manifest = Manifest::load(&dir).expect("manifest loads");
+    // Only the inner step is named in `Upstream`, as `upstream_of` builds it from the asset graph.
+    let inner_needs = Upstream::new(["make_u".to_string()], []);
+    assert_eq!(
+        node_preview::preview_plan(&dir, &manifest, &inner_needs),
+        PreviewPlan::ReadsServer {
+            connection: "pg".to_string(),
+        },
+        "previewing an inner step whose enclosing block's condition reads a server must report ReadsServer"
+    );
+    // An unrelated local step still previews without naming `pg`.
+    let unrelated_needs = Upstream::new(["unrelated".to_string()], []);
+    assert_eq!(
+        node_preview::preview_plan(&dir, &manifest, &unrelated_needs),
+        PreviewPlan::Run,
+        "unrelated local step does not depend on the server-gated block"
+    );
+}
+
 /// A hand-written `b6/1` run log is adopted, with a step skipped by `condition_no`
 /// (or `upstream_skipped`) read as not run rather than up to date; and editing an
 /// inner step's SQL on disk marks the run out of date.

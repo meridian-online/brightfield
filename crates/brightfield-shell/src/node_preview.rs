@@ -144,6 +144,65 @@ impl Upstream {
         }
         self.steps.contains(step) || out.is_some_and(|out| self.files.contains(plain(out)))
     }
+
+    /// `self` widened to include any enclosing block whose inner step is needed
+    /// and, when `reading` is provided, steps that produce assets read by a
+    /// needed block's condition or list.
+    pub(crate) fn with_enclosing_blocks(
+        &self,
+        dir: &Path,
+        manifest: &arc::spec::Manifest,
+        reading: Option<&arc::spec::ProtocolReading>,
+    ) -> Self {
+        if self.steps.is_empty() && self.files.is_empty() {
+            return self.clone();
+        }
+        let mut widened = self.clone();
+        for block in manifest.blocks() {
+            let inner_needed = block
+                .steps
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|child| widened.needs(&child.name, file_written(dir, child).as_deref()));
+            if inner_needed {
+                widened.steps.insert(block.name.clone());
+            }
+        }
+        if let Some(reading) = reading {
+            loop {
+                let mut added = false;
+                let needed_reads: BTreeSet<&str> = reading
+                    .steps
+                    .iter()
+                    .filter(|s| {
+                        s.kind != arc::spec::StepKind::Hook && widened.steps.contains(&s.name)
+                    })
+                    .flat_map(|s| s.reads.iter().chain(&s.changes).map(String::as_str))
+                    .collect();
+                for s in &reading.steps {
+                    if s.kind == arc::spec::StepKind::Hook || widened.steps.contains(&s.name) {
+                        continue;
+                    }
+                    if s.creates
+                        .iter()
+                        .chain(&s.changes)
+                        .any(|asset| needed_reads.contains(asset.as_str()))
+                    {
+                        widened.steps.insert(s.name.clone());
+                        if let Some(block) = manifest.block_of(&s.name) {
+                            widened.steps.insert(block.name.clone());
+                        }
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
+                }
+            }
+        }
+        widened
+    }
 }
 
 /// A step of a manifest that a run would read over the network for: one whose
@@ -274,21 +333,32 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`).
 #[must_use]
 pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> PreviewPlan {
-    let mut landed_server: Option<String> = None;
-    if crate::preview_connections::has_server_connection(manifest) {
-        let reading = arc::spec::read_protocol(
-            dir,
-            &arc::spec::ReadOptions {
-                duckdb: crate::run::reading_duckdb(),
-            },
+    let has_server = crate::preview_connections::has_server_connection(manifest);
+    let reading = if has_server || manifest.blocks().next().is_some() {
+        Some(
+            arc::spec::read_protocol(
+                dir,
+                &arc::spec::ReadOptions {
+                    duckdb: crate::run::reading_duckdb(),
+                },
+            )
+            .unwrap_or_else(|_| arc::spec::ProtocolReading {
+                name: manifest.name.clone(),
+                steps: Vec::new(),
+                assets: Vec::new(),
+                warnings: Vec::new(),
+                connections: Vec::new(),
+            }),
         )
-        .unwrap_or_else(|_| arc::spec::ProtocolReading {
-            name: manifest.name.clone(),
-            steps: Vec::new(),
-            assets: Vec::new(),
-            warnings: Vec::new(),
-            connections: Vec::new(),
-        });
+    } else {
+        None
+    };
+    let widened = needs.with_enclosing_blocks(dir, manifest, reading.as_ref());
+    let needs = &widened;
+
+    let mut landed_server: Option<String> = None;
+    if has_server {
+        let reading = reading.as_ref().expect("reading loaded for server check");
         let landed = arc::spec::protocol_db_path(dir)
             .ok()
             .and_then(|db| crate::preview_connections::landed_relations(&db).ok())
@@ -301,12 +371,9 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
                 continue;
             }
             let sql = crate::preview_connections::step_sql_text(dir, step);
-            let Some(connection) = crate::preview_connections::server_reached(
-                manifest,
-                &reading,
-                step,
-                sql.as_deref(),
-            ) else {
+            let Some(connection) =
+                crate::preview_connections::server_reached(manifest, reading, step, sql.as_deref())
+            else {
                 continue;
             };
             let creates: &[String] = reading
@@ -637,6 +704,21 @@ pub fn sample_run(
         }
     }
     // Last first, so each index still names its step or block.
+    let block_reading = (manifest.blocks().next().is_some()).then(|| {
+        arc::spec::read_protocol(
+            dir,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .ok()
+    });
+    let widened = needs.with_enclosing_blocks(
+        dir,
+        &manifest,
+        block_reading.as_ref().and_then(Option::as_ref),
+    );
+    let needs = &widened;
     let sampled: BTreeSet<&str> = fetches.iter().map(|step| step.name.as_str()).collect();
     let mut edits: Vec<arc::spec::SpecEdit> = Vec::new();
     // top level: builds SpecEdit::Delete indices for unneeded top-level steps and blocks in the copy.

@@ -1901,7 +1901,10 @@ fn plan_manifest_operator_edit(
         ] {
             if (key == "schema" && op_base == "describe_write")
                 || (key == "model"
-                    && matches!(op_base, "statsforecast" | "sklearn_linear" | "sklearn_mlp"))
+                    && matches!(
+                        op_base,
+                        "statsforecast" | "sklearn_linear" | "sklearn_mlp" | "ydf"
+                    ))
             {
                 continue;
             }
@@ -2286,7 +2289,10 @@ fn collect_operator_step(
     ] {
         if (key == "schema" && op_base == "describe_write")
             || (key == "model"
-                && matches!(op_base, "statsforecast" | "sklearn_linear" | "sklearn_mlp"))
+                && matches!(
+                    op_base,
+                    "statsforecast" | "sklearn_linear" | "sklearn_mlp" | "ydf"
+                ))
         {
             continue;
         }
@@ -2391,7 +2397,7 @@ fn collect_operator_step(
             record_produced_target(canonical_dir, target, false, produced);
         }
     }
-    if op_base == "sklearn_mlp" {
+    if matches!(op_base, "sklearn_mlp" | "ydf") {
         if let Some(target) = with.get("model").and_then(serde_yaml::Value::as_str) {
             record_produced_target(canonical_dir, target, true, produced);
         }

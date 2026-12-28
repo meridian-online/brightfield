@@ -344,6 +344,21 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
     let Ok(original) = arc::spec::Manifest::load(dir) else {
         return false;
     };
+    let block_reading = (original.blocks().next().is_some()).then(|| {
+        arc::spec::read_protocol(
+            dir,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .ok()
+    });
+    let widened = needs.with_enclosing_blocks(
+        dir,
+        &original,
+        block_reading.as_ref().and_then(Option::as_ref),
+    );
+    let needs = &widened;
     let Ok(manifest) = crate::preview_writes::strip_for_sample_secret_check(dir, &original, needs)
     else {
         return true;
