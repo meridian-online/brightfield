@@ -704,6 +704,44 @@ pub fn sample_run(
             ));
         }
     }
+    // Needed network steps whose output file is already on disk (such as under
+    // `build/`, which `copy_folder` skips) are copied into the scratch folder
+    // and removed from its manifest so the preview does not re-fetch them
+    // (`preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition`).
+    let on_disk_fetches: Vec<(&str, String)> = manifest
+        .leaves()
+        .into_iter()
+        .filter_map(|step| {
+            let block_needed = manifest
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None));
+            let nested = step
+                .with
+                .as_ref()
+                .and_then(|with| with.get("protocol"))
+                .and_then(serde_yaml::Value::as_str);
+            let op = step.op.as_deref().filter(|op| {
+                is_network_op(op) || crate::preview_writes::sends_rows(dir, op, nested)
+            })?;
+            let reads_again = READS_EVERY_RUN.contains(&op.split_once('@').map_or(op, |(n, _)| n));
+            if reads_again {
+                return None;
+            }
+            let out = written_by(step)?;
+            if !needs.needs(&step.name, Some(&out)) && !block_needed {
+                return None;
+            }
+            dir.join(&out).exists().then_some((step.name.as_str(), out))
+        })
+        .collect();
+    for (_, out) in &on_disk_fetches {
+        if !stays_inside(out) {
+            return Err(format!(
+                "{out} is outside the Protocol's folder, so a sample would write it. A \
+                 full run shows this node."
+            ));
+        }
+    }
     let name = dir
         .file_name()
         .map_or_else(|| "protocol".into(), std::ffi::OsStr::to_os_string);
@@ -715,6 +753,43 @@ pub fn sample_run(
         .unwrap_or_default();
     copy_folder(dir, &folder, &skip, true)
         .map_err(|e| format!("could not copy the Protocol to sample it: {e}"))?;
+
+    if !on_disk_fetches.is_empty() {
+        let canon_dir = dir.canonicalize().ok();
+        for (_, out) in &on_disk_fetches {
+            let src = dir.join(out);
+            let dst = folder.join(out);
+            if dst.exists() {
+                continue;
+            }
+            if std::fs::symlink_metadata(&src)
+                .ok()
+                .is_some_and(|m| m.file_type().is_symlink())
+            {
+                return Err(format!(
+                    "{out} links outside the Protocol's folder, so a preview does not copy it."
+                ));
+            }
+            if let (Some(base), Ok(resolved)) = (canon_dir.as_ref(), src.canonicalize()) {
+                if !resolved.starts_with(base) {
+                    return Err(format!(
+                        "{out} is outside the Protocol's folder, so a preview does not copy it."
+                    ));
+                }
+            }
+            if src.is_dir() {
+                copy_folder(&src, &dst, &[], false)
+                    .map_err(|e| format!("could not copy {out} for preview: {e}"))?;
+            } else {
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("could not prepare folder for {out}: {e}"))?;
+                }
+                std::fs::copy(&src, &dst)
+                    .map_err(|e| format!("could not copy {out} for preview: {e}"))?;
+            }
+        }
+    }
 
     if !fetches.is_empty() {
         let ua = crate::user_agent::brightfield_user_agent();
@@ -739,7 +814,11 @@ pub fn sample_run(
         }
     }
     // Last first, so each index still names its step or block.
-    let sampled: BTreeSet<&str> = fetches.iter().map(|step| step.name.as_str()).collect();
+    let sampled: BTreeSet<&str> = fetches
+        .iter()
+        .map(|step| step.name.as_str())
+        .chain(on_disk_fetches.iter().map(|(name, _)| *name))
+        .collect();
     let mut edits: Vec<arc::spec::SpecEdit> = Vec::new();
     // top level: builds SpecEdit::Delete indices for unneeded top-level steps and blocks in the copy.
     for (at, step) in manifest.top_level_steps().iter().enumerate().rev() {

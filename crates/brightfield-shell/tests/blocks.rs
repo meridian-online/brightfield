@@ -863,6 +863,106 @@ steps:
     );
     assert!(own_dir.join("models/03_make_u.sql").is_file());
     assert!(own_dir.join("models/05_per_item.sql").is_file());
+
+    // 4. Putting back a reader when both inner steps of a two-step `for_each` block are
+    //    drafted for removal: the remaining removals together delete the block and its
+    //    `<block>_items` table, so putting back the reader raises `PUT_BACK_REFUSED`.
+    let putback_csv_dir = scratch().join("work").join("own_block_putback_csv");
+    let _ = std::fs::remove_dir_all(&putback_csv_dir);
+    std::fs::create_dir_all(&putback_csv_dir).expect("putback csv dir");
+    let putback_csv = putback_csv_dir.join("own_putback.csv");
+    std::fs::write(&putback_csv, "id,val\n1,10\n2,20\n").expect("write putback csv");
+
+    let mut win_pb = scenes::Window::open(Boot::empty());
+    win_pb.settle();
+    win_pb.open_path(&putback_csv);
+    let pb_dir = win_pb
+        .app
+        .own_protocol()
+        .expect("putback CSV opens as own-files Protocol")
+        .dir
+        .clone();
+    let pb_base =
+        std::fs::read_to_string(pb_dir.join("arcform.yaml")).expect("read putback manifest");
+    let mut pb_doc: serde_yaml::Value = serde_yaml::from_str(&pb_base).expect("parse pb yaml");
+    let pb_extra: serde_yaml::Sequence = serde_yaml::from_str(
+        "\
+- name: fetch_pair
+  for_each:
+    values: [a, b]
+    key: item
+  steps:
+    - name: first_part
+      sql: models/03_first_part.sql
+    - name: second_part
+      sql: models/04_second_part.sql
+- name: read_pair_items
+  sql: models/05_read_pair_items.sql
+",
+    )
+    .expect("parse pb extra");
+    pb_doc
+        .get_mut("steps")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+        .expect("pb steps")
+        .extend(pb_extra);
+    std::fs::write(
+        pb_dir.join("arcform.yaml"),
+        serde_yaml::to_string(&pb_doc).expect("serialise pb yaml"),
+    )
+    .expect("write pb manifest");
+    std::fs::write(
+        pb_dir.join("models/03_first_part.sql"),
+        "CREATE OR REPLACE TABLE \"first_part\" AS\nSELECT * FROM own_putback;\n",
+    )
+    .expect("write first_part");
+    std::fs::write(
+        pb_dir.join("models/04_second_part.sql"),
+        "CREATE OR REPLACE TABLE \"second_part\" AS\nSELECT * FROM own_putback;\n",
+    )
+    .expect("write second_part");
+    std::fs::write(
+        pb_dir.join("models/05_read_pair_items.sql"),
+        "CREATE OR REPLACE TABLE \"read_pair_items\" AS\nSELECT * FROM fetch_pair_items;\n",
+    )
+    .expect("write read_pair_items");
+
+    let mut win_pb = scenes::Window::open(Boot::empty());
+    win_pb.settle();
+    win_pb.open_path(&putback_csv);
+    if win_pb.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win_pb.app.open_queue().ask_verb("cycle-spine-width");
+        win_pb.settle();
+    }
+    // Remove reader first, then both inner steps of `fetch_pair`.
+    for step in ["read_pair_items", "first_part", "second_part"] {
+        click_step(&mut win_pb, step);
+        win_pb.press("d d");
+        assert!(
+            win_pb.app.protocol_model().is_removing(step),
+            "{step} should be drafted for removal"
+        );
+    }
+    // Trying to put `read_pair_items` back while both inner steps are still removing must fail.
+    click_step(&mut win_pb, "read_pair_items");
+    win_pb.press("d d");
+    let pb_banner = win_pb
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == brightfield_shell::window::PUT_BACK_REFUSED)
+        .expect("putting back reader while both inner steps delete the block must be refused")
+        .body
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        pb_banner.contains("first_part") && pb_banner.contains("second_part"),
+        "put-back refusal should name the inner removals: {pb_banner}"
+    );
+    assert!(
+        win_pb.app.protocol_model().is_removing("read_pair_items"),
+        "reader must remain drafted for removal after refused put-back"
+    );
 }
 
 /// Reopening an own-files Protocol whose manifest keeps a block or wait step that the pinned
@@ -1359,6 +1459,70 @@ steps:
         "sample database written at {}",
         sample_db.display()
     );
+
+    // For a Protocol with an on-disk top-level `http_fetch` under `build/` plus an unrelated
+    // local block, an isolated preview copies the on-disk file and sends zero HTTP requests.
+    let server = CountingServer::start();
+    let on_disk_dir = protocol(
+        "preview_isolated_on_disk_fetch",
+        &format!(
+            "\
+name: on_disk_fetch_iso
+db: build/p.duckdb
+steps:
+  - name: fetch_data
+    op: http_fetch@1
+    with:
+      url: \"{}/data.csv\"
+      out: build/data.csv
+  - name: read_data
+    sql: models/read_data.sql
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+",
+            server.addr
+        ),
+        &[
+            ("build/data.csv", "id,val\n1,42\n"),
+            (
+                "models/read_data.sql",
+                "CREATE OR REPLACE TABLE loaded AS SELECT * FROM read_csv('build/data.csv');\n",
+            ),
+            (
+                "models/make_u.sql",
+                "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+            ),
+        ],
+    );
+    let on_disk_manifest = Manifest::load(&on_disk_dir).expect("on-disk manifest loads");
+    let read_needs = Upstream::new(
+        ["fetch_data".to_string(), "read_data".to_string()],
+        ["build/data.csv".to_string()],
+    );
+    assert_eq!(
+        node_preview::preview_plan(&on_disk_dir, &on_disk_manifest, &read_needs),
+        PreviewPlan::Isolated,
+        "reader of on-disk fetch beside unneeded block plans as Isolated"
+    );
+    let iso_scratch = scratch().join("work").join("on_disk_fetch_iso_sample");
+    let _ = std::fs::remove_dir_all(&iso_scratch);
+    std::fs::create_dir_all(&iso_scratch).expect("iso scratch dir");
+    let iso_dir = node_preview::sample_run(&on_disk_dir, &runner(), &iso_scratch, &read_needs)
+        .expect("isolated sample_run succeeds using on-disk fetch file");
+    assert_eq!(
+        server.hits(),
+        0,
+        "isolated preview must not re-fetch an already on-disk file"
+    );
+    let iso_db = iso_dir.join("build/p.duckdb");
+    let conn = duckdb::Connection::open(&iso_db).expect("opens isolated preview db");
+    let val: i64 = conn
+        .query_row("SELECT val FROM loaded", [], |row| row.get(0))
+        .expect("reads loaded table from isolated preview");
+    assert_eq!(val, 42, "isolated preview used the on-disk file");
 }
 
 /// Share's plan treats `{{column}}` placeholders inside a `for_each` block as glob patterns:

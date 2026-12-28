@@ -895,15 +895,18 @@ impl MeridianApp {
             let remaining_set = model.expanded_removing(&remaining);
             let step_scope = model.removal_scope_of(step, &remaining_set);
             let read: Vec<String> = remaining
-                .into_iter()
+                .iter()
                 .filter(|other| {
-                    let other_scope =
-                        model.removal_scope_of(other, &std::collections::BTreeSet::new());
+                    let without_other: Vec<String> =
+                        remaining.iter().filter(|s| *s != *other).cloned().collect();
+                    let already = model.expanded_removing(&without_other);
+                    let other_scope = model.removal_scope_of(other, &already);
                     model
                         .readers_of_set(&other_scope)
                         .iter()
                         .any(|r| step_scope.contains(r))
                 })
+                .cloned()
                 .collect();
             if read.is_empty() {
                 self.notifications.dismiss(banner);
