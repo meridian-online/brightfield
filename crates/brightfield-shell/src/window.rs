@@ -309,6 +309,10 @@ struct ChartView {
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
+    /// The Inspector's Change section, while it is open.
+    change: Option<crate::change_pane::ChangePane>,
+    /// Draws the Change section's small pictures.
+    change_worker: crate::four_square::FourSquareWorker,
     /// The draft chart the document holds, when it holds one: a chart no
     /// file holds yet, over the table [`crate::draft::ChartDraft::table`].
     draft: Option<crate::draft::ChartDraft>,
@@ -1787,6 +1791,8 @@ impl MeridianApp {
                 draft: None,
                 four_square: None,
                 four_square_worker: crate::four_square::FourSquareWorker::default(),
+                change: None,
+                change_worker: crate::four_square::FourSquareWorker::default(),
                 four_square_activity_live: false,
                 draft_stash: None,
                 cell_picked: None,
@@ -2489,6 +2495,10 @@ impl MeridianApp {
     }
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
+        // The Change section is about a part of the chart that has gone. Its
+        // rail is not put back: the ask below is another document's.
+        self.charts.change = None;
+        self.charts.change_worker.withdraw();
         self.step_sql_read = None;
         self.cte_measure.reset();
         self.sink_output_dir_cache = None;
@@ -3955,6 +3965,7 @@ mod apply;
 mod asset_gate;
 mod boot;
 mod canvas_panes;
+mod change_host;
 mod chart_choice;
 mod chart_rename_sheet;
 mod closing;

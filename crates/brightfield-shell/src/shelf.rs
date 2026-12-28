@@ -189,7 +189,8 @@ pub use settings::{
     TICKS_ROW, TIME_SCALE, TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
 };
 pub(crate) use settings::{
-    coloured_marks_of, drawn_colour_range, mark_option_is_the_files, mark_reads_colour_data,
+    coloured_marks_of, drawn_colour_range, log_refusal, mark_option_is_the_files,
+    mark_reads_colour_data,
 };
 
 /// What a channel with no column reads.
