@@ -564,13 +564,13 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // `protocol_archive` checks them on unpack.
     let mut processed_sql = HashSet::new();
     for (step, sql_path) in steps.iter().zip(step_sql_paths) {
-        let in_for_each = manifest
+        let enclosing_for_each = manifest
             .block_of(&step.name)
-            .is_some_and(|block| block.for_each.is_some());
+            .and_then(|block| block.for_each.as_ref());
         collect_operator_step(
             &canonical_dir,
             step,
-            in_for_each,
+            enclosing_for_each,
             &mut produced,
             &mut builder,
         );
@@ -609,7 +609,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
                     collect_sql_text(
                         &canonical_dir,
                         text,
-                        in_for_each,
+                        enclosing_for_each,
                         &written_catalogs,
                         &mut produced,
                         &mut builder,
@@ -625,7 +625,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
             collect_sql_text(
                 &canonical_dir,
                 text,
-                false,
+                None,
                 &written_catalogs,
                 &mut produced,
                 &mut builder,
@@ -1911,6 +1911,35 @@ fn input_names_a_table(op_base: &str) -> bool {
     )
 }
 
+/// Whether the operator `op_base` writes its `model:` key instead of reading it as an input.
+fn operator_model_is_output(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "statsforecast" | "sklearn_linear" | "sklearn_mlp" | "ydf"
+    )
+}
+
+/// Extra file/directory input keys in `with:` beyond the shared key list, keyed by base operator
+/// name. Shared by [`plan_manifest_operator_edit`] and [`collect_operator_step`].
+fn operator_extra_inputs(op_base: &str) -> &'static [&'static str] {
+    match op_base {
+        "surprise" => &["ratings", "pairs"],
+        "ydf" | "sklearn_mlp" => &["train", "score"],
+        "ydf_apply" => &["score"],
+        "highs" => &["variables", "constraints", "coefficients", "quadratic"],
+        "model_store" => &["from"],
+        _ => &[],
+    }
+}
+
+/// Whether `input:` for `op_base` names a file even without an extension check.
+fn operator_input_is_file(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "umap_project" | "statsforecast" | "find_topics" | "hmmlearn" | "rules" | "reduce_columns"
+    )
+}
+
 /// Rewrite operator step input paths in `arcform.yaml` when any match `replacements` or name an
 /// inside source by an absolute or escaping path. Returns `None` when no operator input changes.
 fn plan_manifest_operator_edit(
@@ -1967,11 +1996,7 @@ fn plan_manifest_operator_edit(
             "path",
         ] {
             if (key == "schema" && op_base == "describe_write")
-                || (key == "model"
-                    && matches!(
-                        op_base,
-                        "statsforecast" | "sklearn_linear" | "sklearn_mlp" | "ydf"
-                    ))
+                || (key == "model" && operator_model_is_output(op_base))
             {
                 continue;
             }
@@ -1982,15 +2007,7 @@ fn plan_manifest_operator_edit(
             }
         }
 
-        let extra_inputs: &[&str] = match op_base {
-            "surprise" => &["ratings", "pairs"],
-            "ydf_apply" => &["score"],
-            "sklearn_mlp" => &["train", "score"],
-            "highs" => &["variables", "constraints", "coefficients", "quadratic"],
-            "model_store" => &["from"],
-            _ => &[],
-        };
-        for key in extra_inputs {
+        for key in operator_extra_inputs(op_base) {
             if let Some(val) = with.get_mut(serde_yaml::Value::String((*key).to_string())) {
                 if rewrite_str(val) {
                     changed += 1;
@@ -2001,15 +2018,8 @@ fn plan_manifest_operator_edit(
         if !input_names_a_table(op_base) {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
-                    matches!(
-                        op_base,
-                        "umap_project"
-                            | "statsforecast"
-                            | "find_topics"
-                            | "hmmlearn"
-                            | "rules"
-                            | "reduce_columns"
-                    ) || looks_like_operator_file(canonical_dir, input)
+                    operator_input_is_file(op_base)
+                        || looks_like_operator_file(canonical_dir, input)
                 });
                 if should_check && rewrite_str(val) {
                     changed += 1;
@@ -2230,6 +2240,15 @@ fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
         .chain(&manifest.hooks.on_failure)
         .chain(&manifest.hooks.on_exit);
     for step in all_steps {
+        if let Some(wait) = &step.wait {
+            for val in wait.r#for.headers_env.values() {
+                if let Some(var) = val.as_str() {
+                    push(var);
+                } else if let Some(var) = val.get("env").and_then(serde_yaml::Value::as_str) {
+                    push(var);
+                }
+            }
+        }
         if step_sql_file(step).is_some() {
             continue;
         }
@@ -2298,12 +2317,66 @@ fn check_inline_sql_paths(
         collect_sql_text(
             canonical_dir,
             sql,
-            false,
+            None,
             written_catalogs,
             produced,
             builder,
         );
     }
+}
+
+/// Substitute inline `for_each.values` into a path holding `{{column}}` placeholders.
+///
+/// Returns `Some(paths)` when `for_each.values` is present and non-empty and each item resolves
+/// each placeholder in `path`, or `None` when values come from a table/file or a placeholder
+/// cannot be resolved inline.
+fn expand_inline_for_each(path: &str, for_each: &arc::spec::ForEach) -> Option<Vec<String>> {
+    let items = for_each.values.as_deref()?;
+    if items.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = HashSet::new();
+    for item in items {
+        let mut rendered = String::with_capacity(path.len());
+        let mut rest = path;
+        while let Some(open) = rest.find("{{") {
+            rendered.push_str(&rest[..open]);
+            let after_open = &rest[open + 2..];
+            let close = after_open.find("}}")?;
+            let col = after_open[..close].trim();
+            if col.is_empty() {
+                return None;
+            }
+            let val = match item {
+                serde_yaml::Value::Mapping(map) => {
+                    map.get(serde_yaml::Value::String(col.to_string()))?
+                }
+                scalar if col == for_each.key => scalar,
+                _ => return None,
+            };
+            let piece = match val {
+                serde_yaml::Value::String(s) => s.clone(),
+                serde_yaml::Value::Number(n) => n.to_string(),
+                serde_yaml::Value::Bool(b) => b.to_string(),
+                _ => return None,
+            };
+            rendered.push_str(&piece);
+            rest = &after_open[close + 2..];
+        }
+        rendered.push_str(rest);
+        if seen.insert(rendered.clone()) {
+            out.push(rendered);
+        }
+    }
+    Some(out)
+}
+
+/// Whether a glob pattern from template expansion has no folder or fixed stem (such as `*` or
+/// `./*`), which would match unrelated top-level files like `arcform.yaml`.
+fn is_bare_top_level_wildcard(pattern: &str) -> bool {
+    let trimmed = pattern.trim_start_matches("./");
+    !trimmed.is_empty() && trimmed.chars().all(|c| c == '*')
 }
 
 /// Replace `{{column}}` template placeholders in a `for_each` path with `*` so Share treats
@@ -2331,12 +2404,66 @@ fn expand_template_placeholders(path: &str, in_for_each: bool) -> std::borrow::C
     std::borrow::Cow::Owned(out)
 }
 
+/// Classify a source path from inside an optional `for_each` block: inline `values:` are
+/// substituted into concrete paths; otherwise `{{column}}` becomes `*`, refusing a bare
+/// top-level wildcard that cannot identify which files are read.
+fn classify_for_each_source(
+    canonical_dir: &Path,
+    raw: &str,
+    for_each: Option<&arc::spec::ForEach>,
+    produced: &Produced,
+    builder: &mut PlanBuilder,
+) {
+    let Some(fe) = for_each.filter(|_| raw.contains("{{")) else {
+        classify_source(canonical_dir, Path::new(""), raw, produced, builder);
+        return;
+    };
+    if let Some(paths) = expand_inline_for_each(raw, fe) {
+        for path in paths {
+            classify_source(canonical_dir, Path::new(""), &path, produced, builder);
+        }
+        return;
+    }
+    let expanded = expand_template_placeholders(raw, true);
+    if is_bare_top_level_wildcard(&expanded) {
+        builder.push_refused(format!(
+            "{raw} in a for_each block is a bare placeholder, so Share cannot tell which files it reads."
+        ));
+    } else {
+        classify_source(canonical_dir, Path::new(""), &expanded, produced, builder);
+    }
+}
+
+/// Record a produced output target from inside an optional `for_each` block, recording both
+/// concrete targets for inline `values:` and the non-bare wildcard pattern for downstream globs.
+fn record_for_each_output(
+    canonical_dir: &Path,
+    raw: &str,
+    force_dir: bool,
+    for_each: Option<&arc::spec::ForEach>,
+    produced: &mut Produced,
+) {
+    let Some(fe) = for_each.filter(|_| raw.contains("{{")) else {
+        record_produced_target(canonical_dir, raw, force_dir, produced);
+        return;
+    };
+    if let Some(paths) = expand_inline_for_each(raw, fe) {
+        for path in paths {
+            record_produced_target(canonical_dir, &path, force_dir, produced);
+        }
+    }
+    let expanded = expand_template_placeholders(raw, true);
+    if !is_bare_top_level_wildcard(&expanded) {
+        record_produced_target(canonical_dir, &expanded, force_dir, produced);
+    }
+}
+
 /// Record remote URLs, local inputs, and local intermediate outputs declared by an operator step's
 /// `with:` (`operator_inputs_and_produces_are_classified`).
 fn collect_operator_step(
     canonical_dir: &Path,
     step: &arc::spec::Step,
-    in_for_each: bool,
+    for_each: Option<&arc::spec::ForEach>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
@@ -2346,12 +2473,10 @@ fn collect_operator_step(
     let op = step.op.as_deref().unwrap_or_default();
     let op_base = op.split('@').next().unwrap_or(op);
     let classify_input = |raw: &str, produced: &Produced, builder: &mut PlanBuilder| {
-        let expanded = expand_template_placeholders(raw, in_for_each);
-        classify_source(canonical_dir, Path::new(""), &expanded, produced, builder);
+        classify_for_each_source(canonical_dir, raw, for_each, produced, builder);
     };
     let record_output = |raw: &str, force_dir: bool, produced: &mut Produced| {
-        let expanded = expand_template_placeholders(raw, in_for_each);
-        record_produced_target(canonical_dir, &expanded, force_dir, produced);
+        record_for_each_output(canonical_dir, raw, force_dir, for_each, produced);
     };
 
     for key in ["url", "from"] {
@@ -2396,11 +2521,7 @@ fn collect_operator_step(
         "path",
     ] {
         if (key == "schema" && op_base == "describe_write")
-            || (key == "model"
-                && matches!(
-                    op_base,
-                    "statsforecast" | "sklearn_linear" | "sklearn_mlp" | "ydf"
-                ))
+            || (key == "model" && operator_model_is_output(op_base))
         {
             continue;
         }
@@ -2409,15 +2530,7 @@ fn collect_operator_step(
         }
     }
 
-    let extra_inputs: &[&str] = match op_base {
-        "surprise" => &["ratings", "pairs"],
-        "ydf_apply" => &["score"],
-        "sklearn_mlp" => &["train", "score"],
-        "highs" => &["variables", "constraints", "coefficients", "quadratic"],
-        "model_store" => &["from"],
-        _ => &[],
-    };
-    for key in extra_inputs {
+    for key in operator_extra_inputs(op_base) {
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
             classify_input(path, produced, builder);
         }
@@ -2428,16 +2541,7 @@ fn collect_operator_step(
     // (including schema-qualified `silver.orders`).
     if !input_names_a_table(op_base) {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-            if matches!(
-                op_base,
-                "umap_project"
-                    | "statsforecast"
-                    | "find_topics"
-                    | "hmmlearn"
-                    | "rules"
-                    | "reduce_columns"
-            ) || looks_like_operator_file(canonical_dir, input)
-            {
+            if operator_input_is_file(op_base) || looks_like_operator_file(canonical_dir, input) {
                 classify_input(input, produced, builder);
             }
         }
@@ -2628,7 +2732,7 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
 fn collect_sql_text(
     canonical_dir: &Path,
     text: &str,
-    in_for_each: bool,
+    for_each: Option<&arc::spec::ForEach>,
     written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
@@ -2639,42 +2743,55 @@ fn collect_sql_text(
     for file_ref in refs {
         match file_ref {
             SqlFileRef::Output { path, kind } => {
-                let expanded = expand_template_placeholders(&path, in_for_each);
-                if matches!(
-                    classify_uri(&expanded),
-                    SourceKind::Remote(_) | SourceKind::InMemory
-                ) {
-                    continue;
-                }
-                if absolute_local(&expanded) || escapes(Path::new(""), &expanded) {
-                    continue;
-                }
-                if expanded.contains('*') {
-                    record_produced_target(
-                        canonical_dir,
-                        &expanded,
-                        !matches!(kind, OutputKind::File),
-                        produced,
-                    );
-                    continue;
-                }
-                let resolved = resolve_with_symlinks(&canonical_dir.join(expanded.as_ref()));
-                if resolved.starts_with(canonical_dir) {
-                    match kind {
-                        OutputKind::WholeDir => produced.insert_whole_dir(resolved),
-                        OutputKind::PartitionedDir => produced.insert_partitioned_dir(resolved),
-                        OutputKind::PartialDir => produced.insert_partial_dir(resolved),
-                        OutputKind::File if resolved.is_dir() => {
-                            produced.insert_partial_dir(resolved);
-                        }
-                        OutputKind::File => produced.insert_file(resolved),
+                let record_one = |candidate: &str, produced: &mut Produced| {
+                    if matches!(
+                        classify_uri(candidate),
+                        SourceKind::Remote(_) | SourceKind::InMemory
+                    ) {
+                        return;
                     }
+                    if absolute_local(candidate) || escapes(Path::new(""), candidate) {
+                        return;
+                    }
+                    if candidate.contains('*') {
+                        if !is_bare_top_level_wildcard(candidate) {
+                            record_produced_target(
+                                canonical_dir,
+                                candidate,
+                                !matches!(kind, OutputKind::File),
+                                produced,
+                            );
+                        }
+                        return;
+                    }
+                    let resolved = resolve_with_symlinks(&canonical_dir.join(candidate));
+                    if resolved.starts_with(canonical_dir) {
+                        match kind {
+                            OutputKind::WholeDir => produced.insert_whole_dir(resolved),
+                            OutputKind::PartitionedDir => produced.insert_partitioned_dir(resolved),
+                            OutputKind::PartialDir => produced.insert_partial_dir(resolved),
+                            OutputKind::File if resolved.is_dir() => {
+                                produced.insert_partial_dir(resolved);
+                            }
+                            OutputKind::File => produced.insert_file(resolved),
+                        }
+                    }
+                };
+                if let Some(fe) = for_each.filter(|_| path.contains("{{")) {
+                    if let Some(paths) = expand_inline_for_each(&path, fe) {
+                        for p in paths {
+                            record_one(&p, produced);
+                        }
+                    }
+                    let expanded = expand_template_placeholders(&path, true);
+                    record_one(&expanded, produced);
+                } else {
+                    record_one(&path, produced);
                 }
             }
             SqlFileRef::Source(literal) => {
                 handled.insert(literal.clone());
-                let expanded = expand_template_placeholders(&literal, in_for_each);
-                classify_source(canonical_dir, Path::new(""), &expanded, produced, builder);
+                classify_for_each_source(canonical_dir, &literal, for_each, produced, builder);
             }
             SqlFileRef::Attach {
                 path,
@@ -2687,23 +2804,83 @@ fn collect_sql_text(
                 if let Some(dp) = &data_path {
                     handled.insert(dp.clone());
                 }
-                let expanded_path = expand_template_placeholders(&path, in_for_each);
-                let expanded_dp = data_path
-                    .as_deref()
-                    .map(|dp| expand_template_placeholders(dp, in_for_each));
-                classify_attach(
-                    canonical_dir,
-                    AttachTarget {
-                        raw: &expanded_path,
-                        read_only,
-                        alias: alias.as_deref(),
-                        data_path: expanded_dp.as_deref(),
-                        attach_type: attach_type.as_deref(),
-                    },
-                    written_catalogs,
-                    produced,
-                    builder,
-                );
+                let has_template =
+                    path.contains("{{") || data_path.as_deref().is_some_and(|dp| dp.contains("{{"));
+                if let Some(fe) = for_each.filter(|_| has_template) {
+                    if let Some(paths) = expand_inline_for_each(&path, fe) {
+                        let dps = data_path
+                            .as_deref()
+                            .map(|dp| expand_inline_for_each(dp, fe));
+                        if dps.as_ref().is_none_or(Option::is_some) {
+                            let dp_list = dps.and_then(|o| o);
+                            let count = paths.len().max(dp_list.as_ref().map_or(0, Vec::len));
+                            for idx in 0..count {
+                                let Some(p) = paths.get(idx).or_else(|| paths.first()) else {
+                                    break;
+                                };
+                                let dp = dp_list
+                                    .as_ref()
+                                    .and_then(|list| list.get(idx).or_else(|| list.first()))
+                                    .map(String::as_str);
+                                classify_attach(
+                                    canonical_dir,
+                                    AttachTarget {
+                                        raw: p,
+                                        read_only,
+                                        alias: alias.as_deref(),
+                                        data_path: dp,
+                                        attach_type: attach_type.as_deref(),
+                                    },
+                                    written_catalogs,
+                                    produced,
+                                    builder,
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    let expanded_path = expand_template_placeholders(&path, true);
+                    let expanded_dp = data_path
+                        .as_deref()
+                        .map(|dp| expand_template_placeholders(dp, true));
+                    if is_bare_top_level_wildcard(&expanded_path)
+                        || expanded_dp
+                            .as_deref()
+                            .is_some_and(is_bare_top_level_wildcard)
+                    {
+                        builder.push_refused(format!(
+                            "{path} in a for_each block is a bare placeholder, so Share cannot tell which files it attaches."
+                        ));
+                        continue;
+                    }
+                    classify_attach(
+                        canonical_dir,
+                        AttachTarget {
+                            raw: &expanded_path,
+                            read_only,
+                            alias: alias.as_deref(),
+                            data_path: expanded_dp.as_deref(),
+                            attach_type: attach_type.as_deref(),
+                        },
+                        written_catalogs,
+                        produced,
+                        builder,
+                    );
+                } else {
+                    classify_attach(
+                        canonical_dir,
+                        AttachTarget {
+                            raw: &path,
+                            read_only,
+                            alias: alias.as_deref(),
+                            data_path: data_path.as_deref(),
+                            attach_type: attach_type.as_deref(),
+                        },
+                        written_catalogs,
+                        produced,
+                        builder,
+                    );
+                }
             }
         }
     }

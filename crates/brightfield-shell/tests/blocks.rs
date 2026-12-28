@@ -960,6 +960,10 @@ steps:
     );
     let labels: Vec<&str> = plan.sources.iter().map(|s| s.label.as_str()).collect();
     assert!(
+        labels.contains(&"data/train.parquet") && labels.contains(&"data/score.parquet"),
+        "ydf train and ydf_apply score inputs must both be listed as sources: {labels:?}"
+    );
+    assert!(
         !labels.iter().any(|l| l.contains("build/forest")),
         "produced ydf model folder must not appear as a source: {labels:?}"
     );
@@ -1180,6 +1184,86 @@ steps:
     assert!(
         !sql_labels.iter().any(|l| l.contains("build/companies")),
         "per-item SQL output CSVs must be recognised as produced, not travelling sources: {sql_labels:?}"
+    );
+
+    // 4. Inline `for_each.values` holding nested relative paths (`read_csv('{{path}}')`):
+    //    substitutes each concrete value instead of turning `{{path}}` into a top-level `*`.
+    let nested_dir = protocol(
+        "share_for_each_nested_path_values",
+        "\
+name: for_each_nested_paths
+db: build/p.duckdb
+steps:
+  - name: each_file
+    for_each:
+      values: [data/a.csv, data/b.csv]
+      key: path
+    steps:
+      - name: read_item
+        sql: models/read_item.sql
+",
+        &[
+            ("data/a.csv", "v\n1\n"),
+            ("data/b.csv", "v\n2\n"),
+            (
+                "models/read_item.sql",
+                "CREATE OR REPLACE TABLE item_rows AS SELECT * FROM read_csv('{{path}}');\n",
+            ),
+        ],
+    );
+    let nested_plan = share_protocol::plan(&nested_dir).expect("share plan reads nested values");
+    assert_eq!(
+        nested_plan.blocker(),
+        None,
+        "inline path values must resolve cleanly: {:?}",
+        nested_plan.sources
+    );
+    let nested_labels: Vec<&str> = nested_plan
+        .sources
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert!(
+        nested_labels.contains(&"data/a.csv") && nested_labels.contains(&"data/b.csv"),
+        "expected both concrete inline paths as sources: {nested_labels:?}"
+    );
+    assert!(
+        !nested_labels.iter().any(|l| l.contains("arcform.yaml")),
+        "must not expand bare placeholder across top-level files: {nested_labels:?}"
+    );
+
+    // 5. Bare placeholder source backed by a file (not inline values): refused instead of
+    //    expanding `*` against unrelated top-level files like `arcform.yaml`.
+    let bare_dir = protocol(
+        "share_for_each_bare_placeholder_refused",
+        "\
+name: for_each_bare_refused
+db: build/p.duckdb
+steps:
+  - name: each_file
+    for_each:
+      file: paths.txt
+      key: path
+    steps:
+      - name: read_item
+        sql: models/read_item.sql
+",
+        &[
+            ("paths.txt", "data/a.csv\n"),
+            ("data/a.csv", "v\n1\n"),
+            (
+                "models/read_item.sql",
+                "CREATE OR REPLACE TABLE item_rows AS SELECT * FROM read_csv('{{path}}');\n",
+            ),
+        ],
+    );
+    let bare_plan = share_protocol::plan(&bare_dir).expect("share plan reads bare placeholder");
+    let blocker = bare_plan
+        .blocker()
+        .expect("bare placeholder without inline values must block Share");
+    assert!(
+        blocker.contains("bare placeholder"),
+        "expected bare-placeholder refusal, got: {blocker}"
     );
 }
 
