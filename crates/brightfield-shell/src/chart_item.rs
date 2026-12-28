@@ -1472,6 +1472,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             expression: Option<String>,
             nonlinear_bin: bool,
             normalised_stack: bool,
+            on_time: bool,
             probe: BinProbe,
         },
     }
@@ -1501,6 +1502,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                     expression: expression.clone(),
                     nonlinear_bin,
                     normalised_stack: plot.stack_offset == StackOffset::Normalize,
+                    on_time: matches!(plot.scales.get(*axis), Some(Scale::Time { .. })),
                     probe,
                 }
             }
@@ -1536,6 +1538,13 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                             .iter()
                             .find(|(_, col)| col == &cell.column)
                             .map(|(label, _)| label.as_str());
+                        let label = label.or_else(|| {
+                            layer
+                                .labels
+                                .iter()
+                                .find(|(column, _)| column == &cell.column)
+                                .map(|(_, label)| label.as_str())
+                        });
                         hover_line(facts.shown(), &layer, label, &cell.column, &cell.value)
                     })
                     .collect(),
@@ -1546,6 +1555,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             expression,
             nonlinear_bin,
             normalised_stack,
+            on_time,
             probe,
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
@@ -1562,6 +1572,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                         expression: expression.as_deref(),
                         nonlinear_bin,
                         normalised_stack,
+                        on_time,
                     },
                     &read,
                 ),
@@ -1588,12 +1599,29 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
     Some(BinProbe { bin_at, value_at })
 }
 
+/// A date or a time in microseconds since 1970, as DuckDB writes one: a date
+/// alone when it falls at midnight.
+fn moment(micros: f64) -> String {
+    let Some(at) = chrono::DateTime::from_timestamp_micros(micros as i64) else {
+        return tip_number(micros);
+    };
+    let midnight = at.time() == chrono::NaiveTime::MIN;
+    at.format(if midnight {
+        "%Y-%m-%d"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    })
+    .to_string()
+}
+
 /// Axis geometry of a hovered histogram bin.
 struct BinHoverAxis<'a> {
     axis: Channel,
     expression: Option<&'a str>,
     nonlinear_bin: bool,
     normalised_stack: bool,
+    /// The bin is a stretch of time.
+    on_time: bool,
 }
 
 /// The readout lines for a hovered histogram bin: the column's bin range at the
@@ -1611,6 +1639,7 @@ fn bin_hover_lines(
         expression,
         nonlinear_bin,
         normalised_stack,
+        on_time,
     } = bin_axis;
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
         Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
@@ -1666,6 +1695,11 @@ fn bin_hover_lines(
         read.high,
         read.step,
     );
+    let range = if on_time {
+        format!("{} to {}", moment(read.low), moment(read.high))
+    } else {
+        range
+    };
     let mut lines = vec![
         format!("{}: {range}", read.source_column),
         format!(
@@ -3304,7 +3338,7 @@ fn draw_normalise_switches(
             bounds,
             clip,
             scale_rect,
-            (i, group, plot.stack_offset),
+            (i, plot.column_label(group), plot.stack_offset),
             mode,
         ) else {
             continue;
@@ -3340,7 +3374,10 @@ fn regions_state_label(on: bool) -> &'static str {
 /// so two plots' switches on one page read differently.
 fn regions_hover(plot: &PlotHandle) -> String {
     match (plot.x_column.as_deref(), plot.y_column.as_deref()) {
-        (Some(x), Some(y)) => format!("regions: {x} by {y}"),
+        (Some(x), Some(y)) => {
+            let (x, y) = (plot.column_label(x), plot.column_label(y));
+            format!("regions: {x} by {y}")
+        }
         _ => "regions".to_string(),
     }
 }
@@ -4282,6 +4319,7 @@ mod tests {
             mark: 0,
             channels: Vec::new(),
             tooltip_channels: Vec::new(),
+            labels: Vec::new(),
             tick_formats: brightfield_spec::layout::TickFormats::default(),
             kind: HoverKind::Rows,
         };
@@ -4332,6 +4370,7 @@ mod tests {
             y_column: Some("y".to_string()),
             group_column: None,
             fill_column: None,
+            column_labels: Vec::new(),
             stack_offset: StackOffset::None,
             sample: None,
             rows_past: brightfield_render::past_ends::PastEnds::default(),
@@ -4339,6 +4378,7 @@ mod tests {
                 mark: 0,
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tooltip_channels: Vec::new(),
+                labels: Vec::new(),
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
                 kind: HoverKind::Rows,
             }),
@@ -6151,7 +6191,11 @@ plot:
     /// offset.
     #[test]
     fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
-        let yaml = r#"
+        for x in [
+            "at",
+            "{ sql: '\"at\" + INTERVAL 1 HOUR - INTERVAL 1 HOUR' }",
+        ] {
+            let yaml = r#"
 params:
   brush: { select: crossfilter }
 data:
@@ -6159,7 +6203,7 @@ data:
     query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
 hconcat:
   - plot:
-      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { mark: dot, data: { from: t }, x: X_CHANNEL, y: v }
       - { select: intervalX, as: $brush }
     width: 480
     height: 240
@@ -6167,54 +6211,89 @@ hconcat:
       - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
     width: 480
     height: 240
-"#;
-        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
-        dash.coordinator()
-            .session_mut()
-            .set_time_zone("Australia/Sydney")
-            .expect("set Sydney time zone");
-        let composed = dash.present().expect("dashboard presents");
-        let plot0 = &composed.plots[0];
-        let binding = &plot0.gestures[0];
-        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+"#
+        .replace("X_CHANNEL", x);
+            let mut dash =
+                crate::pipeline::LiveDashboard::load_str(&yaml, None).expect("spec loads");
+            dash.coordinator()
+                .session_mut()
+                .set_time_zone("Australia/Sydney")
+                .expect("set Sydney time zone");
+            let composed = dash.present().expect("dashboard presents");
+            let plot0 = &composed.plots[0];
+            let binding = &plot0.gestures[0];
+            assert_eq!(binding.x_bound, AxisBound::Time { zoned: true }, "{x}");
 
-        let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
-        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
-        let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
-        let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+            let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+            let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+            let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
+            let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
 
-        let drag = Drag {
-            plot: 0,
-            start: kurbo::Point::new(px_of(10), mid_y),
-            current: kurbo::Point::new(px_of(14), mid_y),
-            by: egui::Vec2::ZERO,
-            move_from: None,
-        };
-        let interaction =
-            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
-        let Interaction::Select { ref predicate, .. } = interaction else {
-            panic!("expected Select interaction, got {interaction:?}");
-        };
-        let SqlPredicate::Interval { lo, hi, .. } = predicate else {
-            panic!("expected Interval predicate, got {predicate:?}");
-        };
-        assert!(
-            matches!(lo, ScalarValue::TimestampTzMicros(_))
-                && matches!(hi, ScalarValue::TimestampTzMicros(_)),
-            "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
-        );
+            let drag = Drag {
+                plot: 0,
+                start: kurbo::Point::new(px_of(10), mid_y),
+                current: kurbo::Point::new(px_of(14), mid_y),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+            let interaction =
+                resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+            let Interaction::Select { ref predicate, .. } = interaction else {
+                panic!("expected Select interaction, got {interaction:?}");
+            };
+            let SqlPredicate::Interval { lo, hi, .. } = predicate else {
+                panic!("expected Interval predicate, got {predicate:?}");
+            };
+            assert!(
+                matches!(lo, ScalarValue::TimestampTzMicros(_))
+                    && matches!(hi, ScalarValue::TimestampTzMicros(_)),
+                "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
+            );
 
-        let after = dash.apply(interaction).expect("brush applies");
-        assert!(
-            after.plots[0].committed_rect.is_some(),
-            "committed brush ink must draw for TimestampTzMicros bounds"
-        );
-        let filtered = dash
-            .coordinator()
-            .session_mut()
-            .execute_mark(1)
-            .expect("filtered mark executes");
-        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+            let after = dash.apply(interaction).expect("brush applies");
+            assert!(
+                after.plots[0].committed_rect.is_some(),
+                "committed brush ink must draw for TimestampTzMicros bounds"
+            );
+            let filtered = dash
+                .coordinator()
+                .session_mut()
+                .execute_mark(1)
+                .expect("filtered mark executes");
+            assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14], "{x}");
+        }
+    }
+
+    /// A calculated axis publishes in the type its rows are returned in, for a
+    /// brush and a pan alike. A date cut as a number is an axis of numbers.
+    #[test]
+    fn a_calculated_time_axis_is_published_as_the_time_it_is_drawn_in() {
+        let zoned = AxisBound::Time { zoned: true };
+        for (x, bound) in [
+            ("{ sql: '\"at\" + INTERVAL 1 HOUR' }", zoned),
+            ("{ bin: at, interval: day }", zoned),
+            ("{ bin: at, interval: number }", AxisBound::Number),
+        ] {
+            let yaml = r#"
+params:
+  brush: { select: crossfilter }
+  xs: { select: intersect }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: X_CHANNEL, y: { max: v } }
+  - { select: intervalX, as: $brush }
+  - { select: panZoomX, x: $xs }
+width: 400
+height: 240
+"#
+            .replace("X_CHANNEL", x);
+            let composed = crate::pipeline::compose_spec_str(&yaml, None).expect("spec composes");
+            let plot = &composed.plots[0];
+            assert_eq!(plot.gestures[0].x_bound, bound, "brush over {x}");
+            assert_eq!(plot.pan_zoom[0].x_bound, bound, "pan over {x}");
+        }
     }
 
     /// A `TIMESTAMPTZ` column on the y axis (`intervalY` and `intervalXY`)

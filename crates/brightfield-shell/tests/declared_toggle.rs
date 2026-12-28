@@ -240,3 +240,38 @@ fn a_brush_beside_a_choice_can_be_moved() {
         "{moved:?}"
     );
 }
+
+/// A click on a mark whose channel is an expression compares the expression
+/// itself, and shift adds a second value of it.
+#[test]
+fn a_toggle_over_an_expression_compares_the_expression() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: barX, data: { from: t }, x: { sum: n }, y: { sql: \"upper(kind)\" } }\n  \
+           - { select: toggleY, as: $pick }\n",
+    ));
+    let bar = stage.at(0, On::Number(2.0), On::Band("A"));
+    stage.click(bar, PLAIN);
+    assert_eq!(stage.held("pick"), ["(upper(kind)) = 'A'"]);
+    assert_eq!(stage.rows(1), 2);
+    let other = stage.at(0, On::Number(2.0), On::Band("C"));
+    stage.click(other, SHIFT);
+    assert_eq!(stage.rows(1), 3);
+}
+
+/// The clause keeps the param's name, so the rows chosen follow its value.
+#[test]
+fn a_toggle_over_a_colour_worked_out_with_a_param_reads_its_value() {
+    let mut stage = Stage::open(&beside(
+        "params:\n  limit: 5\n",
+        "  - { mark: dot, data: { from: t }, x: year, y: n, fill: { sql: \"n > $limit\" }, r: 6 }\n  \
+           - { select: toggle, channels: [color, x], as: $pick }\n",
+    ));
+    let dot = stage.at(0, On::Number(2024.0), On::Number(8.0));
+    stage.click(dot, PLAIN);
+    assert_eq!(
+        stage.held("pick"),
+        ["((n > $limit), \"year\") IN ((TRUE, 2024))"]
+    );
+    assert_eq!(stage.rows(1), 1);
+}

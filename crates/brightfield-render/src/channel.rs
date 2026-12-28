@@ -15,6 +15,10 @@ use brightfield_spec::layout::{
     resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
     MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
 };
+use brightfield_spec::transform::{
+    bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
+    takes_aggregate,
+};
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
@@ -206,6 +210,9 @@ pub struct ChannelMap {
     /// The non-positional channels bound to a `$param`, which this build does
     /// not draw from yet but which read data all the same.
     param_bound: Vec<Channel>,
+    /// What a computed channel is called where a person reads it. Its column's
+    /// own name is internal.
+    computed_labels: HashMap<Channel, String>,
     label: Option<LabelForm>,
     equal_aspect: bool,
     dx: Option<f64>,
@@ -225,6 +232,12 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
+    /// The output column of the first channel that splits a binned rect's bars,
+    /// and what a person calls it.
+    stack_group: Option<(String, String)>,
+    /// The column a stacked binned rect's segments are measured by, before the
+    /// stack divides or places them.
+    stack_measure: Option<String>,
     bar_stack: Option<BarStack>,
     area_stack: Option<BarStack>,
     facets: MarkFacets,
@@ -372,6 +385,8 @@ fn apply_opacity_option(cm: &mut ChannelMap, kind: MarkKind, v: &SpecValue) {
         if !kind.draws_a_summary() {
             cm.set_opacity_column(s.clone());
         }
+    } else if matches!(v, SpecValue::Transform(_)) && !kind.draws_a_summary() {
+        cm.set_opacity_column(computed_column("opacity"));
     }
 }
 
@@ -574,6 +589,13 @@ impl ChannelMap {
     /// Look up the column name for a channel.
     pub fn get(&self, channel: Channel) -> Option<&str> {
         self.map.get(&channel).map(|s| s.as_str())
+    }
+
+    /// What a computed channel (`{ sql: }`, a transform) is called where a
+    /// person reads it, or `None` for a channel that names its column.
+    #[must_use]
+    pub fn computed_label(&self, channel: Channel) -> Option<&str> {
+        self.computed_labels.get(&channel).map(String::as_str)
     }
 
     /// Look up the constant literal value bound to a channel, if any.
@@ -1008,7 +1030,15 @@ impl ChannelMap {
                             | AggregateFunc::Avg
                             | AggregateFunc::Min
                             | AggregateFunc::Max => match column {
-                                Some(c) => c.clone(),
+                                Some(c) => {
+                                    let apart = (*ch == Channel::Fill)
+                                        .then(|| brightfield_spec::transform::measured_apart(mark))
+                                        .flatten();
+                                    if apart.is_some() {
+                                        cm.computed_labels.insert(*ch, c.clone());
+                                    }
+                                    apart.unwrap_or_else(|| c.clone())
+                                }
                                 None => continue,
                             },
                         };
@@ -1034,6 +1064,30 @@ impl ChannelMap {
                         cm.insert(lo, operand.name().to_string());
                         cm.insert(hi, hi_col.to_string());
                         cm.insert(*ch, operand.name().to_string());
+                    }
+                    // A computed channel is read from the column its lowerer
+                    // returns it under. On a mark that draws a bin from edge
+                    // to edge, a bin binds the two edges as well, as the
+                    // lifted bin above does.
+                    ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+                        let name = ch.wire_name();
+                        if computed.expr.aggregates() && !takes_aggregate(mark.kind, name) {
+                            continue;
+                        }
+                        let column = computed_column(name);
+                        let edges = match ch {
+                            Channel::X => Some((Channel::X1, Channel::X2)),
+                            Channel::Y => Some((Channel::Y1, Channel::Y2)),
+                            _ => None,
+                        };
+                        if let Some((lo, hi)) = edges.filter(|_| {
+                            computed.as_bin().is_some() && draws_bin_span(mark.kind, name)
+                        }) {
+                            cm.insert(lo, column.clone());
+                            cm.insert(hi, bin_high_column(name));
+                        }
+                        cm.insert(*ch, column);
+                        cm.computed_labels.insert(*ch, computed.label());
                     }
                     ValueOrParamRef::Param(param_ref) => {
                         // A positional channel bound to a `$param` is projected
@@ -1135,15 +1189,17 @@ impl ChannelMap {
             cm.set_filter_column(filter.column_name().to_string());
         }
         cm.bind_stacked_value_axis(mark, false);
-        // A band channel bound to a plain column. A transform there (a bin, an
-        // aggregate) is the lowerer's to shape, and is left as it was.
+        // A band channel bound to a column or to an expression over one. A
+        // lifted bin or aggregate there is the lowerer's to shape, and is left
+        // as it was.
         for ch in band_channels_of(mark.kind) {
-            if let Some(ValueOrParamRef::Value(SpecValue::String(_))) =
-                mark.options.get(ch.wire_name())
-            {
-                if cm.has(ch) {
-                    cm.bands.push(ch);
-                }
+            let names_categories = match mark.options.get(ch.wire_name()) {
+                Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => !t.expr.aggregates(),
+                _ => false,
+            };
+            if names_categories && cm.has(ch) {
+                cm.bands.push(ch);
             }
         }
         cm.bar_stack = match mark.kind {
@@ -1250,7 +1306,7 @@ impl ChannelMap {
     }
 
     /// Bind the value axis's INTERVAL channels to the reserved stack-offset
-    /// columns, for a binned rect whose `fill:` splits each bin into groups —
+    /// columns, for a binned rect that [`splitting_channels`] says is split —
     /// and, when `include_ungrouped` is set (under a plot's
     /// `stackOffset: normalize`), for an ungrouped constant-fill binned count
     /// rect too so it shares the normalised `[0, 1]` value axis with its
@@ -1266,7 +1322,8 @@ impl ChannelMap {
     /// emits `[0.0, 1.0]` stack edges for ungrouped binned rects and
     /// [`ChannelMap::from_mark_in_spec`] passes `include_ungrouped = true`.
     fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
-        if !include_ungrouped && self.get(Channel::Fill).is_none() {
+        let splits = splitting_channels(mark);
+        if !include_ungrouped && splits.is_empty() {
             return;
         }
         for (bin_key, count_key, lo, hi, lo_col, hi_col) in [
@@ -1287,18 +1344,25 @@ impl ChannelMap {
                 STACK_HI_X_COL,
             ),
         ] {
-            let bins = matches!(
-                mark.options.get(bin_key),
-                Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
-            );
-            let counts = matches!(
-                mark.options.get(count_key),
-                Some(ValueOrParamRef::Value(SpecValue::Aggregate {
-                    func: AggregateFunc::Count,
-                    ..
-                }))
-            );
-            if bins && counts {
+            let bins = match mark.options.get(bin_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Bin { .. })) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+                    t.as_bin().is_some() && mark.kind.bins_positionally()
+                }
+                _ => false,
+            };
+            let measures = match mark.options.get(count_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+                    t.expr.aggregates() && !t.expr.has_window()
+                }
+                _ => false,
+            };
+            if bins && measures {
+                self.stack_group = splits
+                    .first()
+                    .and_then(|key| channel_output(mark, key))
+                    .map(|split| (split.column, split.label));
                 self.insert(lo, lo_col.to_string());
                 self.insert(hi, hi_col.to_string());
                 // The BARE value channel moves to the stack top too, and this
@@ -1313,6 +1377,9 @@ impl ChannelMap {
                     Channel::Y1 => Channel::Y,
                     _ => Channel::X,
                 };
+                if let Some(measure) = self.get(value).filter(|held| *held != hi_col) {
+                    self.stack_measure = Some(measure.to_string());
+                }
                 self.insert(value, hi_col.to_string());
                 return;
             }
@@ -1497,21 +1564,30 @@ impl ChannelMap {
     }
 
     /// **The column this mark's bins are split by**, when it is a binned rect
-    /// whose `fill:` named one — the question a surface asks to find out
+    /// that has one — the question a surface asks to find out
     /// whether the picture in front of it is a stack.
     ///
-    /// Answered off the reserved stack columns together with `Channel::Fill`,
-    /// because a `fill` column on a mark that does not bin is a colour and not
-    /// a stack, while an ungrouped constant-fill rect bound to unit `[0, 1]`
-    /// stack edges under `stackOffset: normalize` binds no `Fill` column and
-    /// still returns `None` here
+    /// A channel [`splitting_channels`] names makes a stack, and the first of them
+    /// answers for it (`a_binned_rect_split_by_any_channel_is_drawn_stacked`). A
+    /// `fill` column on a mark that does not bin is a colour and not a stack, and an ungrouped rect bound to `[0, 1]` stack edges under
+    /// `stackOffset: normalize` has no group
     /// (`ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group`).
     #[must_use]
     pub fn stacked_group(&self) -> Option<&str> {
-        let stacked = [(Channel::Y1, STACK_LO_Y_COL), (Channel::X1, STACK_LO_X_COL)]
-            .iter()
-            .any(|(ch, col)| self.get(*ch) == Some(*col));
-        stacked.then(|| self.get(Channel::Fill)).flatten()
+        self.stack_group.as_ref().map(|(column, _)| &**column)
+    }
+
+    /// The column that holds how much each segment of a stacked binned rect is,
+    /// in the measure's own units.
+    #[must_use]
+    pub fn stack_measure(&self) -> Option<&str> {
+        self.stack_measure.as_deref()
+    }
+
+    /// What a person calls [`Self::stacked_group`].
+    #[must_use]
+    pub fn stacked_group_label(&self) -> Option<&str> {
+        self.stack_group.as_ref().map(|(_, label)| &**label)
     }
 
     /// Iterator over all mapped channels.
@@ -1764,6 +1840,44 @@ mod tests {
         assert_eq!(cm.literal(Channel::X), None, "x has no literal");
     }
 
+    /// A raster's fill reads its measure apart from the axis cut over the same
+    /// column, and any other measure by the measured column's own name.
+    #[test]
+    fn a_raster_fill_reads_the_measure_of_its_own_axis_apart() {
+        use brightfield_spec::ast::{AggregateFunc, Mark, SpecValue, ValueOrParamRef};
+        use brightfield_spec::vocab::{ImplStatus, MarkKind};
+
+        let bound = |kind, measured: &str| {
+            let column = |name: &str| ValueOrParamRef::Value(SpecValue::String(name.to_string()));
+            let mut mark = Mark {
+                kind,
+                status: ImplStatus::Implemented,
+                data: None,
+                options: Default::default(),
+            };
+            mark.options.insert("x".to_string(), column("v"));
+            mark.options.insert("y".to_string(), column("w"));
+            mark.options.insert(
+                "fill".to_string(),
+                ValueOrParamRef::Value(SpecValue::Aggregate {
+                    func: AggregateFunc::Avg,
+                    column: Some(measured.to_string()),
+                }),
+            );
+            ChannelMap::from_mark(&mark)
+                .get(Channel::Fill)
+                .map(str::to_string)
+        };
+        for own_axis in ["v", "w"] {
+            assert_eq!(
+                bound(MarkKind::Raster, own_axis).as_deref(),
+                Some("__bf_ch_fill")
+            );
+        }
+        assert_eq!(bound(MarkKind::Raster, "u").as_deref(), Some("u"));
+        assert_eq!(bound(MarkKind::Hexbin, "v").as_deref(), Some("v"));
+    }
+
     /// A positional bin binds THREE channels off one key, and the columns it
     /// names are the ones `RectLowerer` emits.
     ///
@@ -1836,6 +1950,49 @@ mod tests {
             !cm.has(Channel::X1) && !cm.has(Channel::X2),
             "a rectX binds no x interval — its x is the counted value"
         );
+    }
+
+    /// A binned rect split by `stroke` or `z` is drawn from its stack's edges, as
+    /// one split by `fill` is.
+    #[test]
+    fn a_binned_rect_split_by_any_channel_is_drawn_stacked() {
+        for (split, stacks, group) in [
+            ("fill: c", true, Some("c")),
+            ("stroke: c", true, Some("c")),
+            ("z: c", true, Some("c")),
+            ("stroke: v, fill: c", true, Some("c")),
+            ("fill: { avg: v }, stroke: c", true, Some("c")),
+            ("fill: steelblue, stroke: red", false, None),
+            ("fill: { avg: v }", false, None),
+        ] {
+            let yaml = format!(
+                "data:\n  t: [{{ v: 1, c: a }}]\nplot:\n  - {{ mark: rectY, data: {{ from: t }}, x: {{ bin: v }}, y: {{ count: }}, {split} }}\n"
+            );
+            let spec =
+                brightfield_spec::parse::parse_spec(&yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let Some(brightfield_spec::ast::Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let cm = ChannelMap::from_mark(mark);
+            assert_eq!(
+                cm.get(Channel::Y1) == Some(STACK_LO_Y_COL),
+                stacks,
+                "{split}"
+            );
+            assert_eq!(cm.stacked_group(), group, "{split}");
+            // The segment's own count, which a part of it is a fraction of.
+            let measure = if split == "fill: c" {
+                AGGREGATE_COUNT_COL
+            } else {
+                "__bf_ch_y"
+            };
+            assert_eq!(cm.stack_measure(), stacks.then_some(measure), "{split}");
+        }
     }
 
     #[test]

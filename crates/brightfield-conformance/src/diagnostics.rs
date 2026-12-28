@@ -146,6 +146,7 @@ impl AdvisoryKind {
             | ParseWarning::LegendBindingNonSelection { .. }
             | ParseWarning::LegendBindingNonCrossfilter { .. }
             | ParseWarning::UnknownAggregate { .. }
+            | ParseWarning::MalformedTransform { .. }
             | ParseWarning::HighlightBindingMissing { .. }
             | ParseWarning::HighlightBindingNonSelection { .. }
             | ParseWarning::HighlightOnAggregate { .. }
@@ -509,6 +510,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
             key.clone()
         }
         ParseWarning::UnknownAggregate { name, .. } => name.clone(),
+        ParseWarning::MalformedTransform { transform, .. } => transform.clone(),
         // The transform, not the channel. A banner headlined `x` names
         // something every spec in the corpus contains; `bin` names the word
         // the author actually wrote and can search their own file for.
@@ -612,6 +614,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::SettingLeftOut { .. }
         | ParseWarning::UnreadAxisAttribute { .. } => "plot",
         ParseWarning::UnknownAggregate { .. }
+        | ParseWarning::MalformedTransform { .. }
         | ParseWarning::UnconsumedChannelTransform { .. }
         | ParseWarning::ColourNameShadowsColumn { .. } => "channel",
         ParseWarning::UnusedDataOption { .. } => "data",

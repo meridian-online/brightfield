@@ -686,8 +686,11 @@ impl MeridianApp {
             state: doc.explorer_filter().clone(),
             refusal: doc.explorer_filter_refusal(),
             // A selection that does not narrow the grid's rows, a highlight
-            // say, is not one the bar's controls keep or clear.
-            chart_selection: doc.chart_brush_sql().is_some(),
+            // say, is not one the bar's controls keep or clear, and nor is one
+            // that holds no clause.
+            chart_selection: doc
+                .live_dashboard()
+                .is_some_and(crate::pipeline::LiveDashboard::rows_selected_on_a_chart),
             status,
             own: Vec::new(),
             keep_refusal: doc.explorer_keep_refusal(),

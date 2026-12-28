@@ -12,6 +12,7 @@
 use brightfield_spec::analysis::{stacked_area, stacked_rows, StackedRows, SELECTED_COLUMN};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{MarkFacets, NumberOrColumn};
+use brightfield_spec::transform::computed_column;
 use brightfield_spec::vocab::is_colour_literal;
 
 use crate::binding::ParamValues;
@@ -79,6 +80,7 @@ impl BarSumPass {
                 None => None,
             };
             let name = match (channel, written) {
+                (_, Some(SpecValue::Transform(_))) => Some(computed_column(channel)),
                 ("z", Some(SpecValue::String(name))) => Some(name.clone()),
                 ("fill" | "stroke", Some(SpecValue::String(name))) => {
                     (!is_colour_literal(name)).then(|| name.clone())
@@ -183,6 +185,10 @@ mod tests {
         assert_eq!(keys("mark: areaY, x: day, y: v, fill: c"), split("c"));
         assert_eq!(keys("mark: areaX, x: v, y: day, z: c"), split("c"));
         assert_eq!(keys("mark: areaY, x: day, y: v, z: red"), split("red"));
+        assert_eq!(
+            keys("mark: areaY, x: day, y: v, z: { sql: upper(c) }"),
+            split("__bf_ch_z")
+        );
         assert_eq!(keys("mark: areaY, x: day, y: v, fill: red"), None);
         assert_eq!(keys("mark: areaY, x: day, y: v, fill: c, z: null"), None);
     }

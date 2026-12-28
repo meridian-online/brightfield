@@ -21,6 +21,7 @@ pub mod number_format;
 pub mod parse;
 pub mod source_options;
 pub mod support;
+pub mod transform;
 pub mod vocab;
 
 pub use crate::ast::{

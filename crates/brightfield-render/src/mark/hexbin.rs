@@ -10,8 +10,8 @@ use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, HexLattice, Scale, ScaleSet, SequentialScheme};
 
 use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
-use super::raster::RASTER_MIN_T;
-use super::{column_as_f64, HighlightState, MarkRenderer};
+use super::raster::{merge_measured_ramp, RASTER_MIN_T};
+use super::{column_as_f64, FillColour, HighlightState, MarkRenderer};
 
 /// Reserved in-band geometry columns the hexbin lowerer emits (constant per
 /// row): the hexagon half-width and half-height in DATA units. The six
@@ -118,6 +118,7 @@ impl MarkRenderer for HexbinRenderer {
         let paint = Paint::of(channel_map, batch, outline_stroke());
         let filled = is_filled(channel_map, scales);
         let outline = Outline::of(scales, channel_map, batch);
+        let categories = FillColour::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(dx), Some(dy)) =
@@ -158,9 +159,11 @@ impl MarkRenderer for HexbinRenderer {
                 }
                 // A bound numeric fill whose value is NULL at this row is
                 // genuinely NULL — NULL ink, never the default colour (which
-                // reads as a data value). Other fallthroughs (no fill channel,
-                // an all-zero fill) keep the default.
+                // reads as a data value). A category (`fill: { mode: kind }`)
+                // has its own colour. Other fallthroughs (no fill channel, an
+                // all-zero fill) keep the default.
                 (_, None) if fill_vals.is_some() => scales.ink().null,
+                (_, None) => categories.resolve(i),
                 _ => scales.ink().mark_default,
             };
             let outline = outline.as_ref().map(|stroke| stroke.colour(i));
@@ -290,28 +293,7 @@ impl MarkRenderer for HexbinRenderer {
         if !(lo.is_finite() && hi.is_finite()) {
             return;
         }
-        let (d0, d1) = (lo, hi);
-
-        let merged = match scales.get(Channel::Fill) {
-            Some(Scale::Sequential {
-                domain_min,
-                domain_max,
-                stops,
-            }) => Some(Scale::Sequential {
-                domain_min: domain_min.min(d0),
-                domain_max: domain_max.max(d1),
-                stops: stops.clone(),
-            }),
-            Some(Scale::Colour { .. }) => None, // categorical fill wins
-            _ => Some(Scale::Sequential {
-                domain_min: d0,
-                domain_max: d1,
-                stops: self.scheme.stops(),
-            }),
-        };
-        if let Some(scale) = merged {
-            scales.insert(Channel::Fill, scale);
-        }
+        merge_measured_ramp(scales, lo, hi, self.scheme);
     }
 }
 
@@ -361,6 +343,33 @@ mod tests {
         cm.insert(Channel::Y, "y".to_string());
         cm.insert(Channel::Fill, fill_col.to_string());
         cm
+    }
+
+    #[test]
+    fn a_category_measured_for_each_hexagon_colours_it() {
+        let numbers =
+            |v: [f64; 2]| Arc::new(Float64Array::from(v.to_vec())) as Arc<dyn arrow::array::Array>;
+        let batch = RecordBatch::try_from_iter([
+            ("x", numbers([0.0, 10.0])),
+            ("y", numbers([0.0, 10.0])),
+            (
+                "__bf_ch_fill",
+                Arc::new(arrow::array::StringArray::from(vec!["a", "b"])),
+            ),
+            (HEX_DX_COL, numbers([2.0, 2.0])),
+            (HEX_DY_COL, numbers([2.0, 2.0])),
+        ])
+        .expect("a batch");
+        let cm = hexbin_cm("__bf_ch_fill");
+        let (x, y) = ((0.0, 100.0), (100.0, 0.0));
+        let mut scales = infer_scales(&batch, &cm, x, y);
+        HexbinRenderer::default().augment_scales(&mut scales, &batch, &cm, x, y);
+        let mut scene = Scene::new();
+        HexbinRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        let fill = scales.get(Channel::Fill).expect("a fill scale");
+        let of = |name: &str| packed(fill.map_colour(name).expect(name));
+        assert_ne!(of("a"), of("b"));
+        assert_eq!(scene.encoding().draw_data, [of("a"), of("b")]);
     }
 
     /// A count fill ramps through the `[min, max]` Sequential scale built from

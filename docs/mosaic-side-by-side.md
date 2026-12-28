@@ -32,6 +32,8 @@ The comparison is a crate of its own because it runs `brightfield-shell`, which 
 
 **Marks.** Each mark is compared by its constants and by the column of values each channel reads. Rows are compared as sets: order is ignored, numbers match to one part in a million, and dates and times match to the millisecond. A row whose category a band scale leaves out is not compared, since Mosaic returns every bar of a chart sorted to its top ten and draws ten. Results of up to 300 rows are held whole. A longer one holds its row count and, for each column, its empty values, minimum, maximum and sum, or its commonest values when it is text.
 
+**Stacks.** Mosaic returns the length of each segment and leaves Plot to stack them. Brightfield stacks in its query, so its segments are compared by their length, and the axis shows whether the stack reaches the same total.
+
 **Regression lines.** A regression is compared by the fit each line is drawn from: its slope, intercept, count, sums of squares and ends. The confidence band is worked out from those and is not compared point by point.
 
 **Values Brightfield does not report.** An option it says it does not read is a difference, "not read". One it reads but holds no value for is recorded as "read, value unknown", so nothing passes for want of a value. A `sort` it reads is compared by the order of the scale it sorts.

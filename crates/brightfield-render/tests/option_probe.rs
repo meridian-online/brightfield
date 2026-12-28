@@ -428,6 +428,50 @@ fn each_option_said_to_be_read_changes_the_chart() {
     );
 }
 
+/// An opacity, a stroke width, a series or a specialist mark's own option worked
+/// out from an expression, or from a group of rows, draws as one read from a column does.
+#[test]
+fn a_calculated_paint_option_changes_the_chart() {
+    for (mark, key, value) in [
+        ("dot", "opacity", "{ sql: m / 2 }"),
+        ("dot", "fillOpacity", "{ sql: m / 2 }"),
+        ("dot", "strokeOpacity", "{ sql: m / 2 }"),
+        ("dot", "strokeWidth", "{ sql: m * 9 }"),
+        ("line", "z", "{ sql: upper(c) }"),
+        ("areaY", "z", "{ sql: upper(c) }"),
+        ("dot", "fillOpacity", "{ avg: m }"),
+        ("dot", "strokeWidth", "{ sum: n }"),
+        ("vector", "length", "{ sql: m * 9 }"),
+        ("vector", "rotate", "{ sql: m * 90 }"),
+        ("hexagon", "r", "{ sql: m * 9 }"),
+        ("hull", "z", "{ sql: upper(c) }"),
+        ("delaunayMesh", "z", "{ sql: upper(c) }"),
+        ("denseLine", "z", "{ sql: upper(c) }"),
+        ("rasterTile", "weight", "{ sql: m * 9 }"),
+    ] {
+        let mut options = pairs("x: a, y: b, fill: steelblue, stroke: black");
+        let without = drawn(&chart(mark, &options), false).expect("it draws");
+        options.push((key, value));
+        let with = drawn(&chart(mark, &options), false);
+        assert!(
+            with.is_some_and(|scene| scene != without),
+            "{mark} {key}: {value}"
+        );
+    }
+}
+
+/// A width in pixels on a mark that groups its rows is a width, and no column to
+/// group by.
+#[test]
+fn a_width_in_pixels_draws_on_a_grouped_mark() {
+    let mut options = pairs("x: c, y: b, fill: steelblue, stroke: black");
+    options.push(("opacity", "{ avg: m }"));
+    let without = drawn(&chart("dot", &options), false).expect("it draws");
+    options.push(("strokeWidth", "5px"));
+    let with = drawn(&chart("dot", &options), false).expect("it draws");
+    assert_ne!(with, without);
+}
+
 /// The probe can fail: an option nothing reads leaves the chart as it was.
 #[test]
 fn an_option_nothing_reads_leaves_the_chart_as_it_was() {
