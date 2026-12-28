@@ -98,21 +98,7 @@ fn said(writes_a_file: bool, only_run: bool) -> &'static str {
     }
 }
 
-/// The steps of the Protocol in `dir` that read a downloaded asset pack this machine lacks
-/// or holds corrupt, by arc's own preflight. A run is never given leave to download, and arc
-/// refuses the whole of one that would need to, so a preview leaves these steps to Run, where
-/// the window asks first (`docs/downloaded-assets.md`). Empty when no step names an operator,
-/// and for a manifest arc cannot load, whose reason arc gives when the preview runs.
-///
-/// The caller holds the folder's run lock: the preflight reads arc's record of what has run
-/// from the Protocol's database, which it cannot open while another process runs the Protocol.
-///
-/// # Errors
-///
-/// What the preflight said, in arc's words less the `error:` the job takes off its first
-/// line, when it could not be read. The preview is then held, since a run with a pack
-/// missing would be refused whole.
-/// Every step mapping inside `manifest`'s `steps:` list, descending into blocks.
+/// Step mappings inside `manifest`'s `steps:` list, descending into blocks.
 fn yaml_steps(manifest: &Value) -> Vec<&Value> {
     let mut out = Vec::new();
     if let Some(steps) = manifest.get("steps").and_then(Value::as_sequence) {
@@ -126,9 +112,9 @@ fn yaml_steps(manifest: &Value) -> Vec<&Value> {
     out
 }
 
-/// Remove every step (or block) whose name is in `left_out` from `steps`, descending
+/// Remove steps (or blocks) whose names are in `left_out` from `steps`, descending
 /// into blocks. Removing a block adds its inner steps to `left_out`, and stripping
-/// every inner step of a block drops the block and adds the block's name to `left_out`.
+/// all inner steps of a block drops the block and adds the block's name to `left_out`.
 fn retain_steps_without(steps: &mut Vec<Value>, left_out: &mut BTreeSet<String>) {
     let mut kept = Vec::with_capacity(steps.len());
     for mut step in std::mem::take(steps) {
@@ -153,6 +139,20 @@ fn retain_steps_without(steps: &mut Vec<Value>, left_out: &mut BTreeSet<String>)
     *steps = kept;
 }
 
+/// The steps of the Protocol in `dir` that read a downloaded asset pack this machine lacks
+/// or holds corrupt, by arc's own preflight. A run is never given leave to download, and arc
+/// refuses the whole of one that would need to, so a preview leaves these steps to Run, where
+/// the window asks first (`docs/downloaded-assets.md`). Empty when no step names an operator,
+/// and for a manifest arc cannot load, whose reason arc gives when the preview runs.
+///
+/// The caller holds the folder's run lock: the preflight reads arc's record of what has run
+/// from the Protocol's database, which it cannot open while another process runs the Protocol.
+///
+/// # Errors
+///
+/// What the preflight said, in arc's words less the `error:` the job takes off its first
+/// line, when it could not be read. The preview is then held, since a run with a pack
+/// missing would be refused whole.
 fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<String>, String> {
     let names_an_operator = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
         .ok()
@@ -2288,7 +2288,7 @@ mod tests {
     fn every_operator_arc_stages_as_publish_is_left_out_or_only_checks() {
         // Each reads a file, says whether it is sound, and writes nothing.
         const CHECKS: [&str; 2] = ["finetype_validate", "frictionless_validate"];
-        // Left out of every preview and copy by `preview_connections::written_to`.
+        // Left out of previews and copies by `preview_connections::written_to`.
         const DATABASE_WRITERS: [&str; 1] = ["database_write"];
         for name in arc::spec::operator_catalog_names() {
             let publishes = arc::spec::default_stage_for_operator(name) == Some("publish");

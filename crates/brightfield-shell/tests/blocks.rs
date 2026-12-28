@@ -493,8 +493,8 @@ fn removing_an_inner_step_removes_that_step() {
     assert!(!dir.join("models/drop_me.sql").exists());
 }
 
-/// A hand-written `b6/1` run log in Task 4's shape is adopted, with a step skipped by
-/// `condition_no` (or `upstream_skipped`) read as not run, never as up to date; and editing an
+/// A hand-written `b6/1` run log is adopted, with a step skipped by `condition_no`
+/// (or `upstream_skipped`) read as not run rather than up to date; and editing an
 /// inner step's SQL on disk marks the run out of date.
 #[test]
 fn b6_log_is_adopted_condition_no_is_not_up_to_date_and_inner_sql_edit_marks_stale() {
@@ -766,8 +766,9 @@ fn two_conditional_blocks_creating_one_table_carry_no_second_creator_mark() {
 }
 
 // ---------------------------------------------------------------------------
-// Guard: every read of `top_level_steps` / `top_level_steps_mut` in `crates/*/src`
-// explains why with a `// top level: ` comment on its line or one of the three above.
+// Guard (`every_read_of_the_top_level_list_says_why`): each read of
+// `top_level_steps` / `top_level_steps_mut` in `crates/*/src` explains why with
+// a `// top level: ` comment on its line or one of the three above.
 // ---------------------------------------------------------------------------
 
 const TOP_LEVEL_WHY: &str = "// top level: ";

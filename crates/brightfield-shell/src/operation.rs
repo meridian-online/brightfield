@@ -1503,34 +1503,6 @@ pub enum StepRemoval {
 /// take out exactly the step it was asked for, and the manifest was put back as arc found it.
 pub const CHANGED_MEANWHILE: &str = "The Protocol changed while the step was being removed, so it was not removed. Save again to remove it from the Protocol as it is now.";
 
-/// **Remove the step `name` from the Protocol in `dir`, through arc**: `arc edit-protocol delete
-/// steps[<i>]`, which takes the step's entry out of `arcform.yaml` with the comment flush above it,
-/// leaves every other byte as it was, checks the result still loads before it writes, and keeps the
-/// state it replaces in the Protocol's history. arc refuses a result a later step's `depends_on`
-/// breaks, and the folder is then left as it was.
-///
-/// arc deletes by position, and an agent may write `arcform.yaml` between the read that finds the
-/// step's position and arc's own read, or after arc's write. So the manifest is read immediately
-/// before arc is asked, and read again after, and there are three outcomes:
-///
-/// - **Removed.** The steps read after are exactly the steps read before, in order, less `name`:
-///   [`StepRemoval::Removed`] (`removing_a_typed_sql_step_is_a_draft_until_save`). The SQL file
-///   `name` named in the read before is deleted, unless a step still in the manifest names it too.
-///   A file outside the Protocol's folder is never deleted: only a path inside it, written relative
-///   to it, is the step's own.
-/// - **Refused and put back.** Any other read after, when arc's history holds exactly two entries
-///   new since before the delete and the file is byte-identical to the newer of them, which is
-///   arc's save of what it wrote. The manifest is restored from the older, arc's checkpoint of what
-///   it read, which holds any write that landed before arc read
-///   (`a_removal_is_not_applied_when_the_manifest_changes_under_it`). No file is deleted.
-/// - **Refused and not put back.** Any other read after, when the history does not show that or
-///   the file has been written since arc's save: [`StepRemoval::NotPutBack`], with the steps
-///   missing now (`an_agent_write_after_the_delete_is_not_put_back`). No file is deleted.
-///
-/// # Errors
-///
-/// Why the manifest could not be read before the delete, arc's refusal without its `error: `
-/// prefix, or [`CHANGED_MEANWHILE`] when the delete was refused and the manifest was put back.
 /// The `SpecEdit` path to the step (or block) named `step` in `manifest`:
 /// `steps[name=<step>]` for a top-level entry, and
 /// `steps[name=<block>].steps[name=<step>]` for a step inside a block.
@@ -1584,6 +1556,35 @@ fn cli_path(parts: &[arc::spec::PathPart]) -> String {
     out
 }
 
+/// **Remove the step `name` from the Protocol in `dir`, through arc**: `arc edit-protocol delete
+/// steps[name=<name>]` (or `steps[name=<block>].steps[name=<name>]` for a step inside a block),
+/// which takes the step's entry out of `arcform.yaml` with the comment flush above it,
+/// leaves every other byte as it was, checks the result still loads before it writes, and keeps the
+/// state it replaces in the Protocol's history. arc refuses a result a later step's `depends_on`
+/// breaks, and the folder is then left as it was.
+///
+/// An agent may write `arcform.yaml` between our read and arc's own read, or after arc's write.
+/// So the manifest is read immediately before arc is asked, and read again after, and there are
+/// three outcomes:
+///
+/// - **Removed.** The steps read after are exactly the steps read before, in order, less `name`:
+///   [`StepRemoval::Removed`] (`removing_a_typed_sql_step_is_a_draft_until_save`). The SQL file
+///   `name` named in the read before is deleted, unless a step still in the manifest names it too.
+///   A file outside the Protocol's folder is never deleted: only a path inside it, written relative
+///   to it, is the step's own.
+/// - **Refused and put back.** Any other read after, when arc's history holds exactly two entries
+///   new since before the delete and the file is byte-identical to the newer of them, which is
+///   arc's save of what it wrote. The manifest is restored from the older, arc's checkpoint of what
+///   it read, which holds any write that landed before arc read
+///   (`a_removal_is_not_applied_when_the_manifest_changes_under_it`). No file is deleted.
+/// - **Refused and not put back.** Any other read after, when the history does not show that or
+///   the file has been written since arc's save: [`StepRemoval::NotPutBack`], with the steps
+///   missing now (`an_agent_write_after_the_delete_is_not_put_back`). No file is deleted.
+///
+/// # Errors
+///
+/// Why the manifest could not be read before the delete, arc's refusal without its `error: `
+/// prefix, or [`CHANGED_MEANWHILE`] when the delete was refused and the manifest was put back.
 pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemoval, String> {
     let manifest_path = dir.join("arcform.yaml");
     let read = || -> Result<brightfield_protocol::Manifest, String> {
