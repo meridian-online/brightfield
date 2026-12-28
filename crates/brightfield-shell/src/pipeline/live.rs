@@ -41,7 +41,9 @@ use super::compose::{
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
-use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed, GestureBinding};
+use super::{
+    compute_row_count, presenting_rows_mark, spec_data_files, AxisBound, Composed, GestureBinding,
+};
 use crate::chart_item::RegionDrawn;
 use crate::design::Mode;
 use crate::pictures::PictureStore;
@@ -121,6 +123,11 @@ pub struct LiveDashboard {
     /// contributor. Its clause does not say it, and the clause is held in this
     /// session, so the two are set aside and put back together.
     regions_drawn: Vec<RegionDrawn>,
+    /// How each legend's column writes a value, as [`Self::legend_bound`]
+    /// found it, by the legend's path, its plot's path and the column. Emptied
+    /// when the spec is loaded again, since a legend at the same place can
+    /// then read a column of the same name from another table.
+    legend_bounds: std::sync::Mutex<HashMap<LegendBoundKey, AxisBound>>,
     /// The plots the last composition drew a legend at the right of, by path,
     /// each with the width its band took, or `None` before the first. The next composition carves its bands from
     /// these first, so a plot whose file and scales disagree about its legend
@@ -256,6 +263,10 @@ pub(crate) fn opening_placements(plot_len: usize) -> Vec<PlotPlacement> {
     hero_placements(plot_len, true)
 }
 
+/// What a legend's kept bound is found by: the legend's path, its plot's path
+/// and the column its clause compares.
+type LegendBoundKey = (String, String, String);
+
 type ExecutedMarks = (
     Vec<Result<Vec<RecordBatch>, EngineError>>,
     Vec<Option<MarkFacts>>,
@@ -376,6 +387,7 @@ impl LiveDashboard {
                 pan_zoom_local: HashMap::new(),
                 pins: PlotPins::new(),
                 regions_drawn: Vec::new(),
+                legend_bounds: std::sync::Mutex::default(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -519,6 +531,7 @@ impl LiveDashboard {
                 pan_zoom_local: HashMap::new(),
                 pins: PlotPins::new(),
                 regions_drawn: Vec::new(),
+                legend_bounds: std::sync::Mutex::default(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -994,6 +1007,7 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
+        self.forget_legend_bounds();
         self.pan_zoom_base.clear();
         self.pan_zoom_local.clear();
         self.tell_session_of_rows();
@@ -1222,6 +1236,7 @@ impl LiveDashboard {
             self.regions
                 .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
         }
+        composed.legend_acts = self.legend_acts();
         composed.bare = Some(composed.scene.clone());
         self.ink_overlays(&mut composed);
         composed.timings.duckdb_query_ms = duckdb_query_ms;
@@ -1311,6 +1326,7 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
+        self.forget_legend_bounds();
         self.pan_zoom_base.clear();
         self.pan_zoom_local.clear();
         self.plot_placements = None;
@@ -2405,6 +2421,69 @@ impl LiveDashboard {
         &self.regions_drawn
     }
 
+    /// Each legend of the file that names a selection, with what that
+    /// selection holds of the legend's column now: the clause a click on the
+    /// legend adds to or takes from ([`Self::standing_clause`]).
+    #[must_use]
+    pub fn legend_acts(&self) -> Vec<crate::legend::LegendAct> {
+        brightfield_spec::analysis::build_legend_bindings(&self.spec, &mut Vec::new())
+            .into_iter()
+            .map(|binding| {
+                let standing = self.standing_clause(&binding.selection, &binding.contributor);
+                let bound = self.legend_bound(&binding);
+                crate::legend::LegendAct::new(binding, standing, bound)
+            })
+            .collect()
+    }
+
+    /// How the column `binding`'s legend filters by writes a value, read from
+    /// the type the first mark of the legend's plot that returns the column
+    /// gives it. A number where no mark returns it, as in a plot with no
+    /// marks. Asked of the engine once for each legend, plot and column and
+    /// kept until the spec is loaded again
+    /// ([`Self::forget_legend_bounds`]), since a loaded spec's tables keep
+    /// their types.
+    fn legend_bound(&self, binding: &brightfield_spec::analysis::LegendBinding) -> AxisBound {
+        let key = (
+            binding.legend_path.0.clone(),
+            binding.plot_path.0.clone(),
+            binding.column.clone(),
+        );
+        if let Some(bound) = self
+            .legend_bounds
+            .lock()
+            .ok()
+            .and_then(|b| b.get(&key).copied())
+        {
+            return bound;
+        }
+        let session = self.coordinator.session();
+        let bound = brightfield_sql::collect_plot_groups(&self.spec)
+            .into_iter()
+            .filter(|group| group.plot_path == binding.plot_path.0)
+            .flat_map(|group| group.mark_indices)
+            .find_map(|mark| {
+                let schema = session.mark_schema(mark).ok()?;
+                let field = schema.field_with_name(&binding.column).ok()?;
+                Some(super::compose::axis_bound_from_type(field.data_type()))
+            });
+        if let (Some(bound), Ok(mut kept)) = (bound, self.legend_bounds.lock()) {
+            kept.insert(key, bound);
+        }
+        bound.unwrap_or_default()
+    }
+
+    /// Drop what [`Self::legend_bound`] kept, so each legend's column is asked
+    /// for its type again. Called wherever the spec is loaded again: a legend
+    /// at the same place in the new spec can read another column, or a column
+    /// of the same name from another table, where it is another type.
+    fn forget_legend_bounds(&mut self) {
+        match self.legend_bounds.get_mut() {
+            Ok(kept) => kept.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
+
     /// The clause a click adds to or takes from: `contributor`'s own, or under
     /// a `single` selection whichever stands, since a clause there replaces
     /// every other.
@@ -2448,17 +2527,18 @@ impl LiveDashboard {
 /// inputs the band needs — the placed rect, the layout, and the *displayed*
 /// scales the gesture inverted through.
 fn ink_committed_selections(composed: &mut Composed, session: &Session) {
+    let legends = legend_contributors(composed);
     for plot in &mut composed.plots {
         // A split plot's scales place its first panel, so no band is placed by
         // them.
         if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 || plot.scales.is_split() {
             continue;
         }
-        let held = plot_selection(session, plot, None);
+        let held = plot_selection(session, plot, None, &legends);
         // The rectangle a press can move is the brush's own, whatever a click
         // on the same plot has chosen beside it.
         let brushed = crate::chart_item::brush_of(plot)
-            .map(|brush| plot_selection(session, plot, Some(&brush.contributor)))
+            .map(|brush| plot_selection(session, plot, Some(&brush.contributor), &legends))
             .unwrap_or_default();
         // Raster-local, so the shell's press-inside-the-committed-rectangle
         // test — `chart_item::drive_gestures` — can compare it directly
@@ -2485,6 +2565,15 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     }
 }
 
+/// The names the legends of `composed` hold their clauses under.
+fn legend_contributors(composed: &Composed) -> Vec<ComponentPath> {
+    composed
+        .legend_acts
+        .iter()
+        .map(|act| act.binding.contributor.clone())
+        .collect()
+}
+
 /// What `plot`'s own gestures are holding right now, read from the live
 /// per-contributor selection store.
 ///
@@ -2495,10 +2584,18 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
 /// omits its own clause and the rows under the band are therefore unfiltered.
 ///
 /// `only` reads one interaction's clause and leaves out the rest of the plot's.
+///
+/// `legends` are the names legends hold their clauses under
+/// ([`legend_contributors`]). A legend in a plot's own list is named by a path
+/// inside that plot, as a gesture is, and what it holds is drawn on the legend:
+/// its dimmed rows, or the span over its ramp. So its clause is left out here,
+/// and neither draws a band on an axis that shows the legend's column nor
+/// takes that axis from the plot's own brush.
 fn plot_selection(
     session: &Session,
     plot: &PlotHandle,
     only: Option<&ComponentPath>,
+    legends: &[ComponentPath],
 ) -> CommittedSelection {
     let mut held = CommittedSelection::default();
     // In name order, so of two selections holding one axis the same is drawn
@@ -2515,7 +2612,8 @@ fn plot_selection(
                 && !gesture
                     .is_some_and(|g| matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region));
             let asked = only.is_none_or(|only| only == contributor);
-            if banded && asked && from_plot(&contributor.0, &plot.path) {
+            let of_legend = legends.contains(contributor);
+            if banded && asked && !of_legend && from_plot(&contributor.0, &plot.path) {
                 gather_selected(predicate, plot, gesture, &mut held);
             }
         }
@@ -2865,6 +2963,142 @@ mod tests {
         assert!(stored(&dash), "reloaded over the copy");
         dash.reload_str(&grouped).expect("the spec reloads");
         assert!(!stored(&dash), "reloaded over the query");
+    }
+
+    const LEGEND_ROWS: &str = "data:\n  t:\n    query: >-\n      \
+        SELECT i AS v, i * 2 AS n, DATE '2024-01-01' + CAST(i AS INTEGER) AS day,\n      \
+        CASE WHEN i < 5 THEN 'a' ELSE 'b' END AS kind FROM range(10) r(i)\n";
+
+    /// What plot `plot` of `composed` is drawn holding, as
+    /// [`ink_committed_selections`] reads it.
+    fn drawn_held(dash: &LiveDashboard, composed: &Composed, plot: usize) -> CommittedSelection {
+        plot_selection(
+            dash.coordinator.session(),
+            &composed.plots[plot],
+            None,
+            &legend_contributors(composed),
+        )
+    }
+
+    /// A legend in a plot's own list holds its clause under a path inside the
+    /// plot. Its range or its names are drawn on the legend and not as a band
+    /// on the axis that shows the same column, and the plot's own brush on that
+    /// axis keeps its band whichever selection's name sorts first.
+    #[test]
+    fn a_legends_clause_draws_no_band_on_its_plots_axis() {
+        let spec = |legend: &str, brush: &str| {
+            format!(
+                "{LEGEND_ROWS}plot:\n\
+                 - {{ mark: dot, data: {{ from: t }}, x: v, y: n, opacity: v, fill: kind }}\n\
+                 - {legend}\n{brush}width: 400\nheight: 300\n"
+            )
+        };
+        let range = "{ legend: opacity, as: $aaa }";
+
+        let mut dash = LiveDashboard::load_str(&spec(range, ""), None).expect("the spec loads");
+        let composed = dash.present().expect("the page composes");
+        let act = composed.legend_acts[0].clone();
+        assert_eq!(act.binding.column, "v");
+        assert!(from_plot(
+            &act.binding.contributor.0,
+            &composed.plots[0].path
+        ));
+        let composed = dash.apply(act.brush(2.0, 6.0)).expect("the range is held");
+        assert!(dash.held_clause("aaa", &act.binding.contributor).is_some());
+        assert_eq!(
+            drawn_held(&dash, &composed, 0),
+            CommittedSelection::default()
+        );
+
+        // A list of names over the column on y.
+        let names = "{ legend: color, as: $aaa }";
+        let by_kind = spec(names, "").replace("y: n", "y: kind");
+        let mut dash = LiveDashboard::load_str(&by_kind, None).expect("the spec loads");
+        let composed = dash.present().expect("the page composes");
+        let act = composed.legend_acts[0].clone();
+        assert_eq!(act.binding.column, "kind");
+        let composed = dash
+            .apply(act.choose(vec![ScalarValue::Text("a".to_string())]))
+            .expect("the name is held");
+        assert!(dash.held_clause("aaa", &act.binding.contributor).is_some());
+        assert_eq!(
+            drawn_held(&dash, &composed, 0),
+            CommittedSelection::default()
+        );
+
+        // Beside a brush on the same axis, whose selection sorts after the
+        // legend's.
+        let brush = "- { select: intervalX, as: $zzz }\n";
+        let mut dash = LiveDashboard::load_str(&spec(range, brush), None).expect("the spec loads");
+        let composed = dash.present().expect("the page composes");
+        let act = composed.legend_acts[0].clone();
+        let brushed = composed.plots[0]
+            .gestures
+            .iter()
+            .find(|g| matches!(g.kind, BrushKind::IntervalX))
+            .expect("the plot's brush")
+            .contributor
+            .clone();
+        dash.apply(act.brush(2.0, 6.0)).expect("the range is held");
+        let composed = dash
+            .apply(Interaction::Select {
+                name: "zzz".to_string(),
+                contributor: brushed,
+                predicate: Predicate::Interval {
+                    column: crate::sql_ident::quote("v"),
+                    lo: ScalarValue::Float(7.0),
+                    hi: ScalarValue::Float(8.0),
+                    meta: None,
+                },
+            })
+            .expect("the brush is held");
+        assert_eq!(
+            drawn_held(&dash, &composed, 0),
+            CommittedSelection {
+                x: Some(Selected::Interval(7.0, 8.0)),
+                y: None,
+            }
+        );
+    }
+
+    /// A spec loaded again in place asks each legend's column for its type
+    /// again: the legend at the same place can read another column, or a
+    /// column of the same name from another table, where it is another type.
+    #[test]
+    fn a_reloaded_spec_reads_each_legends_column_type_again() {
+        // `u` holds `v` as a date.
+        let rows = format!(
+            "{LEGEND_ROWS}  u: SELECT i AS n, DATE '2024-01-01' + CAST(i AS INTEGER) AS v \
+             FROM range(10) r(i)\n"
+        );
+        let spec = |table: &str, column: &str| {
+            format!(
+                "{rows}plot:\n\
+                 - {{ mark: dot, data: {{ from: {table} }}, x: n, y: n, opacity: {column} }}\n\
+                 - {{ legend: opacity, as: $pick }}\nwidth: 400\nheight: 300\n"
+            )
+        };
+        let bound = |dash: &LiveDashboard| dash.legend_acts()[0].bound;
+        let time = AxisBound::Time { zoned: false };
+
+        let mut dash = LiveDashboard::load_str(&spec("t", "v"), None).expect("it loads");
+        assert_eq!(bound(&dash), AxisBound::Number);
+        dash.reload_str(&spec("t", "day")).expect("reloads");
+        assert_eq!(bound(&dash), time, "another column at the same place");
+        dash.reload_str(&spec("t", "v")).expect("reloads");
+        assert_eq!(bound(&dash), AxisBound::Number);
+        dash.reload_str(&spec("u", "v")).expect("reloads");
+        assert_eq!(bound(&dash), time, "the same name in another table");
+
+        // The reload that keeps what is held.
+        let mut dash = LiveDashboard::load_str(&spec("t", "v"), None).expect("it loads");
+        assert_eq!(bound(&dash), AxisBound::Number);
+        let next = parse_spec(&spec("u", "v"), Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let analysis = analyse_spec(&next).expect("the spec is analysed");
+        dash.reload_preserving_state(next, analysis);
+        assert_eq!(bound(&dash), time, "the same name in another table");
     }
 
     #[test]

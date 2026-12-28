@@ -176,6 +176,13 @@ pub struct PlotHandle {
     /// title. `None` for a plot with no legend and for one whose legend is
     /// under it ([`Self::legend_below`]).
     pub legend_right: Option<Rect>,
+    /// **What else the plot's legends hold**: the legend of the file that
+    /// governs its colour legend, with that legend's options, the opacity and
+    /// symbol legends it draws in [`Self::legend_right`] under the colour
+    /// legend, and what its rows say of those two channels. The rows' facts are
+    /// set by the composition and the rest by the crate-private
+    /// `legend::declare_legends`.
+    pub legends: crate::legend::PlotLegends,
     /// **Where each part of this plot's axes is drawn** — the title, the tick
     /// labels and the axis line of x and of y, as the render crate reports them
     /// from the axes it drew. In the plot's own scene, the tile's top-left corner

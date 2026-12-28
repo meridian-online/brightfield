@@ -1,5 +1,0 @@
-- layer: 4
-  at: plot 1, legend 1, click
-  mosaic: $click is [[sun]]
-  brightfield: the legend selects nothing
-  cause: legends

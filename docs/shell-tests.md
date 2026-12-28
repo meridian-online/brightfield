@@ -98,7 +98,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 205 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 211 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -208,6 +208,10 @@ Things the audit saw and left alone:
 | `graph_fit_stages_light` | `graph_fit_baseline.rs::a_fitted_graph_too_small_for_names_shows_its_stages` | keep | The same graph and run in a 900x700 window: one tinted shape per stage, every stage name drawn over the shapes it overlaps, and the ring round the selected node's stage. |
 | `graph_picked_step_dark` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | The same picked-step graph in dark, with focus-ink part borders, tinted part planes, highlighted edges, and the unfolded Step section. |
 | `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint, and `s step` in the status band. |
+| `legend_channels_domains_dark` | `legend_channels_baseline.rs::legends_from_domains_alone_dark_baseline` | keep | The same page in dark. |
+| `legend_channels_domains_light` | `legend_channels_baseline.rs::legends_from_domains_alone_light_baseline` | keep | A page of plots that hold no mark, each drawing its legends from the domain it sets: colour swatches, rows of shapes, opacity ramps, colour ramps and colour steps, with a second legend beside each plot and for it. |
+| `legend_channels_right_dark` | `legend_channels_baseline.rs::three_legends_at_a_plots_right_dark_baseline` | keep | The same in dark, where the opacity ramp and the shapes wear the dark page's ink. |
+| `legend_channels_right_light` | `legend_channels_baseline.rs::three_legends_at_a_plots_right_light_baseline` | keep | A plot of dots with a colour legend, an opacity ramp and a row for each shape stacked in the band at its right. |
 | `legend_hero_diverging_dark` | `legend_baseline.rs::the_diverging_hero_legend_dark_baseline` | keep | The same in dark, where the ramp's midpoint ink differs (dark middle rather than white). |
 | `legend_hero_diverging_light` | `legend_baseline.rs::the_diverging_hero_legend_light_baseline` | keep | Red to blue diverging ramp with the pivot label (18) at its middle, and the dots in the diverging inks. |
 | `legend_hero_with_item_dark` | `legend_baseline.rs::the_coloured_hero_with_the_legend_item_dark_baseline` | keep | The same in dark: ramp and dot ink on the dark ground. |

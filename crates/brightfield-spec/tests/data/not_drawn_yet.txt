@@ -1429,14 +1429,11 @@ plot: margins
 plot: opacityBase
 plot: opacityClamp
 plot: opacityConstant
-plot: opacityDomain
 plot: opacityExponent
 plot: opacityLabel
 plot: opacityNice
 plot: opacityPercent
-plot: opacityRange
 plot: opacityReverse
-plot: opacityScale
 plot: opacityTickFormat
 plot: opacityZero
 plot: padding
@@ -1459,8 +1456,6 @@ plot: rNice
 plot: rPercent
 plot: rScale
 plot: rZero
-plot: symbolDomain
-plot: symbolRange
 plot: symbolScale
 plot: xAlign
 plot: xAxis

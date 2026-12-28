@@ -976,6 +976,7 @@ pub fn draw(
             if (fit - 1.0).abs() <= f32::EPSILON {
                 crate::legend::draw_right(&body_ui, page.min, composed);
                 crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
+                crate::legend::draw_page_legends(&body_ui, page.min, composed);
             }
         } else if let Some(why) = cell.note().or_else(|| match cells.pictures.get(index) {
             Some(Some(Err(why))) => Some(why.clone()),

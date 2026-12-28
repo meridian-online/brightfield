@@ -16,7 +16,7 @@
 - id: interactions
   missing: Brushing a split plot selects nothing.
 - id: legends
-  missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
+  missing: A plot that draws no mark draws its legends but makes no scale to compare. A legend over a channel worked out in the spec, as the wind map's colour is, selects nothing.
 - id: cell-size
   missing: Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's.
 - id: hexagons
@@ -28,7 +28,7 @@
 - id: scale-options
   missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. A colour scale does not start at zero for `colorZero`.
 - id: scale-types
-  missing: No size, opacity or symbol scale is made for the mark, because its channel is not read.
+  missing: No size or symbol scale is made for the mark, because its channel is not read.
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection

@@ -88,6 +88,7 @@ pub use waffle::{waffle_outline, WaffleGrid, WaffleRenderer};
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
 use hexgrid::DEFAULT_HEX_BIN_WIDTH;
+pub use outline::mark_is_filled;
 use outline::RampedStroke;
 pub(crate) use text::{column_as_labels, number_labels};
 
@@ -1184,12 +1185,37 @@ fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
     })
 }
 
+/// The two values a column of opacities is clear and solid at on a plot whose
+/// opacity scale is `scale` and writes no `opacityDomain`, read from `raw`, the
+/// column's values: [`opacity_range`], and for a scale that runs along the
+/// logarithm the smallest value above zero and the largest, as a colour scale
+/// on the logarithm reads its ends. With no value above zero there is no
+/// logarithm to run along, and the ends are [`opacity_range`]'s.
+fn opacity_ends(scale: &crate::opacity::OpacityScale, raw: &[Option<f64>]) -> Option<(f64, f64)> {
+    if scale.is_log() {
+        let positive = raw
+            .iter()
+            .flatten()
+            .filter(|v| v.is_finite() && **v > 0.0)
+            .fold(None, |held: Option<(f64, f64)>, &v| {
+                let (min, max) = held.unwrap_or((v, v));
+                Some((min.min(v), max.max(v)))
+            });
+        if positive.is_some() {
+            return positive;
+        }
+    }
+    opacity_range(raw)
+}
+
 /// `channel_map` with the range of each opacity column over `batch` held, for a
 /// layer whose rows are drawn a panel at a time or narrowed by a mark filter.
 /// Preserves any range already held on `channel_map` (such as a faceted plot's
 /// full-batch range when filtering a single panel).
 pub(crate) fn hold_opacity_ranges(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
-    let range = |column: Option<&str>| opacity_range(&column_as_f64(batch, column?)?);
+    let range = |column: Option<&str>| {
+        opacity_ends(channel_map.opacity_scale(), &column_as_f64(batch, column?)?)
+    };
     let option = |option: &Option<NumberOrColumn>| range(option.as_ref()?.column());
     let style = channel_map.style();
     let held = channel_map.opacity_ranges();
@@ -1202,6 +1228,99 @@ pub(crate) fn hold_opacity_ranges(channel_map: &ChannelMap, batch: &RecordBatch)
     held.set_opacity_ranges(ranges);
     held.specialist_mut().hold_length(batch);
     held
+}
+
+/// The column a legend over the opacity of `channel_map`'s mark reads, with the
+/// range the map holds for it: the mark's `opacity:` column, or failing one its
+/// `fillOpacity:` column, or failing that its `strokeOpacity:` column. The
+/// three are drawn through the plot's one opacity scale.
+#[must_use]
+pub fn opacity_legend_column(channel_map: &ChannelMap) -> Option<(&str, Option<(f64, f64)>)> {
+    let style = channel_map.style();
+    let held = channel_map.opacity_ranges();
+    let fill = style.fill_opacity.as_ref().and_then(NumberOrColumn::column);
+    let stroke = style
+        .stroke_opacity
+        .as_ref()
+        .and_then(NumberOrColumn::column);
+    None.or_else(|| Some((channel_map.opacity_column()?, held.all)))
+        .or_else(|| Some((fill?, held.fill)))
+        .or_else(|| Some((stroke?, held.stroke)))
+}
+
+/// The two values the opacity column of `channel_map`
+/// ([`opacity_legend_column`]) is clear and solid at over `batch`, as a mark
+/// drawn from them reads it: the range the map holds, or the one its rows
+/// give. `None` for a mark with no opacity column, or one that holds no
+/// number. What a legend over the plot's opacity shows.
+#[must_use]
+pub fn opacity_extent(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<(f64, f64)> {
+    let (column, held) = opacity_legend_column(channel_map)?;
+    held.or_else(|| {
+        column_as_f64(batch, column).and_then(|raw| opacity_ends(channel_map.opacity_scale(), &raw))
+    })
+}
+
+/// How solid each row of `batch` is drawn by the opacity column of
+/// `channel_map` ([`opacity_legend_column`]), 0 to 1: the factor a renderer
+/// multiplies a row's alpha by. A row with no number has `None` and is drawn
+/// clear. `None` for a mark with no opacity column, or one that does not read
+/// as numbers.
+#[must_use]
+pub fn opacity_alphas(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<Vec<Option<f32>>> {
+    let (column, held) = opacity_legend_column(channel_map)?;
+    match MarkOpacity::of_column(column, held, channel_map.opacity_scale(), batch) {
+        MarkOpacity::Column(alphas) => Some(alphas),
+        MarkOpacity::None | MarkOpacity::Constant(_) => None,
+    }
+}
+
+/// The different values `column` holds over `batch`, as text. Text, and true
+/// or false written as `true` and `false`, is in the order a colour scale
+/// lists its categories ([`crate::scale::order_categories`]), dates are oldest
+/// first, and numbers are lowest first, each written as a `symbolDomain` entry
+/// of that value is (`4` for a whole number, `4.5` otherwise). `None` when the
+/// batch has no such column, or the column is of another kind.
+///
+/// A column of text is read in place, so a name is copied once however many
+/// rows hold it.
+#[must_use]
+pub fn distinct_categories(batch: &RecordBatch, column: &str) -> Option<Vec<String>> {
+    use std::collections::BTreeSet;
+    let col = batch.column(batch.schema().index_of(column).ok()?);
+    match col.data_type() {
+        DataType::Utf8 => {
+            let text = col.as_any().downcast_ref::<StringArray>()?;
+            let distinct: BTreeSet<&str> = text.iter().flatten().collect();
+            let mut names: Vec<String> = distinct.into_iter().map(str::to_string).collect();
+            crate::scale::order_categories(&mut names);
+            Some(names)
+        }
+        DataType::Boolean => {
+            let flags = col.as_any().downcast_ref::<arrow::array::BooleanArray>()?;
+            let distinct: BTreeSet<bool> = flags.iter().flatten().collect();
+            let mut names: Vec<String> = distinct.into_iter().map(|b| b.to_string()).collect();
+            crate::scale::order_categories(&mut names);
+            Some(names)
+        }
+        DataType::Date32 => {
+            let days = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+            let distinct: BTreeSet<i32> = days.iter().flatten().collect();
+            Some(crate::scale::sorted_day_categories(distinct))
+        }
+        _ => {
+            // Adding zero folds a negative zero into zero.
+            let mut values: Vec<f64> = array_as_f64(col.as_ref())?
+                .into_iter()
+                .flatten()
+                .filter(|v| v.is_finite())
+                .map(|v| v + 0.0)
+                .collect();
+            values.sort_by(f64::total_cmp);
+            values.dedup();
+            Some(values.into_iter().map(|v| v.to_string()).collect())
+        }
+    }
 }
 
 /// Outcome of applying a mark's own `filter:` column to a batch before drawing.
@@ -1398,31 +1517,56 @@ impl MarkOpacity {
             return Self::Constant(op.clamp(0.0, 1.0) as f32);
         }
         channel_map.opacity_column().map_or(Self::None, |col| {
-            Self::of_column(col, channel_map.opacity_ranges().all, batch)
+            Self::of_column(
+                col,
+                channel_map.opacity_ranges().all,
+                channel_map.opacity_scale(),
+                batch,
+            )
         })
     }
 
     /// [`Self::of`] for `fillOpacity:` or `strokeOpacity:`. `range` is the one
-    /// its column is held to, if it is held to one.
+    /// its column is held to, if it is held to one, and `scale` the plot's
+    /// opacity scale, which the three options share.
     pub(crate) fn of_option(
         option: Option<&NumberOrColumn>,
         range: Option<(f64, f64)>,
+        scale: &crate::opacity::OpacityScale,
         batch: &RecordBatch,
     ) -> Self {
         match option {
             None => Self::None,
             Some(NumberOrColumn::Number(op)) => Self::Constant(op.clamp(0.0, 1.0) as f32),
-            Some(NumberOrColumn::Column(col)) => Self::of_column(col, range, batch),
+            Some(NumberOrColumn::Column(col)) => Self::of_column(col, range, scale, batch),
         }
     }
 
-    fn of_column(col: &str, range: Option<(f64, f64)>, batch: &RecordBatch) -> Self {
+    fn of_column(
+        col: &str,
+        range: Option<(f64, f64)>,
+        written: &crate::opacity::OpacityScale,
+        batch: &RecordBatch,
+    ) -> Self {
         let Some(raw) = column_as_f64(batch, col) else {
             return Self::None;
         };
-        let Some((lo, hi)) = range.or_else(|| opacity_range(&raw)) else {
+        let Some((lo, hi)) = range.or_else(|| opacity_ends(written, &raw)) else {
             return Self::Column(vec![None; raw.len()]);
         };
+        // A plot that writes opacities or a form of its own for the scale is
+        // read through that scale, which its legend is drawn from too.
+        if !written.is_plain() {
+            let scale = written.over((lo, hi), [0.0, 0.0, 0.0, 1.0]);
+            return Self::Column(
+                raw.into_iter()
+                    .map(|v| {
+                        v.filter(|x| x.is_finite())
+                            .map(|x| scale.map_continuous(x)[3])
+                    })
+                    .collect(),
+            );
+        }
         let span = hi - lo;
         Self::Column(
             raw.into_iter()
@@ -2184,6 +2328,59 @@ mod tests {
         let [r, g, b, a] = out.components;
         assert!((r - 0.3).abs() < 1e-6 && (g - 0.5).abs() < 1e-6 && (b - 0.7).abs() < 1e-6);
         assert!((a - 0.2).abs() < 1e-6, "default deemphasis is alpha × 0.2");
+    }
+
+    /// The different values of a column are listed once each: numbers lowest
+    /// first and written as a `symbolDomain` entry is, text in the order a
+    /// colour scale lists it, with a null left out.
+    #[test]
+    fn distinct_categories_lists_numbers_as_well_as_text() {
+        use arrow::array::{BooleanArray, Int32Array};
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("cylinders", DataType::Int32, true),
+                Field::new("ratio", DataType::Float64, true),
+                Field::new("origin", DataType::Utf8, true),
+                Field::new("sold", DataType::Boolean, true),
+            ])),
+            vec![
+                Arc::new(Int32Array::from(vec![
+                    Some(8),
+                    Some(4),
+                    None,
+                    Some(10),
+                    Some(4),
+                ])),
+                Arc::new(Float64Array::from(vec![
+                    Some(2.5),
+                    Some(-1.0),
+                    Some(2.5),
+                    None,
+                    Some(4.0),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some("USA"),
+                    Some("Europe"),
+                    Some("USA"),
+                    None,
+                    Some("Japan"),
+                ])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(false),
+                    Some(true),
+                    None,
+                    Some(true),
+                ])),
+            ],
+        )
+        .unwrap();
+        let listed = |column: &str| distinct_categories(&batch, column);
+        assert_eq!(listed("cylinders").unwrap(), ["4", "8", "10"]);
+        assert_eq!(listed("ratio").unwrap(), ["-1", "2.5", "4"]);
+        assert_eq!(listed("origin").unwrap(), ["Europe", "Japan", "USA"]);
+        assert_eq!(listed("sold").unwrap(), ["false", "true"]);
+        assert_eq!(listed("absent"), None);
     }
 
     /// `opacity` scales the resolved alpha (splom's `opacity: 0.1`).

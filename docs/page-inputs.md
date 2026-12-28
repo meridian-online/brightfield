@@ -9,6 +9,7 @@ How the `menu`, `slider`, `search` and `table` inputs a chart file declares are 
 - **Page bounds and input-only specs.** `compose_from_results` expands the dashboard's logical width and height to cover `placed_inputs` as well as placed plots and concat titles. A spec that declares inputs with no marks (such as a standalone `input: table`) composes as an input-only page rather than failing for want of marks.
 - **On-page drawing and hit isolation.** `ChartItem::ui` draws page inputs over the raster rect via `brightfield_shell::inputs::draw_page_inputs`, clipped to the pane so off-screen inputs register no hit rects. `drive_gestures` checks `doc.page_inputs.contains_pointer(at)` as `on_chrome` so clicks and drags on inputs never start a plot brush underneath.
 - **PNG export.** Headless PNG exports render the Vello scene only; input rects stay empty in exported PNGs.
+- **Why on the page.** What a reader of a chart needs comes from its file, so an input the file declares is drawn where the file puts it. The controls rail keeps its sliders.
 
 ## Framework-free models and DuckDB refresh
 

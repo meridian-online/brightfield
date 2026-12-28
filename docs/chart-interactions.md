@@ -17,6 +17,7 @@ How the interactions a chart's file declares choose rows or navigate views, what
 - **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first. A click and a region pass over a mark that draws a summary of its rows, such as a hexbin, a density or a regression, because none of its shapes stands for a row, and over a raster tile, a sphere and a graticule for the same reason. A hull or a mesh is one shape for its group and is picked as a line is, by the group's first row. A picture is picked by its box once it has been read. A hover passes over a regression and a hexgrid whichever channel it reads, because their rows hold no row's position. A mark whose rows are grouped before it is drawn, such as a histogram or a bar of sums, has only the columns it is grouped by, so an interaction on any other passes over it, and the file gets a note when no mark is left.
 - **A computed channel.** An expression or a transform with a value for each row is read from the column its mark returns it in, and the clause compares the expression, with its params still named so the choice follows them. A value of a group of rows or of a window, and a bin, publish nothing, and the file gets the same note.
 - **Every interaction of a plot answers**, in file order. A click is each toggle's and a drag is the brush's.
+- **Shift or Command adds and removes.** A plain click chooses the value clicked alone. With Shift or Command held it adds that value or takes it away and leaves the rest. A click on the only value chosen, or on empty space, clears.
 - **Off a map's keyed countries**, a toggle on a `geo` plot is a click on a shape; `docs/maps.md` says how it publishes.
 
 ## Pan and zoom
@@ -39,9 +40,10 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 
 - One value on one field, or several, makes a `Point`, the clause a click on a bar has always made, so what is served from a pre-aggregated table still is. Several fields, or a null among the values, make a `PointSet`.
 - **A region over no mark keeps no row.** One drawn wholly in the margin publishes nothing. A toggle with nothing left chosen clears its clause.
-- **Who published it, and who it spares.** A clause is held under the interaction's own path (`contributor.rs`), so two in one plot do not overwrite each other. The same name says what a crossfilter spares: the plot for a brush, a region, a toggle or a pan/zoom, and the mark alone for a nearest pick or `peers: false`.
+- **Who published it, and who it spares.** A clause is held under the interaction's own path (`contributor.rs`), so two in one plot do not overwrite each other. The same name says what a crossfilter spares: the plot for a brush, a region, a toggle or a pan/zoom, the mark alone for a nearest pick or `peers: false`, and nothing for a legend, whose own plot follows it (`docs/legends.md`). Filtering and the pre-computed summaries ask one function, `spares`, and compare no paths themselves.
 - **Under `select: single`** one clause stands. A new one replaces it whoever made it, and clearing removes whichever stands. So where one click both clears and chooses, the clears are applied first. Shift adds to it even when another plot chose it.
-- **A selection the file does not declare** is made by being named, and combines its clauses as `intersect`. A `filterBy` on one nothing publishes to filters nothing.
+- **A selection the file does not declare** is made by being named, whether an interaction, an input, a legend or a `filterBy` names it, and combines its clauses as `intersect`, as in Mosaic. One lookup (`selection_node`) answers for a declared and an undeclared name, and filtering, highlighting, the pre-computed summaries and the selection readout all ask it, so the readout says what the SQL does. A `filterBy` on one nothing publishes to filters nothing, and a `filterBy` on a plain value is still refused. An interaction whose name nothing declares, filters by or highlights on gets a note.
+- **The grid's `where` and the Columns tab's condition** reach an undeclared selection that a `filterBy` reads, as they reach a declared `crossfilter` or `intersect`. One that only a highlight reads is left alone, since those conditions would grey a chart instead of filtering it.
 - **A nearest pick on a plain value** sets it to the row's value, or to a list when several channels are named. Leaving the plot keeps the value and clears a selection.
 
 ## When it publishes
@@ -60,8 +62,14 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 
 All four are in `DEVIATIONS.md`.
 
+The selection options `empty`, `cross` and `include` are not applied yet when a selection's clauses are combined. That is work still to do and not a ruling, and the recorded differences cite it as a gap (`docs/mosaic-side-by-side.md`).
+
 ## Not offered in the window
 
 The chart shelf, the ribbon and the palette offer none of this yet: a file declares it. How an explorer adds one waits on the design of making a chart by hand.
 
 A plot split into panels takes none of them and says so (`docs/small-multiples.md`).
+
+## What holds it
+
+Each interaction has a window test that performs it over a live session and reads both the clause published and the rows of a second view bound to it, then clears and reads them again. `crates/brightfield-spec/tests/interactions_corpus.rs` walks every published Mosaic example and fails on a warning that says an interaction, an input or a legend does nothing. The limits that stay are allowed there by name and by file, and an allowance no file needs fails the walk, so none outlives its cause.

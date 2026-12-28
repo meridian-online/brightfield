@@ -70,8 +70,10 @@ const EXCEPTIONS: &[(&str, ExceptionReason)] = &[
 ];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's
-/// size, name and margins, its colour scale, its radius ends, its length scale
-/// and its projection. The axis attributes read are [`READ_AXIS_ATTRIBUTES`].
+/// size, name and margins, its colour scale, its opacity scale's ends, range
+/// and form, its symbol scale's names and shapes, its radius ends, its length
+/// scale and its projection. The axis attributes read are
+/// [`READ_AXIS_ATTRIBUTES`].
 pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "colorDomain",
     "colorLabel",
@@ -90,9 +92,14 @@ pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "marginRight",
     "marginTop",
     "name",
+    "opacityDomain",
+    "opacityRange",
+    "opacityScale",
     "projectionType",
     "rDomain",
     "rRange",
+    "symbolDomain",
+    "symbolRange",
     "width",
 ];
 
@@ -183,6 +190,17 @@ mod tests {
     fn a_plot_setting_is_unread_only_when_the_schema_has_it() {
         assert!(is_unread_plot_setting("opacityClamp"));
         assert!(!is_unread_plot_setting("colorScheme"), "it is read");
+        // The marks and the legends are drawn from a plot's opacity scale and
+        // its symbol scale.
+        for name in [
+            "opacityDomain",
+            "opacityRange",
+            "opacityScale",
+            "symbolDomain",
+            "symbolRange",
+        ] {
+            assert!(!is_unread_plot_setting(name), "{name} is read");
+        }
         assert!(!is_unread_plot_setting("ariaLabel"), "it is an exception");
         assert!(!is_unread_plot_setting("xTickRotate"), "it is an axis's");
         assert!(!is_unread_plot_setting("opacityclamp"), "it is no name");

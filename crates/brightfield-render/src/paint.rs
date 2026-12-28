@@ -66,10 +66,16 @@ impl Paint {
         let ranges = channel_map.opacity_ranges();
         Self {
             opacity: MarkOpacity::of(channel_map, batch),
-            fill_opacity: MarkOpacity::of_option(style.fill_opacity.as_ref(), ranges.fill, batch),
+            fill_opacity: MarkOpacity::of_option(
+                style.fill_opacity.as_ref(),
+                ranges.fill,
+                channel_map.opacity_scale(),
+                batch,
+            ),
             stroke_opacity: MarkOpacity::of_option(
                 style.stroke_opacity.as_ref(),
                 ranges.stroke,
+                channel_map.opacity_scale(),
                 batch,
             ),
             group_opacity: (

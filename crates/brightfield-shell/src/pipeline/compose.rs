@@ -71,7 +71,7 @@ use crate::design::Mode;
 use crate::pick::{DrawnMark, Pick};
 
 /// How an Arrow column type writes its brushed interval bounds.
-fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
+pub(super) fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
     use arrow::datatypes::DataType;
     match dt {
         DataType::Date32 | DataType::Date64 => AxisBound::Time { zoned: false },
@@ -260,6 +260,7 @@ fn skipped_plot_handle(
         legend_label: brightfield_spec::layout::AxisTitle::Derive,
         legend_below: None,
         legend_right: None,
+        legends: crate::legend::PlotLegends::default(),
         axes: PlotAxes::default(),
         title_box: None,
         y_tick_label_boxes: Vec::new(),
@@ -551,6 +552,7 @@ pub(super) fn compose_from_results(
     };
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
+    let standalone_legends = brightfield_spec::layout::collect_legend_nodes(spec);
     let brushable = session.map_or_else(
         || build_brushable_bindings(spec),
         Session::brushable_bindings,
@@ -571,12 +573,14 @@ pub(super) fn compose_from_results(
     // with nothing on colour draws no legend and gives up no room, and a
     // standalone legend with no `for:` falls to the one plot whose scales call
     // for it. The band is as wide as the legend it holds
-    // ([`crate::legend::right_band_width_of`]): a list of categories takes at
+    // ([`crate::legend::right_legend_bands`]). For a legend that writes no
+    // `width:`, `tickSize:` or side margin, a list of categories takes at
     // least the default block width, a number legend the width of its values,
     // and either widens up to [`crate::legend::MAX_BLOCK_WIDTH`] for a wider
-    // title, which is also known once the scales are, so the first guess from
-    // the file is the default list band and the second pass narrows or widens
-    // it to match. Carving
+    // title. A legend's own `width:` is its block's width, and a `tickSize:`
+    // or a side margin adds to the block. The width is known once the scales
+    // are, so the first guess from the file is the default list band and the
+    // second pass narrows or widens it to match. Carving
     // changes neither a plot's colour scale nor what the file declares, so the
     // second pass draws what the first one found. The first
     // guess is the last composition's answer when there is one, so a plot the
@@ -750,7 +754,19 @@ pub(super) fn compose_from_results(
                 };
                 plot_marks.push(kinds[mi]);
                 drawn.push(mi);
-                for labelled in computed_labels(&channel_maps[mi]) {
+                // An opacity option is no channel of the map, so the name a
+                // legend over a calculated one prints is read from the file.
+                let opacity_labels = ["opacity", "fillOpacity", "strokeOpacity"]
+                    .into_iter()
+                    .filter_map(|option| {
+                        brightfield_spec::transform::channel_output(marks[mi], option)
+                    })
+                    .filter(|output| output.column != output.label)
+                    .map(|output| (output.column, output.label));
+                for labelled in computed_labels(&channel_maps[mi])
+                    .into_iter()
+                    .chain(opacity_labels)
+                {
                     if !plot_column_labels
                         .iter()
                         .any(|(column, _)| *column == labelled.0)
@@ -1517,7 +1533,7 @@ pub(super) fn compose_from_results(
                         names.push(option);
                         faults.push(format!(
                             "{option} is an opacity column anchored to the drawn rows, which a \
-                             sample would rescale"
+                             sample would rescale unless the plot writes opacityDomain"
                         ));
                     }
                     let names = names.join(", ");
@@ -1699,6 +1715,49 @@ pub(super) fn compose_from_results(
                     .collect()
                 })
                 .unwrap_or_default();
+            // What the rows drawn say of the opacity and symbol channels, for
+            // a legend over either: the first opacity column and the values it
+            // is clear and solid at, and the values of the symbol column when
+            // a mark's rows hold it. Read only for a plot the file could put
+            // such a legend on, so a page without one reads no rows for it. A
+            // plot its selection emptied is read without that selection, as
+            // its marks are, so its legends stay where they were.
+            let legend_on = |channel| {
+                crate::legend::could_govern(plot_node.copied(), &standalone_legends, channel)
+            };
+            let legend_rows = |mi: usize| {
+                unselected
+                    .get(mi)
+                    .and_then(Option::as_ref)
+                    .map(|unselected| &unselected.rows)
+                    .or_else(|| batches.get(mi).and_then(Option::as_ref))
+            };
+            let opacity_data = legend_on(brightfield_spec::vocab::LegendChannel::Opacity)
+                .then(|| {
+                    drawn.iter().find_map(|&mi| {
+                        let (column, _) =
+                            brightfield_render::mark::opacity_legend_column(&channel_maps[mi])?;
+                        let batch = legend_rows(mi)?;
+                        let ends =
+                            brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
+                        Some((column.to_string(), ends))
+                    })
+                })
+                .flatten();
+            let symbol_data = plot_node
+                .filter(|_| legend_on(brightfield_spec::vocab::LegendChannel::Symbol))
+                .and_then(|node| {
+                    brightfield_spec::analysis::plot_legend_column(
+                        node,
+                        brightfield_spec::vocab::LegendChannel::Symbol,
+                    )
+                })
+                .and_then(|column| {
+                    drawn.iter().find_map(|&mi| {
+                        let batch = legend_rows(mi)?;
+                        brightfield_render::mark::distinct_categories(batch, &column)
+                    })
+                });
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,
@@ -1733,6 +1792,11 @@ pub(super) fn compose_from_results(
                 legend_label: brightfield_spec::layout::AxisTitle::Derive,
                 legend_below: None,
                 legend_right,
+                legends: crate::legend::PlotLegends {
+                    opacity_data,
+                    symbol_data,
+                    ..Default::default()
+                },
                 axes,
                 title_box: titles
                     .plot
@@ -1757,7 +1821,7 @@ pub(super) fn compose_from_results(
         if mini_only {
             break (placements, plots, per_tile);
         }
-        crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);
+        crate::legend::declare_legends(spec, viewport, &concat_title_height, mode, &mut plots);
         let drawn = crate::legend::right_legend_bands(&plots, &carved);
         if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
@@ -1770,7 +1834,14 @@ pub(super) fn compose_from_results(
     let page_inputs =
         brightfield_spec::layout::placed_inputs_with(spec, viewport, &concat_title_height);
     let inputs_only = collect_marks(spec).is_empty() && !page_inputs.is_empty();
-    let no_charts = page_has_no_charts(spec) || inputs_only;
+    // The legends of plots that hold no mark, which stand on the page in boxes
+    // of their own. A page that draws one is not a page that drew nothing.
+    let page_legends = if plot_placements.is_none() {
+        crate::legend::page_legends(spec, viewport, &concat_title_height, mode)
+    } else {
+        Vec::new()
+    };
+    let no_charts = page_has_no_charts(spec) || inputs_only || !page_legends.is_empty();
     if placements.is_empty() && any_active && !no_charts {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
@@ -1797,6 +1868,7 @@ pub(super) fn compose_from_results(
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.x + p.rect.width)
             .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
+            .chain(page_legends.iter().map(|l| l.rect.x + l.rect.width))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         let h = plots
@@ -1804,6 +1876,7 @@ pub(super) fn compose_from_results(
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.y + p.rect.height)
             .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
+            .chain(page_legends.iter().map(|l| l.rect.y + l.rect.height))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         (w, h)
@@ -1812,6 +1885,7 @@ pub(super) fn compose_from_results(
             .iter()
             .map(|p| p.rect.x + p.rect.width)
             .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
+            .chain(page_legends.iter().map(|l| l.rect.x + l.rect.width))
             .chain(concat_titles.iter().map(|ct| ct.rect.x + ct.rect.width))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1819,6 +1893,7 @@ pub(super) fn compose_from_results(
             .iter()
             .map(|p| p.rect.y + p.rect.height)
             .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
+            .chain(page_legends.iter().map(|l| l.rect.y + l.rect.height))
             .chain(concat_titles.iter().map(|ct| ct.rect.y + ct.rect.height))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1879,6 +1954,9 @@ pub(super) fn compose_from_results(
         // from the run's contract.
         run_state: None,
         mark_faults,
+        page_legends,
+        // Attached by a live dashboard, which holds the selections.
+        legend_acts: Vec::new(),
         mode,
         // Attached by the caller with `with_row_count`, at the call site
         // that still holds the `Session` a count is read from —
@@ -2446,14 +2524,19 @@ fn red_green_palette_checks(
     )]
 }
 
-/// The opacity options `maps` read from a column, by their names in the file.
-/// Each is scaled to the range of the rows drawn, so a sample would move it.
+/// The opacity options `maps` read from a column and scale to the range of the
+/// rows drawn, by their names in the file: a sample would move each. A plot
+/// that writes `opacityDomain` holds its options to those two ends and is
+/// left out, as
+/// `sampling_an_opacity_column_is_refused_unless_the_plot_writes_its_ends`
+/// holds.
 fn opacity_options_from_columns<'a>(
     maps: impl Iterator<Item = &'a ChannelMap> + Clone,
 ) -> Vec<&'static str> {
     let from_column = |option: &Option<brightfield_spec::layout::NumberOrColumn>| {
         option.as_ref().is_some_and(|o| o.column().is_some())
     };
+    let maps = maps.filter(|map| map.opacity_scale().domain().is_none());
     let mut options = Vec::new();
     if maps.clone().any(|map| map.opacity_column().is_some()) {
         options.push("opacity");

@@ -706,6 +706,12 @@ pub struct ChartDoc {
     /// there, which is itself an assertable fact. Inside the raster, beside
     /// the hero's rect: the hero gave the band up out of its own box.
     pub legend_rect: Option<egui::Rect>,
+    /// **The legends the chart pane drew on its last frame**, with the rows,
+    /// ramp or steps a pointer can be over, each cut at what the pane shows
+    /// of it. The pane rewrites it when it draws, with a device behind the
+    /// document or without one, and empties it on a frame that draws no page,
+    /// so a press is read against the legends on screen.
+    pub legends_drawn: Vec<crate::legend::DrawnLegend>,
     /// **Each histogram tile's scale switch, as the last frame drew it** — see
     /// [`ScaleSwitchDrawn`].
     ///
@@ -1070,6 +1076,7 @@ impl ChartDoc {
             part_request: None,
             raster_rect: None,
             legend_rect: None,
+            legends_drawn: Vec::new(),
             scale_switches: Vec::new(),
             normalise_switches: Vec::new(),
             regions_switches: Vec::new(),
@@ -1194,6 +1201,7 @@ impl ChartDoc {
             part_request: None,
             raster_rect: None,
             legend_rect: None,
+            legends_drawn: Vec::new(),
             scale_switches: Vec::new(),
             normalise_switches: Vec::new(),
             regions_switches: Vec::new(),

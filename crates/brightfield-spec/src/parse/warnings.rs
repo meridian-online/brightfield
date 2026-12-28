@@ -127,22 +127,21 @@ pub enum ParseWarning {
         channel: String,
     },
 
-    /// A legend's `as:` references a param name that is not declared in
-    /// `params:`. The legend stays display-only — unlike
-    /// interactors, a legend producer binding requires a declared selection
-    /// because its self-exclusion contract depends on the declared
-    /// resolution.
-    LegendBindingMissing {
-        /// The undeclared param name.
-        name: String,
-    },
-
     /// A legend's `as:` references a param that is declared as a
     /// `ParamNode::Value`, not a `ParamNode::Selection`. The legend stays
     /// display-only.
     LegendBindingNonSelection {
         /// The param name.
         name: String,
+    },
+
+    /// A legend's `as:` names a selection, and its plot has marks, but none of
+    /// them draws a plain column on the legend's channel, so a click on the
+    /// legend has no column to compare and publishes nothing. A channel worked
+    /// out in SQL or by an aggregate is not a plain column.
+    LegendChannelMissing {
+        /// The legend channel's wire name (`color`, `opacity` or `symbol`).
+        channel: String,
     },
 
     /// A mark channel carried a single-key aggregate-shaped map (`fill: {X:}`)
@@ -164,18 +163,6 @@ pub enum ParseWarning {
         channel: String,
         /// The transform's name, as a spec writes it.
         transform: String,
-    },
-
-    /// A legend's `as:` references a selection whose resolution is not
-    /// `crossfilter`. Only crossfilter resolution self-excludes the
-    /// contributor's own plot (`compile_selection`), so any other resolution
-    /// would let the legend filter its own `for:` plot and invalidate the
-    /// launch-time colour-scale snapshot; the legend stays display-only.
-    LegendBindingNonCrossfilter {
-        /// The param name.
-        name: String,
-        /// The declared resolution's wire name (e.g. `single`).
-        resolution: String,
     },
 
     /// A plot-level inset attribute (`inset`, `xInset`, `yInset`,
@@ -953,16 +940,23 @@ impl fmt::Display for ParseWarning {
                 "The interaction `{interactor}` filters by `{channel}`, which no mark it can \
                  pick from sets to a column, so it does nothing."
             ),
-            Self::LegendBindingMissing { name } => write!(
-                f,
-                "The legend references `{name}`, which is not declared under `params:`, so \
-                 clicking it will not filter the chart."
-            ),
             Self::LegendBindingNonSelection { name } => write!(
                 f,
                 "The legend references `{name}`, which is a value and not a selection, so \
                  clicking it will not filter the chart."
             ),
+            Self::LegendChannelMissing { channel } => {
+                let (legend, drawn) = match channel.as_str() {
+                    "opacity" => ("opacity", "opacity"),
+                    "symbol" => ("symbol", "symbol"),
+                    _ => ("colour", "fill or stroke"),
+                };
+                write!(
+                    f,
+                    "Clicking the {legend} legend (`legend: {channel}`) selects nothing, because \
+                     no mark of its chart sets its {drawn} to a column."
+                )
+            }
             // The channel is left unread. It is not looked up as a column, so
             // the sentence does not say the raw values were drawn.
             Self::UnknownAggregate { field, name } => write!(
@@ -974,11 +968,6 @@ impl fmt::Display for ParseWarning {
                 f,
                 "The calculation `{transform}` on `{channel}` is not written in a way Brightfield \
                  can read, so it ignored `{channel}`. Check its values and options."
-            ),
-            Self::LegendBindingNonCrossfilter { name, resolution } => write!(
-                f,
-                "The legend references `{name}`, which resolves by `{resolution}` and not \
-                 `crossfilter`, so clicking it will not filter the chart."
             ),
             Self::NonNumericInset { attribute } => write!(
                 f,
@@ -1351,8 +1340,10 @@ mod tests {
                 interactor: s("region"),
                 channel: s("z"),
             },
-            W::LegendBindingMissing { name: s("brush") },
             W::LegendBindingNonSelection { name: s("brush") },
+            W::LegendChannelMissing {
+                channel: s("color"),
+            },
             W::UnknownAggregate {
                 field: s("fill"),
                 name: s("stdev"),
@@ -1360,10 +1351,6 @@ mod tests {
             W::MalformedTransform {
                 channel: s("y"),
                 transform: s("argmax"),
-            },
-            W::LegendBindingNonCrossfilter {
-                name: s("brush"),
-                resolution: s("single"),
             },
             W::NonNumericInset {
                 attribute: s("xInsetLeft"),
@@ -1518,7 +1505,7 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 53, "one of each variant");
+        assert_eq!(all.len(), 52, "one of each variant");
         // A sentence of its own, for the same variant.
         let untrusted = ParseWarning::PicturesLeftOut {
             missing: 40,
@@ -1531,6 +1518,12 @@ mod tests {
             interactor: "toggle".to_string(),
             channel: "channels".to_string(),
         });
+        // Each legend channel has its own words.
+        for channel in ["opacity", "symbol"] {
+            all.push(ParseWarning::LegendChannelMissing {
+                channel: channel.to_string(),
+            });
+        }
         // A setting left out has a sentence for each reason.
         all.extend(
             [

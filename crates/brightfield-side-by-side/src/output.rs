@@ -174,7 +174,11 @@ pub struct Input {
 pub struct Action {
     pub plot: Option<usize>,
     pub interactor: Option<usize>,
+    /// Which of the plot's legends, counted as Mosaic lists them: those in the
+    /// plot's own list, then those that stand alone and name it.
     pub legend: Option<usize>,
+    /// The channel of the legend acted on.
+    pub channel: Option<String>,
     pub input: Option<usize>,
     /// Why the capture took no action here, when it took none.
     pub left_out: Option<String>,

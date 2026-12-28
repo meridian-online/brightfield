@@ -49,6 +49,7 @@ mod grouped_histogram_shares;
 mod keyed_canvas;
 mod legend_baseline;
 mod legend_below_baseline;
+mod legend_channels_baseline;
 mod legend_short_chart;
 mod log_binned_histogram;
 mod navigation_extent;

@@ -99,11 +99,6 @@
   brightfield: not read
   cause: grouping-column
 - layer: 4
-  at: plot 2, legend 1, click, plot 2 mark 2 (raster)
-  mosaic: changed
-  brightfield: as it opened
-  cause: legends
-- layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), z
   mosaic: '46 values, 1 different: v1 x46'
   brightfield: not read

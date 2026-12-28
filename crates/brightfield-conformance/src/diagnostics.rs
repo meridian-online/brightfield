@@ -142,9 +142,8 @@ impl AdvisoryKind {
             | ParseWarning::InteractorBindingMissing { .. }
             | ParseWarning::InteractorBindingNonSelection { .. }
             | ParseWarning::InteractorChannelMissing { .. }
-            | ParseWarning::LegendBindingMissing { .. }
             | ParseWarning::LegendBindingNonSelection { .. }
-            | ParseWarning::LegendBindingNonCrossfilter { .. }
+            | ParseWarning::LegendChannelMissing { .. }
             | ParseWarning::UnknownAggregate { .. }
             | ParseWarning::MalformedTransform { .. }
             | ParseWarning::HighlightBindingMissing { .. }
@@ -498,9 +497,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         ParseWarning::DeadParam { name }
         | ParseWarning::InteractorBindingMissing { name }
         | ParseWarning::InteractorBindingNonSelection { name }
-        | ParseWarning::LegendBindingMissing { name }
         | ParseWarning::LegendBindingNonSelection { name }
-        | ParseWarning::LegendBindingNonCrossfilter { name, .. }
         | ParseWarning::HighlightBindingMissing { name }
         | ParseWarning::HighlightBindingNonSelection { name } => name.clone(),
         ParseWarning::ParamTypeMismatch { param, .. } => param.clone(),
@@ -552,6 +549,8 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         // The widget the author asked for by name, so the banner names
         // something they can search their own file for.
         ParseWarning::IntervalSliderIncomplete { .. } => "slider".to_string(),
+        // The legend's channel, which is the word after `legend:` in the file.
+        ParseWarning::LegendChannelMissing { channel } => channel.clone(),
         ParseWarning::VersionMismatch { .. }
         | ParseWarning::ColoursRepeat { .. }
         | ParseWarning::SmallChartsLeftOut { .. } => String::new(),
@@ -581,9 +580,8 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         // but what is missing is the input widget's, so the surface a reader
         // should look at is the input.
         ParseWarning::IntervalSliderIncomplete { .. } => "input",
-        ParseWarning::LegendBindingMissing { .. }
-        | ParseWarning::LegendBindingNonSelection { .. }
-        | ParseWarning::LegendBindingNonCrossfilter { .. } => "legend",
+        ParseWarning::LegendBindingNonSelection { .. }
+        | ParseWarning::LegendChannelMissing { .. } => "legend",
         ParseWarning::ParamTypeMismatch { .. } | ParseWarning::DeadParam { .. } => "param",
         ParseWarning::NonNumericInset { .. }
         // `projectionType` is a plot attribute in Mosaic and this build reads
@@ -1090,8 +1088,8 @@ mod tests {
                 mark: "barY".to_string(),
                 projection: "mercator".to_string(),
             },
-            ParseWarning::LegendBindingMissing {
-                name: "sel".to_string(),
+            ParseWarning::LegendChannelMissing {
+                channel: "color".to_string(),
             },
         ];
         for warning in notes {

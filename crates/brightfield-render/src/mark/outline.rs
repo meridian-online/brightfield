@@ -6,6 +6,7 @@ use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::ink::ChartInk;
 use crate::layout::Insets;
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
@@ -15,18 +16,25 @@ use super::{
 
 /// Whether the mark names an ink for `channel`: a column, or a colour other
 /// than `none`.
-fn names_ink(channel_map: &ChannelMap, channel: Channel, scales: &ScaleSet) -> bool {
+fn names_ink(channel_map: &ChannelMap, channel: Channel, ink: ChartInk) -> bool {
     channel_map.has(channel)
         || channel_map
-            .colour_in(channel, scales.ink())
+            .colour_in(channel, ink)
             .is_some_and(|colour| colour.components[3] > 0.0)
 }
 
 /// Whether a mark that fills its shape by default fills it here. As in
 /// Observable Plot, one that names a stroke and no fill is an outline.
 pub(super) fn is_filled(channel_map: &ChannelMap, scales: &ScaleSet) -> bool {
-    names_ink(channel_map, Channel::Fill, scales)
-        || !names_ink(channel_map, Channel::Stroke, scales)
+    mark_is_filled(channel_map, scales.ink())
+}
+
+/// `is_filled` for a mark not yet drawn, in the theme of `ink`: what a
+/// legend that draws the mark's shapes asks, so its shapes are filled where
+/// the mark's are.
+#[must_use]
+pub fn mark_is_filled(channel_map: &ChannelMap, ink: ChartInk) -> bool {
+    names_ink(channel_map, Channel::Fill, ink) || !names_ink(channel_map, Channel::Stroke, ink)
 }
 
 /// The line a filled shape is outlined with where the mark sets none: one
@@ -57,7 +65,7 @@ impl<'a> Outline<'a> {
         channel_map: &ChannelMap,
         batch: &'a RecordBatch,
     ) -> Option<Self> {
-        names_ink(channel_map, Channel::Stroke, scales)
+        names_ink(channel_map, Channel::Stroke, scales.ink())
             .then(|| Self::or_fill(scales, channel_map, batch))
     }
 

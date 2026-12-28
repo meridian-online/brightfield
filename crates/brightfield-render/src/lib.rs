@@ -27,6 +27,7 @@ pub mod mark;
 pub mod marker;
 pub mod model_scene;
 pub mod nearest;
+pub mod opacity;
 pub(crate) mod paint;
 pub mod past_ends;
 pub mod pick;

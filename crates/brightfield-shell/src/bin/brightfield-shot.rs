@@ -69,8 +69,8 @@
 //!
 //! It still **refuses** a plot when one of those could not be measured, when a
 //! sampled mark feeds a quantile colour scale, or when it has an opacity column
-//! or a radius column without both `rDomain` and `rRange`, and says which
-//! channel. The sampled render would draw a value differently from the complete
+//! without `opacityDomain` or a radius column without both `rDomain` and
+//! `rRange`, and says which channel. The sampled render would draw a value differently from the complete
 //! one, under a notice that says only how many rows were drawn.
 //!
 //! # A degraded protocol render says so, on stderr

@@ -134,6 +134,52 @@ fn no_part_of_a_page_shows_the_internal_name() {
     }
 }
 
+/// An opacity legend over a calculated value is named as the file names that
+/// value: by its `label:`, or by what it calculates. A column keeps its own
+/// name, and a legend's own `label:` is the name whatever the value is.
+#[test]
+fn an_opacity_legend_over_a_calculated_value_is_named_as_the_file_names_it() {
+    let name = |option: &str, value: &str, legend: &str| {
+        let page = format!(
+            "data:
+  t:
+    - {{ v: 1, w: 10 }}
+    - {{ v: 2, w: 40 }}
+plot:
+  - {{ mark: dot, data: {{ from: t }}, x: v, y: w, fill: black, {option}: {value} }}
+  - {{ legend: opacity{legend} }}
+width: 420
+height: 300
+"
+        );
+        let composed =
+            compose_spec_str(&page, None).unwrap_or_else(|e| panic!("{page} must compose: {e}"));
+        let [legend] = composed.plots[0].legends.others.as_slice() else {
+            panic!("{page} draws one opacity legend");
+        };
+        legend.name.clone()
+    };
+    for option in ["opacity", "fillOpacity", "strokeOpacity"] {
+        assert_eq!(
+            name(option, "{ sql: 'w / 40', label: Weight }", "").as_deref(),
+            Some("Weight"),
+            "{option}"
+        );
+        let unlabelled = name(option, "{ sql: 'w / 40' }", "").expect("a name");
+        assert!(
+            unlabelled.contains('w') && !unlabelled.contains("__bf"),
+            "{option} is named {unlabelled}"
+        );
+        assert_eq!(name(option, "w", "").as_deref(), Some("w"), "{option}");
+        assert_eq!(
+            name(option, "{ sql: 'w / 40' }", ", label: Mine").as_deref(),
+            Some("Mine"),
+            "{option}"
+        );
+        assert_eq!(name(option, "{ sql: 'w / 40' }", ", label: null"), None);
+    }
+}
+
 /// The rows read beneath a page are its first chart's rows. Under a selection
 /// written `empty: true` that is none until something is selected, and the
 /// chart is drawn once something is.

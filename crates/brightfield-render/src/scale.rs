@@ -93,7 +93,7 @@ fn distinct_day_categories(days: Vec<i32>) -> Vec<String> {
 /// it: by day number, so it holds for negative years too
 /// (`a_date_band_sorts_by_day_not_by_spelling`), whatever order the rows arrive
 /// in. A day with no calendar date behind it is skipped.
-fn sorted_day_categories(days: std::collections::BTreeSet<i32>) -> Vec<String> {
+pub(crate) fn sorted_day_categories(days: std::collections::BTreeSet<i32>) -> Vec<String> {
     distinct_day_categories(days.into_iter().collect())
 }
 

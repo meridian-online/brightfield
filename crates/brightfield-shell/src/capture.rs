@@ -1182,7 +1182,8 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
 ///
 /// A legend is not part of the scene. The window draws it with egui into the
 /// band beside or under its plot ([`crate::legend::draw_right`] and
-/// [`crate::legend::draw_below`]), so this runs those same two functions in an
+/// [`crate::legend::draw_below`]), or for a plot that holds no mark into the
+/// legend's own box ([`crate::legend::draw_page_legends`]), so this runs those same functions in an
 /// egui pass over the picture rather than drawing a second legend: the
 /// placement, the entries, the names and the colours are the window's. The
 /// picture is as tall as the composition plus the band a legend under the
@@ -1195,9 +1196,7 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
 /// # Errors
 /// Returns a message on GPU failure.
 pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage, String> {
-    if crate::legend::right_blocks(composed).is_empty()
-        && crate::legend::below_blocks(composed).is_empty()
-    {
+    if !crate::legend::any(composed) {
         return render_composed(composed, scale);
     }
     let win_w = composed.width as f32;
@@ -1219,6 +1218,7 @@ pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage
     let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
         crate::legend::draw_right(ui, egui::Pos2::ZERO, composed);
         crate::legend::draw_below(ui, egui::Pos2::ZERO, composed, composed.mode);
+        crate::legend::draw_page_legends(ui, egui::Pos2::ZERO, composed);
     });
     let composed_mode = composed.mode;
     let scene = render_composed(composed, scale)?;

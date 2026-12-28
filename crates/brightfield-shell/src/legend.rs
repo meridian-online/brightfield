@@ -43,6 +43,7 @@
 
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{ramp_at, Scale, ScaleSet};
+use brightfield_spec::analysis::plot_legend_column;
 use brightfield_spec::ast::{Component, LegendNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{colour_legend_covers, plot_at_path};
 use brightfield_spec::layout::{
@@ -55,6 +56,19 @@ use meridian_egui::Mode;
 
 use crate::pipeline::{Composed, PlotHandle};
 use crate::text_ink;
+
+mod act;
+mod channels;
+
+pub use act::{
+    dimmed, entry_click, ramp_brush, ramp_click, ramp_fraction, ramp_span, value_text, LegendAct,
+    LegendHeld, RampDrawn, RampScale, CLICK_SLOP, UNCHOSEN_OPACITY,
+};
+pub(crate) use channels::{could_govern, page_legends};
+pub use channels::{
+    declared_colour_legend, legend_ink, opacity_legend, symbol_legend, DrawnLegend, LegendOptions,
+    LegendPart, PageLegend, PlotLegend, PlotLegends, SymbolEntry,
+};
 
 /// What one chart's legend says: the derivation from its displayed scales,
 /// with no egui type in it, so accuracy can be asserted in a unit test.
@@ -113,6 +127,12 @@ pub enum LegendSpec {
         /// bound the points that wear its colour.
         edges: Vec<f64>,
     },
+    /// A symbol scale: one row for each name of its domain, in the domain's
+    /// order, with the shape that name's dots are drawn as.
+    Symbols {
+        /// The rows, in the domain's order.
+        entries: Vec<SymbolEntry>,
+    },
 }
 
 /// One categorical legend entry: the category and the ink its marks wear.
@@ -125,6 +145,9 @@ pub struct LegendEntry {
     /// The mark colour, straight-alpha RGBA — the palette value itself, so
     /// the swatch cannot drift from the raster.
     pub colour: [f32; 4],
+    /// Whether the row stands for several categories, as the "Other" row
+    /// does. Such a row names no one value, so a click on it chooses nothing.
+    pub several: bool,
 }
 
 impl LegendSpec {
@@ -144,14 +167,25 @@ impl LegendSpec {
                 // Harbour's hues the rest share one "Other" row, and a palette
                 // the plot writes cycles with a row for every category
                 // (`a_legend_folds_the_categories_past_the_seventh_into_other`).
-                entries: colour
-                    .colour_entries()
-                    .into_iter()
-                    .map(|(label, colour)| LegendEntry {
-                        label: label.into_owned(),
-                        colour,
-                    })
-                    .collect(),
+                entries: {
+                    let rows = colour.colour_entries();
+                    // A scale that lists fewer rows than it has categories
+                    // has folded the rest into its last row.
+                    let folded = match colour {
+                        Scale::Colour { categories, .. } if rows.len() < categories.len() => {
+                            Some(rows.len() - 1)
+                        }
+                        _ => None,
+                    };
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(i, (label, colour))| LegendEntry {
+                            label: label.into_owned(),
+                            colour,
+                            several: folded == Some(i),
+                        })
+                        .collect()
+                },
             }),
             Scale::Sequential {
                 domain_min,
@@ -207,12 +241,29 @@ impl LegendSpec {
         }
     }
 
+    /// The name a click on row `index` of a list chooses: the row's label, as
+    /// the scale spells it. `None` for a row that stands for several
+    /// categories, which names no one value, and for a legend that is no
+    /// list.
+    #[must_use]
+    pub fn name_at(&self, index: usize) -> Option<&str> {
+        match self {
+            Self::Categorical { entries } => entries
+                .get(index)
+                .filter(|entry| !entry.several)
+                .map(|entry| entry.label.as_str()),
+            Self::Symbols { entries } => entries.get(index).map(|entry| entry.label.as_str()),
+            _ => None,
+        }
+    }
+
     /// The labels this legend shows, in order — the test hook behind
     /// "accurate to the series actually shown".
     #[must_use]
     pub fn labels(&self) -> Vec<&str> {
         match self {
             Self::Categorical { entries } => entries.iter().map(|e| e.label.as_str()).collect(),
+            Self::Symbols { entries } => entries.iter().map(|e| e.label.as_str()).collect(),
             Self::Sequential { .. }
             | Self::Log { .. }
             | Self::Diverging { .. }
@@ -281,7 +332,9 @@ pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
         .filter(|n| !n.is_empty())
         .map_or(0.0, |n| round_up(measure(n)).min(MAX_BLOCK_WIDTH));
     let values: Vec<f64> = match legend {
-        LegendSpec::Categorical { .. } => return block_width().max(title_width),
+        LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
+            return block_width().max(title_width)
+        }
         LegendSpec::Sequential { min, max, .. } => vec![*min, *max],
         LegendSpec::Log {
             min, max, ticks, ..
@@ -303,10 +356,10 @@ pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
     value_width.max(title_width)
 }
 
-/// Resolve a colour legend node's optional `label:` option into an override,
+/// Resolve a legend node's optional `label:` option into an override,
 /// explicit suppression (`null` or empty string), or derivation from the plot's
 /// encoded column or transform.
-fn legend_label_of(legend: &LegendNode) -> AxisTitle {
+pub(crate) fn legend_label_of(legend: &LegendNode) -> AxisTitle {
     match legend.options.get("label") {
         Some(ValueOrParamRef::Value(SpecValue::String(s))) if !s.is_empty() => {
             AxisTitle::Override(s.clone())
@@ -316,48 +369,100 @@ fn legend_label_of(legend: &LegendNode) -> AxisTitle {
     }
 }
 
-/// Find the colour legend node governing `plot_path` (matching the placement
-/// order of [`declare_legends`]): a below legend targeting it, an inline
-/// `legend: color` item inside the plot, a standalone `legend: color` whose
-/// `for:` names the plot, or an unnamed standalone `legend: color` when this
-/// plot is the sole coloured plot.
-fn governing_colour_legend<'a>(
+/// Find the legend node on `channel` governing `plot_path`, with its
+/// component path (matching the placement order of [`declare_legends`]): a
+/// below legend targeting it, an inline legend item inside the plot, a
+/// standalone legend whose `for:` names the plot, or an unnamed standalone
+/// legend when this plot is the sole one that calls for a legend on the
+/// channel. `standalone` is the file's standalone legends on `channel`.
+fn governing_legend<'a>(
     spec: &'a Spec,
     plot_path: &str,
+    channel: LegendChannel,
     below_path: Option<&str>,
     standalone: &[&(String, &'a LegendNode)],
-    is_sole_coloured: bool,
-) -> Option<&'a LegendNode> {
+    is_sole: bool,
+) -> Option<(String, &'a LegendNode)> {
     if let Some(legend_path) = below_path {
-        if let Some((_, legend)) = standalone.iter().find(|(path, _)| path == legend_path) {
-            return Some(*legend);
+        if let Some((path, legend)) = standalone.iter().find(|(path, _)| path == legend_path) {
+            return Some((path.clone(), *legend));
         }
     }
     if let Some(plot) = plot_at_path(spec, plot_path) {
-        if let Some(legend) = plot.items.iter().find_map(|item| match item {
-            Component::Legend(legend) if legend.channel == LegendChannel::Color => Some(legend),
-            _ => None,
-        }) {
-            return Some(legend);
+        if let Some(found) = plot
+            .items
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| match item {
+                Component::Legend(legend) if legend.channel == channel => {
+                    Some((format!("{plot_path}/plot[{i}]"), legend))
+                }
+                _ => None,
+            })
+        {
+            return Some(found);
         }
         if let Some(SpecValue::String(name)) = plot.attributes.get("name") {
-            if let Some((_, legend)) = standalone.iter().find(|(_, legend)| {
+            if let Some((path, legend)) = standalone.iter().find(|(_, legend)| {
                 matches!(
                     legend.options.get("for"),
                     Some(ValueOrParamRef::Value(SpecValue::String(named))) if named == name
                 )
             }) {
-                return Some(*legend);
+                return Some((path.clone(), *legend));
             }
         }
     }
-    if is_sole_coloured {
+    if is_sole {
         return standalone
             .iter()
             .find(|(_, legend)| !legend.options.contains_key("for"))
-            .map(|(_, legend)| *legend);
+            .map(|(path, legend)| (path.clone(), *legend));
     }
     None
+}
+
+/// What `plot` would show on `channel`, opacity or symbol, were the file to
+/// put a legend there: [`opacity_legend`] over the plot's own keys and the
+/// rows its first opacity column drew, or [`symbol_legend`] over its keys and
+/// the values of its symbol column. A symbol column that is also the plot's
+/// colour column takes each name's colour from the colour scale, and its
+/// names too when no drawn rows hold the column.
+fn channel_legend(
+    spec: &Spec,
+    plot: &PlotHandle,
+    channel: LegendChannel,
+    ink: [f32; 4],
+) -> Option<LegendSpec> {
+    let node = plot_at_path(spec, &plot.path)?;
+    match channel {
+        LegendChannel::Color => None,
+        LegendChannel::Opacity => opacity_legend(
+            node,
+            &spec.params,
+            plot.legends.opacity_data.as_ref().map(|(_, ends)| *ends),
+            ink,
+        ),
+        LegendChannel::Symbol => {
+            let column = plot_legend_column(node, LegendChannel::Symbol);
+            let colours = plot
+                .scales
+                .get(Channel::Fill)
+                .or_else(|| plot.scales.get(Channel::Stroke))
+                .filter(|scale| matches!(scale, Scale::Colour { .. }))
+                .filter(|_| column.is_some() && column == plot.fill_column);
+            let from_colours = match colours {
+                Some(Scale::Colour { categories, .. }) => Some(categories.as_slice()),
+                _ => None,
+            };
+            symbol_legend(
+                node,
+                &spec.params,
+                plot.legends.symbol_data.as_deref().or(from_colours),
+                colours,
+            )
+        }
+    }
 }
 
 /// Mark each plot of `plots` that the file puts a colour legend on.
@@ -375,12 +480,19 @@ fn governing_colour_legend<'a>(
 /// puts the legend under it ([`PlotHandle::legend_below`]): the layout's own
 /// answer for `viewport`, the box the composition was laid out in.
 ///
+/// An opacity or a symbol legend is put on a plot the same three ways, and is
+/// recorded with what it shows ([`PlotLegends::others`]) when the plot has
+/// something to show on that channel: an opacity column or an `opacityDomain`,
+/// a symbol column or a `symbolDomain`. `mode` is the page's, which gives an
+/// opacity ramp its ink.
+///
 /// Called once by the composition, after the plots are placed: the no-`for:`
 /// case counts the plots beside the one it marks.
 pub(crate) fn declare_legends(
     spec: &Spec,
     viewport: Rect,
     title_height: &dyn Fn(&str, f64) -> f64,
+    mode: Mode,
     plots: &mut [PlotHandle],
 ) {
     let below = below_legends_with(spec, viewport, title_height);
@@ -407,24 +519,119 @@ pub(crate) fn declare_legends(
         plot.legend_declared =
             colour_legend_covers(spec, &plot.path) || (unnamed_standalone && is_sole);
         plot.legend_below = below_entry.map(|b| b.rect);
-        let from_legend = governing_colour_legend(
+        let governing = governing_legend(
             spec,
             &plot.path,
+            LegendChannel::Color,
             below_entry.map(|b| b.legend_path.as_str()),
             &colour_standalone,
             is_sole,
-        )
-        .map_or(AxisTitle::Derive, legend_label_of);
+        );
+        let from_legend = governing
+            .as_ref()
+            .map_or(AxisTitle::Derive, |(_, legend)| legend_label_of(legend));
+        plot.legends.colour_options = governing
+            .as_ref()
+            .map(|(_, legend)| LegendOptions::of(legend))
+            .unwrap_or_default();
+        plot.legends.colour_path = governing.map(|(path, _)| path);
         plot.legend_label = match from_legend {
             AxisTitle::Derive => {
                 plot_at_path(spec, &plot.path).map_or(AxisTitle::Derive, resolve_colour_label)
             }
             explicit => explicit,
         };
+        plot.legends.others.clear();
+    }
+    let ink = legend_ink(mode);
+    for channel in [LegendChannel::Opacity, LegendChannel::Symbol] {
+        let standalone: Vec<&(String, &LegendNode)> = all_standalone
+            .iter()
+            .filter(|(_, legend)| legend.channel == channel)
+            .collect();
+        let shown: Vec<Option<LegendSpec>> = plots
+            .iter()
+            .map(|plot| channel_legend(spec, plot, channel, ink))
+            .collect();
+        let mut showing = shown
+            .iter()
+            .enumerate()
+            .filter(|(_, legend)| legend.is_some())
+            .map(|(i, _)| i);
+        let sole = match (showing.next(), showing.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        };
+        for (i, (plot, shown)) in plots.iter_mut().zip(shown).enumerate() {
+            let Some(shown) = shown else { continue };
+            let Some((path, legend)) = governing_legend(
+                spec,
+                &plot.path,
+                channel,
+                None,
+                &standalone,
+                sole == Some(i),
+            ) else {
+                continue;
+            };
+            let name = match legend_label_of(legend) {
+                AxisTitle::Override(label) => Some(label),
+                AxisTitle::Suppress => None,
+                AxisTitle::Derive => match channel {
+                    LegendChannel::Opacity => plot
+                        .legends
+                        .opacity_data
+                        .as_ref()
+                        .map(|(column, _)| plot.column_label(column).to_string()),
+                    _ => plot_at_path(spec, &plot.path)
+                        .and_then(|node| plot_legend_column(node, channel)),
+                },
+            };
+            plot.legends.others.push(PlotLegend {
+                channel,
+                path: Some(path),
+                spec: shown,
+                name,
+                options: LegendOptions::of(legend),
+            });
+        }
     }
 }
 
-/// The legend blocks the page draws at the plot's right, as `(plot index,
+/// The legends `plot` draws in the band at its right, top to bottom: its
+/// colour legend, unless the file puts that one under the plot, then its
+/// opacity legend and its symbol legend. A plot with a colour legend alone
+/// lists that one, as it is drawn without the others
+/// (`a_plot_with_one_colour_legend_keeps_its_band_and_its_block`).
+#[must_use]
+pub fn right_legends_of(plot: &PlotHandle) -> Vec<PlotLegend> {
+    let colour = LegendSpec::of_plot(plot)
+        .filter(|_| plot.legend_below.is_none())
+        .map(|spec| PlotLegend {
+            channel: LegendChannel::Color,
+            path: plot.legends.colour_path.clone(),
+            spec,
+            name: legend_name(plot).map(str::to_string),
+            options: plot.legends.colour_options.clone(),
+        });
+    colour
+        .into_iter()
+        .chain(plot.legends.others.iter().cloned())
+        .collect()
+}
+
+/// Whether the page draws a legend anywhere: at a plot's right, under one, or
+/// standing by itself.
+#[must_use]
+pub fn any(composed: &Composed) -> bool {
+    !composed.page_legends.is_empty()
+        || composed
+            .plots
+            .iter()
+            .any(|plot| LegendSpec::of_plot(plot).is_some() || !plot.legends.others.is_empty())
+}
+
+/// The colour legend blocks the page draws at the plot's right, as `(plot index,
 /// legend)`, in plot order: one for each plot the file puts a legend on whose
 /// scales call for one, and whose legend the file does not put under it
 /// ([`below_blocks`] lists those).
@@ -494,7 +701,10 @@ pub fn right_band_width() -> f32 {
 
 /// The widest band a plot gives up at its right when a legend's title widens
 /// the block past [`block_width`], in logical points: the gap between the plot
-/// and the block plus [`MAX_BLOCK_WIDTH`].
+/// and the block plus [`MAX_BLOCK_WIDTH`]. This is the ceiling for a legend
+/// that writes no `width:`, `tickSize:` or side margin. A legend's own
+/// `width:` stands in place of it, and a `tickSize:` or a side margin adds to
+/// it (`right_block_width`).
 #[must_use]
 pub fn max_right_band_width() -> f32 {
     spacing::CONTROL_GAP + MAX_BLOCK_WIDTH
@@ -502,7 +712,9 @@ pub fn max_right_band_width() -> f32 {
 
 /// What a plot gives up at its right for `legend`, drawn there under `name`, in
 /// logical points: the gap between the plot and the block, and the block's own
-/// width ([`block_width_of`]).
+/// width ([`block_width_of`]). This is the band of a legend that writes no
+/// `width:`, `tickSize:` or side margin; one that does takes the gap and
+/// `right_block_width`, which is what the composition carves.
 #[must_use]
 pub fn right_band_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
     spacing::CONTROL_GAP + block_width_of(legend, name)
@@ -515,8 +727,8 @@ pub fn right_band_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
 /// of its column's height, so a legend stands beside the plot it is for and
 /// nothing else on the page moves to make room for it. That is what keeps a
 /// generated dashboard's legend beside its hero rather than past the column of
-/// tiles. `width` is what the plot gives up, the gap included: the legend's own
-/// [`right_band_width_of`]. In a box less than twice `width` wide the band takes
+/// tiles. `width` is what the plot gives up, the gap included: the gap and the
+/// legend's own `right_block_width`. In a box less than twice `width` wide the band takes
 /// half the box and the plot the other half, so both stay inside it; the
 /// block's painter cuts the legend at the band's edge.
 #[must_use]
@@ -616,7 +828,7 @@ pub(crate) struct RightBand {
 }
 
 /// The plots whose legend is drawn at their right, each with the band it takes
-/// ([`right_band_width_of`]): the plots the file puts a legend on, whose scales
+/// (the gap and `right_block_width`): the plots the file puts a legend on, whose scales
 /// call for one, and whose legend the file does not put under them. The
 /// composition carves a band that wide out of each of these plots
 /// ([`carve_right`]) and draws them again if what it guessed is not this.
@@ -633,11 +845,27 @@ pub(crate) struct RightBand {
 pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> Vec<RightBand> {
     let fresh = plots
         .iter()
-        .filter(|plot| plot.legend_below.is_none())
         .filter_map(|plot| {
-            let legend = LegendSpec::of_plot(plot)?;
-            let name = legend_name(plot).map(str::to_string);
-            let width = right_band_width_of(&legend, name.as_deref());
+            let legends = right_legends_of(plot);
+            let first = legends.first()?;
+            // The band holds each block, so it is as wide as the widest. With
+            // more than one, the heading that decides whether the band keeps
+            // its width is all of their names.
+            let width = legends
+                .iter()
+                .map(|legend| spacing::CONTROL_GAP + right_block_width(legend))
+                .fold(0.0_f32, f32::max);
+            let name = if legends.len() == 1 {
+                first.name.clone()
+            } else {
+                Some(
+                    legends
+                        .iter()
+                        .map(|legend| legend.name.as_deref().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                        .join("\u{1f}"),
+                )
+            };
             Some(RightBand {
                 path: plot.path.clone(),
                 name,
@@ -647,6 +875,41 @@ pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> 
         })
         .collect();
     keep_wider(fresh, before)
+}
+
+/// How far a ramp's or a stack of steps' values stand from it at a plot's
+/// right, in logical points: [`spacing::ICON_LABEL_GAP`], or for a legend that
+/// writes a `tickSize:` the tick and [`spacing::SPACE_1`] after it, as
+/// [`value_gap`] is under a plot.
+fn side_gap(tick: Option<f32>) -> f32 {
+    tick.map_or(spacing::ICON_LABEL_GAP, |tick| tick + spacing::SPACE_1)
+}
+
+/// The width of the block `legend` draws at a plot's right, in logical
+/// points: its own `width:` when it writes one, and otherwise
+/// [`block_width_of`] with the room its `tickSize:` and its left and right
+/// margins take beside it. A legend that writes none of them takes
+/// [`block_width_of`] alone
+/// (`a_plot_with_one_colour_legend_keeps_its_band_and_its_block`).
+fn right_block_width(legend: &PlotLegend) -> f32 {
+    let options = &legend.options;
+    if let Some(width) = options.width {
+        return width;
+    }
+    block_width_of(&legend.spec, legend.name.as_deref())
+        + tick_room(&legend.spec, options)
+        + options.margin_left.unwrap_or(0.0)
+        + options.margin_right.unwrap_or(0.0)
+}
+
+/// What a `tickSize:` adds to the width of a ramp's or a stack of steps' block
+/// at a plot's right: how much further its values stand from it
+/// ([`side_gap`]). Nothing for a list, which draws no tick.
+fn tick_room(legend: &LegendSpec, options: &LegendOptions) -> f32 {
+    match legend {
+        LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => 0.0,
+        _ => (side_gap(options.tick_size) - spacing::ICON_LABEL_GAP).max(0.0),
+    }
 }
 
 /// The bands `fresh` measured, each widened to the band `before` gave the same
@@ -744,81 +1007,426 @@ pub fn right_blocks(composed: &Composed) -> Vec<(usize, LegendSpec, Rect)> {
         .collect()
 }
 
-/// Draw every plot's legend that sits at its right, each into the band the plot
-/// gave up for it: one legend per chart, beside the chart it describes. The band
-/// is level with the plot's top, or for a titled plot with the top of its frame,
-/// under the title row ([`below_title`]).
+/// Draw every plot's legends that sit at its right, into the band the plot
+/// gave up for them: beside the chart they describe. The band is level with the
+/// plot's top, or for a titled plot with the top of its frame, under the title
+/// row ([`below_title`]).
 ///
 /// `origin` is the raster rect's top-left in window-space coordinates, so a band
 /// on the page plane lands where the composition put it. The band runs from that
 /// top to the plot's foot, so that is the room a block has. A number legend's ramp gives way
 /// to that room, and its value labels do not (`draw_block` says how).
 ///
+/// A plot with more than one legend ([`right_legends_of`]) stacks them down
+/// the band. Each is offered an even share of the room that is left, and one
+/// that takes less leaves the rest to those under it, so no block is drawn
+/// over another (`the_legends_of_one_band_stand_one_under_the_other`). Each is
+/// cut at the foot of its share, and one the band has no room left for is not
+/// drawn and not reported.
+///
+/// A legend's own `width:`, `height:` and margins give it a box in its share
+/// ([`LegendOptions::at_right`]) and a `height:` lets its ramp or steps run
+/// that box's height
+/// (`a_legend_at_a_plots_right_reads_its_own_size_ticks_and_margins`). A
+/// `tickSize:` draws a tick from the ramp or steps to each value
+/// (`a_tick_runs_from_a_ramp_at_a_plots_right_to_each_value`).
+///
 /// The ink is the page's ([`Composed::mode`]) rather than the chrome's, because
 /// the band is part of the page: the block is drawn on the page's background,
 /// beside the plot.
 ///
-/// Returns the rect each block drew, with the index of the plot it describes.
+/// Returns each legend drawn, with the rect its block covers and the rows,
+/// ramp or steps in it.
+pub fn draw_right_legends(
+    ui: &egui::Ui,
+    origin: egui::Pos2,
+    composed: &Composed,
+) -> Vec<DrawnLegend> {
+    let mode = composed.mode;
+    let mut drawn = Vec::new();
+    for (i, plot) in composed.plots.iter().enumerate() {
+        let Some(rect) = plot.legend_right else {
+            continue;
+        };
+        let band = egui::Rect::from_min_size(
+            origin + egui::vec2(rect.x as f32, rect.y as f32),
+            egui::vec2(rect.width as f32, rect.height as f32),
+        );
+        let legends = right_legends_of(plot);
+        let count = legends.len();
+        let mut top = band.top();
+        for (k, legend) in legends.into_iter().enumerate() {
+            if k > 0 && top >= band.bottom() {
+                break;
+            }
+            let bottom = if k + 1 == count {
+                band.bottom()
+            } else {
+                top + (band.bottom() - top) / (count - k) as f32
+            };
+            let share = egui::Rect::from_min_max(
+                egui::pos2(band.left(), top),
+                egui::pos2(band.right(), bottom),
+            );
+            // The legend's own box in its share: the share itself for a
+            // legend that writes no size and no margin.
+            let room = legend.options.at_right(share);
+            let mut parts = Vec::new();
+            let block = draw_block(
+                &ui.painter_at(room),
+                room.min,
+                room.width(),
+                room.bottom(),
+                &BlockLegend {
+                    legend: &legend.spec,
+                    name: legend.name.as_deref(),
+                    options: &legend.options,
+                    held: act_of(composed, &legend, &plot.path).and_then(|act| act.held.as_ref()),
+                },
+                mode,
+                &mut parts,
+            );
+            top =
+                block.bottom() + legend.options.margin_bottom.unwrap_or(0.0) + spacing::CONTROL_GAP;
+            // The painter cuts the block at its room, and so does what it
+            // reports, so the ring round it stands its gap off what the band
+            // holds rather than off a whole block a narrow band could not hold.
+            drawn.push(DrawnLegend {
+                plot: Some(i),
+                plot_path: plot.path.clone(),
+                legend,
+                rect: block.intersect(room),
+                parts: parts_within(parts, room),
+            });
+        }
+    }
+    drawn
+}
+
+/// [`draw_right_legends`], as the rect each block drew with the index of the
+/// plot it describes.
 pub fn draw_right(
     ui: &egui::Ui,
     origin: egui::Pos2,
     composed: &Composed,
 ) -> Vec<(usize, egui::Rect)> {
-    let mode = composed.mode;
-    let mut drawn = Vec::new();
-    for (i, legend, rect) in right_blocks(composed) {
-        let band = egui::Rect::from_min_size(
-            origin + egui::vec2(rect.x as f32, rect.y as f32),
-            egui::vec2(rect.width as f32, rect.height as f32),
-        );
-        let block = draw_block(
-            &ui.painter_at(band),
-            band.min,
-            band.width(),
-            band.bottom(),
-            &legend,
-            legend_name(&composed.plots[i]),
-            mode,
-        );
-        // The painter cuts the block at the band, and so does what it reports,
-        // so the ring round it stands its gap off what the band holds rather
-        // than off a whole block a narrow band could not hold.
-        drawn.push((i, block.intersect(band)));
-    }
-    drawn
+    draw_right_legends(ui, origin, composed)
+        .into_iter()
+        .filter_map(|drawn| Some((drawn.plot?, drawn.rect)))
+        .collect()
 }
 
-/// Draw every plot's legend that sits in a band under it, each into the rect
-/// the layout reserved for it.
+/// `parts` cut at `room`, without those the room cut away whole.
+fn parts_within(parts: Vec<LegendPart>, room: egui::Rect) -> Vec<LegendPart> {
+    parts
+        .into_iter()
+        .filter_map(|part| {
+            let cut = |rect: egui::Rect| Some(rect.intersect(room)).filter(|r| r.is_positive());
+            Some(match part {
+                LegendPart::Entry { index, rect } => LegendPart::Entry {
+                    index,
+                    rect: cut(rect)?,
+                },
+                // The ramp's own extent is kept, so a value is read along
+                // the ramp as it was laid out and not along what is left of it.
+                LegendPart::Ramp {
+                    rect,
+                    whole,
+                    horizontal,
+                } => LegendPart::Ramp {
+                    rect: cut(rect)?,
+                    whole,
+                    horizontal,
+                },
+                LegendPart::Step { index, rect } => LegendPart::Step {
+                    index,
+                    rect: cut(rect)?,
+                },
+            })
+        })
+        .collect()
+}
+
+/// Draw every plot's colour legend that sits in a band under it, each into the
+/// rect the layout reserved for it.
 ///
 /// `origin` is the raster rect's top-left in window-space coordinates, so a band
 /// on the page plane lands where the layout put it. The painter is clipped to
 /// the band, so a long list of categories is cut at the band's right edge and
 /// never drawn over the plot or past the tile.
 ///
-/// Returns the band each block was drawn in, with the index of its plot.
+/// Returns each legend drawn, with the band it was drawn in and the rows, ramp
+/// or steps in it.
+pub fn draw_below_legends(
+    ui: &egui::Ui,
+    origin: egui::Pos2,
+    composed: &Composed,
+    mode: Mode,
+) -> Vec<DrawnLegend> {
+    let mut drawn = Vec::new();
+    for (i, legend, rect) in below_blocks(composed) {
+        let plot = &composed.plots[i];
+        let band = egui::Rect::from_min_size(
+            origin + egui::vec2(rect.x as f32, rect.y as f32),
+            egui::vec2(rect.width as f32, rect.height as f32),
+        );
+        let legend = PlotLegend {
+            channel: LegendChannel::Color,
+            path: plot.legends.colour_path.clone(),
+            spec: legend,
+            name: legend_name(plot).map(str::to_string),
+            options: plot.legends.colour_options.clone(),
+        };
+        let mut parts = Vec::new();
+        below_block(
+            &ui.painter_at(band),
+            band,
+            &BlockLegend {
+                legend: &legend.spec,
+                name: legend.name.as_deref(),
+                options: &legend.options,
+                held: act_of(composed, &legend, &plot.path).and_then(|act| act.held.as_ref()),
+            },
+            mode,
+            &mut parts,
+        );
+        drawn.push(DrawnLegend {
+            plot: Some(i),
+            plot_path: plot.path.clone(),
+            legend,
+            rect: band,
+            parts: parts_within(parts, band),
+        });
+    }
+    drawn
+}
+
+/// [`draw_below_legends`], as the band each block was drawn in with the index
+/// of its plot.
 pub fn draw_below(
     ui: &egui::Ui,
     origin: egui::Pos2,
     composed: &Composed,
     mode: Mode,
 ) -> Vec<(usize, egui::Rect)> {
-    let mut drawn = Vec::new();
-    for (i, legend, rect) in below_blocks(composed) {
-        let band = egui::Rect::from_min_size(
-            origin + egui::vec2(rect.x as f32, rect.y as f32),
-            egui::vec2(rect.width as f32, rect.height as f32),
-        );
-        draw_below_block(
-            &ui.painter_at(band),
-            band,
-            &legend,
-            legend_name(&composed.plots[i]),
-            mode,
-        );
-        drawn.push((i, band));
+    draw_below_legends(ui, origin, composed, mode)
+        .into_iter()
+        .filter_map(|drawn| Some((drawn.plot?, drawn.rect)))
+        .collect()
+}
+
+/// Draw the legends that stand on the page by themselves
+/// ([`Composed::page_legends`]), each into its own box, as a legend under a
+/// plot is drawn: its name, then its ramp, its steps or its row of swatches or
+/// shapes. The painter is clipped to the box.
+///
+/// `origin` is the raster rect's top-left in window-space coordinates. The ink
+/// is the page's ([`Composed::mode`]).
+///
+/// Returns each legend drawn, with its box and the rows, ramp or steps in it.
+pub fn draw_page_legends(
+    ui: &egui::Ui,
+    origin: egui::Pos2,
+    composed: &Composed,
+) -> Vec<DrawnLegend> {
+    composed
+        .page_legends
+        .iter()
+        .map(|page| {
+            let band = egui::Rect::from_min_size(
+                origin + egui::vec2(page.rect.x as f32, page.rect.y as f32),
+                egui::vec2(page.rect.width as f32, page.rect.height as f32),
+            );
+            let mut parts = Vec::new();
+            below_block(
+                &ui.painter_at(band),
+                band,
+                &BlockLegend {
+                    legend: &page.legend.spec,
+                    name: page.legend.name.as_deref(),
+                    options: &page.legend.options,
+                    held: act_of(composed, &page.legend, &page.plot_path)
+                        .and_then(|act| act.held.as_ref()),
+                },
+                composed.mode,
+                &mut parts,
+            );
+            DrawnLegend {
+                plot: None,
+                plot_path: page.plot_path.clone(),
+                legend: page.legend.clone(),
+                rect: band,
+                parts: parts_within(parts, band),
+            }
+        })
+        .collect()
+}
+
+/// What a block draws: the legend, the name over or beside it, and the
+/// legend's own options.
+struct BlockLegend<'a> {
+    legend: &'a LegendSpec,
+    name: Option<&'a str>,
+    options: &'a LegendOptions,
+    /// What the legend's selection holds of its column: the names chosen,
+    /// whose rows stay whole while the rest dim, or the range brushed, which
+    /// is drawn on the ramp. `None` for a legend with no selection to
+    /// publish to and for one whose selection is empty.
+    held: Option<&'a LegendHeld>,
+}
+
+/// The legend that publishes as `legend` of the plot at `plot_path`, among
+/// those `composed` was composed with: the one bound at the legend's own path
+/// to that plot, on the legend's channel.
+#[must_use]
+pub fn act_of<'a>(
+    composed: &'a Composed,
+    legend: &PlotLegend,
+    plot_path: &str,
+) -> Option<&'a LegendAct> {
+    let path = legend.path.as_deref()?;
+    composed.legend_acts.iter().find(|act| {
+        act.binding.legend_path.0 == path
+            && act.binding.plot_path.0 == plot_path
+            && act.binding.channel == legend.channel
+    })
+}
+
+/// The range a legend's selection holds, drawn on the ramp among `parts` in
+/// the ink a brush on a plot is drawn in. Nothing is drawn for a legend with
+/// no ramp or no range held.
+fn paint_held_span(
+    painter: &egui::Painter,
+    parts: &[LegendPart],
+    legend: &LegendSpec,
+    held: Option<&LegendHeld>,
+    mode: Mode,
+) {
+    let Some(LegendHeld::Span(lo, hi)) = held else {
+        return;
+    };
+    let Some(ramp) = ramp_among(parts, legend) else {
+        return;
+    };
+    paint_span(painter, ramp.span_rect(*lo, *hi), mode);
+}
+
+/// The ramp among a legend's `parts`, with the scale `legend` gives it.
+fn ramp_among(parts: &[LegendPart], legend: &LegendSpec) -> Option<RampDrawn> {
+    let scale = RampScale::of(legend)?;
+    parts.iter().find_map(|part| match part {
+        LegendPart::Ramp {
+            whole, horizontal, ..
+        } => Some(RampDrawn {
+            rect: *whole,
+            horizontal: *horizontal,
+            scale,
+        }),
+        _ => None,
+    })
+}
+
+/// A brushed span of a ramp, in the ink of a brush on a plot.
+pub fn paint_span(painter: &egui::Painter, span: egui::Rect, mode: Mode) {
+    let tokens = match mode {
+        Mode::Light => &meridian_design::chrome::OVERLAY_LIGHT,
+        Mode::Dark => &meridian_design::chrome::OVERLAY_DARK,
+    };
+    painter.rect_filled(span, 0.0, crate::design::to_color32(tokens.brush_fill));
+    painter.rect_stroke(
+        span,
+        0.0,
+        egui::Stroke::new(1.0, crate::design::to_color32(tokens.brush_border)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+impl DrawnLegend {
+    /// The legend's ramp as it was drawn, when it has one a brush reads.
+    #[must_use]
+    pub fn ramp(&self) -> Option<RampDrawn> {
+        ramp_among(&self.parts, &self.legend.spec)
     }
-    drawn
+
+    /// This legend with its block and its parts cut at `clip`, without the
+    /// parts the clip cuts away whole, so a part a pane hides takes no
+    /// pointer.
+    #[must_use]
+    pub fn within(mut self, clip: egui::Rect) -> Self {
+        self.rect = self.rect.intersect(clip);
+        self.parts = parts_within(self.parts, clip);
+        self
+    }
+}
+
+/// One row of a list of swatches or shapes: its label, its ink, and its shape
+/// with whether that is filled in, or `None` for a swatch.
+struct ListRow<'a> {
+    label: &'a str,
+    ink: egui::Color32,
+    symbol: Option<(brightfield_render::symbol::Symbol, bool)>,
+    /// Whether the row is drawn dimmed: its legend's selection holds names,
+    /// and not this one.
+    dim: bool,
+}
+
+impl ListRow<'_> {
+    /// `ink` as this row wears it: at [`UNCHOSEN_OPACITY`] on a dimmed row.
+    fn faded(&self, ink: egui::Color32) -> egui::Color32 {
+        if self.dim {
+            ink.gamma_multiply(UNCHOSEN_OPACITY)
+        } else {
+            ink
+        }
+    }
+
+    /// Draw the row's swatch or shape in `cell`, a swatch's square.
+    fn paint(&self, painter: &egui::Painter, cell: egui::Rect) {
+        match self.symbol {
+            None => {
+                painter.rect_filled(cell, 0.0, self.faded(self.ink));
+            }
+            Some((symbol, filled)) => {
+                channels::paint_symbol(painter, cell, symbol, filled, self.faded(self.ink))
+            }
+        }
+    }
+}
+
+/// The rows of a legend that is a list: a categorical colour legend's swatches
+/// or a symbol legend's shapes. A shape with no colour of its own wears `ink`.
+/// Empty for a legend that is a ramp or steps. A row whose name `held` does
+/// not hold is dimmed while it holds names ([`dimmed`]).
+fn list_rows<'a>(
+    legend: &'a LegendSpec,
+    ink: egui::Color32,
+    held: Option<&LegendHeld>,
+) -> Vec<ListRow<'a>> {
+    let dim = dimmed(&legend.labels(), held);
+    let dim = |i: usize| dim.get(i).copied().unwrap_or(false);
+    match legend {
+        LegendSpec::Categorical { entries } => entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| ListRow {
+                label: &entry.label,
+                ink: chart_ink(entry.colour),
+                symbol: None,
+                dim: dim(i),
+            })
+            .collect(),
+        LegendSpec::Symbols { entries } => entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| ListRow {
+                label: &entry.label,
+                ink: entry.colour.map_or(ink, chart_ink),
+                symbol: Some((entry.symbol, entry.filled)),
+                dim: dim(i),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// How far the ring stands off the legend block, in points.
@@ -870,6 +1478,66 @@ pub fn draw_below_block(
     name: Option<&str>,
     mode: Mode,
 ) -> egui::Rect {
+    below_block(
+        painter,
+        band,
+        &BlockLegend {
+            legend,
+            name,
+            options: &LegendOptions::default(),
+            held: None,
+        },
+        mode,
+        &mut Vec::new(),
+    )
+}
+
+/// The gap between a ramp or a row of steps under a plot and the values under
+/// it, in logical points: [`spacing::SPACE_2`], or for a legend that writes a
+/// `tickSize:` the tick and [`spacing::SPACE_1`] under it.
+fn value_gap(tick: Option<f32>) -> f32 {
+    tick.map_or(spacing::SPACE_2, |tick| tick + spacing::SPACE_1)
+}
+
+/// The tick a legend that writes a `tickSize:` draws from the foot of its ramp
+/// at `x` down to the value under it. A legend that writes none draws none.
+fn below_tick(painter: &egui::Painter, x: f32, foot: f32, tick: Option<f32>, ink: egui::Color32) {
+    if let Some(tick) = tick.filter(|tick| *tick > 0.0) {
+        painter.vline(x, foot..=foot + tick, egui::Stroke::new(1.0, ink));
+    }
+}
+
+/// [`draw_below_block`] for a legend with its own options, which also lists
+/// the rows, ramp or steps it draws in `parts`.
+///
+/// The block is drawn in the box the options ask for
+/// ([`LegendOptions::boxed`]): `band` itself for a legend with no size or margin of its own. A list
+/// that writes `columns:` is laid out in that many columns, filled one after
+/// the other, each as wide as its share of the room after the name. Its rows
+/// are centred on the box's height, and start at the box's top when they are
+/// taller than it, so the first rows are the ones kept. A ramp
+/// under a `width:` runs the box's width and not [`BELOW_RAMP_MAX_WIDTH`].
+fn below_block(
+    painter: &egui::Painter,
+    band: egui::Rect,
+    block: &BlockLegend<'_>,
+    mode: Mode,
+    parts: &mut Vec<LegendPart>,
+) -> egui::Rect {
+    let BlockLegend {
+        legend,
+        name,
+        options,
+        held,
+    } = *block;
+    let whole = band;
+    let band = options.boxed(band);
+    let tick = options.tick_size;
+    let reach = if options.width.is_some() {
+        f32::INFINITY
+    } else {
+        BELOW_RAMP_MAX_WIDTH
+    };
     let sem = semantic(mode.is_dark());
     let ink = crate::design::to_color32(sem.text.secondary);
     let name_ink = crate::design::to_color32(sem.text.primary);
@@ -890,34 +1558,96 @@ pub fn draw_below_block(
         );
         left + size.x + spacing::CONTROL_GAP
     };
+    let at = BelowRamp {
+        band,
+        reach,
+        tick,
+        font: &font,
+        ink,
+    };
     match legend {
-        LegendSpec::Categorical { entries } => {
+        LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
+            let rows = list_rows(legend, ink, held);
             let centre = band.center().y;
             let mut x = name_at(painter, band.left(), centre);
             let swatch = control::ICON_XS;
-            for entry in entries {
-                if x >= band.right() {
-                    break;
+            if let Some(columns) = options.columns {
+                let per_column = rows.len().div_ceil(columns).max(1);
+                let cell = ((band.right() - x) / columns as f32).max(0.0);
+                let step = swatch + spacing::SPACE_2;
+                // Centred on the band, or from the band's top when the rows
+                // are taller than it, so the rows cut away are the last.
+                let top =
+                    (centre - (per_column as f32 * step - spacing::SPACE_2) / 2.0).max(band.top());
+                let label_room = cell - swatch - spacing::ICON_LABEL_GAP - spacing::CONTROL_GAP;
+                for (i, row) in rows.iter().enumerate() {
+                    // A column too narrow for a swatch and a letter draws no
+                    // row, so none is drawn over the next column.
+                    if label_room <= 0.0 {
+                        break;
+                    }
+                    let left = x + (i / per_column) as f32 * cell;
+                    let middle = top + (i % per_column) as f32 * step + swatch / 2.0;
+                    let rect = egui::Rect::from_center_size(
+                        egui::pos2(left + swatch / 2.0, middle),
+                        egui::vec2(swatch, swatch),
+                    );
+                    row.paint(painter, rect);
+                    let ink = row.faded(ink);
+                    let galley = text_ink::fit(painter, row.label, font.clone(), label_room, ink);
+                    let label_x = rect.right() + spacing::ICON_LABEL_GAP;
+                    let label_right = label_x + galley.size().x;
+                    painter.galley(
+                        egui::pos2(label_x, middle - galley.size().y / 2.0),
+                        galley,
+                        ink,
+                    );
+                    parts.push(LegendPart::Entry {
+                        index: i,
+                        rect: egui::Rect::from_min_max(
+                            rect.min,
+                            egui::pos2(label_right, rect.bottom()),
+                        ),
+                    });
                 }
-                let rect = egui::Rect::from_center_size(
-                    egui::pos2(x + swatch / 2.0, centre),
-                    egui::vec2(swatch, swatch),
-                );
-                painter.rect_filled(rect, 0.0, chart_ink(entry.colour));
-                let galley = painter.layout_no_wrap(entry.label.clone(), font.clone(), ink);
-                let label_x = rect.right() + spacing::ICON_LABEL_GAP;
-                painter.galley(
-                    egui::pos2(label_x, centre - galley.size().y / 2.0),
-                    galley.clone(),
-                    ink,
-                );
-                x = label_x + galley.size().x + spacing::CONTROL_GAP;
+            } else {
+                for (i, row) in rows.iter().enumerate() {
+                    if x >= band.right() {
+                        break;
+                    }
+                    let rect = egui::Rect::from_center_size(
+                        egui::pos2(x + swatch / 2.0, centre),
+                        egui::vec2(swatch, swatch),
+                    );
+                    row.paint(painter, rect);
+                    let ink = row.faded(ink);
+                    let galley = painter.layout_no_wrap(row.label.to_owned(), font.clone(), ink);
+                    let label_x = rect.right() + spacing::ICON_LABEL_GAP;
+                    painter.galley(
+                        egui::pos2(label_x, centre - galley.size().y / 2.0),
+                        galley.clone(),
+                        ink,
+                    );
+                    parts.push(LegendPart::Entry {
+                        index: i,
+                        rect: egui::Rect::from_min_max(
+                            rect.min,
+                            egui::pos2(label_x + galley.size().x, rect.bottom()),
+                        ),
+                    });
+                    x = label_x + galley.size().x + spacing::CONTROL_GAP;
+                }
             }
         }
         LegendSpec::Sequential { min, max, stops } => {
-            let ramp = below_ramp(painter, band, stops, &font, &name_at);
-            below_value(painter, ramp, egui::Align::Min, *min, &font, ink);
-            below_value(painter, ramp, egui::Align::Max, *max, &font, ink);
+            let ramp = below_ramp(painter, &at, stops, &name_at);
+            parts.push(LegendPart::Ramp {
+                rect: ramp,
+                whole: ramp,
+                horizontal: true,
+            });
+            below_value(painter, ramp, egui::Align::Min, *min, &font, ink, tick);
+            below_value(painter, ramp, egui::Align::Max, *max, &font, ink, tick);
         }
         LegendSpec::Log {
             min,
@@ -925,8 +1655,13 @@ pub fn draw_below_block(
             stops,
             ticks,
         } => {
-            let ramp = below_ramp(painter, band, stops, &font, &name_at);
-            below_log_values(painter, ramp, (*min, *max), ticks, &font, ink);
+            let ramp = below_ramp(painter, &at, stops, &name_at);
+            parts.push(LegendPart::Ramp {
+                rect: ramp,
+                whole: ramp,
+                horizontal: true,
+            });
+            below_log_values(painter, ramp, (*min, *max), ticks, &font, ink, tick);
         }
         LegendSpec::Diverging {
             min,
@@ -934,16 +1669,33 @@ pub fn draw_below_block(
             pivot,
             stops,
         } => {
-            let ramp = below_ramp(painter, band, stops, &font, &name_at);
-            below_value(painter, ramp, egui::Align::Min, *min, &font, ink);
-            below_value(painter, ramp, egui::Align::Center, *pivot, &font, ink);
-            below_value(painter, ramp, egui::Align::Max, *max, &font, ink);
+            let ramp = below_ramp(painter, &at, stops, &name_at);
+            parts.push(LegendPart::Ramp {
+                rect: ramp,
+                whole: ramp,
+                horizontal: true,
+            });
+            below_value(painter, ramp, egui::Align::Min, *min, &font, ink, tick);
+            below_value(painter, ramp, egui::Align::Center, *pivot, &font, ink, tick);
+            below_value(painter, ramp, egui::Align::Max, *max, &font, ink, tick);
         }
         LegendSpec::Steps { colours, edges } => {
-            below_steps(painter, band, colours, edges, &font, &name_at, ink);
+            below_steps(painter, &at, colours, edges, &name_at, parts);
         }
     }
-    band
+    paint_held_span(painter, parts, legend, held, mode);
+    whole
+}
+
+/// Where and in what a ramp or a row of steps under a plot is drawn: the box,
+/// the widest it runs, the tick its legend writes, and the font and ink of
+/// its values.
+struct BelowRamp<'a> {
+    band: egui::Rect,
+    reach: f32,
+    tick: Option<f32>,
+    font: &'a egui::FontId,
+    ink: egui::Color32,
 }
 
 /// Where the ramp under a plot starts: the left edge after the name, the top of
@@ -952,18 +1704,18 @@ pub fn draw_below_block(
 /// drawn first, level with the ramp.
 fn below_origin(
     painter: &egui::Painter,
-    band: egui::Rect,
-    font: &egui::FontId,
+    at: &BelowRamp<'_>,
     name_at: &dyn Fn(&egui::Painter, f32, f32) -> f32,
 ) -> (f32, f32, f32) {
+    let band = at.band;
     let value_height = painter
-        .layout_no_wrap(String::from("0"), font.clone(), egui::Color32::WHITE)
+        .layout_no_wrap(String::from("0"), at.font.clone(), egui::Color32::WHITE)
         .size()
         .y;
-    let rows = BELOW_RAMP_HEIGHT + spacing::SPACE_2 + value_height;
+    let rows = BELOW_RAMP_HEIGHT + value_gap(at.tick) + value_height;
     let top = band.center().y - rows / 2.0;
     let left = name_at(painter, band.left(), top + BELOW_RAMP_HEIGHT / 2.0);
-    let room = (band.right() - left).clamp(0.0, BELOW_RAMP_MAX_WIDTH);
+    let room = (band.right() - left).clamp(0.0, at.reach);
     (left, top, room)
 }
 
@@ -979,14 +1731,14 @@ fn below_origin(
 /// for each step draws the name alone.
 fn below_steps(
     painter: &egui::Painter,
-    band: egui::Rect,
+    at: &BelowRamp<'_>,
     colours: &[[f32; 4]],
     edges: &[f64],
-    font: &egui::FontId,
     name_at: &dyn Fn(&egui::Painter, f32, f32) -> f32,
-    ink: egui::Color32,
+    parts: &mut Vec<LegendPart>,
 ) {
-    let (left, top, room) = below_origin(painter, band, font, name_at);
+    let (font, ink) = (at.font, at.ink);
+    let (left, top, room) = below_origin(painter, at, name_at);
     let Some(block) = step_block_size(room, colours.len()) else {
         return;
     };
@@ -1001,6 +1753,7 @@ fn below_steps(
             egui::vec2(block, row.height()),
         );
         painter.rect_filled(rect, 0.0, chart_ink(*colour));
+        parts.push(LegendPart::Step { index: i, rect });
     }
     let galleys: Vec<_> = edges
         .iter()
@@ -1032,8 +1785,10 @@ fn below_steps(
         })
         .collect();
     for i in kept_labels(&spans, spacing::CONTROL_GAP) {
+        let line = (row.left() + i as f32 * block).clamp(row.left() + 0.5, row.right() - 0.5);
+        below_tick(painter, line, row.bottom(), at.tick, ink);
         painter.galley(
-            egui::pos2(spans[i].0, row.bottom() + spacing::SPACE_2),
+            egui::pos2(spans[i].0, row.bottom() + value_gap(at.tick)),
             galleys[i].clone(),
             ink,
         );
@@ -1050,12 +1805,11 @@ fn below_steps(
 /// [`BELOW_RAMP_MAX_WIDTH`] wide.
 fn below_ramp(
     painter: &egui::Painter,
-    band: egui::Rect,
+    at: &BelowRamp<'_>,
     stops: &[[f32; 4]],
-    font: &egui::FontId,
     name_at: &dyn Fn(&egui::Painter, f32, f32) -> f32,
 ) -> egui::Rect {
-    let (left, top, room) = below_origin(painter, band, font, name_at);
+    let (left, top, room) = below_origin(painter, at, name_at);
     let strip = (room / RAMP_STRIPS as f32).floor().max(1.0);
     let ramp = egui::Rect::from_min_size(
         egui::pos2(left, top),
@@ -1081,6 +1835,7 @@ fn below_value(
     value: f64,
     font: &egui::FontId,
     ink: egui::Color32,
+    tick: Option<f32>,
 ) {
     let galley = text_ink::fit(
         painter,
@@ -1094,8 +1849,14 @@ fn below_value(
         egui::Align::Center => ramp.center().x - galley.size().x / 2.0,
         egui::Align::Max => ramp.right() - galley.size().x,
     };
+    let line = match at {
+        egui::Align::Min => ramp.left() + 0.5,
+        egui::Align::Center => ramp.center().x,
+        egui::Align::Max => ramp.right() - 0.5,
+    };
+    below_tick(painter, line, ramp.bottom(), tick, ink);
     painter.galley(
-        egui::pos2(left, ramp.bottom() + spacing::SPACE_2),
+        egui::pos2(left, ramp.bottom() + value_gap(tick)),
         galley,
         ink,
     );
@@ -1122,6 +1883,7 @@ fn below_log_values(
     ticks: &[f64],
     font: &egui::FontId,
     ink: egui::Color32,
+    tick: Option<f32>,
 ) {
     let mut values = vec![(0.0, min)];
     values.extend(ticks.iter().map(|v| (log_fraction(min, max, *v), *v)));
@@ -1148,8 +1910,11 @@ fn below_log_values(
         })
         .collect();
     for i in kept_labels(&spans, spacing::CONTROL_GAP) {
+        let line = (ramp.left() + values[i].0 as f32 * ramp.width())
+            .clamp(ramp.left() + 0.5, ramp.right() - 0.5);
+        below_tick(painter, line, ramp.bottom(), tick, ink);
         painter.galley(
-            egui::pos2(spans[i].0, ramp.bottom() + spacing::SPACE_2),
+            egui::pos2(spans[i].0, ramp.bottom() + value_gap(tick)),
             galleys[i].clone(),
             ink,
         );
@@ -1174,24 +1939,42 @@ fn below_log_values(
 /// `bottom` is the foot of the room the block draws in, in the same
 /// coordinates as `origin`: the band's. A number column's ramp is drawn as tall
 /// as the room under the name allows, up to [`RAMP_HEIGHT`] ([`number_fit`]).
+///
+/// A list that writes `columns:` of two or more is laid out in that many
+/// columns, filled one after the other, each label cut short inside its
+/// column. Each row, ramp or step drawn is listed in `parts`.
 fn draw_block(
     painter: &egui::Painter,
     origin: egui::Pos2,
     max_width: f32,
     bottom: f32,
-    legend: &LegendSpec,
-    name: Option<&str>,
+    block: &BlockLegend<'_>,
     mode: Mode,
+    parts: &mut Vec<LegendPart>,
 ) -> egui::Rect {
+    let BlockLegend {
+        legend,
+        name,
+        options,
+        held,
+    } = *block;
     let sem = semantic(mode.is_dark());
     let ink = crate::design::to_color32(sem.text.secondary);
     let font = egui::FontId::proportional(typography::UI_SIZE);
     let swatch = control::ICON_XS;
     let row = swatch + spacing::SPACE_2;
     let block_origin = origin;
-    let block_width = block_width_of(legend, name).min(max_width.max(0.0));
+    // A legend that writes a `width:` is drawn as wide as the room it was
+    // given, which is that width where the band holds it.
+    let block_width = if options.width.is_some() {
+        max_width.max(0.0)
+    } else {
+        (block_width_of(legend, name) + tick_room(legend, options)).min(max_width.max(0.0))
+    };
     let label_room = (block_width - swatch - spacing::ICON_LABEL_GAP).max(0.0);
-    let value_room = label_room.min(LABEL_COLUMN);
+    let value_room = (block_width - swatch - side_gap(options.tick_size)).clamp(0.0, LABEL_COLUMN);
+    let tick = options.tick_size;
+    let tall = options.height.is_some();
     let mut origin = origin;
     let mut used_bottom = origin.y;
     if let Some(name) = name {
@@ -1203,35 +1986,81 @@ fn draw_block(
         origin.y += height + spacing::SPACE_2;
     }
     match legend {
-        LegendSpec::Categorical { entries } => {
-            let mut top = origin.y;
-            for entry in entries {
-                let galley = painter.layout(entry.label.clone(), font.clone(), ink, label_room);
-                let label_height = galley.size().y;
-                let wrapped = galley.rows.len() > 1;
-                let (swatch_top, label_top) = if wrapped {
-                    let first_line = galley.rows.first().map_or(label_height, |r| r.height());
-                    (top + ((first_line - swatch) / 2.0).max(0.0), top)
-                } else {
-                    (top, top + swatch / 2.0 - label_height / 2.0)
-                };
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(origin.x, swatch_top),
-                    egui::vec2(swatch, swatch),
-                );
-                painter.rect_filled(rect, 0.0, chart_ink(entry.colour));
-                let entry_bottom = rect.bottom().max(label_top + label_height);
-                used_bottom = used_bottom.max(entry_bottom);
-                painter.galley(
-                    egui::pos2(rect.right() + spacing::ICON_LABEL_GAP, label_top),
-                    galley,
-                    ink,
-                );
-                top = if wrapped {
-                    entry_bottom + spacing::SPACE_2
-                } else {
-                    top + row
-                };
+        LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
+            let rows = list_rows(legend, ink, held);
+            let columns = options.columns.filter(|columns| *columns > 1);
+            if let Some(columns) = columns {
+                let per_column = rows.len().div_ceil(columns).max(1);
+                let cell = block_width / columns as f32;
+                let label_room = cell - swatch - spacing::ICON_LABEL_GAP - spacing::SPACE_2;
+                for (i, entry) in rows.iter().enumerate() {
+                    // A column too narrow for a swatch and a letter draws no
+                    // row, so none is drawn over the next column.
+                    if label_room <= 0.0 {
+                        break;
+                    }
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(
+                            origin.x + (i / per_column) as f32 * cell,
+                            origin.y + (i % per_column) as f32 * row,
+                        ),
+                        egui::vec2(swatch, swatch),
+                    );
+                    entry.paint(painter, rect);
+                    let ink = entry.faded(ink);
+                    let galley = text_ink::fit(painter, entry.label, font.clone(), label_room, ink);
+                    let label = egui::pos2(
+                        rect.right() + spacing::ICON_LABEL_GAP,
+                        rect.center().y - galley.size().y / 2.0,
+                    );
+                    let entry_bottom = rect.bottom().max(label.y + galley.size().y);
+                    used_bottom = used_bottom.max(entry_bottom);
+                    parts.push(LegendPart::Entry {
+                        index: i,
+                        rect: egui::Rect::from_min_max(
+                            rect.min,
+                            egui::pos2(label.x + galley.size().x, entry_bottom),
+                        ),
+                    });
+                    painter.galley(label, galley, ink);
+                }
+            } else {
+                let mut top = origin.y;
+                for (i, entry) in rows.iter().enumerate() {
+                    let ink = entry.faded(ink);
+                    let galley =
+                        painter.layout(entry.label.to_owned(), font.clone(), ink, label_room);
+                    let label_height = galley.size().y;
+                    let label_width = galley.size().x;
+                    let wrapped = galley.rows.len() > 1;
+                    let (swatch_top, label_top) = if wrapped {
+                        let first_line = galley.rows.first().map_or(label_height, |r| r.height());
+                        (top + ((first_line - swatch) / 2.0).max(0.0), top)
+                    } else {
+                        (top, top + swatch / 2.0 - label_height / 2.0)
+                    };
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(origin.x, swatch_top),
+                        egui::vec2(swatch, swatch),
+                    );
+                    entry.paint(painter, rect);
+                    let entry_bottom = rect.bottom().max(label_top + label_height);
+                    used_bottom = used_bottom.max(entry_bottom);
+                    let label_left = rect.right() + spacing::ICON_LABEL_GAP;
+                    painter.galley(egui::pos2(label_left, label_top), galley, ink);
+                    parts.push(LegendPart::Entry {
+                        index: i,
+                        rect: egui::Rect::from_min_max(
+                            egui::pos2(rect.left(), rect.top().min(label_top)),
+                            egui::pos2(label_left + label_width, entry_bottom),
+                        ),
+                    });
+                    top = if wrapped {
+                        entry_bottom + spacing::SPACE_2
+                    } else {
+                        top + row
+                    };
+                }
             }
         }
         LegendSpec::Sequential { min, max, stops } => {
@@ -1246,8 +2075,12 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
-            used_bottom = used_bottom.max(number_legend(painter, origin, bottom, &values, &style));
+            used_bottom = used_bottom.max(number_legend(
+                painter, origin, bottom, &values, &style, parts,
+            ));
         }
         LegendSpec::Log {
             min,
@@ -1270,8 +2103,12 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
-            used_bottom = used_bottom.max(number_legend(painter, origin, bottom, &values, &style));
+            used_bottom = used_bottom.max(number_legend(
+                painter, origin, bottom, &values, &style, parts,
+            ));
         }
         LegendSpec::Diverging {
             min,
@@ -1290,20 +2127,27 @@ fn draw_block(
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
-            used_bottom = used_bottom.max(number_legend(painter, origin, bottom, &values, &style));
+            used_bottom = used_bottom.max(number_legend(
+                painter, origin, bottom, &values, &style, parts,
+            ));
         }
         LegendSpec::Steps { colours, edges } => {
             let style = ValueStyle {
                 font: &font,
                 ink,
                 label_room: value_room,
+                tick,
+                tall,
             };
             used_bottom = used_bottom.max(steps_legend(
-                painter, origin, bottom, colours, edges, &style,
+                painter, origin, bottom, colours, edges, &style, parts,
             ));
         }
     }
+    paint_held_span(painter, parts, legend, held, mode);
     // Categories past the room's foot are clipped, so the rect stops there,
     // and never above the block's own top.
     egui::Rect::from_min_max(
@@ -1332,6 +2176,12 @@ struct ValueStyle<'a> {
     font: &'a egui::FontId,
     ink: egui::Color32,
     label_room: f32,
+    /// The legend's `tickSize:`: the length of the tick drawn from the ramp
+    /// or steps to each value, which stands that much further off.
+    tick: Option<f32>,
+    /// Whether the legend writes a `height:`, so its ramp or steps run the
+    /// room's height and do not stop at [`RAMP_HEIGHT`].
+    tall: bool,
 }
 
 impl ValueStyle<'_> {
@@ -1343,6 +2193,30 @@ impl ValueStyle<'_> {
             self.label_room,
             self.ink,
         )
+    }
+
+    /// Where a value's label starts, beside a ramp or steps whose right edge
+    /// is at `edge`.
+    fn column(&self, edge: f32) -> f32 {
+        edge + side_gap(self.tick)
+    }
+
+    /// The tick from `edge`, the right edge of a ramp or steps, towards the
+    /// value level with `y`. A legend that writes no `tickSize:` draws none.
+    fn tick_at(&self, painter: &egui::Painter, edge: f32, y: f32) {
+        if let Some(tick) = self.tick.filter(|tick| *tick > 0.0) {
+            painter.hline(edge..=edge + tick, y, egui::Stroke::new(1.0, self.ink));
+        }
+    }
+
+    /// The most strips a ramp is drawn in: [`RAMP_STRIPS`], and as many as
+    /// the room holds for a legend that writes its own `height:`.
+    fn strip_cap(&self) -> usize {
+        if self.tall {
+            usize::MAX
+        } else {
+            RAMP_STRIPS
+        }
     }
 }
 
@@ -1362,26 +2236,37 @@ fn number_legend(
     bottom: f32,
     values: &RampValues,
     style: &ValueStyle<'_>,
+    parts: &mut Vec<LegendPart>,
 ) -> f32 {
     let (high, low) = (
         style.fit(painter, values.max),
         style.fit(painter, values.min),
     );
     let label_height = high.size().y;
-    match number_fit(bottom - origin.y, label_height, values.pivot.is_some()) {
+    match number_fit(
+        bottom - origin.y,
+        label_height,
+        values.pivot.is_some(),
+        style.strip_cap(),
+    ) {
         NumberFit::Ramp { strips, pivot } => {
             let ramp = draw_ramp(painter, origin, values.stops, strips);
-            ramp_value(painter, ramp, egui::Align::Min, high.clone(), style.ink);
+            parts.push(LegendPart::Ramp {
+                rect: ramp,
+                whole: ramp,
+                horizontal: false,
+            });
+            ramp_value(painter, ramp, egui::Align::Min, high.clone(), style);
             if let Some(pivot) = values.pivot.filter(|_| pivot) {
                 ramp_value(
                     painter,
                     ramp,
                     egui::Align::Center,
                     style.fit(painter, pivot),
-                    style.ink,
+                    style,
                 );
             }
-            ramp_value(painter, ramp, egui::Align::Max, low.clone(), style.ink);
+            ramp_value(painter, ramp, egui::Align::Max, low.clone(), style);
             // A power of ten is drawn when it stands clear of the ends and of
             // the other powers drawn, top to bottom.
             let mut spans = vec![(ramp.top(), ramp.top() + label_height)];
@@ -1396,8 +2281,9 @@ fn number_legend(
             galleys.push(low);
             for i in kept_labels(&spans, LABEL_GAP) {
                 if i != 0 && i != spans.len() - 1 {
+                    style.tick_at(painter, ramp.right(), spans[i].0 + label_height / 2.0);
                     painter.galley(
-                        egui::pos2(ramp.right() + spacing::ICON_LABEL_GAP, spans[i].0),
+                        egui::pos2(style.column(ramp.right()), spans[i].0),
                         galleys[i].clone(),
                         style.ink,
                     );
@@ -1452,13 +2338,14 @@ fn steps_legend(
     colours: &[[f32; 4]],
     edges: &[f64],
     style: &ValueStyle<'_>,
+    parts: &mut Vec<LegendPart>,
 ) -> f32 {
     let steps = colours.len();
     let (Some(&high), Some(&low)) = (edges.last(), edges.first()) else {
         return origin.y;
     };
     let label_height = style.fit(painter, high).size().y;
-    let block = match number_fit(bottom - origin.y, label_height, false) {
+    let block = match number_fit(bottom - origin.y, label_height, false, style.strip_cap()) {
         NumberFit::Ramp { strips, .. } => step_block_size(strips as f32 * STRIP_HEIGHT, steps),
         NumberFit::Labels => None,
     };
@@ -1477,6 +2364,10 @@ fn steps_legend(
             egui::vec2(control::ICON_XS, block),
         );
         painter.rect_filled(rect, 0.0, chart_ink(*colour));
+        parts.push(LegendPart::Step {
+            index: steps - 1 - i,
+            rect,
+        });
     }
     // The boundaries from the top: boundary `i` is `i` blocks down the stack.
     let galleys: Vec<_> = edges
@@ -1497,8 +2388,14 @@ fn steps_legend(
             (start, start + label_height)
         })
         .collect();
-    let column = origin.x + control::ICON_XS + spacing::ICON_LABEL_GAP;
+    let edge = origin.x + control::ICON_XS;
+    let column = style.column(edge);
     for i in kept_labels(&spans, LABEL_GAP) {
+        // The tick is level with the line between two blocks, and a point
+        // inside the stack at its two ends.
+        let line = (origin.y + i as f32 * block)
+            .clamp(origin.y + 0.5, origin.y + steps as f32 * block - 0.5);
+        style.tick_at(painter, edge, line);
         painter.galley(
             egui::pos2(column, spans[i].0),
             galleys[i].clone(),
@@ -1579,23 +2476,26 @@ fn draw_ramp(
 /// A domain value beside `ramp`, in the label column: level with the ramp's top
 /// for [`egui::Align::Min`], its middle for [`egui::Align::Center`], its foot
 /// for [`egui::Align::Max`]. `galley` is the value laid out and cut short inside
-/// [`LABEL_COLUMN`].
+/// [`LABEL_COLUMN`]. A legend that writes a `tickSize:` has a tick drawn from
+/// the ramp to the value: at the ramp's middle for the middle one, and a point
+/// inside the ramp's top or foot for the ends.
 fn ramp_value(
     painter: &egui::Painter,
     ramp: egui::Rect,
     at: egui::Align,
     galley: std::sync::Arc<egui::Galley>,
-    ink: egui::Color32,
+    style: &ValueStyle<'_>,
 ) {
-    let top = match at {
-        egui::Align::Min => ramp.top(),
-        egui::Align::Center => ramp.center().y - galley.size().y / 2.0,
-        egui::Align::Max => ramp.bottom() - galley.size().y,
+    let (top, tick) = match at {
+        egui::Align::Min => (ramp.top(), ramp.top() + 0.5),
+        egui::Align::Center => (ramp.center().y - galley.size().y / 2.0, ramp.center().y),
+        egui::Align::Max => (ramp.bottom() - galley.size().y, ramp.bottom() - 0.5),
     };
+    style.tick_at(painter, ramp.right(), tick);
     painter.galley(
-        egui::pos2(ramp.right() + spacing::ICON_LABEL_GAP, top),
+        egui::pos2(style.column(ramp.right()), top),
         galley,
-        ink,
+        style.ink,
     );
 }
 
@@ -1649,12 +2549,13 @@ pub fn ramp_floor(label: f32) -> f32 {
 /// What a number legend draws in `room` points under its name, for value labels
 /// `label` points tall, with a pivot's label to place when `has_pivot`.
 ///
-/// The ramp is as tall as the room allows up to [`RAMP_HEIGHT`], in whole odd
+/// The ramp is as tall as the room allows up to `cap` strips ([`RAMP_STRIPS`],
+/// which is [`RAMP_HEIGHT`], for a legend that writes no height), in whole odd
 /// strips; under [`ramp_floor`] it is not drawn. The pivot's label stays while
 /// the three labels stand [`LABEL_GAP`] apart along the ramp and is the first to
 /// go when they cannot; the labels at its ends stay at the font's size.
-fn number_fit(room: f32, label: f32, has_pivot: bool) -> NumberFit {
-    let whole = ((room / STRIP_HEIGHT).floor() as usize).min(RAMP_STRIPS);
+fn number_fit(room: f32, label: f32, has_pivot: bool, cap: usize) -> NumberFit {
+    let whole = ((room / STRIP_HEIGHT).floor() as usize).min(cap);
     let strips = if whole.is_multiple_of(2) {
         whole.saturating_sub(1)
     } else {
@@ -1718,6 +2619,33 @@ pub(crate) fn chart_ink(c: [f32; 4]) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One block at a plot's right for a legend that writes no option of its
+    /// own, as a file with a bare `legend:` draws it.
+    fn draw_plain(
+        painter: &egui::Painter,
+        origin: egui::Pos2,
+        max_width: f32,
+        bottom: f32,
+        legend: &LegendSpec,
+        name: Option<&str>,
+        mode: Mode,
+    ) -> egui::Rect {
+        draw_block(
+            painter,
+            origin,
+            max_width,
+            bottom,
+            &BlockLegend {
+                legend,
+                name,
+                options: &LegendOptions::default(),
+                held: None,
+            },
+            mode,
+            &mut Vec::new(),
+        )
+    }
 
     /// A plot whose y scale spans `-120..120` planar units over 240 points,
     /// north up, as an aspect fit widens a map's domain in a box taller than
@@ -1892,7 +2820,7 @@ mod tests {
         };
         let out = ctx.run_ui(raw, |ui| {
             let painter = ui.painter().clone();
-            draw_block(
+            draw_plain(
                 &painter,
                 egui::pos2(10.0, 10.0),
                 MAX_BLOCK_WIDTH,
@@ -1939,7 +2867,7 @@ mod tests {
     fn a_room_that_holds_the_ramp_draws_it_whole() {
         for room in [RAMP_HEIGHT, RAMP_HEIGHT + 0.5, 400.0] {
             assert_eq!(
-                number_fit(room, LABEL, false),
+                number_fit(room, LABEL, false, RAMP_STRIPS),
                 NumberFit::Ramp {
                     strips: RAMP_STRIPS,
                     pivot: false
@@ -1947,7 +2875,7 @@ mod tests {
                 "a sequential legend in {room}"
             );
             assert_eq!(
-                number_fit(room, LABEL, true),
+                number_fit(room, LABEL, true, RAMP_STRIPS),
                 NumberFit::Ramp {
                     strips: RAMP_STRIPS,
                     pivot: true
@@ -1965,7 +2893,9 @@ mod tests {
     fn a_ramp_in_a_short_room_fits_it_and_clears_its_labels() {
         for room in rooms() {
             for has_pivot in [false, true] {
-                let NumberFit::Ramp { strips, pivot } = number_fit(room, LABEL, has_pivot) else {
+                let NumberFit::Ramp { strips, pivot } =
+                    number_fit(room, LABEL, has_pivot, RAMP_STRIPS)
+                else {
                     continue;
                 };
                 let height = strips as f32 * STRIP_HEIGHT;
@@ -1993,7 +2923,7 @@ mod tests {
         let floor = ramp_floor(LABEL);
         let mut pivot_gone_at = None;
         for room in rooms().collect::<Vec<_>>().into_iter().rev() {
-            match number_fit(room, LABEL, true) {
+            match number_fit(room, LABEL, true, RAMP_STRIPS) {
                 NumberFit::Ramp { pivot: true, .. } => {
                     assert!(pivot_gone_at.is_none(), "the pivot is back at {room}");
                 }
@@ -2016,7 +2946,7 @@ mod tests {
             "the pivot went at {gone}, with the ramp at {floor}"
         );
         assert_eq!(
-            number_fit(floor, LABEL, false),
+            number_fit(floor, LABEL, false, RAMP_STRIPS),
             NumberFit::Ramp {
                 strips: floor_strips(LABEL),
                 pivot: false
@@ -2024,7 +2954,7 @@ mod tests {
             "the floor itself draws the ramp"
         );
         assert_eq!(
-            number_fit(floor - 0.5, LABEL, false),
+            number_fit(floor - 0.5, LABEL, false, RAMP_STRIPS),
             NumberFit::Labels,
             "under the floor draws the labels alone"
         );
@@ -2172,7 +3102,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    draw_block(
+                    draw_plain(
                         ui.painter(),
                         origin,
                         width,
@@ -2286,7 +3216,7 @@ mod tests {
         let mut drawn = None;
         let out = ctx.run_ui(raw, |ui| {
             let painter = ui.painter().clone();
-            drawn = Some(draw_block(
+            drawn = Some(draw_plain(
                 &painter,
                 egui::pos2(10.0, 10.0),
                 MAX_BLOCK_WIDTH,
@@ -2316,6 +3246,7 @@ mod tests {
                 .map(|i| crate::legend::LegendEntry {
                     label: format!("category {i}"),
                     colour: [0.1, 0.2, 0.3, 1.0],
+                    several: false,
                 })
                 .collect(),
         };
@@ -2330,7 +3261,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                drawn = Some(draw_block(
+                drawn = Some(draw_plain(
                     ui.painter(),
                     egui::pos2(10.0, 10.0),
                     MAX_BLOCK_WIDTH,
@@ -2349,6 +3280,243 @@ mod tests {
         );
     }
 
+    /// The rects one drawing of a legend painted, each with its fill, and the
+    /// parts it listed.
+    type Painted = (Vec<(egui::Rect, egui::Color32)>, Vec<LegendPart>);
+
+    /// The swatches and the ramp `block` paints at a plot's right and under a
+    /// plot, in that order.
+    fn painted_rects(block: &BlockLegend<'_>) -> [Painted; 2] {
+        let ctx = egui::Context::default();
+        crate::design::install_fonts(&ctx);
+        let raw = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let rects = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r) => Some((r.rect, r.fill)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut right = Vec::new();
+        let out = ctx.run_ui(raw(), |ui| {
+            draw_block(
+                ui.painter(),
+                egui::pos2(10.0, 10.0),
+                MAX_BLOCK_WIDTH,
+                400.0,
+                block,
+                Mode::Light,
+                &mut right,
+            );
+        });
+        let at_right = rects(&out);
+        let mut below = Vec::new();
+        let out = ctx.run_ui(raw(), |ui| {
+            below_block(
+                ui.painter(),
+                egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(380.0, 60.0)),
+                block,
+                Mode::Light,
+                &mut below,
+            );
+        });
+        [(at_right, right), (rects(&out), below)]
+    }
+
+    /// A list under a plot that writes `columns:` centres its rows on the
+    /// band while they fit. Rows taller than the band start at the band's top,
+    /// so the first row is whole and the rows cut away are the last.
+    #[test]
+    fn a_list_in_columns_taller_than_its_band_starts_at_the_bands_top() {
+        let band = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(380.0, 44.0));
+        let tops = |rows: usize, columns: usize| -> Vec<(usize, egui::Rect)> {
+            let spec = LegendSpec::Categorical {
+                entries: (0..rows)
+                    .map(|i| LegendEntry {
+                        label: format!("name {i}"),
+                        colour: [0.2, 0.4, 0.6, 1.0],
+                        several: false,
+                    })
+                    .collect(),
+            };
+            let options = LegendOptions {
+                columns: Some(columns),
+                ..LegendOptions::default()
+            };
+            let ctx = egui::Context::default();
+            crate::design::install_fonts(&ctx);
+            let mut parts = Vec::new();
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                below_block(
+                    &ui.painter_at(band),
+                    band,
+                    &BlockLegend {
+                        legend: &spec,
+                        name: None,
+                        options: &options,
+                        held: None,
+                    },
+                    Mode::Light,
+                    &mut parts,
+                );
+            });
+            parts
+                .into_iter()
+                .map(|part| match part {
+                    LegendPart::Entry { index, rect } => (index, rect),
+                    other => panic!("a row, not {other:?}"),
+                })
+                .collect()
+        };
+
+        // Two rows fit, and stand as far from the band's top as from its foot.
+        let fits = tops(2, 1);
+        assert_eq!(fits.len(), 2);
+        let (above, below) = (
+            fits[0].1.top() - band.top(),
+            band.bottom() - fits[1].1.bottom(),
+        );
+        assert!(above > 0.0 && (above - below).abs() < 0.5, "{fits:?}");
+
+        // Six rows in one column, and twelve in two, are taller than the band.
+        for (rows, columns) in [(6, 1), (12, 2)] {
+            let laid = tops(rows, columns);
+            let per_column = rows / columns;
+            for column in 0..columns {
+                let first = laid[column * per_column].1;
+                assert_eq!(
+                    first.top(),
+                    band.top(),
+                    "{rows} rows in {columns}: {laid:?}"
+                );
+            }
+            // What the pane keeps of them is the first rows, whole.
+            let kept = parts_within(
+                laid.iter()
+                    .map(|(index, rect)| LegendPart::Entry {
+                        index: *index,
+                        rect: *rect,
+                    })
+                    .collect(),
+                band,
+            );
+            assert!(
+                matches!(kept.first(), Some(LegendPart::Entry { index: 0, rect }) if *rect == laid[0].1),
+                "{kept:?}"
+            );
+            assert!(kept.len() < rows, "{kept:?}");
+        }
+    }
+
+    /// While a legend's selection holds names, the rows it does not hold are
+    /// painted at a fifth of their ink, at a plot's right and under a plot,
+    /// and with nothing held each row is painted whole.
+    #[test]
+    fn the_rows_a_selection_does_not_hold_are_painted_dimmed() {
+        let spec = LegendSpec::Categorical {
+            entries: ["a", "b", "c"]
+                .into_iter()
+                .map(|label| LegendEntry {
+                    label: label.into(),
+                    colour: [0.2, 0.4, 0.6, 1.0],
+                    several: false,
+                })
+                .collect(),
+        };
+        let options = LegendOptions::default();
+        let held = LegendHeld::Names(vec![brightfield_sql::ir::ScalarValue::Text("b".into())]);
+        let block = |held| BlockLegend {
+            legend: &spec,
+            name: None,
+            options: &options,
+            held,
+        };
+        for (rects, _) in painted_rects(&block(Some(&held))) {
+            let alphas: Vec<u8> = rects.iter().map(|(_, fill)| fill.a()).collect();
+            assert_eq!(alphas, [51, 255, 51]);
+        }
+        for (rects, _) in painted_rects(&block(None)) {
+            assert!(rects.iter().all(|(_, fill)| fill.a() == 255), "{rects:?}");
+            assert_eq!(rects.len(), 3);
+        }
+    }
+
+    /// A ramp a pane or a band shows part of takes the pointer on that part
+    /// alone, and its values are still read along the whole ramp: the edge of
+    /// the part shown is the value drawn there, and not the ramp's last.
+    #[test]
+    fn a_ramp_cut_by_its_room_reads_its_values_along_its_whole_length() {
+        let whole = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 12.0));
+        let drawn = DrawnLegend {
+            plot: Some(0),
+            plot_path: "root".to_string(),
+            legend: PlotLegend {
+                channel: LegendChannel::Color,
+                path: None,
+                spec: LegendSpec::Sequential {
+                    min: 0.0,
+                    max: 100.0,
+                    stops: vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+                },
+                name: None,
+                options: LegendOptions::default(),
+            },
+            rect: whole,
+            parts: vec![LegendPart::Ramp {
+                rect: whole,
+                whole,
+                horizontal: true,
+            }],
+        };
+        let left_half = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 12.0));
+        let cut = drawn.within(left_half);
+        assert!(matches!(
+            cut.parts[..],
+            [LegendPart::Ramp { rect, whole: kept, .. }] if rect == left_half && kept == whole
+        ));
+        let ramp = cut.ramp().expect("a ramp");
+        assert_eq!(ramp.rect, whole);
+        let at_edge = ramp_fraction(ramp.rect, ramp.horizontal, egui::pos2(100.0, 6.0));
+        assert!((ramp.scale.value_at(at_edge) - 50.0).abs() < 1e-6);
+    }
+
+    /// The range a legend's selection holds is painted over that part of its
+    /// ramp, at a plot's right and under a plot, and nothing is painted over
+    /// a ramp whose selection holds none.
+    #[test]
+    fn a_held_range_is_painted_over_its_part_of_the_ramp() {
+        let spec = LegendSpec::Sequential {
+            min: 0.0,
+            max: 100.0,
+            stops: vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+        };
+        let options = LegendOptions::default();
+        let held = LegendHeld::Span(25.0, 75.0);
+        let block = |held| BlockLegend {
+            legend: &spec,
+            name: None,
+            options: &options,
+            held,
+        };
+        let plain = painted_rects(&block(None));
+        for (i, (rects, parts)) in painted_rects(&block(Some(&held))).into_iter().enumerate() {
+            let ramp = ramp_among(&parts, &spec).expect("a ramp");
+            let span = ramp.span_rect(25.0, 75.0);
+            assert!(span.is_positive() && ramp.rect.contains_rect(span));
+            // The span's fill and its outline, over the ramp's strips.
+            assert_eq!(rects.len(), plain[i].0.len() + 2);
+            assert_eq!(rects.last().map(|(rect, _)| *rect), Some(span));
+        }
+    }
+
     /// Wrapped categorical legend entries advance by their laid-out height so
     /// multi-line labels never overlap the previous or next entry, and each
     /// swatch aligns beside its own label's first line.
@@ -2358,22 +3526,27 @@ mod tests {
             LegendEntry {
                 label: "Shallow (under 70 km)".into(),
                 colour: [0.1, 0.4, 0.7, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "Intermediate (70 to 300 km)".into(),
                 colour: [0.8, 0.6, 0.1, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "Deep (300 km and below)".into(),
                 colour: [0.2, 0.7, 0.5, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "Short".into(),
                 colour: [0.7, 0.2, 0.3, 1.0],
+                several: false,
             },
             LegendEntry {
                 label: "2007 Great Recession recovery".into(),
                 colour: [0.4, 0.3, 0.7, 1.0],
+                several: false,
             },
         ];
         let spec = LegendSpec::Categorical {
@@ -2390,7 +3563,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                draw_block(
+                draw_plain(
                     ui.painter(),
                     egui::pos2(10.0, 10.0),
                     MAX_BLOCK_WIDTH,
