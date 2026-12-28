@@ -2327,6 +2327,39 @@ fn check_inline_sql_paths(
     }
 }
 
+/// Render `path` against one inline `for_each.values` item, replacing each `{{column}}`
+/// placeholder from `item` (using `key` for scalar items).
+fn expand_inline_for_each_item(path: &str, item: &serde_yaml::Value, key: &str) -> Option<String> {
+    let mut rendered = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(open) = rest.find("{{") {
+        rendered.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        let close = after_open.find("}}")?;
+        let col = after_open[..close].trim();
+        if col.is_empty() {
+            return None;
+        }
+        let val = match item {
+            serde_yaml::Value::Mapping(map) => {
+                map.get(serde_yaml::Value::String(col.to_string()))?
+            }
+            scalar if col == key => scalar,
+            _ => return None,
+        };
+        let piece = match val {
+            serde_yaml::Value::String(s) => s.clone(),
+            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_yaml::Value::Bool(b) => b.to_string(),
+            _ => return None,
+        };
+        rendered.push_str(&piece);
+        rest = &after_open[close + 2..];
+    }
+    rendered.push_str(rest);
+    Some(rendered)
+}
+
 /// Substitute inline `for_each.values` into a path holding `{{column}}` placeholders.
 ///
 /// Returns `Some(paths)` when `for_each.values` is present and non-empty and each item resolves
@@ -2340,33 +2373,7 @@ fn expand_inline_for_each(path: &str, for_each: &arc::spec::ForEach) -> Option<V
     let mut out = Vec::with_capacity(items.len());
     let mut seen = HashSet::new();
     for item in items {
-        let mut rendered = String::with_capacity(path.len());
-        let mut rest = path;
-        while let Some(open) = rest.find("{{") {
-            rendered.push_str(&rest[..open]);
-            let after_open = &rest[open + 2..];
-            let close = after_open.find("}}")?;
-            let col = after_open[..close].trim();
-            if col.is_empty() {
-                return None;
-            }
-            let val = match item {
-                serde_yaml::Value::Mapping(map) => {
-                    map.get(serde_yaml::Value::String(col.to_string()))?
-                }
-                scalar if col == for_each.key => scalar,
-                _ => return None,
-            };
-            let piece = match val {
-                serde_yaml::Value::String(s) => s.clone(),
-                serde_yaml::Value::Number(n) => n.to_string(),
-                serde_yaml::Value::Bool(b) => b.to_string(),
-                _ => return None,
-            };
-            rendered.push_str(&piece);
-            rest = &after_open[close + 2..];
-        }
-        rendered.push_str(rest);
+        let rendered = expand_inline_for_each_item(path, item, &for_each.key)?;
         if seen.insert(rendered.clone()) {
             out.push(rendered);
         }
@@ -2850,15 +2857,24 @@ fn collect_sql_text(
                         builder.push_refused(format!("{dp} is outside the Protocol's folder."));
                         continue;
                     }
-                    if let Some(paths) = expand_inline_for_each(&path, fe) {
-                        let dps = data_path
-                            .as_deref()
-                            .map(|dp| expand_inline_for_each(dp, fe));
-                        if dps.as_ref().is_none_or(Option::is_some) {
-                            let dp_list = dps.and_then(|o| o);
-                            if paths
+                    if let Some(items) = fe.values.as_deref().filter(|items| !items.is_empty()) {
+                        let pairs: Option<Vec<(String, Option<String>)>> = items
+                            .iter()
+                            .map(|item| {
+                                let p = expand_inline_for_each_item(&path, item, &fe.key)?;
+                                let dp = match data_path.as_deref() {
+                                    Some(raw_dp) => {
+                                        Some(expand_inline_for_each_item(raw_dp, item, &fe.key)?)
+                                    }
+                                    None => None,
+                                };
+                                Some((p, dp))
+                            })
+                            .collect();
+                        if let Some(pairs) = pairs {
+                            if pairs
                                 .iter()
-                                .any(|p| template_path_leaves_folder(canonical_dir, p))
+                                .any(|(p, _)| template_path_leaves_folder(canonical_dir, p))
                             {
                                 builder.push_refused(format!(
                                     "{path} is outside the Protocol's folder."
@@ -2866,9 +2882,10 @@ fn collect_sql_text(
                                 continue;
                             }
                             if let Some(dp_raw) = data_path.as_deref() {
-                                if dp_list.as_ref().is_some_and(|list| {
-                                    list.iter()
-                                        .any(|dp| template_path_leaves_folder(canonical_dir, dp))
+                                if pairs.iter().any(|(_, dp)| {
+                                    dp.as_deref().is_some_and(|d| {
+                                        template_path_leaves_folder(canonical_dir, d)
+                                    })
                                 }) {
                                     builder.push_refused(format!(
                                         "{dp_raw} is outside the Protocol's folder."
@@ -2876,22 +2893,18 @@ fn collect_sql_text(
                                     continue;
                                 }
                             }
-                            let count = paths.len().max(dp_list.as_ref().map_or(0, Vec::len));
-                            for idx in 0..count {
-                                let Some(p) = paths.get(idx).or_else(|| paths.first()) else {
-                                    break;
-                                };
-                                let dp = dp_list
-                                    .as_ref()
-                                    .and_then(|list| list.get(idx).or_else(|| list.first()))
-                                    .map(String::as_str);
+                            let mut seen_pairs = HashSet::new();
+                            for (p, dp) in pairs {
+                                if !seen_pairs.insert((p.clone(), dp.clone())) {
+                                    continue;
+                                }
                                 classify_attach(
                                     canonical_dir,
                                     AttachTarget {
-                                        raw: p,
+                                        raw: &p,
                                         read_only,
                                         alias: alias.as_deref(),
-                                        data_path: dp,
+                                        data_path: dp.as_deref(),
                                         attach_type: attach_type.as_deref(),
                                     },
                                     written_catalogs,

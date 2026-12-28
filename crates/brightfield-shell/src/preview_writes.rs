@@ -1423,16 +1423,18 @@ impl Without {
                 ),
             };
             let mut conn_unmade = BTreeSet::new();
+            let mut conn_blocked = conn_left_out.clone();
             loop {
+                let mut added = false;
                 for step in &protocol.steps {
                     if step.kind == arc::spec::StepKind::Hook {
                         continue;
                     }
-                    let block_out = step.block.as_ref().is_some_and(|block| {
-                        left_out.contains(block) || conn_left_out.contains(block)
-                    });
-                    let blocked = conn_left_out.contains(&step.name)
-                        || left_out.contains(&step.name)
+                    let block_out = step
+                        .block
+                        .as_ref()
+                        .is_some_and(|block| conn_blocked.contains(block));
+                    let blocked = conn_blocked.contains(&step.name)
                         || block_out
                         || step
                             .reads
@@ -1440,10 +1442,15 @@ impl Without {
                             .chain(&step.changes)
                             .any(|table| conn_unmade.contains(table));
                     if blocked {
+                        if conn_blocked.insert(step.name.clone()) {
+                            added = true;
+                        }
                         left_out.insert(step.name.clone());
                         for table in &step.creates {
-                            if !crate::preview_connections::is_landed(landed, table) {
-                                conn_unmade.insert(table.clone());
+                            if !crate::preview_connections::is_landed(landed, table)
+                                && conn_unmade.insert(table.clone())
+                            {
+                                added = true;
                             }
                         }
                     }
@@ -1453,11 +1460,14 @@ impl Without {
                     .and_then(Value::as_sequence_mut)
                     .map(|steps| retain_steps_without(steps, &mut left_out))
                     .unwrap_or_default();
-                if newly_emptied.is_empty() {
+                if !newly_emptied.is_empty() {
+                    emptied_blocks.extend(newly_emptied.iter().cloned());
+                    conn_blocked.extend(newly_emptied);
+                    added = true;
+                }
+                if !added {
                     break;
                 }
-                emptied_blocks.extend(newly_emptied.iter().cloned());
-                conn_left_out.extend(newly_emptied);
             }
             unmade.extend(conn_unmade);
             cut.retain(|name| !left_out.contains(name));

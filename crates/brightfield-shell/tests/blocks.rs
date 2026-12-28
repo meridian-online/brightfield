@@ -277,6 +277,79 @@ fn a_file_writing_step_or_publisher_inside_a_block_is_left_out_of_a_preview() {
     );
 }
 
+/// In a Protocol that also has a step left out for a server connection, an unrelated local
+/// export step whose file already exists on disk does not cause a reader of that file to be
+/// left out of the preview.
+#[test]
+fn server_step_in_protocol_does_not_drop_reader_of_existing_local_export_file() {
+    let dir = protocol(
+        "preview_server_and_existing_export",
+        "\
+name: srv_plus_export
+db: build/p.duckdb
+connections:
+  pg:
+    type: postgres
+    host: localhost
+    database: app
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: pull_server
+    sql: models/pull_server.sql
+  - name: export_local
+    sql: models/export_local.sql
+  - name: read_export
+    sql: models/read_export.sql
+",
+        &[
+            (
+                "models/seed.sql",
+                "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/pull_server.sql",
+                "CREATE OR REPLACE TABLE srv_rows AS SELECT * FROM pg.orders;\n",
+            ),
+            (
+                "models/export_local.sql",
+                "COPY (SELECT * FROM seed) TO 'exports/seed.csv' (HEADER, FORMAT CSV);\n",
+            ),
+            (
+                "models/read_export.sql",
+                "CREATE OR REPLACE TABLE reloaded AS SELECT * FROM read_csv('exports/seed.csv');\n",
+            ),
+            ("exports/seed.csv", "id\n1\n"),
+        ],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("trust");
+    let finished = brightfield_shell::preview_writes::run(&dir, &runner());
+    assert!(
+        finished.succeeded,
+        "preview should run over existing local export file alongside server step: {}",
+        finished.log
+    );
+    let conn = duckdb::Connection::open(dir.join("build/p.duckdb")).expect("opens preview db");
+    let mut stmt = conn
+        .prepare("SELECT table_name FROM duckdb_tables()")
+        .expect("prepares table query");
+    let landed: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .expect("queries tables")
+        .map(|r| r.expect("table name"))
+        .collect();
+    assert!(
+        landed.iter().any(|t| t == "reloaded"),
+        "reader of already-present local export file must run in preview: {landed:?}"
+    );
+    assert!(
+        !landed.iter().any(|t| t == "srv_rows"),
+        "server step must stay left out of preview: {landed:?}"
+    );
+}
+
 /// A sample check sees a secret declared on a step inside a block.
 #[test]
 fn a_sample_asks_for_an_inner_steps_secret() {
