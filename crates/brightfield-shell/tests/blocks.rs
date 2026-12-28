@@ -954,7 +954,7 @@ steps:
         ],
     );
     let manifest = Manifest::load(&dir).expect("manifest loads");
-    // Only the inner step is named in `Upstream`, as `upstream_of` builds it from the asset graph.
+    // Pass the inner step name in `Upstream`, as `upstream_of` builds it from the asset graph.
     let inner_needs = Upstream::new(["make_u".to_string()], []);
     assert_eq!(
         node_preview::preview_plan(&dir, &manifest, &inner_needs),
