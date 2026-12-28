@@ -414,9 +414,11 @@ impl RampDrawn {
 
 /// What a drag along a ramp from `from` to `to` publishes: the range between
 /// the values under its two ends. Each end is cut outward, the low one down
-/// and the high one up, so a drag over the whole ramp keeps the rows at the
-/// ramp's two ends (`a_drag_over_the_whole_ramp_keeps_the_values_at_its_ends`).
-/// `None` for a drag whose ends are under one value, which covers no range.
+/// and the high one up, and an end of the range at an end of the ramp is no
+/// tighter than the ramp's own end, so a drag over the whole ramp keeps the
+/// rows at the ramp's two ends
+/// (`a_drag_over_the_whole_ramp_keeps_the_values_at_its_ends`). `None` for a
+/// drag whose two ends are at one place along the ramp, which covers no range.
 #[must_use]
 pub fn ramp_brush(
     act: &LegendAct,
@@ -428,10 +430,20 @@ pub fn ramp_brush(
         ramp_fraction(ramp.rect, ramp.horizontal, from),
         ramp_fraction(ramp.rect, ramp.horizontal, to),
     );
-    let (lo, hi) = (
-        ramp.value_at(a.min(b), Toward::Down),
-        ramp.value_at(a.max(b), Toward::Up),
-    );
+    if a == b {
+        return None;
+    }
+    let (low, high) = (a.min(b), a.max(b));
+    let mut lo = ramp.value_at(low, Toward::Down);
+    let mut hi = ramp.value_at(high, Toward::Up);
+    // The cut keeps a value a hair off a digit on that digit, which at the
+    // ramp's own end could leave the end's row out.
+    if low <= 0.0 {
+        lo = lo.min(ramp.scale.value_at(0.0));
+    }
+    if high >= 1.0 {
+        hi = hi.max(ramp.scale.value_at(1.0));
+    }
     (lo.is_finite() && hi.is_finite() && lo < hi).then(|| act.brush(lo, hi))
 }
 
@@ -703,6 +715,45 @@ mod tests {
             // By less than a point of the ramp.
             assert!(2.117 - lo < 0.05 && hi - 7.834 < 0.05, "{lo} {hi}");
         }
+        // An end a hair off a digit is kept as it is, and not cut to the digit.
+        let sum = RampDrawn {
+            scale: RampScale::Linear {
+                min: 0.0,
+                max: 0.1 + 0.2,
+            },
+            ..ramp
+        };
+        let Some(Interaction::Select {
+            predicate: SqlPredicate::Interval { hi, .. },
+            ..
+        }) = ramp_brush(
+            &act("v", None),
+            &sum,
+            egui::pos2(10.0, 5.0),
+            egui::pos2(130.0, 5.0),
+        )
+        else {
+            panic!("a range");
+        };
+        assert!(number(&hi).unwrap() >= 0.1 + 0.2, "{hi:?}");
+        // A drag whose two ends are at one place covers no range, on a digit
+        // or off one.
+        for x in [10.0, 61.0, 130.0, 400.0] {
+            let drag = ramp_brush(
+                &act("v", None),
+                &ramp,
+                egui::pos2(x, 2.0),
+                egui::pos2(x, 9.0),
+            );
+            assert_eq!(drag, None, "{x}");
+        }
+        let past = ramp_brush(
+            &act("v", None),
+            &ramp,
+            egui::pos2(130.0, 5.0),
+            egui::pos2(300.0, 5.0),
+        );
+        assert_eq!(past, None);
     }
 
     /// A legend over a column of times is drawn in microseconds, and what it

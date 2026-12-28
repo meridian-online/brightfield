@@ -579,9 +579,15 @@ fn legend(action: &Action, dash: &LiveDashboard, plot: Option<&str>) -> Doing {
         return Doing::Unable(format!("the legend writes ${}", act.binding.selection));
     }
     let predicate = match action.action.as_str() {
-        "click" => {
-            name(&selection.value).map(|name| act.names_clause(vec![ScalarValue::Text(name)]))
-        }
+        "click" => name(&selection.value).map(|name| {
+            // A time Mosaic holds as milliseconds is the row the window labels
+            // with its microseconds. Any other name is published as it reads.
+            let value = match (act.bound, name.parse::<i64>()) {
+                (AxisBound::Time { .. }, Ok(ms)) => act.name_value(&(ms * 1000).to_string()),
+                _ => ScalarValue::Text(name),
+            };
+            act.names_clause(vec![value])
+        }),
         // Mosaic holds a time in milliseconds, and a legend over a column of
         // times is drawn here in microseconds.
         "brush" => numbers(&selection.value).map(|[lo, hi]| {
