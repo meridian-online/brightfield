@@ -3989,4 +3989,76 @@ steps:
         assert_eq!(next.rows[2].role, SpineRole::Pending);
         assert_eq!(next.rows[2].lanes.from_above, vec![0]);
     }
+
+    #[test]
+    fn spine_revealing_tables_passes_section_lane_through_revealed_drawer_table() {
+        let mut sql = std::collections::BTreeMap::new();
+        sql.insert(
+            "load_orders".to_string(),
+            Ok("CREATE TABLE raw_orders AS SELECT 1 AS id;".to_string()),
+        );
+        sql.insert(
+            "silver_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT * FROM raw_orders;".to_string()),
+        );
+        sql.insert(
+            "orders_summary".to_string(),
+            Ok("CREATE TABLE orders_summary AS SELECT * FROM orders;".to_string()),
+        );
+        let manifest = brightfield_protocol::manifest::parse_manifest_str(
+            r"
+name: drawer_reveal_lanes
+steps:
+  - name: load_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/load_orders.sql
+  - name: silver_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/silver_orders.sql
+  - name: orders_summary
+    stage: acquire
+    sql: models/orders_summary.sql
+",
+        )
+        .expect("parse drawer_reveal_lanes manifest");
+        let graph = brightfield_protocol::graph::build_graph(&manifest, &sql);
+        let inputs = crate::protocol::ProtocolInputs {
+            protocol: "drawer_reveal_lanes".to_string(),
+            graph_full: graph,
+            sql_sources: sql
+                .into_iter()
+                .filter_map(|(k, v)| v.ok().map(|s| (k, s)))
+                .collect(),
+            ..crate::protocol::ProtocolInputs::empty()
+        };
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let revealed = model.spine_revealing_tables(&["raw_orders"]);
+        let rows = &revealed.rows;
+        let find = |role: SpineRole, label: &str| {
+            rows.iter()
+                .find(|r| r.role == role && r.label == label)
+                .unwrap_or_else(|| panic!("expected {role:?} {label:?} in {rows:#?}"))
+        };
+        let orders = find(SpineRole::Asset, "orders");
+        let drawer = rows
+            .iter()
+            .find(|r| r.role == SpineRole::PlumbingDrawer)
+            .expect("open plumbing drawer");
+        let raw_orders = find(SpineRole::Asset, "raw_orders");
+        let summary = find(SpineRole::Asset, "orders_summary");
+
+        assert_eq!(orders.lanes.node, Some(0));
+        assert_eq!(orders.lanes.to_below, vec![0]);
+        assert_eq!(drawer.lanes.through, vec![0]);
+        assert_eq!(raw_orders.lanes.node, None);
+        assert_eq!(raw_orders.lanes.through, vec![0]);
+        assert!(raw_orders.lanes.from_above.is_empty());
+        assert!(raw_orders.lanes.to_below.is_empty());
+        assert_eq!(summary.lanes.node, Some(0));
+        assert_eq!(summary.lanes.from_above, vec![0]);
+    }
 }

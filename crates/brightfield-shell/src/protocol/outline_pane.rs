@@ -931,9 +931,11 @@ fn spine_list_ui_with_filter(
                 let plain_section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
                 let muted = (style.muted)(row);
                 let (record, clicks) = if inside_open_drawer {
+                    use meridian_egui::MeridianUi;
                     let row_left = ui.cursor().left();
-                    let drawer_indent =
-                        f32::from(row.depth.saturating_sub(1).min(2)) * spacing::SPACE_3;
+                    let t = ui.tokens();
+                    let outcome_extra = f32::from(step_lanes.saturating_sub(1)) * t.gutter_lane;
+                    let base_nested = plain_section_indent + outcome_extra + spacing::SPACE_3;
                     let through_width =
                         row.lanes
                             .through
@@ -941,13 +943,11 @@ fn spine_list_ui_with_filter(
                             .copied()
                             .max()
                             .map_or(0.0, |max_lane| {
-                                use meridian_egui::MeridianUi;
-                                let t = ui.tokens();
                                 plain_section_indent
                                     + 2.0 * t.gutter_pad
                                     + f32::from(max_lane.saturating_add(1)) * t.gutter_lane
                             });
-                    let row_indent = drawer_indent.max(through_width);
+                    let row_indent = base_nested.max(through_width);
                     let mut nested = row.clone();
                     nested.lanes = crate::spine::Lanes {
                         node: Some(0),
@@ -3722,5 +3722,50 @@ mod tests {
                 "lane 0 vertical segment in {name} ({rect:?}) must align at x={expected_lane_x}"
             );
         }
+
+        // Even when a spine has a 3-lane fork elsewhere and no lane passes the
+        // revealed drawer table, the revealed table's name stays nested right
+        // of its outcome row's name.
+        let mut forked = pick_spine.rows[0].clone();
+        forked.label = "forked_step".to_string();
+        forked.lanes = crate::spine::Lanes {
+            node: Some(0),
+            to_below: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let mut wide_outcome = pick_spine.rows[0].clone();
+        wide_outcome.lanes = crate::spine::Lanes {
+            node: Some(0),
+            ..Default::default()
+        };
+        let mut wide_drawer = pick_spine.rows[1].clone();
+        wide_drawer.lanes.through.clear();
+        let mut wide_revealed = pick_spine.rows[2].clone();
+        wide_revealed.lanes.through.clear();
+        let wide_spine = Spine {
+            rows: vec![forked, wide_outcome, wide_drawer, wide_revealed],
+        };
+        let mut wide_rows = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 240.0), |ui| {
+                wide_rows = spine_list_ui(ui, &wide_spine, &style, Mode::Light).rows;
+            });
+        });
+        let wide_orders_left = wide_rows
+            .iter()
+            .find(|r| r.label == "orders")
+            .expect("wide orders row")
+            .name_rect
+            .left();
+        let wide_raw_left = wide_rows
+            .iter()
+            .find(|r| r.label == "raw_orders")
+            .expect("wide raw_orders row")
+            .name_rect
+            .left();
+        assert!(
+            wide_raw_left >= wide_orders_left + spacing::SPACE_3 - 0.5,
+            "revealed drawer table must stay nested right of outcome on a 3-lane spine: raw={wide_raw_left} orders={wide_orders_left}"
+        );
     }
 }
