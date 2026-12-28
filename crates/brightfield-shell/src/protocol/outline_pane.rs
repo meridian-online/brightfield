@@ -849,9 +849,11 @@ fn spine_list_ui_with_filter(
         .new_chart
         .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
 
+    let mut in_group = false;
     for (i, row) in spine.rows.iter().enumerate() {
         match row.role {
             SpineRole::StageHeader => {
+                in_group = false;
                 let (record, toggled) =
                     stage_header_row(ui, row, style.folds, (style.muted)(row), mode);
                 rows.push(record);
@@ -860,6 +862,7 @@ fn spine_list_ui_with_filter(
                 }
             }
             SpineRole::GroupHeader => {
+                in_group = true;
                 let (record, toggled) =
                     group_header_row(ui, row, style.folds, (style.muted)(row), mode);
                 rows.push(record);
@@ -868,20 +871,31 @@ fn spine_list_ui_with_filter(
                 }
             }
             SpineRole::PlumbingDrawer => {
-                let (record, toggled) =
-                    plumbing_drawer_row(ui, row, style.folds, (style.muted)(row), mode);
+                let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
+                let (record, toggled) = plumbing_drawer_row(
+                    ui,
+                    row,
+                    style.folds,
+                    (style.muted)(row),
+                    section_indent,
+                    mode,
+                );
                 rows.push(record);
                 if toggled {
                     fold_clicked = Some(i);
                 }
             }
             SpineRole::DrawerStep => {
+                let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
                 let (record, was_clicked, asked) = drawer_step_row(
                     ui,
                     row,
-                    (style.shows)(row),
-                    (style.senses_click)(row),
-                    (style.muted)(row),
+                    (
+                        (style.shows)(row),
+                        (style.senses_click)(row),
+                        (style.muted)(row),
+                    ),
+                    section_indent,
                     (style.step_menu)(row),
                     mode,
                 );
@@ -894,15 +908,20 @@ fn spine_list_ui_with_filter(
                 }
             }
             SpineRole::Pending => {
-                rows.push(pending_spine_row(ui, row, mode));
+                let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
+                rows.push(pending_spine_row(ui, row, section_indent, mode));
             }
             _ => {
+                if row.role == SpineRole::Caption || (in_group && row.depth <= 1) {
+                    in_group = false;
+                }
+                let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
                 let (record, clicks) = spine_row(
                     ui,
                     row,
                     (style.shows)(row),
                     ((style.senses_click)(row), (style.muted)(row), style.folds),
-                    (step_lanes, timed),
+                    (step_lanes, timed, section_indent),
                     (style.step_menu)(row),
                     mode,
                 );
@@ -1656,6 +1675,38 @@ fn group_header_row(
     )
 }
 
+/// Paint any active vertical `through` lanes for a non-`step_row` spine row
+/// (`PlumbingDrawer` or `DrawerStep`) at the exact gutter x-coordinates used
+/// by [`meridian_egui::step_row`]. Returns the trailing edge of the painted
+/// gutter when at least one lane was drawn, or `None` when `through` is empty.
+fn paint_through_lanes(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    section_indent: f32,
+    through: &[u8],
+    alpha: f32,
+    mode: Mode,
+) -> Option<f32> {
+    use meridian_egui::MeridianUi;
+    let max_lane = through.iter().copied().max()?;
+    let t = ui.tokens();
+    let sem = semantic(mode.is_dark());
+    let stroke = egui::Stroke::new(
+        t.gutter_edge_stroke,
+        chrome::colour(sem.borders.strong).gamma_multiply(alpha),
+    );
+    let origin = rect.left() + section_indent;
+    for &lane in through {
+        let x = origin + t.gutter_pad + f32::from(lane) * t.gutter_lane + t.gutter_lane / 2.0;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            stroke,
+        );
+    }
+    Some(origin + 2.0 * t.gutter_pad + f32::from(max_lane.saturating_add(1)) * t.gutter_lane)
+}
+
 /// Draw a dashed inset [`SpineRole::PlumbingDrawer`] row beneath an outcome node:
 /// `▸ <drawer.label> · <kinds> [amber badge]`.
 fn plumbing_drawer_row(
@@ -1663,6 +1714,7 @@ fn plumbing_drawer_row(
     row: &SpineRow,
     folds: bool,
     muted: bool,
+    section_indent: f32,
     mode: Mode,
 ) -> (SpineRowDrawn, bool) {
     let sem = semantic(mode.is_dark());
@@ -1690,13 +1742,26 @@ fn plumbing_drawer_row(
     };
     let tint = |c: egui::Color32| c.gamma_multiply(alpha);
 
+    let through_right = paint_through_lanes(
+        ui,
+        &painter,
+        rect,
+        section_indent,
+        &row.lanes.through,
+        alpha,
+        mode,
+    );
+
     let indent = f32::from(row.depth.min(3)) * spacing::SPACE_3;
     let right_bound = if ui.clip_rect().is_positive() {
         rect.right().min(ui.clip_rect().right())
     } else {
         rect.right()
     };
-    let box_left = rect.left() + spacing::SPACE_3 + indent;
+    let mut box_left = rect.left() + spacing::SPACE_3 + indent;
+    if let Some(gutter_right) = through_right {
+        box_left = box_left.max(gutter_right + spacing::SPACE_1);
+    }
     let box_right = (right_bound - spacing::SPACE_3).max(box_left);
     let box_rect = egui::Rect::from_min_max(
         egui::pos2(box_left, rect.top() + spacing::SPACE_1 / 2.0),
@@ -1833,9 +1898,8 @@ fn plumbing_drawer_row(
 fn drawer_step_row(
     ui: &mut egui::Ui,
     row: &SpineRow,
-    on_canvas: bool,
-    senses_click: bool,
-    muted: bool,
+    (on_canvas, senses_click, muted): (bool, bool, bool),
+    section_indent: f32,
     step_menu: Option<StepMenu<'_>>,
     mode: Mode,
 ) -> (SpineRowDrawn, bool, Option<StepAsk>) {
@@ -1878,8 +1942,21 @@ fn drawer_step_row(
         mode,
     );
 
+    let through_right = paint_through_lanes(
+        ui,
+        &painter,
+        rect,
+        section_indent,
+        &row.lanes.through,
+        alpha,
+        mode,
+    );
+
     let indent = f32::from(row.depth.min(4)) * spacing::SPACE_3;
     let mut x = rect.left() + spacing::SPACE_3 + indent;
+    if let Some(gutter_right) = through_right {
+        x = x.max(gutter_right + spacing::SPACE_2);
+    }
     let cy = rect.center().y;
 
     let mark = row
@@ -2047,7 +2124,7 @@ fn spine_row(
     row: &SpineRow,
     on_canvas: bool,
     (senses_click, muted, folds): (bool, bool, bool),
-    (lanes, timed): (u8, bool),
+    (lanes, timed, section_indent): (u8, bool, f32),
     step_menu: Option<StepMenu<'_>>,
     mode: Mode,
 ) -> (SpineRowDrawn, SpineRowClicks) {
@@ -2109,12 +2186,11 @@ fn spine_row(
         config
     };
 
-    let indent = f32::from(row.depth.saturating_sub(1).min(2)) * spacing::SPACE_3;
     let drawn = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            if indent > 0.0 {
-                ui.add_space(indent);
+            if section_indent > 0.0 {
+                ui.add_space(section_indent);
             }
             ui.scope(|ui| {
                 if muted && !senses_click {
@@ -2715,7 +2791,12 @@ fn draw_thin_pending_mark(
 }
 
 /// Paint a [`SpineRole::Pending`] draft row inside [`spine_list_ui`] (`SpineWidth::List`).
-fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowDrawn {
+fn pending_spine_row(
+    ui: &mut egui::Ui,
+    row: &SpineRow,
+    section_indent: f32,
+    mode: Mode,
+) -> SpineRowDrawn {
     use meridian_egui::MeridianUi;
     let sem = semantic(mode.is_dark());
     let b = control::binding(spacing::ROW_DENSE);
@@ -2734,15 +2815,16 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowD
     }
     let accent = chrome::colour(sem.borders.focus);
     let through_stroke = egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle));
+    let origin = rect.left() + section_indent;
     for &lane in &row.lanes.through {
-        let x = rect.left() + b.pad_x + f32::from(lane) * t.gutter_lane + t.step_mark / 2.0;
+        let x = origin + b.pad_x + f32::from(lane) * t.gutter_lane + t.step_mark / 2.0;
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             through_stroke,
         );
     }
     let lane_idx = f32::from(row.lanes.node.unwrap_or(0));
-    let mark_x = rect.left() + b.pad_x + lane_idx * t.gutter_lane + t.step_mark / 2.0;
+    let mark_x = origin + b.pad_x + lane_idx * t.gutter_lane + t.step_mark / 2.0;
     let mark_y = rect.center().y;
     let r = t.step_mark / 2.0;
     let node_continues = row
@@ -3249,7 +3331,7 @@ mod tests {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.allocate_ui(egui::vec2(248.0, 40.0), |ui| {
                     let (rec, _, _) =
-                        drawer_step_row(ui, &row, false, true, false, None, Mode::Light);
+                        drawer_step_row(ui, &row, (false, true, false), 0.0, None, Mode::Light);
                     drawn = Some(rec);
                 });
             });
@@ -3280,6 +3362,142 @@ mod tests {
         assert!(
             has_rule_across(&struck_rec, &struck_shapes),
             "struck drawer step row must paint a horizontal strikethrough rule across its name"
+        );
+    }
+
+    #[test]
+    fn multi_output_children_align_gutter_with_parent_step_and_plumbing_drawer_paints_through_lane()
+    {
+        use brightfield_protocol::layout::Flow;
+
+        use crate::protocol::{load_protocol_offline, ProtocolModel};
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+        let inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let spine = model.spine_with_joins();
+        let caption = model.spine_caption();
+        let style = SpineListStyle {
+            caption: &caption,
+            holds_graph: true,
+            chip_live: true,
+            new_chart: None,
+            shows: &|_| false,
+            senses_click: &default_senses_click,
+            muted: &|_| false,
+            folds: true,
+            step_menu: &|_| None,
+        };
+
+        let ctx = egui::Context::default();
+        let mut drawn_rows = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 600.0), |ui| {
+                drawn_rows = spine_list_ui(ui, &spine, &style, Mode::Light).rows;
+            });
+        });
+
+        let row_rect = |label: &str| {
+            drawn_rows
+                .iter()
+                .find(|r| r.label == label)
+                .unwrap_or_else(|| panic!("expected drawn row {label:?}"))
+                .rect
+        };
+        let tier = row_rect("tier");
+        let auth = row_rect("authoritative");
+        let auth_d = row_rect("authoritative_d");
+        assert!(
+            (tier.left() - auth.left()).abs() < 0.01 && (tier.left() - auth_d.left()).abs() < 0.01,
+            "multi-output child rows must align gutter origin with parent step: tier={tier:?} auth={auth:?} auth_d={auth_d:?}"
+        );
+
+        // A PlumbingDrawer carrying an active `through` lane paints a vertical
+        // segment across its full row height at the step-row gutter x-coordinate
+        // to the left of its dashed drawer box.
+        let mut drawer = SpineRow {
+            label: "2 ingest steps".to_string(),
+            kind: "drawer".to_string(),
+            depth: 2,
+            marker: SpineMarker::None,
+            role: SpineRole::PlumbingDrawer,
+            selected: false,
+            id: Some("asset.demo.orders".to_string()),
+            step: None,
+            stage: Some(brightfield_protocol::ResolvedStage::Acquire),
+            badge_text: None,
+            kind_badge: Some("CSV".to_string()),
+            hidden_matches: 0,
+            dimmed: false,
+            count_badge: None,
+            struck: false,
+            state: Some(SpineState::Ok),
+            output: None,
+            row_count: None,
+            quarantine_step: None,
+            timing: None,
+            fold: Some(SpineFold {
+                family: "asset.demo.orders".to_string(),
+                kind: SpineFoldKind::Drawer,
+                folded: true,
+                members: 2,
+            }),
+            lanes: crate::spine::Lanes {
+                node: None,
+                through: vec![0],
+                from_above: Vec::new(),
+                to_below: Vec::new(),
+            },
+            marks: Vec::new(),
+            shown: None,
+        };
+        let mut drawer_rec = None;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 40.0), |ui| {
+                let (rec, _) = plumbing_drawer_row(ui, &drawer, true, false, 0.0, Mode::Light);
+                drawer_rec = Some(rec);
+            });
+        });
+        let rec = drawer_rec.expect("plumbing drawer drawn");
+        let lane_x = rec.rect.left() + control::GUTTER_PAD + control::GUTTER_LANE / 2.0;
+        let has_vertical_lane = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                (a.x - lane_x).abs() < 0.5
+                    && (b.x - lane_x).abs() < 0.5
+                    && (a.y - rec.rect.top()).abs() < 0.5
+                    && (b.y - rec.rect.bottom()).abs() < 0.5
+            }
+            _ => false,
+        });
+        assert!(
+            has_vertical_lane,
+            "plumbing drawer with through=[0] must paint a full-height vertical lane at x={lane_x}"
+        );
+        assert!(
+            rec.name_rect.left() > lane_x + control::GUTTER_LANE / 2.0,
+            "drawer label must sit cleanly right of painted through lane"
+        );
+        drawer.lanes.through.clear();
+        let out_empty = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 40.0), |ui| {
+                let _ = plumbing_drawer_row(ui, &drawer, true, false, 0.0, Mode::Light);
+            });
+        });
+        let has_lane_when_empty = out_empty.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                (a.x - lane_x).abs() < 0.5
+                    && (b.x - lane_x).abs() < 0.5
+                    && (a.y - rec.rect.top()).abs() < 0.5
+                    && (b.y - rec.rect.bottom()).abs() < 0.5
+            }
+            _ => false,
+        });
+        assert!(
+            !has_lane_when_empty,
+            "plumbing drawer with empty through must paint no vertical lane"
         );
     }
 }

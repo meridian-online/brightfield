@@ -391,8 +391,10 @@ pub(super) fn rows_output(n: u64) -> String {
 }
 
 /// Fill in the gutter's lanes for `rows`, mapping `full`'s edges through
-/// `folded.full_to_visible` so gutter lines connect only visible rows and
-/// never dangle.
+/// `folded.full_to_visible` so gutter lines connect only visible rows within
+/// the same stage or group section and close cleanly above every
+/// [`SpineRole::StageHeader`] and [`SpineRole::GroupHeader`] row
+/// (`stage_header_leaves_no_dangling_vertical_lane`).
 fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
     let mut visible_row: BTreeMap<&AssetId, usize> = BTreeMap::new();
     for (at, row) in rows.iter().enumerate() {
@@ -428,9 +430,43 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
         }
     }
 
+    // Partition rows into contiguous lane sections broken by section headers
+    // (`StageHeader`, `GroupHeader`, `Caption`) and by exiting a group back to
+    // stage depth (`depth <= 1`) so gutter edges never cross headers or jump
+    // across indentation boundaries.
+    let mut section_of: Vec<usize> = Vec::with_capacity(rows.len());
+    let mut section = 0usize;
+    let mut in_group = false;
+    for row in rows.iter() {
+        match row.role {
+            SpineRole::StageHeader | SpineRole::Caption => {
+                section += 1;
+                in_group = false;
+                section_of.push(section);
+                section += 1;
+            }
+            SpineRole::GroupHeader => {
+                section += 1;
+                in_group = true;
+                section_of.push(section);
+                section += 1;
+            }
+            SpineRole::Asset | SpineRole::Step | SpineRole::Model => {
+                if in_group && row.depth <= 1 {
+                    section += 1;
+                    in_group = false;
+                }
+                section_of.push(section);
+            }
+            SpineRole::PlumbingDrawer | SpineRole::DrawerStep | SpineRole::Pending => {
+                section_of.push(section);
+            }
+        }
+    }
+
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for (&child_at, &step_at) in &parent_step_of {
-        if child_at > step_at {
+        if child_at > step_at && section_of[step_at] == section_of[child_at] {
             edges.push((step_at, child_at));
         }
     }
@@ -445,7 +481,7 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
             continue;
         };
         let target = parent_step_of.get(&to_at).copied().unwrap_or(to_at);
-        if target > from_at {
+        if target > from_at && section_of[from_at] == section_of[target] {
             edges.push((from_at, target));
         }
     }
@@ -3686,6 +3722,115 @@ steps:
                 .map(String::as_str),
             Some("1 step failed"),
             "failed nodeless publish gate must show '1 step failed' on Dataset anchor while drawer is closed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_protocol::layout::Flow;
+
+    use super::{ProtocolModel, SpineRole, SpineRow};
+
+    #[test]
+    fn stage_header_leaves_no_dangling_vertical_lane() {
+        use crate::protocol::load_protocol_offline;
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+        let inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        let assert_clean_headers = |label: &str, rows: &[SpineRow]| {
+            for (idx, row) in rows.iter().enumerate() {
+                if !matches!(row.role, SpineRole::StageHeader | SpineRole::GroupHeader) {
+                    continue;
+                }
+                assert!(
+                    row.lanes.node.is_none()
+                        && row.lanes.through.is_empty()
+                        && row.lanes.from_above.is_empty()
+                        && row.lanes.to_below.is_empty(),
+                    "{label}: header {:?} at row {idx} must carry no vertical lanes: {:?}",
+                    row.label,
+                    row.lanes
+                );
+                if let Some(prev) = idx.checked_sub(1).and_then(|i| rows.get(i)) {
+                    assert!(
+                        prev.lanes.through.is_empty() && prev.lanes.to_below.is_empty(),
+                        "{label}: row {:?} above header {:?} leaves dangling vertical lane: {:?}",
+                        prev.label,
+                        row.label,
+                        prev.lanes
+                    );
+                }
+                if let Some(next) = rows.get(idx + 1) {
+                    assert!(
+                        next.lanes.through.is_empty() && next.lanes.from_above.is_empty(),
+                        "{label}: row {:?} below header {:?} opens orphan vertical lane: {:?}",
+                        next.label,
+                        row.label,
+                        next.lanes
+                    );
+                }
+            }
+        };
+
+        // 1. Resting compact fold on `edgar_gleif`: no dangling stub above `Model`,
+        //    `Join`, or `Publish`, while intra-stage connectors stay intact.
+        let compact = model.spine();
+        assert_clean_headers("compact", &compact);
+
+        fn find<'a>(rows: &'a [SpineRow], label: &str) -> &'a SpineRow {
+            rows.iter()
+                .find(|r| {
+                    !matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader)
+                        && r.label == label
+                })
+                .unwrap_or_else(|| panic!("expected spine row {label:?}"))
+        }
+        assert_eq!(find(&compact, "tier").lanes.to_below, [0, 1]);
+        assert_eq!(find(&compact, "authoritative").lanes.from_above, [0]);
+        assert_eq!(find(&compact, "authoritative").lanes.through, [1]);
+        assert_eq!(find(&compact, "authoritative_d").lanes.from_above, [1]);
+        assert!(find(&compact, "authoritative_d").lanes.through.is_empty());
+        assert!(find(&compact, "authoritative_d").lanes.to_below.is_empty());
+        let resolved = find(&compact, "build/resolved.parquet");
+        assert_eq!(resolved.lanes.node, Some(0));
+        assert!(resolved.lanes.through.is_empty());
+        assert!(resolved.lanes.from_above.is_empty());
+        assert!(resolved.lanes.to_below.is_empty());
+        assert_eq!(find(&compact, "probabilistic").lanes.to_below, [0]);
+        assert_eq!(find(&compact, "crosswalk_edges").lanes.from_above, [0]);
+        assert_eq!(find(&compact, "edgar_gleif_out").lanes.to_below, [0]);
+        assert_eq!(
+            find(&compact, "build/edgar_gleif.parquet").lanes.from_above,
+            [0]
+        );
+
+        // 2. Expanded fold: `GroupHeader` boundaries (`sec_entities`, etc.) also
+        //    close cleanly while intra-stage (`load`) and intra-group
+        //    (`sec_entities -> build/sec_entities.parquet`) connectors stay intact.
+        model.expand_all_folds();
+        let expanded = model.spine();
+        assert_clean_headers("expanded", &expanded);
+        assert!(
+            !find(&expanded, "load").lanes.to_below.is_empty(),
+            "multi-output step inside Shape still connects to its outputs"
+        );
+        assert_eq!(
+            find(&expanded, "sec_entities").lanes.to_below,
+            [0],
+            "intra-group dataflow edge still leaves sec_entities"
+        );
+        assert_eq!(
+            find(&expanded, "build/sec_entities.parquet")
+                .lanes
+                .from_above,
+            [0],
+            "intra-group dataflow edge still connects to build/sec_entities.parquet"
         );
     }
 }
