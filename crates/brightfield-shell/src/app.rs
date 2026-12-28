@@ -245,6 +245,17 @@ pub struct Authored {
     pub block: String,
 }
 
+/// A click on a part of the hero, which opens the Inspector's Change section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartRequest {
+    /// The part.
+    pub part: crate::outcomes::Part,
+    /// Which part of the axis, when it is one.
+    pub lead: Option<crate::pipeline::AxisPart>,
+    /// Whether the section takes the keyboard.
+    pub keys: bool,
+}
+
 /// One uncommitted exploratory move held in memory that `Step back` peels off
 /// in reverse order without touching the saved Protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,7 +338,8 @@ pub(crate) struct ChartStash {
     unread_chart: Option<std::path::PathBuf>,
     generated_text_saved: bool,
     protocol_tables: Vec<String>,
-    layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+    layer_profiles:
+        std::collections::BTreeMap<String, Option<Vec<brightfield_engine::ColumnProfile>>>,
     generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
     generated_title_units: std::collections::BTreeMap<String, String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
@@ -567,6 +579,9 @@ pub struct ChartDoc {
     /// The `check:` step being made in the inspector's Operation section, from
     /// its start until it is kept or dropped ([`Self::making_check`]).
     making_check: Option<crate::check_form::MakingCheck>,
+    /// The `command:` step being made in the inspector's Operation section,
+    /// from its start until it is kept or dropped ([`Self::making_command`]).
+    making_command: Option<crate::command_form::MakingCommand>,
     /// The derive-by-example session currently open in the inspector's
     /// Operation section ([`Self::making_by_example`]).
     making_by_example: Option<crate::by_example::MakingByExample>,
@@ -677,10 +692,10 @@ pub struct ChartDoc {
     /// this frame.** Cleared at the head of every frame and on document swaps,
     /// and populated by the chart pane from the exact rects it paints.
     pub axis_chrome: AxisChromeDrawn,
-    /// The axis part a press landed on, waiting for the window, which opens that
-    /// axis's settings on the part's row. Written by the chart pane's gesture
-    /// machine, taken by [`Self::take_axis_request`].
-    axis_request: Option<crate::pipeline::AxisHit>,
+    /// The part of the chart a click landed on, waiting for the window, which
+    /// opens the Inspector's Change section on it. Written by the chart pane's
+    /// gesture machine, taken by [`Self::take_part_request`].
+    part_request: Option<PartRequest>,
     /// The rect the raster was presented into last frame, in window-space
     /// logical points — the box the legend must never enter. Recorded for the
     /// reason [`Self::viewport`] is: the no-legend-overlaps-data exercise
@@ -793,9 +808,10 @@ pub struct ChartDoc {
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
     /// Cached column profiles for secondary layer tables read by this chart,
-    /// keyed by lowercase table name. Cleared by [`ChartDoc::open`].
+    /// keyed by lowercase table name (`None` remembers a failed profile lookup
+    /// until the chart reloads or rebuilds). Cleared by [`ChartDoc::open`].
     pub(crate) layer_profiles:
-        std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+        std::collections::BTreeMap<String, Option<Vec<brightfield_engine::ColumnProfile>>>,
     /// What this document is drawn over, when it is a chart or dashboard read
     /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
     /// what its versions and an outside edit are read with. Set where such a
@@ -1031,6 +1047,7 @@ impl ChartDoc {
             editor_saved_notice: false,
             making: None,
             making_check: None,
+            making_command: None,
             making_by_example: None,
             making_operator: None,
             making_settings: None,
@@ -1056,7 +1073,7 @@ impl ChartDoc {
             shelf_list_state: None,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
-            axis_request: None,
+            part_request: None,
             raster_rect: None,
             legend_rect: None,
             legends_drawn: Vec::new(),
@@ -1155,6 +1172,7 @@ impl ChartDoc {
             editor_saved_notice: false,
             making: None,
             making_check: None,
+            making_command: None,
             making_by_example: None,
             making_operator: None,
             making_settings: None,
@@ -1180,7 +1198,7 @@ impl ChartDoc {
             shelf_list_state: None,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
-            axis_request: None,
+            part_request: None,
             raster_rect: None,
             legend_rect: None,
             legends_drawn: Vec::new(),
@@ -1368,6 +1386,7 @@ impl ChartDoc {
         self.shelf_list_state = None;
         self.axis_row_values = AxisRowValues::default();
         self.axis_chrome = AxisChromeDrawn::default();
+        self.part_request = None;
         // The watch list described the replaced document's files, and any
         // in-flight marks belonged to its session — both go with it.
         self.watch.watch(None, Vec::new());
@@ -1693,6 +1712,7 @@ impl ChartDoc {
     pub(super) fn install_rebuilt_live(&mut self, live: LiveDashboard, composed: Composed) {
         self.page_inputs.clear();
         self.interval_drags.clear();
+        self.layer_profiles.retain(|_, v| v.is_some());
         self.live = Some(live);
         self.composed = composed;
         self.forget_gestures();
@@ -2253,14 +2273,14 @@ impl ChartDoc {
         &self.tile_columns
     }
 
-    /// Ask the window to open the settings of the axis part `hit` names.
-    pub fn request_axis(&mut self, hit: crate::pipeline::AxisHit) {
-        self.axis_request = Some(hit);
+    /// Ask the window to open the Change section on the part `request` names.
+    pub fn request_part(&mut self, request: PartRequest) {
+        self.part_request = Some(request);
     }
 
-    /// The axis part a press landed on since the window last asked, once.
-    pub fn take_axis_request(&mut self) -> Option<crate::pipeline::AxisHit> {
-        self.axis_request.take()
+    /// The part a click landed on since the window last asked, once.
+    pub fn take_part_request(&mut self) -> Option<PartRequest> {
+        self.part_request.take()
     }
 
     /// Select the column tile `plot` draws. Out-of-range indices select

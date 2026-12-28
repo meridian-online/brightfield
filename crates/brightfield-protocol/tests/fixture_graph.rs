@@ -256,7 +256,7 @@ fn pds_fixture_parses_all_21_steps_with_no_step_degrades() {
     let text = std::fs::read_to_string(&path).unwrap();
     let manifest = parse_manifest_str(&text).unwrap();
     assert_eq!(
-        manifest.steps.len(),
+        manifest.top_level_steps().len(),
         21,
         "the vendored fixture's step count"
     );

@@ -22,7 +22,8 @@
 //! - the writing statements of a step that also makes a table, which runs
 //!   without them;
 //! - such a step whole, when its SQL does not rebuild its tables from scratch
-//!   ([`rebuilds`]) or a step that follows from it does not, since the next Run
+//!   ([`rebuilds`], read from arc's reading of it) or a step that follows from
+//!   it does not, since the next Run
 //!   would repeat it;
 //! - a step that reads a file one of those would write and that is not on disk
 //!   yet, and each step that reads or changes what such a step makes, since the
@@ -45,7 +46,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use brightfield_protocol::sql_assets::{file_writes, mentions, rebuilds, string_literals};
+use brightfield_protocol::sql_assets::{mentions, string_literals};
+
+use crate::sql_reading::{file_writes, may_write_a_file, rebuilds};
 use serde_yaml::Value;
 
 use crate::run::{Finished, Run, Runner};
@@ -252,7 +255,7 @@ fn held(dir: &Path, why: &str, writes_a_file: bool) -> Finished {
 /// Why [`Without::of`] could not build a stand-in manifest.
 #[derive(Debug)]
 enum WithoutErr {
-    /// Deterministic structural refusal (`inputs:`, `../`, `run_protocol`/`ydf`,
+    /// Deterministic structural refusal (`inputs:`, `../`, [`REFUSES_LINKS`],
     /// or unreadable SQL): `preview_writes::run` returns `NOT_PREVIEWED` without
     /// spawning `arc`.
     Structural { why: String, writes_a_file: bool },
@@ -299,9 +302,10 @@ struct Without {
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 9] = [
+const PUBLISHERS: [(&str, &[&str]); 10] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
+    ("describe_write", &["dictionary", "schema", "lineage"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
@@ -323,11 +327,38 @@ fn writes_elsewhere(op: &str) -> bool {
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
+const REFUSES_LINKS: [&str; 8] = [
+    "run_protocol",
+    "ydf",
+    "opendal_list",
+    "archive_create",
+    "stata_write",
+    "statsforecast",
+    "surprise",
+    "find_topics",
+];
 
 /// The operator `op` names, with or without a version.
 fn op_name(op: &str) -> &str {
     op.split_once('@').map_or(op, |(name, _)| name).trim()
+}
+
+/// Whether arc refuses to run `step` over the stand-in's links: one of
+/// [`REFUSES_LINKS`], or an operator arc runs over links except with a setting
+/// that has it check a folder as those do. `archive_extract` asked to remove
+/// what an earlier extraction left checks that the folder it clears is inside
+/// the Protocol's, and `http_fetch` sending a file as the request's body checks
+/// that the file is.
+fn refuses_links(step: &Value) -> bool {
+    let Some(op) = step.get("op").and_then(Value::as_str).map(op_name) else {
+        return false;
+    };
+    let set = |key: &str| step.get("with").and_then(|with| with.get(key));
+    match op {
+        "archive_extract" => set("remove_stale").and_then(Value::as_bool) == Some(true),
+        "http_fetch" => set("body_file").is_some_and(|file| !file.is_null()),
+        _ => REFUSES_LINKS.contains(&op),
+    }
 }
 
 /// The `with:` keys naming what the operator `op`, as a step writes it with or
@@ -338,6 +369,14 @@ fn published_by(op: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|(known, _)| *known == name)
         .map(|(_, keys)| *keys)
+}
+
+/// Whether `op` (with or without `@version`) is one of [`PUBLISHERS`]: an
+/// operator that writes or publishes a file, archive, lake, or remote sheet
+/// whose output is summarised in the Inspector after Run.
+#[must_use]
+pub(crate) fn is_publisher_op(op: &str) -> bool {
+    published_by(op).is_some()
 }
 
 /// `path` without a leading `./`, nor the `ducklake:` a lake's catalogue may
@@ -669,7 +708,7 @@ pub(crate) fn strip_for_sample_secret_check(
     let mut raw: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
     let has_server = crate::preview_connections::has_server_connection(loaded);
     let has_writable_local = crate::preview_connections::has_writable_local_connection(loaded);
-    let has_db_write_op = loaded.steps.iter().any(|s| {
+    let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
         s.op.as_deref()
             .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
     });
@@ -728,6 +767,8 @@ pub(crate) fn strip_for_sample_secret_check(
                 .is_some()
                     || crate::preview_connections::hook_written_to(
                         loaded,
+                        &reading,
+                        hook_key,
                         hook_step,
                         sql.as_deref(),
                     )
@@ -741,7 +782,7 @@ pub(crate) fn strip_for_sample_secret_check(
     }
 
     let kept_steps: BTreeSet<&str> = loaded
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| {
             let needed = needs.needs(
@@ -806,7 +847,7 @@ impl Without {
 
         let has_server = crate::preview_connections::has_server_connection(&loaded);
         let has_writable_local = crate::preview_connections::has_writable_local_connection(&loaded);
-        let has_db_write_op = loaded.steps.iter().any(|s| {
+        let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
             s.op.as_deref()
                 .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
         });
@@ -839,6 +880,8 @@ impl Without {
                     .is_some()
                         || crate::preview_connections::hook_written_to(
                             &loaded,
+                            &protocol,
+                            hook_key,
                             hook_step,
                             sql.as_deref(),
                         )
@@ -848,7 +891,7 @@ impl Without {
                     }
                 }
             }
-            for step in &loaded.steps {
+            for step in loaded.top_level_steps() {
                 let sql = crate::preview_connections::step_sql_text(dir, step);
                 if crate::preview_connections::server_reached(
                     &loaded,
@@ -905,16 +948,17 @@ impl Without {
             let Ok(sql) = std::fs::read_to_string(dir.join(rel)) else {
                 return Ok(true);
             };
-            let found = file_writes(&sql).ok_or_else(|| WithoutErr::Structural {
-                why: format!("{rel} could not be read"),
-                writes_a_file: true,
-            });
-            let mut found = match found {
-                Ok(found) => found,
-                // A file that says neither word writes none, whatever it is.
-                Err(_) if !may_write(&sql) => return Ok(true),
-                Err(why) => return Err(why),
-            };
+            // A file that says neither word writes no file, whatever it is.
+            if !may_write_a_file(&sql) {
+                return Ok(true);
+            }
+            // A statement arc could not read may write a file it does not list.
+            let mut found = file_writes(&sql)
+                .filter(|found| !found.may_write_more)
+                .ok_or_else(|| WithoutErr::Structural {
+                    why: format!("{rel} could not be read"),
+                    writes_a_file: true,
+                })?;
             let all = found.writes.len();
             found.writes.retain(|w| !w.to.as_deref().is_some_and(stays));
             // A statement that stays is work the step still does.
@@ -1120,7 +1164,8 @@ impl Without {
         }
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
-                // arc's reading says nothing of what a hook reads.
+                // A hook is not among the steps above: one is left out when it
+                // reads a file left unwritten or names a table left unmade.
                 if hooks
                     .get(hook)
                     .is_some_and(|step| waits(step) || mentions(&sql_of(step), &unmade))
@@ -1138,8 +1183,7 @@ impl Without {
             .flatten()
             .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         {
-            let op = step.get("op").and_then(Value::as_str).map(op_name);
-            if op.is_some_and(|op| REFUSES_LINKS.contains(&op)) {
+            if refuses_links(step) {
                 return Err(WithoutErr::Structural {
                     why: format!("{} does not run over links", name_of(step)),
                     writes_a_file,
@@ -1152,6 +1196,40 @@ impl Without {
                     why: format!("{} reads a path outside the folder", name_of(step)),
                     writes_a_file,
                 });
+            }
+        }
+        // arc refuses a hook SQL path that resolves outside the folder it runs
+        // in, and `models/` is a link out of the stand-in; stage each kept
+        // in-folder hook as a real file in the stand-in.
+        if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
+            let folder = dir.canonicalize().ok();
+            for hook in HOOKS {
+                let Some(step) = hooks.get_mut(hook) else {
+                    continue;
+                };
+                let Some(rel) = step.get("sql").and_then(Value::as_str).map(str::to_string) else {
+                    continue;
+                };
+                if files.iter().any(|(name, _)| name == &rel) {
+                    continue;
+                }
+                let rel_path = Path::new(&rel);
+                let in_dir = rel_path.is_relative()
+                    && !rel_path
+                        .components()
+                        .any(|part| matches!(part, std::path::Component::ParentDir))
+                    && folder.as_ref().is_some_and(|folder| {
+                        dir.join(rel_path)
+                            .canonicalize()
+                            .is_ok_and(|found| found.starts_with(folder))
+                    });
+                if in_dir {
+                    if let Ok(sql) = std::fs::read_to_string(dir.join(rel_path)) {
+                        let file = format!(".preview-{}.sql", files.len());
+                        files.push((file.clone(), sql));
+                        step["sql"] = file.into();
+                    }
+                }
             }
         }
         // arc stages an input in the folder it runs in, and refuses one that is
@@ -1217,9 +1295,7 @@ impl Without {
         }
         let reading = reading_of(dir)?;
         let follow = repeated_with(&reading, ran.into_iter());
-        Ok(reading
-            .steps
-            .iter()
+        Ok(pipeline(&reading)
             .filter(|step| {
                 let mut tables = step.reads.iter().chain(&step.creates).chain(&step.changes);
                 tables.next().is_none() || follow.contains(&step.name)
@@ -1230,10 +1306,15 @@ impl Without {
     }
 }
 
-/// Whether `sql`, which does not read as SQL, holds a word that writes a file.
-fn may_write(sql: &str) -> bool {
-    let sql = sql.to_ascii_lowercase();
-    sql.contains("copy") || sql.contains("export")
+/// The pipeline steps of `reading`, in run order: its lifecycle hooks left out.
+/// A preview keeps or leaves out a hook by what it reads, apart from the steps.
+fn pipeline(
+    reading: &arc::spec::ProtocolReading,
+) -> impl Iterator<Item = &arc::spec::StepReading> + Clone {
+    reading
+        .steps
+        .iter()
+        .filter(|step| step.kind != arc::spec::StepKind::Hook)
 }
 
 /// arc's reading of the Protocol in `dir`.
@@ -1287,10 +1368,10 @@ fn held_for_run(
             reading,
             there.iter().chain(cut).chain(&stand).chain(&out).cloned(),
         );
-        for step in &reading.steps {
+        for step in pipeline(reading) {
             let repeats_one_that_stands = cut.contains(&step.name) && {
                 let follow = repeated_with(reading, std::iter::once(step.name.clone()));
-                let mut steps = reading.steps.iter();
+                let mut steps = pipeline(reading);
                 steps.any(|s| follow.contains(&s.name) && stand.contains(&s.name) && may_harm(s))
             };
             if again.contains(&step.name) && may_harm(step) || repeats_one_that_stands {
@@ -1320,12 +1401,10 @@ fn repeated_with(
     let mut again: BTreeSet<String> = again.collect();
     loop {
         let before = again.len();
-        let of = || reading.steps.iter().filter(|s| again.contains(&s.name));
+        let of = || pipeline(reading).filter(|s| again.contains(&s.name));
         let made: BTreeSet<&String> = of().flat_map(|step| &step.creates).collect();
         let changed: BTreeSet<&String> = of().flat_map(|step| &step.changes).collect();
-        let follows: Vec<String> = reading
-            .steps
-            .iter()
+        let follows: Vec<String> = pipeline(reading)
             .filter(|step| {
                 let mut reads = step.reads.iter();
                 reads.any(|table| made.contains(table) || changed.contains(table))
@@ -1354,14 +1433,12 @@ fn with_what_shares_their_tables(
     ran: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     loop {
-        let tables: BTreeSet<&String> = reading
-            .steps
-            .iter()
+        let tables: BTreeSet<&String> = pipeline(reading)
             .filter(|step| stand.contains(&step.name))
             .flat_map(|step| step.creates.iter().chain(&step.changes))
             .collect();
         let before = stand.len();
-        for step in &reading.steps {
+        for step in pipeline(reading) {
             let mut touches = step.reads.iter().chain(&step.creates).chain(&step.changes);
             if ran.contains(&step.name) && touches.any(|table| tables.contains(table)) {
                 stand.insert(step.name.clone());
@@ -1382,7 +1459,7 @@ fn with_what_reads_them(
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut unmade = BTreeSet::new();
     // In run order, so one pass meets each step after what it reads.
-    for step in &reading.steps {
+    for step in pipeline(reading) {
         let mut needs = step.reads.iter().chain(&step.changes);
         if out.contains(&step.name) || needs.any(|name| unmade.contains(name)) {
             out.insert(step.name.clone());
@@ -1655,6 +1732,14 @@ mod tests {
                 .expect("it writes files");
             assert!(!without.manifest.contains("on_success"), "{hook}");
             assert!(without.manifest.contains("on_init"), "{hook}");
+            assert!(
+                without
+                    .files
+                    .iter()
+                    .any(|(_, text)| text.contains("CREATE OR REPLACE TABLE i")),
+                "kept SQL hook must be staged as a real file in the stand-in: {:?}",
+                without.files
+            );
             assert_eq!(
                 without.left_out,
                 BTreeSet::from(["b".to_string(), "back".to_string()])
@@ -1796,60 +1881,77 @@ mod tests {
 
     #[test]
     fn a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy() {
-        let dir = protocol(
-            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: send\n    \
-             op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
-             to: s3://example-bucket/published/a.sql\n  - name: share\n    \
-             op: google_sheets_write@1\n    with:\n      input: a\n      \
-             spreadsheet: book\n      sheet: Totals\n      \
-             credentials_env: GOOGLE_SHEETS_KEY\n  - name: pack\n    \
+        const PACK: &str = "  - name: pack\n    \
              op: archive_create@1\n    with:\n      files:\n        - models/a.sql\n      \
-             dest: out/a.zip\n  - name: back\n    sql: models/back.sql\n  - name: list\n    \
-             op: opendal_list@1\n    with:\n      from: s3://example-bucket/published/\n      \
-             to: out/files.parquet\n  - name: other\n    \
+             dest: out/a.zip\n";
+        // Listings of places no step sends a file to.
+        const OTHER_LISTINGS: &str = "  - name: other\n    \
              op: opendal_list@1\n    with:\n      from: s3://example-bucket/raw/\n      \
-             to: out/raw.parquet\n  - name: put\n    \
-             op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
-             to: ftp://files.example/pub/a.sql\n  - name: folder\n    \
-             op: opendal_list@1\n    with:\n      from: ftp://files.example/pub\n      \
-             to: out/pub.parquet\n  - name: beside\n    \
+             to: out/raw.parquet\n  - name: beside\n    \
              op: opendal_list@1\n    with:\n      from: ftp://files.example/pu\n      \
-             to: out/pu.parquet\n",
-            &[
-                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
-                (
-                    "back.sql",
-                    "CREATE OR REPLACE TABLE back AS \
-                     SELECT * FROM read_text('s3://example-bucket/published/a.sql');",
+             to: out/pu.parquet\n";
+        let with = |more: &str| {
+            let dir = protocol(
+                &format!(
+                    "steps:\n  - name: a\n    sql: models/a.sql\n  - name: send\n    \
+                     op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
+                     to: s3://example-bucket/published/a.sql\n  - name: share\n    \
+                     op: google_sheets_write@1\n    with:\n      input: a\n      \
+                     spreadsheet: book\n      sheet: Totals\n      \
+                     credentials_env: GOOGLE_SHEETS_KEY\n  - name: back\n    \
+                     sql: models/back.sql\n  - name: list\n    \
+                     op: opendal_list@1\n    with:\n      from: s3://example-bucket/published/\n      \
+                     to: out/files.parquet\n  - name: put\n    \
+                     op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
+                     to: ftp://files.example/pub/a.sql\n  - name: folder\n    \
+                     op: opendal_list@1\n    with:\n      from: ftp://files.example/pub\n      \
+                     to: out/pub.parquet\n{more}"
                 ),
-            ],
-        );
-        arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+                &[
+                    ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
+                    (
+                        "back.sql",
+                        "CREATE OR REPLACE TABLE back AS \
+                         SELECT * FROM read_text('s3://example-bucket/published/a.sql');",
+                    ),
+                ],
+            );
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            dir
+        };
+        let sent =
+            || BTreeSet::from(["back", "folder", "list", "put", "send", "share"].map(String::from));
+        let dir = with("");
         let copy = Without::of(dir.path(), true).unwrap().expect("it writes");
-        assert_eq!(
-            copy.left_out,
-            BTreeSet::from([
-                "back".to_string(),
-                "folder".to_string(),
-                "list".to_string(),
-                "put".to_string(),
-                "send".to_string(),
-                "share".to_string()
-            ])
-        );
+        assert_eq!(copy.left_out, sent());
         let own = Without::of(dir.path(), false).unwrap().expect("it writes");
+        assert_eq!(own.left_out, sent());
+
+        // An archive written inside the folder is left out of a run in the
+        // folder itself. A copy would run it over the stand-in's links, which
+        // arc refuses, so the preview is held.
+        let dir = with(PACK);
+        let own = Without::of(dir.path(), false).unwrap().expect("it writes");
+        let mut with_pack = sent();
+        with_pack.insert("pack".to_string());
+        assert_eq!(own.left_out, with_pack);
+        let held = Without::of(dir.path(), true).err();
         assert_eq!(
-            own.left_out,
-            BTreeSet::from([
-                "back".to_string(),
-                "folder".to_string(),
-                "list".to_string(),
-                "pack".to_string(),
-                "put".to_string(),
-                "send".to_string(),
-                "share".to_string()
-            ])
+            held.as_ref().map(WithoutErr::message),
+            Some("pack does not run over links")
         );
+
+        // A listing of a place nothing is sent to is not left out, and it
+        // holds the preview for the same reason.
+        let dir = with(OTHER_LISTINGS);
+        for a_copy in [true, false] {
+            let held = Without::of(dir.path(), a_copy).err();
+            assert_eq!(
+                held.as_ref().map(WithoutErr::message),
+                Some("other does not run over links"),
+                "{a_copy}"
+            );
+        }
     }
 
     #[test]
@@ -1882,17 +1984,36 @@ mod tests {
 
     #[test]
     fn an_operator_that_refuses_links_holds_the_preview() {
-        let dir = protocol(
-            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: child\n    \
-             op: run_protocol@1\n    with:\n      protocol: ./child\n",
-            &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
-        );
-        arc::spec::Manifest::load(dir.path()).expect("arc loads it");
-        let held = Without::of(dir.path(), false).err();
-        assert_eq!(
-            held.as_ref().map(WithoutErr::message),
-            Some("child does not run over links")
-        );
+        for (name, step) in [
+            (
+                "child",
+                "  - name: child\n    op: run_protocol@1\n    with:\n      protocol: ./child\n",
+            ),
+            (
+                "forecast",
+                "  - name: forecast\n    op: statsforecast@1\n    with:\n      input: data/s.parquet\n      time: ds\n      value: y\n      horizon: 3\n      out: build/forecast.parquet\n",
+            ),
+            (
+                "rec",
+                "  - name: rec\n    op: surprise@1\n    with:\n      ratings: data/r.parquet\n      user: u\n      item: i\n      rating: r\n      out: build/top.parquet\n",
+            ),
+            (
+                "topics",
+                "  - name: topics\n    op: find_topics@1\n    with:\n      input: data/t.parquet\n      column: body\n      topics: 3\n      out: build/topics.parquet\n      weights: build/weights.parquet\n",
+            ),
+        ] {
+            let dir = protocol(
+                &format!("steps:\n  - name: b\n    sql: models/b.sql\n{step}"),
+                &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
+            );
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let held = Without::of(dir.path(), false).err();
+            assert_eq!(
+                held.as_ref().map(WithoutErr::message),
+                Some(format!("{name} does not run over links").as_str()),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1912,6 +2033,116 @@ mod tests {
             without.left_out,
             BTreeSet::from(["away", "publish"].map(String::from))
         );
+    }
+
+    /// A file sent to a store and a table sent to a spreadsheet leave the machine, so no copy
+    /// runs them, though a spreadsheet's id has the look of a file in the folder.
+    #[test]
+    fn a_copy_runs_no_operator_that_sends_to_a_service() {
+        let steps = "steps:\n  - name: export\n    op: parquet_export@1\n    with:\n      \
+                     input: a\n      dest: out/all.parquet\n  \
+                     - name: send\n    op: opendal_put@1\n    with:\n      \
+                     from: out/all.parquet\n      to: s3://bucket/all.parquet\n  \
+                     - name: sheet\n    op: google_sheets_write@1\n    with:\n      input: a\n      \
+                     spreadsheet: 1AbCdEfGhIjKlMnOpQrStUvWxYz\n      sheet: Totals\n      \
+                     credentials_env: GOOGLE_SHEETS_KEY\n";
+        let dir = protocol(steps, &[]);
+        let in_a_copy = Without::of(dir.path(), true)
+            .unwrap()
+            .expect("it sends to a service");
+        assert_eq!(
+            in_a_copy.left_out,
+            BTreeSet::from(["send", "sheet"].map(String::from))
+        );
+        // In the Protocol's own folder each of the three is the analyst's to run.
+        let in_place = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            in_place.left_out,
+            BTreeSet::from(["export", "send", "sheet"].map(String::from))
+        );
+    }
+
+    /// An archive, a Stata file and a store's listing are each written through a folder arc
+    /// will not follow a link out of, so a preview that would run one over links is held. So
+    /// is an extraction that removes what an earlier one left, and a fetch that sends a file
+    /// as its body, while an extraction and a fetch without those settings are previewed.
+    #[test]
+    fn a_step_that_writes_through_a_folder_arc_checks_holds_the_preview() {
+        let export = "  - name: export\n    op: parquet_export@1\n    with:\n      \
+                      input: a\n      dest: /elsewhere/a.parquet\n";
+        for (name, step) in [
+            (
+                "unpack",
+                "  - name: unpack\n    op: archive_extract@1\n    with:\n      \
+                 archive: raw/a.zip\n      members: [a.csv]\n      dest: raw/unpacked\n      \
+                 remove_stale: true\n",
+            ),
+            (
+                "ask",
+                "  - name: ask\n    op: http_fetch@1\n    with:\n      \
+                 url: https://example.invalid/ask\n      method: POST\n      \
+                 body_file: ask.xml\n      out: raw/answer.xml\n",
+            ),
+            (
+                "listing",
+                "  - name: listing\n    op: opendal_list@1\n    with:\n      \
+                 from: s3://bucket/raw/\n      to: raw/listing.parquet\n",
+            ),
+            (
+                "pack",
+                "  - name: pack\n    op: archive_create@1\n    with:\n      \
+                 files: [README.md]\n      dest: out/all.zip\n",
+            ),
+            (
+                "stata",
+                "  - name: stata\n    op: stata_write@1\n    with:\n      input: a\n      \
+                 dest: out/a.dta\n",
+            ),
+        ] {
+            let dir = protocol(&format!("steps:\n{step}{export}"), &[]);
+            std::fs::write(dir.path().join("README.md"), "").unwrap();
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let held = Without::of(dir.path(), true).err();
+            assert_eq!(
+                held.as_ref().map(WithoutErr::message),
+                Some(format!("{name} does not run over links")).as_deref(),
+                "{name}"
+            );
+        }
+        // Without the setting that has arc check a folder, each is run over the links, and
+        // the export beside it is what the preview leaves out.
+        for (name, step) in [
+            (
+                "unpack",
+                "  - name: unpack\n    op: archive_extract@1\n    with:\n      \
+                 archive: raw/a.zip\n      members: [a.csv]\n      dest: raw/unpacked\n",
+            ),
+            (
+                "unpack",
+                "  - name: unpack\n    op: archive_extract@1\n    with:\n      \
+                 archive: raw/a.zip\n      members: [a.csv]\n      dest: raw/unpacked\n      \
+                 remove_stale: false\n",
+            ),
+            (
+                "ask",
+                "  - name: ask\n    op: http_fetch@1\n    with:\n      \
+                 url: https://example.invalid/ask\n      method: POST\n      \
+                 body: '{\"item\": 1}'\n      out: raw/answer.json\n",
+            ),
+        ] {
+            let dir = protocol(&format!("steps:\n{step}{export}"), &[]);
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let previewed = Without::of(dir.path(), true)
+                .unwrap_or_else(|why| panic!("{name} is previewed: {}", why.message()))
+                .expect("the export is left out");
+            assert_eq!(
+                previewed.left_out,
+                BTreeSet::from(["export".to_string()]),
+                "{name}"
+            );
+        }
     }
 
     #[test]

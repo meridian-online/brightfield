@@ -70,7 +70,7 @@ pub enum Route {
 }
 
 /// The manifest that makes a folder a Protocol.
-const MANIFEST: &str = "arcform.yaml";
+pub(crate) const MANIFEST: &str = "arcform.yaml";
 
 /// Resolve `path` to an absolute path with `.` and `..` folded, following symlinks only when
 /// `..` traverses a symlink (so an absolute path without `.` or `..` keeps its spelled name).
@@ -143,7 +143,11 @@ pub enum OpenOutcome {
 ///   its own is not enough: its folder is asked for (`a_lone_manifest_asks_for_its_folder`). A
 ///   source that is not there is not asked for, since a grant cannot bring it back: the open goes
 ///   ahead and says the file is missing
-///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`);
+///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`). It needs the folder of
+///   each Protocol one of its steps runs too, where that folder is there, since the open reads
+///   that Protocol's steps (`a_protocol_whose_step_runs_one_in_an_ungranted_folder_asks_for_it`),
+///   and of each Protocol those run in turn, as far as a grant lets them be read
+///   (`a_protocol_run_through_another_asks_for_its_folder_too`);
 /// - an archive needs the archive file, which a grant on that file alone covers;
 /// - data needs itself: a data file the system granted on its own opens with that grant
 ///   (`a_lone_data_file_opens_with_its_own_grant`), and a folder needs a grant on it.
@@ -179,6 +183,9 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
                         wanted.push(file);
                     }
                 }
+                // The folder of each Protocol a step of this one runs, and of each those run in
+                // turn, which the open reads to say whether this edition runs their steps.
+                wanted.extend(protocols_it_reaches(&dir, grants));
                 wanted.push(dir);
             }
             Route::Archive(archive) => wanted.push(archive),
@@ -191,6 +198,89 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
     } else {
         OpenOutcome::NeedsGrant(needed)
     }
+}
+
+/// The folder of each Protocol the open of the one in `dir` reads: those its steps run, then
+/// those the steps of each of them run, as [`crate::beyond_edition`] follows them, to the depth
+/// arc runs them ([`crate::beyond_edition::MAX_CHILD_DEPTH`]). A folder is followed into where
+/// `grants` covers it, since its Protocol file cannot be read before that: one still to grant is
+/// listed and its own steps are asked about by the check after it is granted, so each open asks
+/// for the next folder. A folder that is not there is left out, as a source is, and one met
+/// before is not read again, so Protocols that run each other end the walk.
+fn protocols_it_reaches(dir: &Path, grants: &crate::grants::Grants) -> Vec<PathBuf> {
+    // A folder is known by where it resolves, or by its path with `.` and `..` taken out where
+    // the system will not resolve it.
+    let known_as = |folder: &Path| {
+        folder
+            .canonicalize()
+            .unwrap_or_else(|_| crate::grants::lexical(folder))
+    };
+    let mut met: Vec<PathBuf> = vec![known_as(dir)];
+    let mut reached: Vec<PathBuf> = Vec::new();
+    let mut to_read: VecDeque<(PathBuf, usize)> = VecDeque::from([(dir.to_path_buf(), 0)]);
+    while let Some((at, depth)) = to_read.pop_front() {
+        if depth >= crate::beyond_edition::MAX_CHILD_DEPTH {
+            continue;
+        }
+        for folder in protocols_it_runs(&at) {
+            if crate::own_files::is_missing(&folder) {
+                continue;
+            }
+            let key = known_as(&folder);
+            if met.contains(&key) {
+                continue;
+            }
+            met.push(key);
+            if grants.needs(std::slice::from_ref(&folder)).is_empty() {
+                to_read.push_back((folder.clone(), depth + 1));
+            }
+            reached.push(folder);
+        }
+    }
+    reached
+}
+
+/// The folder of each Protocol a step or a hook of the Protocol in `dir` runs by a path that
+/// starts `./` or `../`, as its file writes it, read without arc's validation of the file. The
+/// hooks are read because the edition's check reads them too
+/// (`a_protocol_a_hook_runs_is_asked_for_too`). Nothing for
+/// a file that does not read or parse: the open says what is wrong with it. The Protocols those
+/// Protocols run in turn are followed by [`protocols_it_reaches`].
+fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(dir.join(MANIFEST)) else {
+        return Vec::new();
+    };
+    let Ok(raw) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return Vec::new();
+    };
+    let steps = raw
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+        .into_iter()
+        .flatten();
+    // A hook is one step, written as a mapping under its name.
+    let hooks = ["on_init", "on_success", "on_failure", "on_exit"]
+        .into_iter()
+        .filter_map(|hook| raw.get("hooks").and_then(|hooks| hooks.get(hook)));
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for step in steps.chain(hooks) {
+        let runs_a_protocol = step
+            .get("op")
+            .and_then(serde_yaml::Value::as_str)
+            .is_some_and(|op| op.split('@').next() == Some("run_protocol"));
+        let reference = step
+            .get("with")
+            .and_then(|with| with.get("protocol"))
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|reference| crate::beyond_edition::names_a_folder(reference));
+        if let (true, Some(reference)) = (runs_a_protocol, reference) {
+            let folder = dir.join(reference);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    folders
 }
 
 /// The Protocol `path` is itself, rather than data: the Protocol directory, for that directory or
@@ -475,6 +565,32 @@ impl OpenQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that runs `../shared` has its folder asked for, and one whose reference is a bare
+    /// `../`, a bare `./` or padded with space has none.
+    #[test]
+    fn a_reference_that_names_no_folder_is_not_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let steps: String = ["../shared", "../", "./", " ../padded"]
+            .iter()
+            .enumerate()
+            .map(|(i, reference)| {
+                format!(
+                    "  - name: s{i}\n    op: run_protocol@1\n    with:\n      \
+                     protocol: \"{reference}\"\n"
+                )
+            })
+            .collect();
+        std::fs::write(
+            dir.path().join(MANIFEST),
+            format!("name: p\nsteps:\n{steps}"),
+        )
+        .unwrap();
+        assert_eq!(
+            protocols_it_runs(dir.path()),
+            vec![dir.path().join("../shared")]
+        );
+    }
 
     /// What one open panel's choice becomes: one path or several, opened or added as sources, and
     /// nothing for an empty choice.

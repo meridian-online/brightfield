@@ -577,6 +577,7 @@ impl MeridianApp {
         // The shelf's keys, ahead of every other bare key: while the band or
         // its list holds them, they are not the frame verbs' or an overlay
         // opener's.
+        self.change_keys(&ctx, graph_on_canvas);
         self.shelf_keys(&ctx, graph_on_canvas);
         // Stepwise Escape unwind for the compact Spine filter strip when a
         // non-Graph view holds the canvas: first press clears and blurs the
@@ -1541,6 +1542,8 @@ impl MeridianApp {
             // Read before the borrows below take this app apart field by
             // field, so each rail's block has a plain `bool` rather than a
             // second borrow of `self`.
+            // Before the rail's state is read, which this can put back.
+            self.end_change_off_the_chart();
             let ledger_collapsed = self.collapsed.contains(&ledger.id);
             let navigator_collapsed = self.collapsed.contains(&navigator.id);
             let inspector_collapsed = self.collapsed.contains(&inspector.id);
@@ -1590,6 +1593,7 @@ impl MeridianApp {
                 grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
             self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
+            self.sync_change(ui.ctx(), mode);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
@@ -1599,6 +1603,7 @@ impl MeridianApp {
                         making.form().is_some() && making.spec.long_name != "join-tables"
                     })
                     || doc.making_check().is_some()
+                    || doc.making_command().is_some()
                     || doc.making_by_example().is_some()
                     || doc.making_operator().is_some()
                     || doc.making_settings().is_some();
@@ -1608,6 +1613,7 @@ impl MeridianApp {
                         self.inspector_open
                             .insert(crate::inspector::Section::Step, true);
                         for section in [
+                            crate::inspector::Section::Change,
                             crate::inspector::Section::Column,
                             crate::inspector::Section::Reads,
                             crate::inspector::Section::Parameters,
@@ -1628,6 +1634,7 @@ impl MeridianApp {
                 ) || on_sink;
                 let selection = crate::inspector::InspectorSelection {
                     operation,
+                    change: self.charts.change.is_some() && !on_graph_or_step,
                     column: (doc.selected_column().is_some()
                         || self.charts.inspector_inspected.get().is_some())
                         && !on_graph_or_step,
@@ -1639,6 +1646,10 @@ impl MeridianApp {
                     &self.inspector_open,
                 )
             };
+            let change_in_view = !inspector_collapsed
+                && rail_tab == RightRailTab::Inspector
+                && inspector_sections.contains(&(crate::inspector::Section::Change, true));
+            self.change_in_view(ui.ctx(), change_in_view);
             let step_section_open = !inspector_collapsed
                 && rail_tab == RightRailTab::Inspector
                 && inspector_sections
@@ -1835,6 +1846,14 @@ impl MeridianApp {
                         {
                             UnheldGrid::NewerBrightfield
                         }
+                        None if self
+                            .restricted
+                            .as_ref()
+                            .and_then(|r| r.beyond.as_ref())
+                            .is_some_and(|beyond| !beyond.full_edition_runs_it()) =>
+                        {
+                            UnheldGrid::HeldBack
+                        }
                         None if self.restricted.as_ref().is_some_and(|r| r.beyond.is_some()) => {
                             UnheldGrid::BeyondEdition
                         }
@@ -1862,6 +1881,18 @@ impl MeridianApp {
                         }) =>
                         {
                             UnheldGrid::UnsavedOperator
+                        }
+                        None if model.node_step(&node).is_some_and(|step| {
+                            model.is_typed(step)
+                                && self
+                                    .charts
+                                    .doc
+                                    .typed_steps()
+                                    .iter()
+                                    .any(|t| t.name == step && t.command.is_some())
+                        }) =>
+                        {
+                            UnheldGrid::UnsavedCommand
                         }
                         None if model.source().is_none() && model.reading().is_some() => {
                             UnheldGrid::NotRun
@@ -3423,6 +3454,7 @@ impl MeridianApp {
         // is answered in this frame's banner, not the next one's.
         self.say_interaction_fault();
         self.sync_check_banners();
+        self.say_pictures_left_out();
 
         // The overlay plane, over everything the frame drew, then the two
         // notification layers over that. All three draw nothing when empty,
@@ -3510,6 +3542,9 @@ impl MeridianApp {
         }
         if let Some(square) = &self.charts.four_square {
             panes.extend(square.raster_keys());
+        }
+        if let Some(change) = &self.charts.change {
+            panes.extend(change.raster_keys());
         }
         if self.spine_width == crate::spine::SpineWidth::Graph {
             panes.insert(crate::protocol::RAIL_GRAPH_PANE);

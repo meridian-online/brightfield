@@ -674,6 +674,20 @@ pub enum QueryPlan {
         input: Box<QueryPlan>,
         /// The power-of-two modulus; one row in `modulus` survives.
         modulus: u32,
+        /// The column whose rows are kept or left out together, for an area
+        /// whose series stack: `hash(_s."<column>")` stands in for `hash(_s)`,
+        /// so one value in `modulus` survives, with the rows that hold it.
+        whole: Option<String>,
+    },
+
+    /// The rows of `input` added up over a grid of pixel-sized cells, one row
+    /// for each cell that is not empty ([`crate::pixel_grid`]).
+    ///
+    /// It aggregates, so a selection narrows `input`; a range it sets on the
+    /// grid's own columns moves the ends of the grid instead.
+    PixelGrid {
+        input: Box<QueryPlan>,
+        grid: Box<crate::pixel_grid::PixelGrid>,
     },
 
     /// Each row of a table of shapes, with the grouped rows that match it

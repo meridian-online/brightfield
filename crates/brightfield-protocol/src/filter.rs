@@ -1992,6 +1992,91 @@ steps:
     }
 
     #[test]
+    fn versioned_operator_selectors_match_the_versions_arc_resolves() {
+        use crate::graph::{build_graph_from_reading, SeamKind};
+
+        let dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/protocol/edgar_gleif");
+        let manifest = arc::spec::Manifest::load(&dir).expect("load edgar_gleif");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("arc reads edgar_gleif");
+        let full = build_graph_from_reading(&manifest, &reading);
+        // The manifest says `splink@1`; arc's reading carries the full version.
+        assert_eq!(
+            full.seams["resolve"].kind,
+            SeamKind::Op {
+                name: "splink".to_string(),
+                version: "1.0.0".to_string(),
+            }
+        );
+
+        let sql = manifest_sql(&load_model_sources(&manifest, &dir));
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let resting = fold_graph(&full, &input, &FoldState::default_for(&full, &input));
+        let expanded = fold_graph(&full, &input, &FoldState::expand_all(&resting));
+        let statuses = BTreeMap::new();
+        let quarantine_rows = BTreeMap::new();
+        let warning_steps = BTreeSet::new();
+        let one_item_warnings = BTreeMap::new();
+        let signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+            one_item_warnings: &one_item_warnings,
+        };
+        let run = |query: &str| {
+            evaluate_filter(
+                &full,
+                &expanded,
+                &signals,
+                &FilterState {
+                    query: query.to_string(),
+                    ..FilterState::default()
+                },
+            )
+        };
+
+        let unversioned = run("op:splink");
+        assert!(unversioned.matched_edge_steps.contains("resolve"));
+        for query in [
+            "op:splink@1",
+            "op:splink@1.0",
+            "op:splink@1.0.0",
+            "op:SPLINK@1",
+            "op:spl*@1",
+            "op:splink@*",
+            "op:splink@1.*",
+        ] {
+            let matches = run(query);
+            assert_eq!(matches.selector_issue, None, "{query}");
+            assert_eq!(
+                matches.matched_edge_steps, unversioned.matched_edge_steps,
+                "{query}"
+            );
+            assert_eq!(
+                matches.visible_matches, unversioned.visible_matches,
+                "{query}"
+            );
+        }
+        for query in [
+            "op:splink@2",
+            "op:splink@1.1",
+            "op:splink@1.0.1",
+            "op:splink@",
+            "op:splink@1.",
+        ] {
+            let matches = run(query);
+            assert!(matches.selector_issue.is_some(), "{query}");
+            assert!(matches.matched_edge_steps.is_empty(), "{query}");
+            assert!(matches.visible_matches.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
     fn selector_grammar_qualifiers_set_algebra_and_issues() {
         use crate::selector::SelectorIssue;
 
@@ -2383,6 +2468,7 @@ steps:
             group: None,
             tags: Vec::new(),
             gate_target: None,
+            command: None,
         };
 
         let mut nodes = BTreeMap::new();

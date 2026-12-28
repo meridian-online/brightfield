@@ -318,6 +318,52 @@ pub struct Interactor {
     pub options: IndexMap<String, ValueOrParamRef<SpecValue>>,
 }
 
+impl Interactor {
+    /// The options a pan or zoom holds for each axis, x's first.
+    pub const AXIS_OPTIONS: [(&'static str, &'static str); 2] = [("x", "y"), ("xfield", "yfield")];
+
+    /// This interactor as it reads a plot whose x and y have changed places:
+    /// its kind on the other axis, and each `x` or `y` it names under
+    /// `channels:` the other. A pan or zoom's own `x:`, `y:`, `xfield:` and
+    /// `yfield:` change places too, so it moves the selection it moved. `None`
+    /// where the turned one is the same as this.
+    #[must_use]
+    pub fn turned(&self) -> Option<Self> {
+        let mut turned = self.clone();
+        if let Some(kind) = self.kind.on_the_other_axis() {
+            turned.kind = kind;
+            turned.status = kind.status();
+        }
+        let turn = |name: &mut SpecValue| {
+            if let SpecValue::String(name) = name {
+                match name.as_str() {
+                    "x" => *name = "y".to_string(),
+                    "y" => *name = "x".to_string(),
+                    _ => {}
+                }
+            }
+        };
+        match turned.options.get_mut("channels") {
+            Some(ValueOrParamRef::Value(SpecValue::Array(names))) => {
+                names.iter_mut().for_each(turn);
+            }
+            Some(ValueOrParamRef::Value(name)) => turn(name),
+            _ => {}
+        }
+        if self.kind.pans() {
+            for (x, y) in Self::AXIS_OPTIONS {
+                let (on_x, on_y) = (
+                    turned.options.shift_remove(x),
+                    turned.options.shift_remove(y),
+                );
+                turned.options.extend(on_x.map(|v| (y.to_string(), v)));
+                turned.options.extend(on_y.map(|v| (x.to_string(), v)));
+            }
+        }
+        (turned != *self).then_some(turned)
+    }
+}
+
 /// An input widget node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Input {

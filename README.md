@@ -19,7 +19,7 @@ brew install meridian-online/tap/brightfield
 brightfield path/to/protocol/arcform.yaml
 ```
 
-The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from v0.1.12 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
+The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from v0.1.13 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
 
 ```sh
 # The Protocol's bound report (report.md or manifest report:) as a PDF, with inline values, tables, charts and provenance
@@ -380,7 +380,7 @@ Brightfield ships two desktop editions from the same code base, both free and MI
 
 | Edition | Channel | Bundle ID | What it runs |
 | --- | --- | --- | --- |
-| **Brightfield** (`managed-edition`) | Mac App Store | `online.meridian.brightfield` | Sandboxed under App Sandbox. Runs `arc`'s built-in operators, the bundled FineType CLI helper, and the DuckDB extensions compiled into the app (`autocomplete`, `excel`, `sqlite`, `httpfs`, `ducklake`, `spatial`, and `finetype`, alongside core `parquet`, `json`, and `icu`). Runs no program outside the app bundle and installs no extensions over the network. |
+| **Brightfield** (`managed-edition`) | Mac App Store | `online.meridian.brightfield` | Sandboxed under App Sandbox. Runs `arc`'s built-in operators, the bundled FineType CLI helper, and the DuckDB extensions compiled into the app (`autocomplete`, `excel`, `sqlite`, `postgres`, `mysql`, `httpfs`, `ducklake`, `spatial`, and `finetype`, alongside core `parquet`, `json`, and `icu`). Runs no program outside the app bundle and installs no extensions over the network. |
 | **Brightfield Studio** (default build) | Self-installed (Homebrew cask, notarised `.dmg` download, tarball) | `online.meridian.brightfield.direct` | Unsandboxed. Runs everything: `command:` steps, shell preconditions, outside programs such as `uv`, any DuckDB extension, and the `brightfield` CLI command. |
 
 **What runs and what opens restricted.** In the Mac App Store edition, Protocols using SQL steps, `arc`'s built-in operators (including `http_fetch`, `ducklake_publish`, and `finetype_validate`), downloaded asset packs (stored inside the app's sandbox container), Keychain-backed secrets, and the compiled-in DuckDB extensions run as they do in Brightfield Studio. Standalone `INSTALL spatial; LOAD spatial;` (or `INSTALL <name> FROM core`) statements for compiled-in extensions are skipped automatically by `arc` so Protocols authored for Studio run without edits. A Protocol that uses a `command:` step, a shell precondition, an operator that starts an outside program (such as `uv`), an unbundled DuckDB extension, `FORCE INSTALL` or `UPDATE EXTENSIONS`, or a connection or secret requiring an unbundled extension opens in restricted mode: its spine, steps, SQL, and any saved results remain visible, no step runs, and the banner names the first step that needs Brightfield Studio. Trusting the Protocol does not lift an edition restriction.
@@ -535,7 +535,7 @@ the caller's argv, so it is switched off). `brightfield-protocol` and `brightfie
 both inherit that one entry; the shell adds the `cli` feature to run a Protocol as a child
 process, and `opendal` so that process can fetch from and list remote storage. Treat every bump as potentially breaking and move deliberately.
 
-**One sqlparser.** arc parses SQL with crates.io `sqlparser`, and the workspace's own `sqlparser` entry is held on the same version, so Cargo.lock resolves one sqlparser for both. When an arc bump moves its sqlparser, move the workspace entry with it in the same change. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
+**One sqlparser.** arc parses SQL with crates.io `sqlparser`, and the workspace's own `sqlparser` entry is held on the same version, so Cargo.lock resolves one sqlparser for both. When an arc bump moves its sqlparser, move the workspace entry with it in the same change. Cargo.lock also lists sqlparser 0.60, which `polars-sql` asks for: the crates behind arc's `stata_write` name `polars-sql` as an optional dependency and nothing turns it on, so that sqlparser is never compiled. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
 
 **To bump the pin**, move two things in lockstep, in one commit:
 

@@ -859,7 +859,7 @@ fn grid_snapshot(mode: Mode, name: &str) {
             (doc, DataGridItem::new()),
         );
     harness.run();
-    harness.snapshot(name);
+    crate::support::gpu_jitter::harness_snapshot(&mut harness, name);
 }
 
 // ---------------------------------------------------------------------------

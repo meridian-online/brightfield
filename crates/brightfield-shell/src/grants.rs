@@ -498,7 +498,7 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// `path` with `.` and `..` removed by their names alone.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

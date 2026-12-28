@@ -7,7 +7,7 @@
 
 use indexmap::IndexMap;
 
-use brightfield_spec::analysis::{stacked_bar, StackedBar};
+use brightfield_spec::analysis::{stacked_bar, StackedRows};
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
@@ -21,6 +21,7 @@ use crate::ir::{
     AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SelectionResolution,
     SortDir,
 };
+use crate::pixel_grid::PixelGridLowerer;
 
 /// Context available during lowering — spec-level data sources, params, selections.
 #[derive(Debug)]
@@ -58,6 +59,9 @@ pub struct LowerCtx<'a> {
     /// tops off the raster. [`StackOffset::None`] for a plot that named no
     /// offset, which is the reading a spec written before this key had.
     pub stack_offset: StackOffset,
+    /// Whether the mark's enclosing plot rounds the ends of its axes (`xNice` /
+    /// `yNice`), resolved at emit time. A grid of pixel-sized cells spans the rounded ends.
+    pub axis_ends: brightfield_spec::layout::AxisEnds,
     /// The columns the mark is split into small multiples by (`fx` / `fy`),
     /// resolved against its enclosing plot at emit time. A lowerer that groups
     /// adds them to its keys, so each panel has its own groups; one that
@@ -191,13 +195,69 @@ impl MarkLower for DefaultLowerer {
 /// Simple lowerer for marks with `data: { from: table }` or inline row arrays
 /// (`data: [{ ... }]`).
 ///
-/// Emits `QueryPlan::Source { table }` for named sources and
-/// `QueryPlan::InlineRows` for non-empty object/array inline rows. Returns
+/// Emits `QueryPlan::Source { table }` for named sources (or
+/// `QueryPlan::Singleton` for a literal-position `ruleX`/`ruleY` with no
+/// data-bound channels or filters, which draws one line without reading rows)
+/// and `QueryPlan::InlineRows` for non-empty object/array inline rows. Returns
 /// `UnsupportedMark` for marks without data or with empty/scalar inline data.
 pub struct SimpleLowerer;
 
+/// Whether `mark` is a `ruleX` or `ruleY` positioned at a single numeric
+/// literal with no data filter, selection filter, facets, or data-bound
+/// channels. `RuleRenderer` draws one line for such a mark without reading any
+/// columns from its batch, so lowering it to `QueryPlan::Singleton` avoids
+/// scanning the table or triggering automatic sampling on large tables.
+fn is_constant_rule(mark: &Mark, ctx: &LowerCtx<'_>) -> bool {
+    let pos_key = match mark.kind {
+        MarkKind::RuleX => "x",
+        MarkKind::RuleY => "y",
+        _ => return false,
+    };
+    if !ctx.facets.columns().is_empty() {
+        return false;
+    }
+    let Some(MarkData::From {
+        filter_by: None,
+        extras,
+        ..
+    }) = &mark.data
+    else {
+        return false;
+    };
+    if !extras.is_empty() {
+        return false;
+    }
+    let Some(ValueOrParamRef::Value(SpecValue::Integer(_) | SpecValue::Float(_))) =
+        mark.options.get(pos_key)
+    else {
+        return false;
+    };
+    mark.options.iter().all(|(k, v)| {
+        if k == pos_key {
+            return true;
+        }
+        match v {
+            ValueOrParamRef::Value(
+                SpecValue::Integer(_) | SpecValue::Float(_) | SpecValue::Bool(_),
+            ) => true,
+            ValueOrParamRef::Value(SpecValue::String(s)) => match k.as_str() {
+                "stroke" | "fill" => brightfield_spec::vocab::is_colour_literal(s),
+                "strokeDasharray" | "strokeLinecap" | "strokeLinejoin" | "mixBlendMode"
+                | "pointerEvents" => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    })
+}
+
 impl MarkLower for SimpleLowerer {
-    fn lower(&self, mark: &Mark, _ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        if is_constant_rule(mark, ctx) {
+            return Ok(QueryPlan::Singleton {
+                columns: vec!["1 AS __bf_rule".to_string()],
+            });
+        }
         match &mark.data {
             Some(MarkData::From { source, extras, .. }) => {
                 let base = QueryPlan::Source {
@@ -768,9 +828,9 @@ pub enum DensityLowerKind {
     TwoD,
 }
 
-/// Each column a density, raster, heatmap or contour cuts into a grid, as the
-/// table it is read from and its SQL. The engine asks DuckDB which are dates
-/// and hands the answer back as [`SourceFacts::dates`].
+/// Each column a mark cuts into a grid of cells, as the table it is read from
+/// and its SQL. The engine asks DuckDB which are dates and hands the answer back
+/// as [`SourceFacts::dates`].
 #[must_use]
 pub fn grid_operands(
     spec: &brightfield_spec::ast::Spec,
@@ -786,6 +846,8 @@ pub fn grid_operands(
                 | MarkKind::Raster
                 | MarkKind::Heatmap
                 | MarkKind::Contour
+                | MarkKind::DenseLine
+                | MarkKind::RasterTile
         );
         let Some(MarkData::From { source, .. }) = mark.data.as_ref().filter(|_| cuts_a_grid) else {
             continue;
@@ -1126,7 +1188,7 @@ const DEFAULT_BIN_WIDTH: f64 = 20.0;
 /// Fallback plot AREA (pixels) when the lower context carries no plot extent
 /// (a mark outside any plot). Mosaic default plot 640×400 minus the default
 /// margins (60 horizontal, 50 vertical) — see `brightfield-sql::emit`.
-const FALLBACK_PLOT_PX: (f64, f64) = (640.0 - 60.0, 400.0 - 50.0);
+pub(crate) const FALLBACK_PLOT_PX: (f64, f64) = (640.0 - 60.0, 400.0 - 50.0);
 
 /// Lowerer for the hexbin mark — Mosaic's flagship at-scale mark.
 ///
@@ -1767,7 +1829,7 @@ fn bin_edge(value: &str, edge: BinEdge, kind: ScaleType) -> String {
 /// Symlog takes d3's own transform, `sign(v) · ln(1 + |v|/C)` with `C` = 1,
 /// natural log included, because `brightfield_render::scale`'s symlog arm uses
 /// exactly that and the two have to agree for a bar to stand on its edge.
-fn bin_space_expr(value: &str, kind: ScaleType) -> String {
+pub(crate) fn bin_space_expr(value: &str, kind: ScaleType) -> String {
     match kind {
         ScaleType::Linear => value.to_string(),
         ScaleType::Log => format!("(ln({value}) / {JS_LN10})"),
@@ -1932,7 +1994,7 @@ impl MarkLower for BarLowerer {
                 return Ok(plan);
             };
             // A bar that stacks its rows is ranked by the stacks it draws.
-            if let Some(StackedBar { band, value }) = stacked_bar(mark) {
+            if let Some(StackedRows { band, value, .. }) = stacked_bar(mark) {
                 let (descending, limit) = sort;
                 let band = quoted_name(&band);
                 // Rows with no category draw no bar, so they take no place
@@ -2419,6 +2481,22 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         // lift a pair this lowerer would then ignore.
         (MarkKind::BarX, Box::new(BarLowerer)),
         (MarkKind::BarY, Box::new(BarLowerer)),
+        (MarkKind::WaffleX, Box::new(BarLowerer)),
+        (MarkKind::WaffleY, Box::new(BarLowerer)),
+        // Each draws one shape for a row, or one from the rows as they stand.
+        (MarkKind::Hexagon, Box::new(SimpleLowerer)),
+        (MarkKind::Vector, Box::new(SimpleLowerer)),
+        (MarkKind::VectorX, Box::new(SimpleLowerer)),
+        (MarkKind::VectorY, Box::new(SimpleLowerer)),
+        (MarkKind::Spike, Box::new(SimpleLowerer)),
+        (MarkKind::Voronoi, Box::new(SimpleLowerer)),
+        (MarkKind::VoronoiMesh, Box::new(SimpleLowerer)),
+        (MarkKind::DelaunayMesh, Box::new(SimpleLowerer)),
+        (MarkKind::DelaunayLink, Box::new(SimpleLowerer)),
+        (MarkKind::Hull, Box::new(SimpleLowerer)),
+        (MarkKind::Image, Box::new(SimpleLowerer)),
+        (MarkKind::DenseLine, Box::new(PixelGridLowerer)),
+        (MarkKind::RasterTile, Box::new(PixelGridLowerer)),
         // Rect family — pre-aggregated x1/x2 rects delegate to SimpleLowerer;
         // a positional `{bin: col}` + `{count:}` pair becomes a GROUP BY over
         // the two bin edges. Registered for exactly the kinds
@@ -2484,6 +2562,9 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::Hexbin, Box::new(HexbinLowerer)),
         // Hexgrid — decorative dataless mesh; emits a singleton row.
         (MarkKind::Hexgrid, Box::new(HexgridLowerer)),
+        // The globe's outline and graticule are drawn from the projection.
+        (MarkKind::Sphere, Box::new(HexgridLowerer)),
+        (MarkKind::Graticule, Box::new(HexgridLowerer)),
         // Geo — SimpleLowerer clone + ST_AsGeoJSON on a spatial geometry column
         // (inline VARCHAR GeoJSON passes through). See GeoLowerer.
         (MarkKind::Geo, Box::new(GeoLowerer)),
@@ -2585,6 +2666,7 @@ mod tests {
             scales: PlotScales::default(),
             domains: DomainReadings::default(),
             stack_offset: StackOffset::default(),
+            axis_ends: Default::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
             dates: Box::leak(Box::default()),
@@ -2607,10 +2689,9 @@ mod tests {
     #[test]
     fn find_lowerer_falls_back_to_default() {
         let registry = default_lowerers();
-        // Voronoi is not registered — should fall back to DefaultLowerer.
-        // (Geo now has a GeoLowerer; voronoi is the always-unimplemented stand-in.)
-        let lowerer = find_lowerer(MarkKind::Voronoi, &registry);
-        let mark = make_mark(MarkKind::Voronoi);
+        // `rule` is not registered, so it falls back to DefaultLowerer.
+        let lowerer = find_lowerer(MarkKind::Rule, &registry);
+        let mark = make_mark(MarkKind::Rule);
         let ctx = make_ctx();
         let result = lowerer.lower(&mark, &ctx);
         assert!(matches!(result, Err(EmitError::UnsupportedMark { .. })));
@@ -2635,6 +2716,7 @@ mod tests {
             scales: PlotScales::default(),
             domains: DomainReadings::default(),
             stack_offset: StackOffset::default(),
+            axis_ends: Default::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
             dates: Box::leak(Box::default()),
@@ -3153,7 +3235,28 @@ mod tests {
         assert!(kinds.contains(&MarkKind::Hexbin));
         assert!(kinds.contains(&MarkKind::Hexgrid));
         assert!(kinds.contains(&MarkKind::Geo));
-        assert_eq!(kinds.len(), 26);
+        for kind in [
+            MarkKind::WaffleX,
+            MarkKind::WaffleY,
+            MarkKind::Vector,
+            MarkKind::VectorX,
+            MarkKind::VectorY,
+            MarkKind::Spike,
+            MarkKind::Image,
+            MarkKind::Voronoi,
+            MarkKind::VoronoiMesh,
+            MarkKind::DelaunayMesh,
+            MarkKind::DelaunayLink,
+            MarkKind::Hull,
+            MarkKind::Hexagon,
+            MarkKind::DenseLine,
+            MarkKind::RasterTile,
+            MarkKind::Sphere,
+            MarkKind::Graticule,
+        ] {
+            assert!(kinds.contains(&kind), "{kind:?}");
+        }
+        assert_eq!(kinds.len(), 43);
     }
 
     #[test]
@@ -3400,6 +3503,25 @@ mod tests {
             }
             other => panic!("expected grouped Aggregation, got {other:?}"),
         }
+    }
+
+    /// `stroke: black` colours the one line, and names no column to fit by.
+    #[test]
+    fn regression_lowerer_fits_once_under_a_constant_stroke() {
+        let mark = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("stroke", SpecValue::String("black".to_string())),
+            ],
+        );
+        let ctx = make_ctx();
+        let plan = RegressionLowerer.lower(&mark, &ctx).expect("lowers");
+        assert!(
+            matches!(plan, QueryPlan::AggregateScalar { .. }),
+            "{plan:?}"
+        );
     }
 
     #[test]
@@ -4466,6 +4588,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             domains: DomainReadings::default(),
+            axis_ends: Default::default(),
             stack_offset: StackOffset::None,
             facets: MarkFacets::default(),
             geometry_keys: &empty_keys,
@@ -4513,5 +4636,47 @@ mod tests {
             SummaryLowerer.lower(&faceted_dot, &faceted_ctx),
             Err(EmitError::UnsupportedMark { .. })
         ));
+    }
+
+    #[test]
+    fn constant_rule_lowers_to_singleton_and_column_rule_reads_source() {
+        let ctx = make_ctx();
+        let literal_rule = make_mark_with_options(
+            MarkKind::RuleY,
+            vec![
+                ("y", SpecValue::Float(3.0)),
+                ("stroke", SpecValue::String("#888".to_string())),
+            ],
+        );
+        let plan = SimpleLowerer
+            .lower(&literal_rule, &ctx)
+            .expect("literal rule lowers");
+        assert!(matches!(plan, QueryPlan::Singleton { .. }), "{plan:?}");
+        assert!(!crate::emit::plan_returns_rows(&plan));
+
+        let column_rule = make_mark_with_options(
+            MarkKind::RuleY,
+            vec![("y", SpecValue::String("target".to_string()))],
+        );
+        let col_plan = SimpleLowerer
+            .lower(&column_rule, &ctx)
+            .expect("column rule lowers");
+        assert!(matches!(col_plan, QueryPlan::Source { .. }), "{col_plan:?}");
+        assert!(crate::emit::plan_returns_rows(&col_plan));
+
+        let stroke_col_rule = make_mark_with_options(
+            MarkKind::RuleY,
+            vec![
+                ("y", SpecValue::Float(3.0)),
+                ("stroke", SpecValue::String("category".to_string())),
+            ],
+        );
+        let stroke_plan = SimpleLowerer
+            .lower(&stroke_col_rule, &ctx)
+            .expect("stroke-column rule lowers");
+        assert!(
+            matches!(stroke_plan, QueryPlan::Source { .. }),
+            "{stroke_plan:?}"
+        );
     }
 }

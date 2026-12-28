@@ -1249,6 +1249,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 3, convention: 3, motor_note: "e = encode/edit-channel; opens the shelf, whose cells pick the channel and whose list picks the column" }),
         },
         VerbEntry {
+            longname: "change-chart",
+            label: "Change chart",
+            needs: NEEDS_SHELF,
+            tier: CommandTier::Data,
+            binding_specs: vec![ws("shift-e")],
+            scope_applicability: vec![View],
+            drives: D::SpecEdit,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "List what each part of the chart could become, each with a picture, and search everything that can be changed",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 2, motor_note: "shift-e = the wider edit beside e, which goes to the shelf" }),
+        },
+        VerbEntry {
             longname: "remove-mark",
             label: "Remove mark",
             needs: &[],
@@ -1996,6 +2009,24 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Propose a derive-column SQL expression from typed output examples for sample rows",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "B = by example; proposes a derive-column SQL expression from typed examples" }),
+        },
+        // A step that runs a line of shell. It has no key: it is reached from
+        // the palette and the Shape tab, and it starts a program from outside
+        // the app, so it needs the full edition as a script's operator does.
+        // The palette matches a verb like this one on its long name and its
+        // help, so the help opens with the words the ribbon shows.
+        VerbEntry {
+            longname: "add-command-step",
+            label: "Run a command",
+            needs: crate::operations::OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
+            tier: CommandTier::View,
+            binding_specs: vec![],
+            scope_applicability: vec![Protocol, Dashboard, View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Run a command: add a step that runs a line of shell, with what it reads, what it produces and the programs it uses",
+            scores: None,
         },
         // ---- the Versions panel's cursor: one row of the ledger's list of a
         //      chart's saved versions. The chart is drawn as the version under
@@ -3347,6 +3378,7 @@ mod tests {
             "change-mark-type",
             "add-mark",
             "set-channel",
+            "change-chart",
             "remove-mark",
             "undo",
             "step-back",
@@ -3401,6 +3433,7 @@ mod tests {
             "show-marked-rows",
             "add-check",
             "derive-by-example",
+            "add-command-step",
             "move-version-cursor-down",
             "move-version-cursor-up",
             "step-back-to-version",
@@ -3494,6 +3527,7 @@ mod tests {
             "change-mark-type",
             "add-mark",
             "set-channel",
+            "change-chart",
             "remove-mark",
             "undo",
             "filter-view",
@@ -4132,8 +4166,9 @@ mod tests {
             );
             // Sentence case: after the first word, a capital opens a name
             // (Protocol, Brightfield, Ossie, Excel, CSV, JSON, Parquet, PDF, XML,
-            // YAML, a Google Sheet, OpenDocument, SAS, SPSS, Stata, Windows) and
-            // no other word.
+            // HTML, RSS, Atom, YAML, a Google Sheet / Google Sheets, OpenDocument,
+            // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R, Surprise) and no
+            // other word.
             for word in v.label.split(' ').skip(1) {
                 let word = word.trim_end_matches(',');
                 assert!(
@@ -4149,9 +4184,12 @@ mod tests {
                             "PDF",
                             "XML",
                             "HTML",
+                            "RSS",
+                            "Atom",
                             "YAML",
                             "Google",
                             "Sheet",
+                            "Sheets",
                             "OpenDocument",
                             "SAS",
                             "SPSS",
@@ -4159,7 +4197,12 @@ mod tests {
                             "Windows",
                             "HTTP",
                             "REST",
-                            "API"
+                            "API",
+                            "Python",
+                            "JavaScript",
+                            "TypeScript",
+                            "R",
+                            "Surprise"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

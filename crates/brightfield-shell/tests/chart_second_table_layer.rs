@@ -634,6 +634,16 @@ fn reopening_saved_layered_chart_and_held_dashboard_keeps_both_layers_live() {
 
         assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
         win.settle();
+        let x_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::X.index()];
+        win.click(x_cell.center());
+        win.press(egui::Key::ArrowDown);
+        win.press(egui::Key::Enter);
+        let y_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::Y.index()];
+        win.click(y_cell.center());
+        win.press(egui::Key::ArrowDown);
+        win.press(egui::Key::ArrowDown);
+        win.press(egui::Key::Enter);
+        win.settle();
         let saved_path = win
             .app
             .save_draft(&win.ctx)
@@ -689,7 +699,22 @@ fn reopening_saved_layered_chart_and_held_dashboard_keeps_both_layers_live() {
 
         win.app.select_shelf_layer(1);
         win.settle();
-        let x_cell = win.app.shelf_drawn().expect("shelf band").cells[ShelfChannel::X.index()];
+        let band = win.app.shelf_drawn().expect("shelf band");
+        let band_mark_cols: Vec<&str> = band
+            .column_marks
+            .iter()
+            .flatten()
+            .map(|m| m.column.as_str())
+            .collect();
+        assert!(
+            band_mark_cols.contains(&"period") && band_mark_cols.contains(&"goal"),
+            "reopened layered chart layer 1 must draw benchmarks column marks in the shelf band BEFORE opening the picker: {band_mark_cols:?}"
+        );
+        assert!(
+            !band_mark_cols.contains(&"revenue"),
+            "reopened saved chart layer 1 band must not show stores marks: {band_mark_cols:?}"
+        );
+        let x_cell = band.cells[ShelfChannel::X.index()];
         win.click(x_cell.center());
         let list = win
             .app
@@ -736,6 +761,16 @@ fn reopening_saved_layered_chart_and_held_dashboard_keeps_both_layers_live() {
         assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
         win.settle();
         assert_eq!(win.app.shelf_layers().len(), 2);
+        let x_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::X.index()];
+        win.click(x_cell.center());
+        win.press(egui::Key::ArrowDown);
+        win.press(egui::Key::Enter);
+        let y_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::Y.index()];
+        win.click(y_cell.center());
+        win.press(egui::Key::ArrowDown);
+        win.press(egui::Key::ArrowDown);
+        win.press(egui::Key::Enter);
+        win.settle();
 
         win.app
             .save_protocol(&win.ctx)
@@ -772,7 +807,22 @@ fn reopening_saved_layered_chart_and_held_dashboard_keeps_both_layers_live() {
 
         win.app.select_shelf_layer(1);
         win.settle();
-        let x_cell = win.app.shelf_drawn().expect("shelf band").cells[ShelfChannel::X.index()];
+        let band = win.app.shelf_drawn().expect("shelf band");
+        let band_mark_cols: Vec<&str> = band
+            .column_marks
+            .iter()
+            .flatten()
+            .map(|m| m.column.as_str())
+            .collect();
+        assert!(
+            band_mark_cols.contains(&"period") && band_mark_cols.contains(&"goal"),
+            "reopened layered chart layer 1 must draw benchmarks column marks in the shelf band BEFORE opening the picker: {band_mark_cols:?}"
+        );
+        assert!(
+            !band_mark_cols.contains(&"revenue"),
+            "reopened saved chart layer 1 band must not show stores marks: {band_mark_cols:?}"
+        );
+        let x_cell = band.cells[ShelfChannel::X.index()];
         win.click(x_cell.center());
         let list = win
             .app

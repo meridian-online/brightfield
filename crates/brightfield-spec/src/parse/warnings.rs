@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::error::NameSurface;
+use crate::support::ExceptionReason;
 use crate::vocab::ImplStatus;
 
 /// Where a plot attribute a warning names was written.
@@ -321,6 +322,27 @@ pub enum ParseWarning {
         plot: ChartRef,
     },
 
+    /// A plot attribute Mosaic's schema declares, that is not an axis's and
+    /// that no resolver reads: `opacityClamp`, `facetMargin`. The plot draws as
+    /// a file without it. [`crate::support::is_unread_plot_setting`] is the
+    /// judge.
+    UnreadPlotSetting {
+        /// The attribute key, as written.
+        attribute: String,
+        /// Where the key was written, as [`Self::UnreadAxisAttribute`] says it.
+        plot: ChartRef,
+    },
+
+    /// A plot attribute or a mark option that is left undrawn on purpose
+    /// ([`crate::support::exception_for`]). Said once in a file for each name,
+    /// however many marks set it.
+    SettingLeftOut {
+        /// The name, as written.
+        setting: String,
+        /// Why it is left out.
+        reason: ExceptionReason,
+    },
+
     /// A plot-level tick-format attribute (`xTickFormat`, `yTickFormat`) carried
     /// a value that is neither a d3-format number specifier nor a d3-time-format
     /// date specifier: `~~`, `.f`, a number, a list. The axis degrades to its
@@ -613,6 +635,18 @@ pub enum ParseWarning {
     BrushOnSplitPlot {
         /// The interactor kind's wire name.
         interactor: String,
+    },
+
+    /// An `image` mark names pictures that could not be drawn: the address
+    /// answered with none, it is not a kind this build reads, or it is past a
+    /// limit. **The rest of the chart is drawn without them.**
+    PicturesLeftOut {
+        /// The pictures left out.
+        missing: usize,
+        /// The pictures the chart names.
+        total: usize,
+        /// Whether the web was not asked, as the chart's Protocol is not trusted.
+        untrusted: bool,
     },
 
     /// A mark carried an option key that **no lowerer and no renderer reads**
@@ -1000,6 +1034,37 @@ impl fmt::Display for ParseWarning {
             // Three origins, three wordings: a key under `plotDefaults:` is
             // every chart's, and a key on the one unnamed chart is that
             // chart's own.
+            Self::UnreadPlotSetting { attribute, plot } => {
+                let (under, target) = match plot {
+                    ChartRef::PlotDefaults => {
+                        (" under `plotDefaults:`", "every chart in this file")
+                    }
+                    ChartRef::ThisChart | ChartRef::Named(_) => ("", "this chart"),
+                };
+                write!(
+                    f,
+                    "{}The chart setting `{attribute}`{under} is not supported yet, so \
+                     Brightfield drew {target} without it.",
+                    chart_prefix(plot.label())
+                )
+            }
+            Self::SettingLeftOut { setting, reason } => match reason {
+                ExceptionReason::WebPage => write!(
+                    f,
+                    "The setting `{setting}` is for charts on a web page, so it changes nothing \
+                     here."
+                ),
+                ExceptionReason::BrowserDrawing => write!(
+                    f,
+                    "The setting `{setting}` tells a web browser how to draw, so it changes \
+                     nothing here."
+                ),
+                ExceptionReason::Typeface => write!(
+                    f,
+                    "The setting `{setting}` picks a typeface. Brightfield drew the text in its \
+                     own."
+                ),
+            },
             Self::UnreadAxisAttribute { attribute, plot } => {
                 let (under, target) = match plot {
                     ChartRef::PlotDefaults => {
@@ -1144,6 +1209,25 @@ impl fmt::Display for ParseWarning {
                 "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
                  split it by a column with fewer values."
             ),
+            Self::PicturesLeftOut {
+                missing,
+                total,
+                untrusted: true,
+            } => write!(
+                f,
+                "{missing} of the chart's {total} pictures could not be drawn. Brightfield does \
+                 not fetch pictures from the web until you trust the Protocol."
+            ),
+            Self::PicturesLeftOut {
+                missing,
+                total,
+                untrusted: false,
+            } => write!(
+                f,
+                "{missing} of the chart's {total} pictures could not be drawn. Check that each \
+                 address opens a PNG, JPEG, GIF, WebP or SVG picture under 10 MB. A \
+                 chart draws up to 2,000 pictures."
+            ),
             Self::UnconsumedMarkOption { mark, key } => write!(
                 f,
                 "The `{key}` option on `{mark}` is not supported yet, so it had no effect."
@@ -1226,7 +1310,7 @@ mod tests {
                 key: s("where"),
             },
             W::Unimplemented {
-                name: s("voronoi"),
+                name: s("rule"),
                 surface: NameSurface::Mark,
                 status: ImplStatus::Unimplemented,
             },
@@ -1288,6 +1372,14 @@ mod tests {
             W::UnreadAxisAttribute {
                 attribute: s("xTickRotate"),
                 plot: ChartRef::Named(s("Chart 2")),
+            },
+            W::UnreadPlotSetting {
+                attribute: s("opacityClamp"),
+                plot: ChartRef::Named(s("Chart 2")),
+            },
+            W::SettingLeftOut {
+                setting: s("ariaLabel"),
+                reason: ExceptionReason::WebPage,
             },
             W::InvalidTickFormat {
                 attribute: s("xTickFormat"),
@@ -1352,6 +1444,11 @@ mod tests {
             W::BrushOnSplitPlot {
                 interactor: s("intervalXY"),
             },
+            W::PicturesLeftOut {
+                missing: 3,
+                total: 40,
+                untrusted: false,
+            },
             W::SmallChartsLeftOut {
                 drawn: 12,
                 total: 40,
@@ -1394,7 +1491,14 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 48, "one of each variant");
+        assert_eq!(all.len(), 51, "one of each variant");
+        // A sentence of its own, for the same variant.
+        let untrusted = ParseWarning::PicturesLeftOut {
+            missing: 40,
+            total: 40,
+            untrusted: true,
+        };
+        all.push(untrusted);
         // Said in other words when it is `channels:` itself that is missing.
         all.push(ParseWarning::InteractorChannelMissing {
             interactor: "toggle".to_string(),
@@ -1406,6 +1510,17 @@ mod tests {
                 channel: channel.to_string(),
             });
         }
+        // A setting left out has a sentence for each reason.
+        all.extend(
+            [
+                ("imageFilter", ExceptionReason::BrowserDrawing),
+                ("fontFamily", ExceptionReason::Typeface),
+            ]
+            .map(|(setting, reason)| ParseWarning::SettingLeftOut {
+                setting: setting.to_string(),
+                reason,
+            }),
+        );
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

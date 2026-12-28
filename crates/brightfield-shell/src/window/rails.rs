@@ -349,6 +349,20 @@ pub(super) fn draw_inspector_sections(
             {
                 room /= 2.0;
             }
+            // A click on a chart also picks the column it draws, so what the
+            // chart could become leaves half the room to that column.
+            if *section == Section::Change
+                && sections[index + 1..].contains(&(Section::Column, true))
+            {
+                room /= 2.0;
+            }
+            // The Change section keeps its search box above its own scroll.
+            if *section == Section::Change {
+                if let Some(change) = charts.change.as_mut() {
+                    change.show(ui, room, mode, charts.doc.canvas_host());
+                }
+                return;
+            }
             // While the body scrolls its bar keeps its own strip, so it never
             // covers the right-hand ends of a row; the body's own widgets keep
             // the window's floating bars.
@@ -898,18 +912,21 @@ impl MeridianApp {
     }
 
     /// Whether anything still holds the rail an ask opened: a field asking at
-    /// the grid's foot, an operation's form, the check form, the by-example
-    /// form, or Retype's picker.
+    /// the grid's foot, an operation's form, the check form, the command form,
+    /// the by-example form, an operator's form, a step's settings, Retype's
+    /// picker, or the Change section.
     fn rail_still_asked(&self) -> bool {
         self.charts.doc.foot_asking().is_some()
             || self.charts.doc.making().is_some_and(|making| {
                 making.form().is_some() && making.spec.long_name != "join-tables"
             })
             || self.charts.doc.making_check().is_some()
+            || self.charts.doc.making_command().is_some()
             || self.charts.doc.making_by_example().is_some()
             || self.charts.doc.making_operator().is_some()
             || self.charts.doc.making_settings().is_some()
             || self.charts.inspector_retype.picker().is_some()
+            || self.charts.change.is_some()
     }
 
     /// **Open the Inspector rail on its Operation section**, for a key that
@@ -1080,6 +1097,15 @@ impl MeridianApp {
             self.step_values_mirrored = None;
             return;
         };
+        // A kept step is in no file yet, so arc would answer that the Protocol
+        // has no step of that name: it is not asked, and the pane draws the
+        // step the window holds
+        // (`a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+        if self.protocol.doc.model.is_typed(&step) {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        }
         let Some(dir) = self.step_values_dir() else {
             self.protocol.doc.step_values = None;
             self.step_values_mirrored = None;

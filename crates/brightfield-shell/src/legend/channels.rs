@@ -324,19 +324,24 @@ pub fn opacity_legend(
 }
 
 /// Whether the dots of `plot` that take a shape are filled in: whether the
-/// first mark that sets `symbol:` also sets a `fill:` other than `none`.
-/// Observable Plot picks its filled shapes for those and its outlined shapes
-/// for the rest, a plot with no mark among them.
-fn symbols_filled(plot: &PlotNode) -> bool {
+/// first mark that sets `symbol:` fills its shape, as the renderer that draws
+/// it decides ([`brightfield_render::mark::mark_is_filled`]): it does unless
+/// it names a stroke and no fill. A plot with no mark among them has the
+/// outlined shapes, as in Observable Plot.
+fn symbols_filled(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> bool {
     plot.items
         .iter()
         .find_map(|item| match item {
             Component::Mark(mark) if mark.options.contains_key("symbol") => {
-                Some(match mark.options.get("fill") {
-                    Some(ValueOrParamRef::Value(SpecValue::String(fill))) => fill != "none",
-                    Some(ValueOrParamRef::Value(SpecValue::Null)) | None => false,
-                    Some(_) => true,
-                })
+                let map = brightfield_render::channel::ChannelMap::from_mark_in_spec(
+                    mark,
+                    Some(plot),
+                    params,
+                );
+                Some(brightfield_render::mark::mark_is_filled(
+                    &map,
+                    brightfield_render::ink::ChartInk::LIGHT,
+                ))
             }
             _ => None,
         })
@@ -378,7 +383,7 @@ pub fn symbol_legend(
     let names = written
         .or_else(|| data.map(<[String]>::to_vec))
         .filter(|names| !names.is_empty())?;
-    let filled = symbols_filled(plot);
+    let filled = symbols_filled(plot, params);
     let own: &[Symbol] = if filled {
         &Symbol::FILLED
     } else {
@@ -800,7 +805,8 @@ mod tests {
     }
 
     /// A plot's opacity legend and its marks read one scale: at each value a
-    /// row holds, the legend's ramp is as solid as the mark is drawn. That
+    /// row holds, the legend's ramp is as solid as the mark is drawn, whichever
+    /// of `opacity`, `fillOpacity` and `strokeOpacity` holds the column. That
     /// holds with no key written, and with a domain that is not the rows'
     /// own, a range, a logarithm and steps.
     #[test]
@@ -828,31 +834,34 @@ mod tests {
             "opacityDomain: [0, 100]\nopacityRange: [0.2, 0.5, 1]\nopacityScale: quantize\n",
             "params:\n  ends: [0, 50]\nopacityDomain: $ends\n",
         ] {
-            let spec = parse_spec(
+            for option in ["opacity", "fillOpacity", "strokeOpacity"] {
+                let spec = parse_spec(
                 &format!(
-                    "data:\n  t: {{ file: t.csv }}\nplot:\n  - mark: dot\n    data: {{ from: t }}\n    x: w\n    y: w\n    opacity: w\n  - legend: opacity\n{keys}"
+                    "data:\n  t: {{ file: t.csv }}\nplot:\n  - mark: dot\n    data: {{ from: t }}\n    x: w\n    y: w\n    {option}: w\n  - legend: opacity\n{keys}"
                 ),
                 Format::Yaml,
             )
             .expect("the spec parses")
             .spec;
-            let plot = brightfield_spec::layout::collect_plot_nodes(&spec)[0].1;
-            let Component::Mark(mark) = &plot.items[0] else {
-                panic!("a mark");
-            };
-            let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
-            // What the composition hands the legend, and what the dots wear.
-            let data = brightfield_render::mark::opacity_extent(&map, &batch);
-            let legend = opacity_legend(plot, &spec.params, data, INK).expect("an opacity legend");
-            let drawn = brightfield_render::mark::opacity_alphas(&map, &batch)
-                .expect("the dots read an opacity column");
-            for (value, alpha) in weights.iter().zip(drawn) {
-                let alpha = alpha.expect("a number");
-                let shown = legend_alpha(&legend, *value);
-                assert!(
+                let plot = brightfield_spec::layout::collect_plot_nodes(&spec)[0].1;
+                let Component::Mark(mark) = &plot.items[0] else {
+                    panic!("a mark");
+                };
+                let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+                // What the composition hands the legend, and what the dots wear.
+                let data = brightfield_render::mark::opacity_extent(&map, &batch);
+                let legend =
+                    opacity_legend(plot, &spec.params, data, INK).expect("an opacity legend");
+                let drawn = brightfield_render::mark::opacity_alphas(&map, &batch)
+                    .expect("the dots read an opacity column");
+                for (value, alpha) in weights.iter().zip(drawn) {
+                    let alpha = alpha.expect("a number");
+                    let shown = legend_alpha(&legend, *value);
+                    assert!(
                     (shown - alpha).abs() < 1e-5,
-                    "{keys:?} at {value}: the legend shows {shown}, the dot is drawn at {alpha}"
+                    "{option} {keys:?} at {value}: the legend shows {shown}, the dot is drawn at {alpha}"
                 );
+                }
             }
         }
     }
@@ -908,6 +917,23 @@ mod tests {
                 ("q", Symbol::OUTLINED[1], false)
             ]
         );
+
+        // A dot that names no stroke is drawn filled in, with or without a
+        // fill of its own, and one that names a stroke and no fill is a ring.
+        for (paint, filled) in [("r: 3", true), ("fill: none\n    stroke: black", false)] {
+            let (plot, params) = marked(paint);
+            let legend = symbol_legend(&plot, &params, Some(&values), None);
+            let own = if filled {
+                Symbol::FILLED
+            } else {
+                Symbol::OUTLINED
+            };
+            assert_eq!(
+                shapes(&legend),
+                vec![("p", own[0], filled), ("q", own[1], filled)],
+                "{paint}"
+            );
+        }
 
         // The plot's own shapes, and a shape made of lines is never filled in.
         let (plot, params) = first_plot(

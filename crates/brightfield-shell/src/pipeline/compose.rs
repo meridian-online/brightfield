@@ -305,6 +305,8 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
     pub(super) mark_query_ms: &'a [f64],
+    /// The pictures read so far, for the `image` marks.
+    pub(super) pictures: std::sync::Arc<brightfield_render::mark::Pictures>,
     /// From [`rows_without_selection`]: what a mark in a plot its selection
     /// emptied draws without that selection. The plot takes its scales, its
     /// margins and its legend from these rows and draws none of them.
@@ -336,12 +338,15 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
 }
 
 /// Whether `mark` is a decorative backdrop or literal annotation (countries
-/// map backdrop, `hexgrid` mesh, or inline-row mark carried on `data: [...]`)
+/// map backdrop, `hexgrid` mesh, a globe's outline and lines, or inline-row mark carried on `data: [...]`)
 /// that keeps returning rows even when every source-backed data mark on the
 /// same plot has been emptied by a selection or navigation viewport.
 fn is_frame_backdrop(mark: &Mark) -> bool {
     super::is_countries_backdrop(mark)
-        || mark.kind == MarkKind::Hexgrid
+        || matches!(
+            mark.kind,
+            MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+        )
         || matches!(mark.data, Some(MarkData::Inline(_)))
 }
 
@@ -350,8 +355,9 @@ fn is_frame_backdrop(mark: &Mark) -> bool {
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// backdrops, `hexgrid`, and inline-row annotation marks carry no filtered
-/// table rows, so none of them keeps a plot from counting as emptied.
+/// backdrops, `hexgrid`, `sphere`, `graticule` and inline-row annotation marks
+/// carry no filtered table rows, so none of them keeps a plot from counting as
+/// emptied (`a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -439,6 +445,7 @@ pub(super) fn compose_from_results(
         session,
         plot_placements,
         mark_query_ms,
+        ref pictures,
         unselected,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
@@ -482,11 +489,15 @@ pub(super) fn compose_from_results(
             }
         };
         batches.push(batch);
-        channel_maps.push(ChannelMap::from_mark_in_spec(
+        let mut channels = ChannelMap::from_mark_in_spec(
             marks[i],
             mark_plots.get(i).copied().flatten(),
             &spec.params,
-        ));
+        );
+        if marks[i].kind == brightfield_spec::vocab::MarkKind::Image {
+            channels.set_pictures(std::sync::Arc::clone(pictures));
+        }
+        channel_maps.push(channels);
         kinds.push(marks[i].kind);
     }
     // Whether ANYTHING in this composition actually drew a row — the gate the
@@ -690,9 +701,9 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
-            // Index for index with `chart_data`: the colour channel a sampled
-            // mark names a number column on, and that column's unsampled ends.
-            let mut ramp_ends: Vec<Option<(Channel, Option<RampExtent>)>> = Vec::new();
+            // Index for index with `chart_data`: each colour channel a sampled
+            // mark names a number column on, with that column's unsampled ends.
+            let mut ramp_ends: Vec<Vec<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
@@ -753,7 +764,7 @@ pub(super) fn compose_from_results(
                     of: f.rows,
                 });
                 let at = ramp_ends.len();
-                ramp_ends.push(None);
+                ramp_ends.push(Vec::new());
                 if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
@@ -796,12 +807,14 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
-                    // The number column this mark puts on a colour ramp, with
+                    // Each number column this mark puts on a colour ramp, with
                     // its unsampled ends when they were measured. A text or
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
-                        .ramp_channel()
+                        .ramp_channels()
+                        .iter()
+                        .copied()
                         .filter(|&c| {
                             channel_maps[mi].colour(c).is_none()
                                 && channel_maps[mi]
@@ -819,7 +832,8 @@ pub(super) fn compose_from_results(
                                     least_positive: extent.least_positive,
                                 });
                             (channel, ends)
-                        });
+                        })
+                        .collect();
                 }
                 frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
@@ -868,6 +882,8 @@ pub(super) fn compose_from_results(
                                     | MarkKind::Raster
                                     | MarkKind::Heatmap
                                     | MarkKind::Contour
+                                    | MarkKind::DenseLine
+                                    | MarkKind::RasterTile
                             )
                         })
                 });
@@ -1036,7 +1052,8 @@ pub(super) fn compose_from_results(
                 .map(|(&mi, &kind)| {
                     unselected.get(mi).is_none_or(Option::is_none)
                         && mark_counts_rows_past(kind)
-                        && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
+                        && plan_for_mark(spec, mi, None, None, None)
+                            .is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
@@ -1268,8 +1285,9 @@ pub(super) fn compose_from_results(
 
             // Whether this plot's spec asked its colour to run the other way —
             // `colorReverse`, read from the spec this composition draws so a param
-            // that holds it is read as it stands now. The dots are the marks that
-            // turn it: a plot that draws none keeps the ramp it draws today.
+            // that holds it is read as it stands now.
+            // `colour_reverse_applies` says which marks turn it, and a plot of other
+            // marks keeps the ramp it draws today.
             let colour_reverse = plot_node
                 .is_some_and(|node| resolve_colour_reverse(node, &spec.params))
                 && colour_reverse_applies(&plot_marks);
@@ -1278,11 +1296,11 @@ pub(super) fn compose_from_results(
             // `colorDomain` and `colorRange` — and the steps it cuts the ramp into,
             // `colorScale: quantize` with `colorN`, read from the spec this
             // composition draws so a param that holds any of them is read as it
-            // stands now. Dots and hexbins take all of them; a plot with neither
-            // keeps the ramp it draws today
-            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). A line, an area, a
-            // bar, a rectangle, a cell or text takes the categories and colours the
-            // plot writes for a categorical colour scale and leaves a fill ramp
+            // stands now. `colour_override_applies` says which marks take all of them;
+            // a cell, a heatmap or a raster keeps the ramp it draws today
+            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). The marks
+            // `colour_categories_apply` names take the categories and colours the
+            // plot writes for a categorical colour scale and leave a fill ramp
             // alone (`a_line_with_a_written_colour_range_draws_it`); a line split
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
@@ -1337,6 +1355,11 @@ pub(super) fn compose_from_results(
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
                 .filter(|&&k| layer_has_rows_to_draw(refs[k]))
+                // A picture still being read, or left out, has a note of its own.
+                .filter(|&&k| {
+                    plot_marks[k] != brightfield_spec::vocab::MarkKind::Image
+                        || !crate::pictures::lacks_one(refs[k].batch, refs[k].channel_map, pictures)
+                })
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
@@ -1460,23 +1483,21 @@ pub(super) fn compose_from_results(
             // in it.
             if plot_sample.is_some() {
                 let unrestorable = unrestorable_under_sampling(&scales, &plot_domains);
-                let has_opacity_column = drawn
-                    .iter()
-                    .any(|&mi| channel_maps[mi].opacity_column().is_some());
-                if !unrestorable.is_empty() || has_opacity_column {
+                let opacity_columns =
+                    opacity_options_from_columns(drawn.iter().map(|&mi| &channel_maps[mi]));
+                if !unrestorable.is_empty() || !opacity_columns.is_empty() {
                     let mut names: Vec<&str> =
                         unrestorable.iter().map(|(c, _)| c.wire_name()).collect();
                     let mut faults: Vec<String> = unrestorable
                         .iter()
                         .map(|(c, why)| format!("{} is {}", c.wire_name(), why.reason()))
                         .collect();
-                    if has_opacity_column {
-                        names.push("opacity");
-                        faults.push(
-                            "opacity is an opacity column anchored to the drawn rows, which a \
+                    for option in opacity_columns {
+                        names.push(option);
+                        faults.push(format!(
+                            "{option} is an opacity column anchored to the drawn rows, which a \
                              sample would rescale"
-                                .to_string(),
-                        );
+                        ));
                     }
                     let names = names.join(", ");
                     return Err(format!(
@@ -1662,7 +1683,8 @@ pub(super) fn compose_from_results(
             let opacity_data = legend_on(brightfield_spec::vocab::LegendChannel::Opacity)
                 .then(|| {
                     drawn.iter().find_map(|&mi| {
-                        let column = channel_maps[mi].opacity_column()?;
+                        let (column, _) =
+                            brightfield_render::mark::opacity_legend_column(&channel_maps[mi])?;
                         let batch = batches.get(mi).and_then(Option::as_ref)?;
                         let ends =
                             brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
@@ -2449,6 +2471,33 @@ fn red_green_palette_checks(
     )]
 }
 
+/// The opacity options `maps` read from a column, by their names in the file.
+/// Each is scaled to the range of the rows drawn, so a sample would move it.
+fn opacity_options_from_columns<'a>(
+    maps: impl Iterator<Item = &'a ChannelMap> + Clone,
+) -> Vec<&'static str> {
+    let from_column = |option: &Option<brightfield_spec::layout::NumberOrColumn>| {
+        option.as_ref().is_some_and(|o| o.column().is_some())
+    };
+    let mut options = Vec::new();
+    if maps.clone().any(|map| map.opacity_column().is_some()) {
+        options.push("opacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().fill_opacity))
+    {
+        options.push("fillOpacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().stroke_opacity))
+    {
+        options.push("strokeOpacity");
+    }
+    options
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -2541,6 +2590,7 @@ plot:
             session: None,
             plot_placements: None,
             mark_query_ms: &[],
+            pictures: Default::default(),
             unselected: &[],
         };
         let full = compose_from_results(
@@ -2633,6 +2683,7 @@ plot:
                 session: None,
                 plot_placements: None,
                 mark_query_ms: &[],
+                pictures: Default::default(),
                 unselected: &[],
             },
             &mut PlotPins::new(),

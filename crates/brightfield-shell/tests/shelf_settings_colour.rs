@@ -40,7 +40,7 @@ use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::{Harness, SnapshotOptions};
-use meridian_design::{semantic, viz};
+use meridian_design::semantic;
 
 /// The Outline rail's default width.
 const WIDTH: f32 = 240.0;
@@ -51,11 +51,6 @@ const NARROWEST: f32 = 160.0;
 /// Where the list's top left sits in the test's window, off the origin so no
 /// reading assumes the list starts at zero.
 const ORIGIN: egui::Pos2 = egui::pos2(12.0, 9.0);
-
-/// Colour's slot in the design system's categorical order, blue, gold, teal,
-/// red, violet, orange, plum, green counted from zero: orange. Read from the
-/// system's order and not from the function that assigns a channel its hue.
-const ORANGE: usize = 5;
 
 /// The four schemes the strip offers, in the order it draws them.
 const OFFERED: [&str; 4] = ["viridis", "blues", "turbo", "meridian"];
@@ -360,11 +355,7 @@ fn expected_ramp(scheme: SequentialScheme) -> Vec<egui::Color32> {
 }
 
 fn hue(mode: Mode) -> egui::Color32 {
-    chrome::colour(if mode.is_dark() {
-        viz::CATEGORICAL_DARK[ORANGE]
-    } else {
-        viz::CATEGORICAL_LIGHT[ORANGE]
-    })
+    chrome::colour(semantic(mode.is_dark()).borders.focus)
 }
 
 fn drawn_row<'a>(frame: &'a Frame, name: &str) -> &'a SettingRowDrawn {
@@ -1178,7 +1169,7 @@ fn baseline_of(mut list: ColumnList, name: &str, mode: Mode) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 /// The scheme row with the cursor on it: the ramp of blues before the name, and
@@ -2479,13 +2470,17 @@ fn colour_scales_are_offered_only_where_a_mark_draws_them() {
 /// leaves the scheme row sequential.
 #[test]
 fn undrawn_colour_scales_warn_where_no_mark_draws_them() {
+    // A pixel grid's cells are coloured along their density by a dot's rule.
+    let grid = |mark| matches!(mark, MarkKind::DenseLine | MarkKind::RasterTile);
     let drawn_by = |mark: MarkKind, scale: &str| match scale {
-        "diverging" => mark == MarkKind::Dot,
+        "diverging" => mark == MarkKind::Dot || grid(mark),
         "quantize" => matches!(mark, MarkKind::Dot | MarkKind::Hexbin),
-        "quantile" | "log" => matches!(mark, MarkKind::Dot | MarkKind::Geo),
+        "quantile" | "log" => matches!(mark, MarkKind::Dot | MarkKind::Geo) || grid(mark),
         _ => false,
     };
     for mark in [
+        MarkKind::DenseLine,
+        MarkKind::RasterTile,
         MarkKind::Dot,
         MarkKind::Geo,
         MarkKind::Hexbin,

@@ -246,9 +246,9 @@ fn manifest_step_names(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("manifest reads");
     brightfield_protocol::parse_manifest_str(&text)
         .expect("manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect()
 }
 
@@ -1485,6 +1485,13 @@ fn model_inspector_column_inspector_and_open_card_render_all_five_facts_within_2
         profile: &profile,
         source_index: 1,
         heading: "postcode".to_string(),
+        mark: brightfield_shell::column_mark::ColumnMark::from_profile(
+            &profile,
+            None,
+            None,
+            false,
+            "postcode".to_string(),
+        ),
         glyph: glyph_for_column(&profile, None, None),
         storage: "VARCHAR".to_string(),
         label: Some("geography.address.postal_code".to_string()),

@@ -95,7 +95,7 @@ fn manifest(win: &OpWindow) -> arc::spec::Manifest {
 /// The `secrets:` the saved step `step` names.
 fn step_secrets(win: &OpWindow, step: &str) -> Vec<String> {
     manifest(win)
-        .steps
+        .top_level_steps()
         .iter()
         .find(|held| held.name == step)
         .unwrap_or_else(|| panic!("no step {step}"))
@@ -302,7 +302,7 @@ fn hand_edited_saved_sink_opens_read_only_in_operation_panel() {
 
     // Changed outside the form, the model is no longer the one arc wrote.
     let file = manifest(&win)
-        .steps
+        .top_level_steps()
         .iter()
         .find(|held| held.name == step)
         .and_then(|held| held.sql.clone())
@@ -396,7 +396,7 @@ fn a_refused_edit_leaves_no_entry_or_binding_behind() {
 
     // Its SQL is then changed by hand, so arc refuses to write over it.
     let file = manifest(&win)
-        .steps
+        .top_level_steps()
         .iter()
         .find(|held| held.name == step)
         .and_then(|held| held.sql.clone())

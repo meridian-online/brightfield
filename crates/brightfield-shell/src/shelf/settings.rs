@@ -192,7 +192,7 @@ pub fn end_number(text: &str) -> Result<f64, String> {
 }
 
 /// The sentence for a low end a log axis or colour scale cannot draw.
-pub(super) fn log_refusal(lo: f64) -> String {
+pub(crate) fn log_refusal(lo: f64) -> String {
     format!("{LOG_CANNOT}, and {} is not above zero.", end_text(lo))
 }
 

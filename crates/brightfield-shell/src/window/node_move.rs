@@ -450,7 +450,7 @@ impl MeridianApp {
                         .doc
                         .typed_steps()
                         .iter()
-                        .any(|t| t.name == step && t.operator.is_some())
+                        .any(|t| t.name == step && t.holds_no_sql())
             })
         };
         if !self.can_move() {

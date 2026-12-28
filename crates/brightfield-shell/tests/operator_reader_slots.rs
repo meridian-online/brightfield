@@ -222,7 +222,7 @@ fn saved_step(folder: &Path, op_ref: &str) -> (String, serde_json::Value) {
     let manifest = brightfield_protocol::parse_manifest_str(&text)
         .unwrap_or_else(|e| panic!("the saved manifest must parse: {e}\n{text}"));
     let steps: Vec<_> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| step.op.as_deref() == Some(op_ref))
         .collect();

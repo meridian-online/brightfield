@@ -904,12 +904,26 @@ pub fn put_colour_layer(
     }
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let painted = colour_painted(target, layer_index)?;
     let marks = marks_of(target);
+    if let Some(counts_rows) = painted
+        .iter()
+        .find_map(|&i| summary::colour_splits(marks[i], column))
+    {
+        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
+    }
+    paint_marks(spec, plot, &painted, column, table)
+}
+
+/// The marks a colour put on the layer at `layer_index` of `plot` paints: the
+/// ones that read the selection, or the layer's first in a layer without one.
+fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, ShelfRefusal> {
+    let marks = marks_of(plot);
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
     }
-    let layers = shelf_layers(target);
-    let painted = if layers.len() <= 1 && layer_index == 0 {
+    let layers = shelf_layers(plot);
+    Ok(if layers.len() <= 1 && layer_index == 0 {
         let highlighted: Vec<usize> = (0..marks.len())
             .filter(|&i| reads_selection(marks[i]))
             .collect();
@@ -933,22 +947,25 @@ pub fn put_colour_layer(
         } else {
             highlighted
         }
-    };
+    })
+}
 
-    if let Some(counts_rows) = painted
-        .iter()
-        .find_map(|&i| summary::colour_splits(marks[i], column))
-    {
-        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
-    }
-    paint_marks(spec, plot, &painted, column, table)
+/// Whether [`put_colour_layer`] takes `column` on the layer at `layer_index` of
+/// `plot`, rather than refusing it for splitting the layer's summary.
+pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) -> bool {
+    let marks = marks_of(plot);
+    colour_painted(plot, layer_index).is_ok_and(|painted| {
+        painted
+            .iter()
+            .all(|&i| summary::colour_splits(marks[i], column).is_none())
+    })
 }
 
 /// The edit that takes `key` off the plot at `plot`: its line taken out, or,
 /// where `plotDefaults:` holds the key, a null written on the plot. A default has
 /// no line of the plot's own to take out, and the null, which draws as no key,
 /// stands over it.
-fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
+pub(crate) fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
     if spec.plot_defaults.0.contains_key(key) {
         ChartEdit::SetPlotAttribute {
             plot: plot.clone(),
@@ -964,7 +981,7 @@ fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
 }
 
 /// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
-fn names_key(plot: &PlotNode, key: &str) -> bool {
+pub(crate) fn names_key(plot: &PlotNode, key: &str) -> bool {
     plot.attributes
         .get(key)
         .is_some_and(|value| *value != SpecValue::Null)
@@ -1520,6 +1537,32 @@ const IMPLEMENTED_MARK_ORDER: [MarkKind; 26] = [
     MarkKind::Hexgrid,
 ];
 
+/// Marks Brightfield draws from a chart's file and the shelf greys out: it has
+/// no way to set what each needs, such as a waffle's `unit`, a vector's
+/// `length` or a hull's `z`.
+const DRAWN_FROM_A_FILE_ALONE: [MarkKind; 17] = [
+    MarkKind::WaffleX,
+    MarkKind::WaffleY,
+    MarkKind::Vector,
+    MarkKind::VectorX,
+    MarkKind::VectorY,
+    MarkKind::Spike,
+    MarkKind::Hexagon,
+    MarkKind::Voronoi,
+    MarkKind::VoronoiMesh,
+    MarkKind::DelaunayMesh,
+    MarkKind::DelaunayLink,
+    MarkKind::Hull,
+    MarkKind::DenseLine,
+    MarkKind::RasterTile,
+    MarkKind::Sphere,
+    MarkKind::Graticule,
+    MarkKind::Image,
+];
+
+/// Reason shown on marks the chart's file can hold and the shelf cannot set up.
+pub const DRAWN_FROM_A_FILE_REASON: &str = "written in the chart's file";
+
 /// Reason shown on Mosaic marks Brightfield does not render yet.
 pub const UNIMPLEMENTED_MARK_REASON: &str = "not yet drawn by Brightfield";
 
@@ -1530,6 +1573,12 @@ pub fn default_marks() -> Vec<ListMark> {
     let mut out = Vec::with_capacity(MarkKind::all().len());
     for kind in IMPLEMENTED_MARK_ORDER {
         out.push(ListMark { kind, reason: None });
+    }
+    for kind in DRAWN_FROM_A_FILE_ALONE {
+        out.push(ListMark {
+            kind,
+            reason: Some(DRAWN_FROM_A_FILE_REASON.to_string()),
+        });
     }
     for &kind in MarkKind::all() {
         if kind.status() != ImplStatus::Implemented {
@@ -2084,6 +2133,9 @@ fn mark_reason_for_layer(
     };
     if kind == primary.kind {
         return None;
+    }
+    if DRAWN_FROM_A_FILE_ALONE.contains(&kind) {
+        return Some(DRAWN_FROM_A_FILE_REASON.to_string());
     }
     if plot.attributes.contains_key(PROJECTION_KEY) && !kind.draws_through_a_projection() {
         return Some("cannot draw on a map projection".to_string());

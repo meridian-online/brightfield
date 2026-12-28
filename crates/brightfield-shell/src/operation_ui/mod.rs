@@ -108,8 +108,13 @@ pub mod walk_graph;
 pub mod window_column;
 pub mod write_columnar;
 pub mod write_delimited;
+pub mod write_feed;
 pub mod write_file;
+pub mod write_html_table;
 pub mod write_json;
+pub mod write_map;
+pub mod write_xlsx;
+pub mod write_xml;
 
 pub use reads::DraftAnswer;
 
@@ -592,7 +597,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 75] = [
+pub const OPERATIONS: [(&str, Slot); 91] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -653,6 +658,10 @@ pub const OPERATIONS: [(&str, Slot); 75] = [
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
     ("parse-address", unbuilt),
+    ("embed-text", unbuilt),
+    ("train-text-classifier", unbuilt),
+    ("classify-text", unbuilt),
+    ("search-text", unbuilt),
     ("write-file", write_file::ui),
     ("write-delimited", write_delimited::ui),
     ("write-json", write_json::ui),
@@ -663,11 +672,23 @@ pub const OPERATIONS: [(&str, Slot); 75] = [
     ("read-google-sheet", read_google_sheet::ui),
     ("read-xml", read_xml::ui),
     ("read-html-table", read_html_table::ui),
-    ("write-xlsx", unbuilt),
-    ("write-xml", unbuilt),
-    ("write-html-table", unbuilt),
-    ("write-feed", unbuilt),
-    ("write-map", unbuilt),
+    ("write-xlsx", write_xlsx::ui),
+    ("write-xml", write_xml::ui),
+    ("write-html-table", write_html_table::ui),
+    ("write-feed", write_feed::ui),
+    ("write-map", write_map::ui),
+    ("make-geometry", unbuilt),
+    ("measure-geometry", unbuilt),
+    ("buffer-geometry", unbuilt),
+    ("transform-geometry", unbuilt),
+    ("overlay-geometry", unbuilt),
+    ("test-geometry-relation", unbuilt),
+    ("geocode-address", unbuilt),
+    ("grid-cell", unbuilt),
+    ("route-network", unbuilt),
+    ("join-spatial", unbuilt),
+    ("read-table", unbuilt),
+    ("query-in-database", unbuilt),
 ];
 
 /// The slot of an operation arc holds and the window has no form for yet: no

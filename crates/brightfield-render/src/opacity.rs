@@ -1,5 +1,6 @@
 //! A plot's opacity scale: what its `opacityDomain`, `opacityRange` and
-//! `opacityScale` make of a number on a mark's `opacity:` column.
+//! `opacityScale` make of a number on a mark's `opacity:`, `fillOpacity:` or
+//! `strokeOpacity:` column, which share the one scale.
 //!
 //! The marks and the opacity legend read the one scale built here, a ramp of
 //! one ink whose alpha is the opacity, so a value on the legend's ramp is as

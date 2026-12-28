@@ -154,8 +154,8 @@ jobs:
     #
     # macOS is brightfield's primary live-window target, and the only hosted
     # runner where the egui_kittest pixel tier has a real wgpu adapter to
-    # render through — so running here means the *whole* suite runs,
-    # snapshots included, with nothing quietly opted out.
+    # render through, so running here exercises the real render pass and every
+    # non-pixel test on a clean macOS image.
     #
     # A Linux job is deliberately not added yet: the winit/wgpu window stack
     # there needs a system-dependency matrix (Vulkan, wayland/X11, xkbcommon,
@@ -166,12 +166,13 @@ jobs:
     # for the `#[ignore]` + explicit-opt-in shape if a GPU-less runner is added.
     #
     # Baselines are drawn on the reference Mac, never from this runner's
-    # output. Its paravirtualised GPU rounds a few pixels of some baselines
-    # differently, and each test carries the count a hosted run measured for
-    # it (crates/brightfield-shell/tests/support/gpu_jitter.rs), applied on
-    # this runner's adapter alone. A failure here is either a real change or
-    # jitter grown past what was measured: read the uploaded diff artifact to
-    # tell which. Do NOT blanket-loosen kittest.toml's floor to make it green.
+    # output. Its paravirtual GPU (`Apple Paravirtual device`) drifts from the
+    # reference Mac's baselines, and the Mac Studio nightly already holds every
+    # baseline to kittest.toml's zero-pixel floor, so
+    # `crates/brightfield-shell/tests/support/gpu_jitter.rs` (and the sibling
+    # `model_scene` baseline check) skips pixel comparisons on that paravirtual
+    # adapter while still running the render pass and structural assertions.
+    # Do NOT blanket-loosen kittest.toml's floor.
     # ---------------------------------------------------------------------
     runs-on: macos-15
     # The shards start once `warm-cache` has saved this lockfile's cache, so

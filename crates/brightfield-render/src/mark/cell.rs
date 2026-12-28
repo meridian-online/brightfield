@@ -1,16 +1,15 @@
 //! Cell mark renderer (`cell` categorical grid).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::Affine;
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
-use super::{
-    column_as_f64, inset_rect, position_keys, FillColour, HighlightState, MarkOpacity, MarkRenderer,
-};
+use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
+use super::{column_as_f64, inset_rect, position_keys, FillColour, HighlightState, MarkRenderer};
 
 /// Renders one filled rect per (x category, y category) pair — a
 /// calendar-style value matrix (density marks). Cell v1 is
@@ -31,8 +30,8 @@ pub struct CellRenderer {
 }
 
 impl MarkRenderer for CellRenderer {
-    fn ramp_channel(&self) -> Option<Channel> {
-        Some(Channel::Fill)
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
     }
 
     fn render(
@@ -78,7 +77,9 @@ impl MarkRenderer for CellRenderer {
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         let inset = channel_map.inset().unwrap_or(0.0);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (Some(xc), Some(yc)) = (x_strs[i].as_deref(), y_strs[i].as_deref()) else {
@@ -95,7 +96,6 @@ impl MarkRenderer for CellRenderer {
                 (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                 _ => fill_colour.resolve(i),
             };
-            let colour = opacity.apply(colour, i);
             let Some(cell) = inset_rect(
                 cx - bw / 2.0,
                 cy - bh / 2.0,
@@ -105,7 +105,8 @@ impl MarkRenderer for CellRenderer {
             ) else {
                 continue;
             };
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
+            let outline = outline.as_ref().map(|stroke| stroke.colour(i));
+            paint.draw(scene, i, &cell, filled.then_some(colour), outline);
         }
     }
 
@@ -124,6 +125,7 @@ impl MarkRenderer for CellRenderer {
         _x_range: (f64, f64),
         _y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         let Some(fill_col) = channel_map.get(Channel::Fill) else {
             return;
         };
