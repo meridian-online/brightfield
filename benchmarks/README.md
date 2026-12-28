@@ -343,7 +343,8 @@ choosing a top magnitude; the blank frame arrives first and silently.
 `slider-drag` is absent from every list below: both its marks aggregate, so its
 scene is O(bins) at every magnitude and it never approaches the ceiling.
 
-- **`2026-08-07` (current)** — nothing above the ceiling, and nothing missing.
+- **`2026-12-28` (current)** - nothing above the ceiling, and nothing missing, captured on the Apple M5 Max reference machine (`results/2026-12-28-apple-m5-max.json`). **Sixteen cells of `results/2026-12-28-apple-m5-max.json` carry a frame timing** (four scenarios at four magnitudes) and **seven cells of `results/2026-12-28-apple-m5-max.json` were timed on a picture the policy thinned**. On the sampled raw-scatter path (`crossfilter-dots`), a ten-million-row brush is 12.6x the 100,000-row median and 6.3x the 1,000,000-row median (against the 10x bound), split into 139.4 ms DuckDB query and 4.2 ms compose (settled zoom: 160.6 ms DuckDB query and 5.0 ms compose).
+- **`2026-08-07`** — nothing above the ceiling, and nothing missing.
   **Sixteen cells of `results/2026-08-07-apple-m1-pro.json` carry a frame
   timing** — four scenarios at four magnitudes — and **seven cells of
   `results/2026-08-07-apple-m1-pro.json` were timed on a picture the policy
@@ -371,7 +372,7 @@ scene is O(bins) at every magnitude and it never approaches the ceiling.
 
 A record with a withdrawn cell says so in its own `record_status` block and at
 the top of its generated markdown, so a reader who opens one file learns it
-from that file. `2026-08-07` carries no such block and needs none: nothing in
+from that file. Neither `2026-12-28` nor `2026-08-07` carries such a block or needs one: nothing in
 it is withdrawn, and what each cell was drawn from is a measured field of the
 record rather than an annotation added after the fact.
 
