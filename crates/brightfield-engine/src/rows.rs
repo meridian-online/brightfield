@@ -433,7 +433,8 @@ struct BinnedRect {
     axis: nearest::BinAxis,
     low: String,
     count: String,
-    /// The fill's column, and what a person calls it.
+    /// The column of the first channel that splits the bars, and what a person
+    /// calls it.
     group: Option<(String, String)>,
     /// What a person calls the binned value.
     of: String,

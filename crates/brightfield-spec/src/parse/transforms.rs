@@ -950,11 +950,11 @@ mod tests {
             "mark: rectY\nx: { bin: delay }\ny: { count: }\nz: version\nfill: steelblue\n",
             "`z` is Mosaic's grouping channel",
         );
-        // A field-valued `stroke`: a rect draws no per-row stroke, so a
-        // split on it would be invisible.
+        // A field-valued `stroke` splits the bars, which the plain histogram
+        // does for `fill` alone.
         refused(
             "mark: rectY\nx: { bin: delay }\ny: { count: }\nstroke: version\nfill: steelblue\n",
-            "a rect reads no per-row stroke column",
+            "a split by `stroke` is read as two transforms",
         );
         // A non-string binding on a colour channel (here a map): not a
         // colour constant, and not a column name either.
@@ -1141,10 +1141,8 @@ mod tests {
         // rephrased freely, it just may not assert either of these.
         assert!(
             !said.contains("z: "),
-            "must not offer `z:` as the remedy — it is dead advice. `z` is a \
-             GROUPING_CHANNEL_FIELD, so it refuses the lift, and nothing in the \
-             render path reads it: a spec that takes the advice draws a blank \
-             frame. Measured, not reasoned — {said}"
+            "must not offer `z:` as the remedy: it splits the bars and cannot \
+             colour them: {said}"
         );
         assert!(
             !said.contains("uncomputed"),

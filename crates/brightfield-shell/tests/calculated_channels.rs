@@ -242,3 +242,53 @@ hconcat:
         assert!(text.contains("(v * 20)"), "{text}");
     }
 }
+
+/// An expression may call its table `source`, which the grid's rows and a kept
+/// filter do not, so the text that leaves the page runs without the name.
+#[test]
+fn a_brush_that_leaves_the_page_does_not_name_the_table_source() {
+    let page = "params:
+  picked: { select: crossfilter }
+data:
+  t:
+    - { v: 1 }
+    - { v: 2 }
+    - { v: 3 }
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $picked }, x: v, y: v }
+  - plot:
+      - { mark: dot, data: { from: t }, x: { sql: 'source.v * 2' }, y: v }
+      - { select: intervalX, as: $picked }
+";
+    let mut live = LiveDashboard::load_str(page, None).expect("the page loads");
+    let composed = live.present().expect("the page draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    assert!(doc.apply_interaction(Interaction::Select {
+        name: "picked".to_string(),
+        contributor: ComponentPath("root/hconcat[1]".to_string()),
+        predicate: Predicate::Interval {
+            column: "(source.v * 2)".to_string(),
+            lo: ScalarValue::Float(3.0),
+            hi: ScalarValue::Float(5.0),
+            meta: None,
+        },
+    }));
+    let live = doc.live_dashboard().expect("the page is live");
+    for text in [
+        doc.brush_filter_sql().expect("the brush can be kept"),
+        live.rows_selection_sql(&[]).expect("the rows are narrowed"),
+    ] {
+        assert!(text.contains("(v * 2)"), "{text}");
+        let db = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        let rows: i64 = db
+            .query_row(
+                &format!("SELECT count(*) FROM (VALUES (1), (2), (3)) AS other(v) WHERE {text}"),
+                [],
+                |row| row.get(0),
+            )
+            .expect("it runs over a table of another name");
+        assert_eq!(rows, 1, "{text}");
+    }
+}

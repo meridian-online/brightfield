@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use brightfield_spec::analysis::ChannelField;
 use brightfield_spec::ast::{
-    DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
+    AggregateFunc, DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::transform::{
@@ -369,7 +369,16 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
             .map(String::as_str)
             .filter(|key| !FIELD_CHANNELS.contains(key)),
     );
+    let facets = ctx.facet_keys(&[]);
     for key in channels {
+        // A mark kept out of the split is drawn whole, so what its `fx` or `fy`
+        // names does not divide it.
+        if matches!(key, "fx" | "fy")
+            && !channel_output(mark, key)
+                .is_some_and(|output| facets.contains(&quoted_name(&output.column)))
+        {
+            continue;
+        }
         // A bin is worked out over its value's own column, which the rows
         // beneath the grouping hold under the name the low edge is returned
         // in. A navigation extent over that name then narrows by the value.
@@ -473,7 +482,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
             }
         }
     }
-    for facet in ctx.facet_keys(&[]) {
+    for facet in facets {
         keys.push(plain_key(facet));
     }
     let mut seen = std::collections::HashSet::new();
@@ -608,9 +617,23 @@ fn stacked(
         partition: &partition,
         order: &order,
         measure,
+        signed: !counts(mark, grows_on),
         axis,
         offset: ctx.stack_offset,
     })
+}
+
+/// Whether `key` counts rows, and so is never below zero.
+fn counts(mark: &Mark, key: &str) -> bool {
+    match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })) => {
+            *func == AggregateFunc::Count
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+            matches!(&t.expr, ChannelExpr::Call(call) if call.name == TransformName::Count)
+        }
+        _ => false,
+    }
 }
 
 /// The bars of a grouped plan in the order their `sort:` asks for, or `None`

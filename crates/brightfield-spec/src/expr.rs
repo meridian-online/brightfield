@@ -145,6 +145,54 @@ pub fn tokenise(src: &str) -> ExpressionNode {
     ExpressionNode { spans, params }
 }
 
+/// `sql` without the `source.` a channel's expression may write before a column
+/// of its own table, so it runs over a table of any name.
+///
+/// Text in quotes and in comments is left alone, and so is a field called
+/// `source` of something else (`a.source.b`). SQL that holds a query of its own
+/// is returned as it was: without the name, a column could mean the inner
+/// query's.
+#[must_use]
+pub fn without_source(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &sql[i..];
+        let len = match bytes[i] {
+            quote @ (b'\'' | b'"') => {
+                // A doubled quote closes one stretch and opens the next.
+                rest[1..]
+                    .find(quote as char)
+                    .map_or(rest.len(), |at| at + 2)
+            }
+            b'-' if rest.starts_with("--") => rest.find('\n').unwrap_or(rest.len()),
+            b'/' if rest.starts_with("/*") => rest[2..].find("*/").map_or(rest.len(), |at| at + 4),
+            b if is_ident_start(b) || b >= 0x80 => rest
+                .bytes()
+                .position(|b| !is_ident_continue(b) && b < 0x80)
+                .unwrap_or(rest.len()),
+            b if b.is_ascii_digit() => rest
+                .bytes()
+                .position(|b| !is_ident_continue(b))
+                .unwrap_or(rest.len()),
+            _ => 1,
+        };
+        let word = &rest[..len];
+        if word.eq_ignore_ascii_case("select") {
+            return sql.to_string();
+        }
+        let names_the_table = matches!(word, "source" | "\"source\"")
+            && rest[len..].starts_with('.')
+            && !out.ends_with(['.', '"']);
+        if !names_the_table {
+            out.push_str(word);
+        }
+        i += len + usize::from(names_the_table);
+    }
+    out
+}
+
 /// Advance past one UTF-8 character starting at `i`, returning the byte index
 /// one past its end. Safe on valid UTF-8; if called on the last byte of a
 /// multibyte sequence the continuation rules still advance by a sensible step.
@@ -241,6 +289,37 @@ mod tests {
         let node = tokenise("total = $");
         assert_eq!(node.spans, vec!["total = $"]);
         assert!(node.params.is_empty());
+    }
+
+    #[test]
+    fn a_table_called_source_is_left_out() {
+        for (written, left) in [
+            ("(source.v * 2) >= 3", "(v * 2) >= 3"),
+            ("source.\"a b\" + \"source\".v", "\"a b\" + v"),
+            (
+                "a.source.b + resource.v + source",
+                "a.source.b + resource.v + source",
+            ),
+            (
+                "\"a\".source.b + \"a\".\"source\".b",
+                "\"a\".source.b + \"a\".\"source\".b",
+            ),
+            (
+                "'source.v' || source.v -- source.v",
+                "'source.v' || v -- source.v",
+            ),
+            (
+                "'it''s source.v' || /* source.v */ source.é",
+                "'it''s source.v' || /* source.v */ é",
+            ),
+            (
+                "(SELECT max(v) FROM u WHERE u.k = source.k)",
+                "(SELECT max(v) FROM u WHERE u.k = source.k)",
+            ),
+            ("v = 'open source.", "v = 'open source."),
+        ] {
+            assert_eq!(without_source(written), left);
+        }
     }
 
     /// Extra sanity: round-trip via `to_wire()` is exact when input uses only

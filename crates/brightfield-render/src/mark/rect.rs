@@ -145,7 +145,8 @@ impl MarkRenderer for RectRenderer {
         };
 
         let counts = selected_counts(batch);
-        // A stacked binned rect carries its segment's raw count in `__bf_count`
+        // A stacked binned rect carries its segment's raw measure in the column
+        // `ChannelMap::stack_measure` names, a plain histogram's in `__bf_count`,
         // beside its stack edges (`__bf_stack_y1`/`__bf_stack_y2` or `_x1`/`_x2`).
         // Under `stackOffset: normalize` those edges are per-bin shares in
         // `[0, 1]`, while `__bf_selected_count` stays a raw selected row count.
@@ -159,7 +160,10 @@ impl MarkRenderer for RectRenderer {
             RectKind::Xy => false,
         };
         let segment_totals = stacked
-            .then(|| column_as_f64(batch, DENSITY_COUNT_COL))
+            .then(|| {
+                let measure = channel_map.stack_measure().unwrap_or(DENSITY_COUNT_COL);
+                column_as_f64(batch, measure)
+            })
             .flatten();
         let inset = channel_map.inset().unwrap_or(0.0);
         let paint = Paint::of(channel_map, batch, outline_stroke());

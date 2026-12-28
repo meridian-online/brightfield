@@ -671,6 +671,12 @@ pub(super) fn computed_labels(map: &ChannelMap) -> Vec<(String, String)> {
                 map.computed_label(*channel)?.to_string(),
             ))
         })
+        // A stack's group may be on a channel the map does not hold, as `z`.
+        .chain(
+            map.stacked_group()
+                .zip(map.stacked_group_label())
+                .map(|(column, label)| (column.to_string(), label.to_string())),
+        )
         .collect()
 }
 

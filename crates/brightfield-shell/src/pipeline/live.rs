@@ -23,6 +23,7 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::contributor::from_plot;
 use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::expr::without_source;
 use brightfield_spec::layout::{
     collect_plot_nodes, resolve_fixed_domains, resolve_plot_stack_offset, Rect, StackOffset,
     STACK_OFFSET_KEY,
@@ -2327,13 +2328,14 @@ impl LiveDashboard {
     /// `clause` as SQL that runs by itself. A brush over an expression holds
     /// the expression with its params still named, so that the charts it
     /// filters follow them; text that leaves the page holds their present
-    /// values instead.
+    /// values instead. The table it was read over is not called `source` there,
+    /// so that name is left out too.
     #[must_use]
     pub fn clause_sql(&self, clause: &Predicate) -> String {
-        interpolate_params(
+        without_source(&interpolate_params(
             &clause.to_string(),
             self.coordinator.session().current_params(),
-        )
+        ))
     }
 
     /// [`Self::selection_clauses`] without the clauses of the contributors

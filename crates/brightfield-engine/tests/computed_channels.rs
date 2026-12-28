@@ -772,6 +772,63 @@ plot:
     assert_eq!(read.group, Some(("kind".to_string(), "c".to_string())));
 }
 
+/// Segments below zero stack downwards from the baseline, and a share of a
+/// stack that holds both is of its whole length.
+#[test]
+fn segments_below_zero_are_stacked_apart() {
+    for (offset, sums, edges) in [
+        // `a` sums to 3, `b` to -7 and `c` to 11.
+        (
+            "",
+            "v",
+            [("a", 0.0, 3.0), ("b", 0.0, -7.0), ("c", 3.0, 14.0)],
+        ),
+        (
+            "stackOffset: normalize\n",
+            "v",
+            [("a", 7.0, 10.0), ("b", 7.0, 0.0), ("c", 10.0, 21.0)]
+                .map(|(k, lo, hi)| (k, lo / 21.0, hi / 21.0)),
+        ),
+        (
+            "stackOffset: normalize\n",
+            "v * 0",
+            [("a", 0.0, 0.0), ("b", 0.0, 0.0), ("c", 0.0, 0.0)],
+        ),
+    ] {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: v, step: 10 }}
+    y: {{ sum: {{ sql: \"CASE WHEN kind = 'b' THEN -({sums}) ELSE {sums} END\" }} }}
+    fill: kind
+{offset}"
+        ));
+        let drawn = session.execute_mark(0).expect("the stack draws");
+        let batch = &drawn[0];
+        let value = |name: &str, row: usize| {
+            let held = cast(batch.column_by_name(name).expect(name), &DataType::Float64).unwrap();
+            held.as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap()
+                .value(row)
+        };
+        let kinds = cast(batch.column_by_name("kind").unwrap(), &DataType::Utf8).unwrap();
+        let kinds = kinds.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(batch.num_rows(), 3);
+        for row in 0..3 {
+            let (_, lo, hi) = edges.iter().find(|e| e.0 == kinds.value(row)).unwrap();
+            let read = (value("__bf_stack_y1", row), value("__bf_stack_y2", row));
+            assert!(
+                (read.0 - lo).abs() < 1e-9 && (read.1 - hi).abs() < 1e-9,
+                "{offset}{}: {read:?}",
+                kinds.value(row)
+            );
+        }
+    }
+}
+
 /// The most rows any one bin of `drawn` holds, over all its segments.
 fn max_bin(drawn: &[RecordBatch]) -> f64 {
     let mut held = std::collections::BTreeMap::new();

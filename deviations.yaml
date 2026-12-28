@@ -203,7 +203,7 @@ deviations:
       the plot.
     brightfield_behaviour: |
       brightfield takes Plot's word and Plot's spelling, and moves it: a
-      column-valued `fill` on a binned rect is carried (lifted) into the
+      column on `fill`, or on any other channel of a binned rect, goes into the
       GROUP BY over the two bin edges and the category, then stacked by a
       window over the aggregation — `SUM(COUNT(*)) OVER (PARTITION BY <bin
       low edge> ORDER BY <category>)` for a slab's top, the same running

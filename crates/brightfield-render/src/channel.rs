@@ -16,7 +16,8 @@ use brightfield_spec::layout::{
     MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::transform::{
-    bin_high_column, computed_column, draws_bin_span, splitting_channels, takes_aggregate,
+    bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
+    takes_aggregate,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -231,8 +232,12 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
-    /// Whether `fill` is one of the channels that split a binned rect's bars.
-    fill_splits: bool,
+    /// The output column of the first channel that splits a binned rect's bars,
+    /// and what a person calls it.
+    stack_group: Option<(String, String)>,
+    /// The column a stacked binned rect's segments are measured by, before the
+    /// stack divides or places them.
+    stack_measure: Option<String>,
     bar_stack: Option<BarStack>,
     area_stack: Option<BarStack>,
     facets: MarkFacets,
@@ -1318,7 +1323,6 @@ impl ChannelMap {
     /// [`ChannelMap::from_mark_in_spec`] passes `include_ungrouped = true`.
     fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
         let splits = splitting_channels(mark);
-        self.fill_splits = splits.contains(&"fill");
         if !include_ungrouped && splits.is_empty() {
             return;
         }
@@ -1355,6 +1359,10 @@ impl ChannelMap {
                 _ => false,
             };
             if bins && measures {
+                self.stack_group = splits
+                    .first()
+                    .and_then(|key| channel_output(mark, key))
+                    .map(|split| (split.column, split.label));
                 self.insert(lo, lo_col.to_string());
                 self.insert(hi, hi_col.to_string());
                 // The BARE value channel moves to the stack top too, and this
@@ -1369,6 +1377,9 @@ impl ChannelMap {
                     Channel::Y1 => Channel::Y,
                     _ => Channel::X,
                 };
+                if let Some(measure) = self.get(value).filter(|held| *held != hi_col) {
+                    self.stack_measure = Some(measure.to_string());
+                }
                 self.insert(value, hi_col.to_string());
                 return;
             }
@@ -1553,23 +1564,30 @@ impl ChannelMap {
     }
 
     /// **The column this mark's bins are split by**, when it is a binned rect
-    /// whose `fill:` named one — the question a surface asks to find out
+    /// that has one — the question a surface asks to find out
     /// whether the picture in front of it is a stack.
     ///
-    /// Answered off the reserved stack columns together with `Channel::Fill`,
-    /// because a `fill` column on a mark that does not bin is a colour and not
-    /// a stack, while an ungrouped constant-fill rect bound to unit `[0, 1]`
-    /// stack edges under `stackOffset: normalize` binds no `Fill` column and
-    /// still returns `None` here
+    /// Every channel [`splitting_channels`] names makes a stack, and the first
+    /// answers for it. A `fill` column on a mark that does not bin is a colour
+    /// and not a stack, and an ungrouped rect bound to `[0, 1]` stack edges under
+    /// `stackOffset: normalize` has no group
     /// (`ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group`).
     #[must_use]
     pub fn stacked_group(&self) -> Option<&str> {
-        let stacked = [(Channel::Y1, STACK_LO_Y_COL), (Channel::X1, STACK_LO_X_COL)]
-            .iter()
-            .any(|(ch, col)| self.get(*ch) == Some(*col));
-        (stacked && self.fill_splits)
-            .then(|| self.get(Channel::Fill))
-            .flatten()
+        self.stack_group.as_ref().map(|(column, _)| &**column)
+    }
+
+    /// The column that holds how much each segment of a stacked binned rect is,
+    /// in the measure's own units.
+    #[must_use]
+    pub fn stack_measure(&self) -> Option<&str> {
+        self.stack_measure.as_deref()
+    }
+
+    /// What a person calls [`Self::stacked_group`].
+    #[must_use]
+    pub fn stacked_group_label(&self) -> Option<&str> {
+        self.stack_group.as_ref().map(|(_, label)| &**label)
     }
 
     /// Iterator over all mapped channels.
@@ -1940,9 +1958,9 @@ mod tests {
     fn a_binned_rect_split_by_any_channel_is_drawn_stacked() {
         for (split, stacks, group) in [
             ("fill: c", true, Some("c")),
-            ("stroke: c", true, None),
-            ("z: c", true, None),
-            ("fill: { avg: v }, stroke: c", true, None),
+            ("stroke: c", true, Some("c")),
+            ("z: c", true, Some("c")),
+            ("fill: { avg: v }, stroke: c", true, Some("c")),
             ("fill: steelblue, stroke: red", false, None),
             ("fill: { avg: v }", false, None),
         ] {
@@ -1966,6 +1984,13 @@ mod tests {
                 "{split}"
             );
             assert_eq!(cm.stacked_group(), group, "{split}");
+            // The segment's own count, which a part of it is a fraction of.
+            let measure = if split == "fill: c" {
+                AGGREGATE_COUNT_COL
+            } else {
+                "__bf_ch_y"
+            };
+            assert_eq!(cm.stack_measure(), stacks.then_some(measure), "{split}");
         }
     }
 

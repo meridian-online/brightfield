@@ -1608,6 +1608,7 @@ impl MarkLower for RectLowerer {
                 partition: &partition,
                 order: &quoted_name(fill),
                 measure: "CAST(COUNT(*) AS DOUBLE)",
+                signed: false,
                 axis,
                 offset: ctx.stack_offset,
             }));
@@ -1722,24 +1723,37 @@ pub(crate) fn grouping_fill(
 /// `facets` are the split's columns on a plot of small multiples. They join
 /// the partition, so a stack is over one panel's rows and not the plot's.
 ///
-/// A bin with no rows produces no row here, so the divisor is positive wherever
-/// it is evaluated and there is no zero to guard.
+/// A bin with no rows produces no row here, so a count's divisor is positive
+/// wherever it is evaluated and there is no zero to guard.
+///
+/// **A measure that may be below zero** (`signed`) stacks as Observable Plot's
+/// `stackY` does: the segments below zero run downwards from the baseline, apart
+/// from the rest. Under normalise the whole stack, from its lowest end to its
+/// highest, is stretched over 0 to 1, and one of no length stays at zero.
 pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
     let Stack {
         partition,
         order,
         measure,
+        signed,
         axis,
         offset,
     } = stack;
-    let running = format!("SUM({measure}) OVER (PARTITION BY {partition} ORDER BY {order})");
-    let divisor = match offset {
-        StackOffset::None => None,
-        StackOffset::Normalize => Some(format!("SUM({measure}) OVER (PARTITION BY {partition})")),
+    let side = if *signed {
+        format!(", ({measure}) < 0")
+    } else {
+        String::new()
     };
-    let measured = |expr: String| match &divisor {
-        Some(total) => format!("(({expr}) / ({total}))"),
-        None => format!("({expr})"),
+    let running = format!("SUM({measure}) OVER (PARTITION BY {partition}{side} ORDER BY {order})");
+    let whole = |of: &str| format!("SUM({of}) OVER (PARTITION BY {partition})");
+    let measured = |expr: String| match offset {
+        StackOffset::None => format!("({expr})"),
+        StackOffset::Normalize if *signed => format!(
+            "(({expr} - {}) / COALESCE(NULLIF({}, 0), 1))",
+            whole(&format!("LEAST({measure}, 0)")),
+            whole(&format!("ABS({measure})")),
+        ),
+        StackOffset::Normalize => format!("(({expr}) / ({}))", whole(measure)),
     };
     let (lo_col, hi_col) = axis.stack_columns();
     vec![
@@ -1759,6 +1773,8 @@ pub(crate) struct Stack<'a> {
     pub order: &'a str,
     /// The aggregate each segment is as long as.
     pub measure: &'a str,
+    /// Whether the measure may be below zero, as a count is not.
+    pub signed: bool,
     /// The axis the bins are on.
     pub axis: BinAxis,
     /// What the stack is measured against.
