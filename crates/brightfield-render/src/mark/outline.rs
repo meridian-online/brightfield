@@ -29,7 +29,7 @@ pub(super) fn is_filled(channel_map: &ChannelMap, scales: &ScaleSet) -> bool {
     mark_is_filled(channel_map, scales.ink())
 }
 
-/// [`is_filled`] for a mark not yet drawn, in the theme of `ink`: what a
+/// `is_filled` for a mark not yet drawn, in the theme of `ink`: what a
 /// legend that draws the mark's shapes asks, so its shapes are filled where
 /// the mark's are.
 #[must_use]

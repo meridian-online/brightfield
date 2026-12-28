@@ -204,7 +204,7 @@ pub struct PlotLegends {
     pub others: Vec<PlotLegend>,
     /// The opacity column of the first mark drawn that has one, and the two
     /// values its marks are clear and solid at. Read when the file holds an
-    /// opacity legend that could be the plot's ([`could_govern`]).
+    /// opacity legend that could be the plot's (`could_govern`).
     pub opacity_data: Option<(String, (f64, f64))>,
     /// The different values of the plot's symbol column over the rows drawn,
     /// when the rows hold that column. Read when the file holds a symbol
