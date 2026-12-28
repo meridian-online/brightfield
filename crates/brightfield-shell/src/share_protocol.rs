@@ -2365,7 +2365,10 @@ fn expand_inline_for_each_item(path: &str, item: &serde_yaml::Value, key: &str) 
 /// Returns `Some(paths)` when `for_each.values` is present and non-empty and each item resolves
 /// each placeholder in `path`, or `None` when values come from a table/file or a placeholder
 /// cannot be resolved inline.
-fn expand_inline_for_each(path: &str, for_each: &arc::spec::ForEach) -> Option<Vec<String>> {
+pub(crate) fn expand_inline_for_each(
+    path: &str,
+    for_each: &arc::spec::ForEach,
+) -> Option<Vec<String>> {
     let items = for_each.values.as_deref()?;
     if items.is_empty() {
         return None;
@@ -2388,9 +2391,12 @@ fn is_bare_top_level_wildcard(pattern: &str) -> bool {
     !trimmed.is_empty() && trimmed.chars().all(|c| c == '*')
 }
 
-/// Replace `{{column}}` template placeholders in a `for_each` path with `*` so Share treats
-/// per-item paths as patterns matching arc's `block::as_pattern`.
-fn expand_template_placeholders(path: &str, in_for_each: bool) -> std::borrow::Cow<'_, str> {
+/// Replace `{{column}}` template placeholders in a `for_each` path with `*` so Share and
+/// previews treat per-item paths as patterns matching arc's `block::as_pattern`.
+pub(crate) fn expand_template_placeholders(
+    path: &str,
+    in_for_each: bool,
+) -> std::borrow::Cow<'_, str> {
     if !in_for_each || !path.contains("{{") {
         return std::borrow::Cow::Borrowed(path);
     }
