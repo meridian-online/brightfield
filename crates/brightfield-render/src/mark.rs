@@ -53,6 +53,7 @@ pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
+pub use brightfield_spec::vocab::is_picture_address;
 pub use cell::CellRenderer;
 pub use contour::ContourRenderer;
 pub use delaunay::{DelaunayKind, DelaunayRenderer};
@@ -68,7 +69,7 @@ pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer}
 pub use heatmap::HeatmapRenderer;
 pub use hexbin::HexbinRenderer;
 pub use hexgrid::HexgridRenderer;
-pub use image::{is_picture_address, picture_sources, Fit, ImageRenderer, Picture, Pictures};
+pub use image::{picture_sources, Fit, ImageRenderer, Picture, Pictures};
 pub use line::{LineAxis, LineRenderer};
 pub(crate) use pixel_grid::grid_end_field;
 pub use pixel_grid::{density_grids, DensityGrid, PixelGridRenderer};

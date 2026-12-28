@@ -1502,7 +1502,6 @@ raster: channels
 raster: clip
 raster: facet
 raster: facetAnchor
-raster: fill
 raster: filter
 raster: fx
 raster: fy

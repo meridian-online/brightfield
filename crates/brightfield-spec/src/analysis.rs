@@ -16,6 +16,7 @@ use crate::contributor::{contributor, Spares};
 use crate::error::ParseError;
 use crate::layout::Series;
 use crate::parse::ParseWarning;
+use crate::transform::{channel_output, ChannelExpr};
 use crate::vocab::{InputKind, InteractorKind, MarkKind};
 
 // ---------------------------------------------------------------------------
@@ -158,7 +159,8 @@ impl ParamDeclaredType {
                 | SpecValue::Expression(_)
                 | SpecValue::Aggregate { .. }
                 | SpecValue::Bin { .. }
-                | SpecValue::Sort { .. } => ParamDeclaredType::ScalarString,
+                | SpecValue::Sort { .. }
+                | SpecValue::Transform(_) => ParamDeclaredType::ScalarString,
             },
             ParamNode::Selection(_) => ParamDeclaredType::Selection,
         }
@@ -542,6 +544,25 @@ fn collect_spec_value_subscribers(sv: &SpecValue, path: &str, graph: &mut Subscr
             for pr in &e.params {
                 graph
                     .entry(pr.0.clone())
+                    .or_default()
+                    .push(ComponentPath(path.to_string()));
+            }
+        }
+        SpecValue::Transform(t) => t.expr.for_each_param(&mut |pr| {
+            graph
+                .entry(pr.0.clone())
+                .or_default()
+                .push(ComponentPath(path.to_string()));
+        }),
+        // The expression inside a bin is held as text, and a param in it moves
+        // the bins.
+        SpecValue::Bin {
+            operand: BinOperand::Expression(text),
+            ..
+        } => {
+            for pr in crate::expr::tokenise(text).params {
+                graph
+                    .entry(pr.0)
                     .or_default()
                     .push(ComponentPath(path.to_string()));
             }
@@ -1769,6 +1790,19 @@ pub fn build_selection_subscriber_graph(spec: &Spec) -> SelectionSubscriberGraph
         collect_highlight_subscribers(root, "root", &known_selections, &mut graph);
     }
 
+    // A clause given to a selection reaches each one that includes it, so
+    // their subscribers are its own too.
+    let direct = graph.clone();
+    for (name, subscribers) in &mut graph {
+        for holder in crate::ast::selections_holding(&spec.params, name) {
+            for path in direct.get(&holder).into_iter().flatten() {
+                if !subscribers.contains(path) {
+                    subscribers.push(path.clone());
+                }
+            }
+        }
+    }
+
     graph
 }
 
@@ -2037,9 +2071,11 @@ fn channel_options(channel: &str) -> Vec<&str> {
     }
 }
 
-/// The column `mark` draws on `channel`, or `None` where the channel is not set
-/// or is set to something other than a column.
-fn channel_column(mark: &Mark, channel: &str) -> Option<String> {
+/// What `mark` draws on `channel`, or `None` where the channel is not set or is
+/// set to something a clause cannot compare. A computed channel is read from the
+/// column it is returned in and compared by its own SQL, when each row of the
+/// source has a value of it; a bin is a span and not a value, computed or not.
+fn channel_field(mark: &Mark, channel: &str) -> Option<PickField> {
     let extra = match mark.options.get("channels") {
         Some(ValueOrParamRef::Value(SpecValue::Object(extra))) => Some(extra),
         _ => None,
@@ -2055,11 +2091,43 @@ fn channel_column(mark: &Mark, channel: &str) -> Option<String> {
                 if !(matches!(option, "color" | "fill" | "stroke")
                     && crate::vocab::is_colour_literal(name)) =>
             {
-                Some(name.clone())
+                Some(PickField {
+                    column: name.clone(),
+                    clause: ChannelField::Column(name.clone()),
+                })
+            }
+            SpecValue::Transform(computed) if computed.as_bin().is_none() => {
+                let clause = match &computed.expr {
+                    ChannelExpr::Column(name) => ChannelField::Column(name.clone()),
+                    expr if expr.is_row_level() => ChannelField::Expression(expr.to_sql()?),
+                    _ => return None,
+                };
+                Some(PickField {
+                    column: crate::transform::computed_column(option),
+                    clause,
+                })
             }
             _ => None,
         }
     })
+}
+
+/// Whether the rows `mark` is drawn from are grouped by every channel that is
+/// not an aggregate, as a mark with a computed channel and an aggregate is
+/// (`a_pick_reads_the_channels_a_computed_mark_is_grouped_by`).
+fn grouped_by_every_channel(mark: &Mark) -> bool {
+    let holds = |found: fn(&SpecValue) -> bool| {
+        mark.options
+            .values()
+            .any(|value| matches!(value, ValueOrParamRef::Value(value) if found(value)))
+    };
+    crate::transform::takes_aggregate(mark.kind, "y")
+        && holds(|v| matches!(v, SpecValue::Transform(_)))
+        && holds(|v| match v {
+            SpecValue::Aggregate { .. } => true,
+            SpecValue::Transform(computed) => computed.expr.aggregates(),
+            _ => false,
+        })
 }
 
 /// The channels whose columns the rows `mark` is drawn from are grouped by, or
@@ -2072,6 +2140,9 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
     let holds = |channel: &str, found: fn(&SpecValue) -> bool| matches!(mark.options.get(channel), Some(ValueOrParamRef::Value(value)) if found(value));
     let summed = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Aggregate { .. }));
     let binned = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Bin { .. }));
+    if grouped_by_every_channel(mark) {
+        return None;
+    }
     match mark.kind {
         // A fitted line's rows are its coefficients, and a mesh has none, so
         // neither holds a row's place for a hover to find.
@@ -2089,22 +2160,20 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
     }
 }
 
-/// The column a click, hover or region reads for `channel` off a row of `mark`'s
-/// drawn rows, or `None` where those rows do not hold one.
-pub(crate) fn picked_column(mark: &Mark, channel: &str) -> Option<String> {
-    let column = channel_column(mark, channel)?;
+/// What a click, hover or region reads for `channel` off a row of `mark`'s drawn
+/// rows, or `None` where those rows do not hold it.
+pub(crate) fn picked_field(mark: &Mark, channel: &str) -> Option<PickField> {
+    let field = channel_field(mark, channel)?;
     let Some(channels) = grouping_channels(mark) else {
-        return Some(column);
+        return Some(field);
     };
     channels
         .iter()
         .any(|key| {
-            matches!(
-                mark.options.get(*key),
-                Some(ValueOrParamRef::Value(SpecValue::String(name))) if *name == column
-            )
+            crate::transform::channel_output(mark, key)
+                .is_some_and(|output| output.column == field.column)
         })
-        .then_some(column)
+        .then_some(field)
 }
 
 /// The strings of a list option, or of one written as a single string.
@@ -2158,11 +2227,12 @@ fn pick_source(
         interactor.kind,
         InteractorKind::Nearest | InteractorKind::NearestX | InteractorKind::NearestY
     );
-    let column = |mark: &Mark, channel: &String| {
-        picked_column(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
+    let field = |mark: &Mark, channel: &String| {
+        picked_field(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
     };
-    let columns =
-        |mark: &Mark| -> Option<Vec<String>> { channels.iter().map(|c| column(mark, c)).collect() };
+    let picked = |mark: &Mark| -> Option<Vec<PickField>> {
+        channels.iter().map(|c| field(mark, c)).collect()
+    };
     let (before, after) = items.split_at(at);
     let near_first = before.iter().enumerate().rev().chain(
         after
@@ -2174,41 +2244,36 @@ fn pick_source(
         Component::Mark(mark) => Some((
             i,
             ComponentPath(format!("{path}/plot[{i}]/mark[{}]", mark.kind.wire_name())),
-            columns(mark)?,
+            picked(mark)?,
         )),
         _ => None,
     });
-    let Some((mark_at, mark, names)) = marks.next() else {
+    let Some((mark_at, mark, mut picks)) = marks.next() else {
         let drawn = |channel: &String| {
             items
                 .iter()
-                .any(|item| matches!(item, Component::Mark(m) if column(m, channel).is_some()))
+                .any(|item| matches!(item, Component::Mark(m) if field(m, channel).is_some()))
         };
         // Each may be drawn by some mark, and all of them by none.
         let missing = channels.iter().find(|c| !drawn(c)).unwrap_or(&channels[0]);
         return Err(missing.clone());
     };
     let behind = marks
-        .filter(|(i, _, other)| *i < mark_at && *other == names)
+        .filter(|(i, _, other)| *i < mark_at && *other == picks)
         .map(|(_, path, _)| path)
         .collect();
     // `fields:` takes the place of the channels' own columns in the clause.
-    let fields = names_option(interactor, "fields").filter(|f| f.len() == names.len());
+    if let Some(fields) =
+        names_option(interactor, "fields").filter(|fields| fields.len() == picks.len())
+    {
+        for (pick, name) in picks.iter_mut().zip(fields) {
+            pick.clause = ChannelField::Column(name);
+        }
+    }
     Ok(PickSource {
         mark,
         behind,
-        fields: names
-            .into_iter()
-            .enumerate()
-            .map(|(i, column)| PickField {
-                clause: ChannelField::Column(
-                    fields
-                        .as_ref()
-                        .map_or_else(|| column.clone(), |f| f[i].clone()),
-                ),
-                column,
-            })
-            .collect(),
+        fields: picks,
         max_radius: match interactor.options.get("maxRadius") {
             Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => *n as f64,
             Some(ValueOrParamRef::Value(SpecValue::Float(f))) => *f,
@@ -2371,10 +2436,23 @@ pub struct BrushableBinding {
 
 /// Walk the spec tree and build the list of brushable interactor bindings.
 /// Each `(Plot, brushable Interactor)` pair produces one entry.
+///
+/// Read from the text alone, so no value is known to be a date. A session knows,
+/// and calls [`build_brushable_bindings_over`].
 pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
+    build_brushable_bindings_over(spec, &|_, _| false)
+}
+
+/// [`build_brushable_bindings`], where `is_date` says whether a value, its SQL,
+/// is a date or a time in the table a mark's `from` names. A brush over a date
+/// binned as a number compares the number the axis is drawn in.
+pub fn build_brushable_bindings_over(
+    spec: &Spec,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Vec<BrushableBinding> {
     let mut bindings = Vec::new();
     if let Some(root) = &spec.root {
-        collect_brushable_bindings(root, &spec.params, "root", &mut bindings);
+        collect_brushable_bindings(root, &spec.params, is_date, "root", &mut bindings);
     }
     bindings
 }
@@ -2382,6 +2460,7 @@ pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
 fn collect_brushable_bindings(
     component: &Component,
     params: &IndexMap<String, ParamNode>,
+    is_date: &dyn Fn(&str, &str) -> bool,
     path: &str,
     bindings: &mut Vec<BrushableBinding>,
 ) {
@@ -2458,12 +2537,12 @@ fn collect_brushable_bindings(
                             contributor: contributor(&item_path, &spares),
                             selection: pr.0.clone(),
                             kind,
-                            channels: interactor_channels(&p.items, i),
+                            channels: interactor_channels(&p.items, i, is_date),
                             pick,
                         });
                     }
                     Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
-                        collect_brushable_bindings(item, params, &item_path, bindings);
+                        collect_brushable_bindings(item, params, is_date, &item_path, bindings);
                     }
                     _ => {}
                 }
@@ -2471,12 +2550,24 @@ fn collect_brushable_bindings(
         }
         Component::HConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_brushable_bindings(item, params, &format!("{path}/hconcat[{i}]"), bindings);
+                collect_brushable_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/hconcat[{i}]"),
+                    bindings,
+                );
             }
         }
         Component::VConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_brushable_bindings(item, params, &format!("{path}/vconcat[{i}]"), bindings);
+                collect_brushable_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/vconcat[{i}]"),
+                    bindings,
+                );
             }
         }
         _ => {}
@@ -2490,22 +2581,53 @@ fn collect_brushable_bindings(
 /// A `geo` mark's outlines carry no `x` or `y`, so the countries drawn behind a
 /// map's points leave the brush the points' columns
 /// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
-fn interactor_channels(items: &[Component], at: usize) -> ChannelColumns {
-    let (before, after) = items.split_at(at);
-    let field = |key: &str| {
-        before
-            .iter()
-            .rev()
-            .chain(after)
-            .filter_map(|item| match item {
-                Component::Mark(m) if m.kind != MarkKind::Geo => Some(m),
-                _ => None,
-            })
-            .find_map(|m| positional_column(m, key))
-    };
+fn interactor_channels(
+    items: &[Component],
+    at: usize,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> ChannelColumns {
+    let field = |key| interactor_channel(items, at, key, is_date).map(|(_, field)| field);
     ChannelColumns {
         x: field("x"),
         y: field("y"),
+    }
+}
+
+/// The mark whose `key` channel an interactor at `items[at]` reads, and the
+/// field it reads there.
+fn interactor_channel<'a>(
+    items: &'a [Component],
+    at: usize,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<(&'a Mark, ChannelField)> {
+    let (before, after) = items.split_at(at);
+    before
+        .iter()
+        .rev()
+        .chain(after)
+        .filter_map(|item| match item {
+            Component::Mark(m) if m.kind != MarkKind::Geo => Some(m),
+            _ => None,
+        })
+        .find_map(|m| Some((m, positional_column(m, key, is_date)?)))
+}
+
+/// The column of its own rows a plot draws `key` from, for the interactor at
+/// `items[at]`. A computed channel is drawn from the column it is returned in,
+/// whatever it is worked out from.
+fn drawn_column(
+    items: &[Component],
+    at: usize,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let (mark, field) = interactor_channel(items, at, key, is_date)?;
+    match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(_))) => {
+            crate::transform::channel_output(mark, key).map(|output| output.column)
+        }
+        _ => field.column().map(str::to_string),
     }
 }
 
@@ -2530,14 +2652,57 @@ fn interactor_channels(items: &[Component], at: usize) -> ChannelColumns {
 /// would filter rows against a number no row holds. A bin's axis carries
 /// row-level values; an aggregate's does not.
 ///
-/// A literal, a `$param` reference or an expression bound to the channel
-/// itself is not a column a `WHERE` can constrain, so each yields `None`.
-fn positional_column(mark: &Mark, key: &str) -> Option<ChannelField> {
+/// An expression or a transform on the channel is swept by its own SQL when
+/// each row has a value of it. One of a group of rows, or of the rows around a
+/// row, is left out for the reason an aggregate is: another chart's `WHERE`
+/// could not work it out. A literal or a `$param` is nothing to compare with.
+fn positional_column(
+    mark: &Mark,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<ChannelField> {
     match mark.options.get(key)? {
         ValueOrParamRef::Value(SpecValue::String(s)) => Some(ChannelField::Column(s.clone())),
         ValueOrParamRef::Value(SpecValue::Bin { operand, .. }) => Some(operand.into()),
+        ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+            if let (Some((operand, options)), Some(crate::ast::MarkData::From { source, .. })) =
+                (computed.as_bin(), &mark.data)
+            {
+                let value = operand.to_sql().filter(|_| operand.is_row_level());
+                if let Some(value) =
+                    value.filter(|value| options.counts_time(|| is_date(source, value)))
+                {
+                    return Some(ChannelField::Expression(crate::transform::time_as_number(
+                        &value,
+                    )));
+                }
+            }
+            let swept = computed
+                .as_bin()
+                .map_or(&computed.expr, |(operand, _)| operand);
+            match swept {
+                ChannelExpr::Column(name) => Some(ChannelField::Column(name.clone())),
+                expr if expr.is_row_level() => expr.to_sql().map(ChannelField::Expression),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+/// The column `mark` returns `field` in, when its `key` channel is computed from
+/// that field. `None` for a plain column, which is returned under its own name,
+/// and for a field the interactor names in place of the channel's.
+///
+/// A date cut as a number is swept as an expression no channel names here, so it
+/// is `None` too, and its axis stays one of numbers.
+#[must_use]
+pub fn computed_axis_column(mark: &Mark, key: &str, field: &ChannelField) -> Option<String> {
+    let Some(ValueOrParamRef::Value(SpecValue::Transform(_))) = mark.options.get(key) else {
+        return None;
+    };
+    (positional_column(mark, key, &|_, _| false)? == *field)
+        .then(|| crate::transform::computed_column(key))
 }
 
 /// The column named on a channel, for the channels where a name is the only
@@ -2638,9 +2803,18 @@ pub struct PanZoomBinding {
 /// bindings.
 #[must_use]
 pub fn build_pan_zoom_bindings(spec: &Spec) -> Vec<PanZoomBinding> {
+    build_pan_zoom_bindings_over(spec, &|_, _| false)
+}
+
+/// [`build_pan_zoom_bindings`], where `is_date` answers as it does for
+/// [`build_brushable_bindings_over`].
+pub fn build_pan_zoom_bindings_over(
+    spec: &Spec,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Vec<PanZoomBinding> {
     let mut bindings = Vec::new();
     if let Some(root) = &spec.root {
-        collect_pan_zoom_bindings(root, &spec.params, "root", &mut bindings);
+        collect_pan_zoom_bindings(root, &spec.params, is_date, "root", &mut bindings);
     }
     bindings
 }
@@ -2648,6 +2822,7 @@ pub fn build_pan_zoom_bindings(spec: &Spec) -> Vec<PanZoomBinding> {
 fn collect_pan_zoom_bindings(
     component: &Component,
     params: &IndexMap<String, ParamNode>,
+    is_date: &dyn Fn(&str, &str) -> bool,
     path: &str,
     bindings: &mut Vec<PanZoomBinding>,
 ) {
@@ -2664,7 +2839,7 @@ fn collect_pan_zoom_bindings(
                         if split {
                             continue;
                         }
-                        let channels = interactor_channels(&p.items, i);
+                        let channels = interactor_channels(&p.items, i, is_date);
                         let sel_for = |key: &str, active: bool| -> Option<String> {
                             if !active {
                                 return None;
@@ -2707,20 +2882,12 @@ fn collect_pan_zoom_bindings(
                             y_selection: sel_for("y", axes.moves_y()),
                             x_field,
                             y_field,
-                            plot_x_column: channels
-                                .x
-                                .as_ref()
-                                .and_then(ChannelField::column)
-                                .map(str::to_string),
-                            plot_y_column: channels
-                                .y
-                                .as_ref()
-                                .and_then(ChannelField::column)
-                                .map(str::to_string),
+                            plot_x_column: drawn_column(&p.items, i, "x", is_date),
+                            plot_y_column: drawn_column(&p.items, i, "y", is_date),
                         });
                     }
                     Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
-                        collect_pan_zoom_bindings(item, params, &item_path, bindings);
+                        collect_pan_zoom_bindings(item, params, is_date, &item_path, bindings);
                     }
                     _ => {}
                 }
@@ -2728,12 +2895,24 @@ fn collect_pan_zoom_bindings(
         }
         Component::HConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_pan_zoom_bindings(item, params, &format!("{path}/hconcat[{i}]"), bindings);
+                collect_pan_zoom_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/hconcat[{i}]"),
+                    bindings,
+                );
             }
         }
         Component::VConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_pan_zoom_bindings(item, params, &format!("{path}/vconcat[{i}]"), bindings);
+                collect_pan_zoom_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/vconcat[{i}]"),
+                    bindings,
+                );
             }
         }
         _ => {}
@@ -3209,12 +3388,17 @@ pub struct StackedRows {
     pub value_key: &'static str,
 }
 
-/// The plain column `mark` writes under `key`.
-fn plain_column(mark: &Mark, key: &str) -> Option<String> {
-    match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
-        _ => None,
-    }
+/// The column `mark` reads a value of each row from under `key`: the one it
+/// names, or the one its expression is returned in. `None` for a summary, whose
+/// rows are groups.
+fn row_column(mark: &Mark, key: &str) -> Option<String> {
+    let summed = matches!(
+        mark.options.get(key),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) if computed.expr.aggregates()
+    );
+    channel_output(mark, key)
+        .filter(|_| !summed)
+        .map(|output| output.column)
 }
 
 /// The columns of a mark that stacks its rows: [`stacked_bar`] or
@@ -3251,7 +3435,7 @@ pub fn stacked_axis(
         _ => return None,
     };
     let one_stack = !mark.options.contains_key(band) && !writes_an_end(mark, value);
-    (one_stack && plain_column(mark, value).is_some()).then_some(value)
+    (one_stack && row_column(mark, value).is_some()).then_some(value)
 }
 
 /// The columns of an `areaY` or `areaX` that a column splits into series, which
@@ -3275,19 +3459,21 @@ pub fn stacked_area(
         Some(ValueOrParamRef::Param(param)) => params.and_then(|held| held.get(&param.0)),
         None => None,
     };
+    let computed_z = matches!(z, Some(SpecValue::Transform(_)));
     let splits = match Series::read(z) {
         Series::One => false,
         Series::Column(_) => true,
-        Series::ByColour => ["fill", "stroke"].into_iter().any(|key| {
-            plain_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))
-        }),
+        Series::ByColour if computed_z => true,
+        Series::ByColour => ["fill", "stroke"]
+            .into_iter()
+            .any(|key| row_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))),
     };
     if !splits {
         return None;
     }
     Some(StackedRows {
-        band: plain_column(mark, band_key)?,
-        value: plain_column(mark, value_key)?,
+        band: row_column(mark, band_key)?,
+        value: row_column(mark, value_key)?,
         value_key,
     })
 }
@@ -3306,8 +3492,8 @@ pub fn stacked_bar(mark: &Mark) -> Option<StackedRows> {
         return None;
     }
     Some(StackedRows {
-        band: plain_column(mark, band_key)?,
-        value: plain_column(mark, value_key)?,
+        band: row_column(mark, band_key)?,
+        value: row_column(mark, value_key)?,
         value_key,
     })
 }
@@ -3333,12 +3519,19 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     };
     let facets = crate::layout::named_mark_facets(mark);
     let is_grouped_col = |col: &str| col == group_column || facets.columns().contains(&col);
-    let names_group = match mark.options.get(value) {
-        Some(ValueOrParamRef::Value(SpecValue::String(col))) => is_grouped_col(col),
-        Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column })) => {
+    // `{sum: wind}` over the group `wind` is computed under a name of its own, so
+    // it is read here as the map the spec wrote.
+    let written = match mark.options.get(value) {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => Some(&computed.written),
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        _ => None,
+    };
+    let names_group = match written {
+        Some(SpecValue::String(col)) => is_grouped_col(col),
+        Some(SpecValue::Aggregate { func, column }) => {
             *func != AggregateFunc::Count && column.as_deref().is_some_and(is_grouped_col)
         }
-        Some(ValueOrParamRef::Value(SpecValue::Object(map))) if map.len() == 1 => {
+        Some(SpecValue::Object(map)) if map.len() == 1 => {
             map.iter().next().is_some_and(|(k, v)| {
                 matches!(
                     (AggregateFunc::from_wire(k), v),
@@ -3400,16 +3593,22 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 }
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
-/// `line`, `area` or `text` with an aggregate on one axis. Its rows are groups, so it
+/// `line`, `area` or `text` with an aggregate on one axis; or any mark with a transform
+/// that groups its rows. Its rows are groups, so it
 /// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
-    mark.kind.band_aggregate_axes().is_none()
-        && mark.kind.summary_axes().iter().any(|(value, _)| {
-            matches!(
-                mark.options.get(*value),
-                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
-            )
-        })
+    let groups = mark.options.values().any(|value| {
+        matches!(value, ValueOrParamRef::Value(SpecValue::Transform(computed))
+            if computed.expr.aggregates())
+    });
+    groups
+        || mark.kind.band_aggregate_axes().is_none()
+            && mark.kind.summary_axes().iter().any(|(value, _)| {
+                matches!(
+                    mark.options.get(*value),
+                    Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                )
+            })
 }
 
 /// Whether `mark` can honour a plot's `select: highlight`.
@@ -6898,6 +7097,73 @@ plot:
         );
         assert_eq!(columns(&found[0].1), ["kind"]);
         assert_eq!(columns(&found[1].1), ["kind"]);
+    }
+
+    /// A mark with a computed channel and an aggregate is grouped by every other
+    /// channel, so its rows hold them all.
+    #[test]
+    fn a_pick_reads_the_channels_a_computed_mark_is_grouped_by() {
+        let (found, _) = picks(
+            "- { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, z: shop }\n\
+             - { select: toggle, channels: [y, z], as: $sel }\n",
+        );
+        assert_eq!(
+            found[0].1.fields,
+            [
+                PickField {
+                    column: "__bf_ch_y".to_string(),
+                    clause: ChannelField::Expression("upper(kind)".to_string()),
+                },
+                PickField {
+                    column: "shop".to_string(),
+                    clause: ChannelField::Column("shop".to_string()),
+                },
+            ]
+        );
+    }
+
+    /// Another chart's `WHERE` has no way to work out a value of a group of
+    /// rows or of the rows around one, and a bin is a span.
+    #[test]
+    fn a_pick_reads_no_computed_channel_a_clause_cannot_compare() {
+        for channel in [
+            "{ sql: \"sum(a)\" }",
+            "{ sum: a, orderby: b }",
+            "{ bin: a, step: 5 }",
+        ] {
+            let (found, warnings) = picks(&format!(
+                "- {{ mark: dot, data: {{ from: t }}, x: {channel}, y: b }}\n\
+                 - {{ select: toggleX, as: $sel }}\n"
+            ));
+            assert!(found.is_empty(), "{channel}: {found:?}");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+                "{channel}: {warnings:?}"
+            );
+        }
+    }
+
+    /// Two marks return a computed `y` under one name, and are the same column
+    /// only when they compute the same thing.
+    #[test]
+    fn a_mark_behind_computes_the_same_value() {
+        let bar = |y: &str| {
+            format!(
+                "- {{ mark: barX, data: {{ from: t }}, x: {{ count: }}, y: {{ sql: \"{y}\" }} }}\n"
+            )
+        };
+        let (found, _) = picks(&format!(
+            "{}{}{}- {{ select: toggleY, as: $sel }}\n",
+            bar("upper(kind)"),
+            bar("lower(kind)"),
+            bar("upper(kind)")
+        ));
+        assert_eq!(
+            found[0].1.behind,
+            [ComponentPath("root/plot[0]/mark[barX]".to_string())]
+        );
     }
 
     #[test]

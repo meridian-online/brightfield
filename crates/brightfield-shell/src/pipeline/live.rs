@@ -23,13 +23,14 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::contributor::from_plot;
 use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::expr::without_source;
 use brightfield_spec::layout::{
     collect_plot_nodes, resolve_fixed_domains, resolve_plot_stack_offset, Rect, StackOffset,
     STACK_OFFSET_KEY,
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::{collect_marks_with_paths, selection_node};
+use brightfield_sql::emit::{collect_marks_with_paths, interpolate_params, selection_node};
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -877,6 +878,11 @@ impl LiveDashboard {
                         if matches!(
                             mark.options.get("y"),
                             Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin { .. }))
+                        ) || matches!(
+                            mark.options.get("y"),
+                            Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                                SpecValue::Transform(computed)
+                            )) if computed.as_bin().is_some()
                         )
                 )
             })
@@ -962,12 +968,11 @@ impl LiveDashboard {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let mut saved_selections: Vec<(String, ComponentPath, Predicate)> = Vec::new();
-        for (name, contribs) in self.coordinator.session().current_selections() {
-            for (contrib, pred) in contribs {
-                saved_selections.push((name.clone(), contrib.clone(), pred.clone()));
-            }
-        }
+        let saved_selections = self
+            .coordinator
+            .session()
+            .selection_contributions()
+            .to_vec();
         for (old_k, _) in &saved_nav {
             self.coordinator
                 .session_mut()
@@ -1571,7 +1576,7 @@ impl LiveDashboard {
     /// to a selection follows that selection's current interval in
     /// `view_extents` and the session's `navigation_extents`.
     fn sync_pan_zoom_from_selections(&mut self) {
-        let bindings = build_pan_zoom_bindings(&self.spec);
+        let bindings = self.coordinator.session().pan_zoom_bindings();
         if bindings.is_empty() {
             return;
         }
@@ -2207,9 +2212,11 @@ impl LiveDashboard {
 
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
-    /// clause ([`Self::selection_clauses`]). A selection that only highlights,
-    /// or one the rows mark is not filtered by, leaves those rows as they are,
-    /// so it is not a narrowing however much it holds.
+    /// clause ([`Self::selection_clauses`]). One written `empty: true` that
+    /// holds no clause keeps the rows out as well, but there is no selection to
+    /// clear, so it is not a narrowing. Neither is a selection that only
+    /// highlights, or one the rows mark is not filtered by, which leaves those
+    /// rows as they are.
     #[must_use]
     pub fn rows_narrowed(&self) -> bool {
         let Some((_, Some(by))) = self.rows_read() else {
@@ -2295,6 +2302,18 @@ impl LiveDashboard {
         self.clauses_apart_from(&skip)
     }
 
+    /// Whether a gesture on a chart holds a clause in the selection the rows
+    /// read at [`Self::rows_mark`] are filtered by: what a control that clears
+    /// or keeps the chart's selection acts on.
+    #[must_use]
+    pub fn rows_selected_on_a_chart(&self) -> bool {
+        self.rows_selection().is_some_and(|by| {
+            self.chart_gesture_clauses()
+                .iter()
+                .any(|(name, _)| *name == by)
+        })
+    }
+
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,
     /// when that mark names one.
     #[must_use]
@@ -2305,37 +2324,64 @@ impl LiveDashboard {
     /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
     /// the clause the selection that mark is filtered by holds, without the
     /// contributors named in `skip`. `None` when the mark is filtered by no
-    /// selection, or the selection holds no clause apart from theirs.
+    /// selection, or the selection holds no clause apart from theirs. One
+    /// written `empty: true` is `FALSE` until something is selected.
     #[must_use]
     pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
         let by = self.rows_selection()?;
-        self.clauses_apart_from(skip)
-            .into_iter()
-            .find(|(name, _)| *name == by)
-            .map(|(_, clause)| clause.to_string())
+        self.clause_apart_from(&by, skip)
+            .map(|clause| self.clause_sql(&clause))
+    }
+
+    /// `clause` as SQL to run away from the page. A brush over an expression holds
+    /// the expression with its params still named, so that the charts it
+    /// filters follow them; text that leaves the page holds their present
+    /// values instead. The table it was read over is not called `source` there,
+    /// so that name is left out too. A clause with a query anywhere in it keeps
+    /// the name throughout, in the brushes joined to it as well, and needs a table
+    /// of that name to run over ([`without_source`]).
+    #[must_use]
+    pub fn clause_sql(&self, clause: &Predicate) -> String {
+        without_source(&interpolate_params(
+            &clause.to_string(),
+            self.coordinator.session().current_params(),
+        ))
     }
 
     /// [`Self::selection_clauses`] without the clauses of the contributors
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
-        let mut held: Vec<(String, Predicate)> = self
-            .coordinator
-            .session()
-            .current_selections()
+        let live = self.coordinator.session().current_selections();
+        let mut held: Vec<(String, Predicate)> = live
             .iter()
-            .filter_map(|(name, contributors)| {
-                let node = selection_node(&self.spec, name)?;
-                let by_source: Vec<(String, Predicate)> = contributors
-                    .iter()
-                    .filter(|(path, _)| !skip.contains(&path.0.as_str()))
-                    .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
-                    .collect();
-                let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
-                (clause != Predicate::True).then(|| (name.clone(), clause))
-            })
+            .filter(|(_, contributors)| !contributors.is_empty())
+            .filter_map(|(name, _)| Some((name.clone(), self.clause_apart_from(name, skip)?)))
             .collect();
         held.sort_by(|(a, _), (b, _)| a.cmp(b));
         held
+    }
+
+    /// What the selection `name` lets through, without the clauses of the
+    /// contributors named in `skip`. `None` when it narrows no rows, and when
+    /// the clauses it holds are the skipped ones.
+    ///
+    /// One nobody has touched holds no clause and still lets no row through
+    /// when it is written `empty: true`, so it is answered here and is absent
+    /// from [`Self::selection_clauses`].
+    fn clause_apart_from(&self, name: &str, skip: &[&str]) -> Option<Predicate> {
+        let node = selection_node(&self.spec, name)?;
+        let live = self.coordinator.session().current_selections();
+        let contributors = live.get(name).map_or(&[][..], |held| held.as_slice());
+        let by_source: Vec<(String, Predicate)> = contributors
+            .iter()
+            .filter(|(path, _)| !skip.contains(&path.0.as_str()))
+            .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
+            .collect();
+        if by_source.is_empty() && !contributors.is_empty() {
+            return None;
+        }
+        let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
+        (clause != Predicate::True).then_some(clause)
     }
 
     /// The clause `contributor` is currently holding in the selection `name`,

@@ -156,6 +156,15 @@ pub enum ParseWarning {
         name: String,
     },
 
+    /// A channel names a transform whose arguments or options cannot be read:
+    /// `argmax` of one column, a window frame of three bounds.
+    MalformedTransform {
+        /// The channel it is on.
+        channel: String,
+        /// The transform's name, as a spec writes it.
+        transform: String,
+    },
+
     /// A plot-level inset attribute (`inset`, `xInset`, `yInset`,
     /// `xInsetLeft`/`xInsetRight`/`yInsetTop`/`yInsetBottom`) carried a value
     /// that is neither a literal number nor a `$param` reference. The attribute
@@ -701,10 +710,10 @@ pub enum ParseWarning {
         missing: Vec<String>,
     },
 
-    /// A channel the renderer maps carried a single-key **transform** map —
-    /// `x: {bin: t}`, `y: {count:}` — that no lowerer computes. The channel is
-    /// held in the AST as a plain object, the renderer's channel extraction
-    /// finds no column in it, and the mark draws nothing at all.
+    /// A channel the renderer maps carried a map that is not computed: one
+    /// whose key is not a transform's, or an aggregate on a mark that cannot take one
+    /// ([`crate::transform::takes_aggregate`]). The renderer finds no column in
+    /// it, and the mark draws nothing at all.
     ///
     /// Distinct from [`ParseWarning::UnconsumedMarkOption`], which is about a
     /// *key* nothing reads. Here the key is one the renderer very much reads;
@@ -730,12 +739,8 @@ pub enum ParseWarning {
     /// does not say so; see `shadowed_colour` for why that is a warning and
     /// not a refusal.
     ///
-    /// **It offers no remedy, because there is none.** The obvious one —
-    /// `z: {name}` to mean the column — is dead advice: `z` is in
-    /// `GROUPING_CHANNEL_FIELDS`, so it refuses the lift, and nothing
-    /// downstream reads it either (`brightfield-render`'s `Channel` has no `z`
-    /// variant and no `"z"` arm in `from_wire`). A spec that takes the advice
-    /// draws a blank frame.
+    /// **It offers no remedy.** `z: {name}` splits the bars by the column, and
+    /// cannot colour them by it.
     ///
     /// **The bars are painted the named colour.** `brightfield_render`'s
     /// `ChannelMap::from_mark` binds a colour-channel string this module
@@ -958,6 +963,11 @@ impl fmt::Display for ParseWarning {
                 f,
                 "The aggregate `{name}` on `{field}` is not recognised, so Brightfield ignored \
                  `{field}`."
+            ),
+            Self::MalformedTransform { channel, transform } => write!(
+                f,
+                "The calculation `{transform}` on `{channel}` is not written in a way Brightfield \
+                 can read, so it ignored `{channel}`. Check its values and options."
             ),
             Self::NonNumericInset { attribute } => write!(
                 f,
@@ -1338,6 +1348,10 @@ mod tests {
                 field: s("fill"),
                 name: s("stdev"),
             },
+            W::MalformedTransform {
+                channel: s("y"),
+                transform: s("argmax"),
+            },
             W::NonNumericInset {
                 attribute: s("xInsetLeft"),
             },
@@ -1491,7 +1505,7 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 51, "one of each variant");
+        assert_eq!(all.len(), 52, "one of each variant");
         // A sentence of its own, for the same variant.
         let untrusted = ParseWarning::PicturesLeftOut {
             missing: 40,

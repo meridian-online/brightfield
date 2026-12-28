@@ -28,8 +28,11 @@
 //!   (`count(*) AS …`), or the plan is a scalar aggregate with no grouping keys
 //!   at all. There is no such column below the `GROUP BY` to filter on, and
 //!   filtering above would drop finished bins by their own height, which is not
-//!   what "show me this range" means. The axis is dropped: nothing is emitted
-//!   for it, the mark still draws, and the scale override crops it visually.
+//!   what "show me this range" means. A mark whose channel holds a window over
+//!   the grouped rows, a running total or a rank, is declined too: over the
+//!   groups in view alone it has other values. The axis is dropped: nothing is
+//!   emitted for it, the mark still draws, and the scale override crops it
+//!   visually.
 //!
 //! Declining is a BAIL, not an error. A navigation gesture must never take a
 //! chart down.
@@ -53,7 +56,7 @@
 //! in and the reason this paragraph exists.
 
 use crate::cube::find_top_level_as;
-use crate::ir::{Predicate, QueryPlan, ScalarValue};
+use crate::ir::{AggregateExpr, Predicate, QueryPlan, ScalarValue};
 use crate::lower::quoted_name;
 use crate::passes::Pass;
 
@@ -66,6 +69,41 @@ pub struct AxisFilter {
     pub min: f64,
     /// Inclusive upper bound.
     pub max: f64,
+    /// What the column holds, which decides how the bounds are written.
+    pub kind: AxisKind,
+}
+
+/// What a navigated axis's column holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AxisKind {
+    /// Numbers, compared as they are.
+    #[default]
+    Number,
+    /// Dates or times, whose bounds are microseconds: DuckDB compares no date
+    /// with a number.
+    Time {
+        /// Whether they carry a time zone. A bound without one would be read in
+        /// the session's own zone.
+        zoned: bool,
+    },
+}
+
+impl AxisFilter {
+    /// The bounds as the axis's own column is compared with them.
+    fn bounds(&self) -> (ScalarValue, ScalarValue) {
+        let (lo, hi) = (self.min.floor() as i64, self.max.ceil() as i64);
+        match self.kind {
+            AxisKind::Number => (ScalarValue::Float(self.min), ScalarValue::Float(self.max)),
+            AxisKind::Time { zoned: false } => (
+                ScalarValue::TimestampMicros(lo),
+                ScalarValue::TimestampMicros(hi),
+            ),
+            AxisKind::Time { zoned: true } => (
+                ScalarValue::TimestampTzMicros(lo),
+                ScalarValue::TimestampTzMicros(hi),
+            ),
+        }
+    }
 }
 
 /// Where one axis's navigation predicate can honestly go in a lowered plan.
@@ -100,8 +138,20 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Filter { input, .. } => axis_pushdown(input, column),
-        QueryPlan::Aggregation { group_by, .. } => {
-            if group_by.iter().any(|expr| group_key_provides(expr, column)) {
+        QueryPlan::Aggregation {
+            input,
+            group_by,
+            aggregates,
+        } => {
+            if aggregates.iter().any(runs_over_groups) {
+                return Pushdown::Decline;
+            }
+            // A computed channel's column is not one of the source's, so a key
+            // worked out in the grouping itself leaves nothing beneath it for
+            // a predicate to name.
+            let in_scope =
+                !brightfield_spec::transform::is_computed_column(column) || computes(input, column);
+            if in_scope && group_by.iter().any(|expr| group_key_provides(expr, column)) {
                 Pushdown::UnderGroupBy
             } else {
                 Pushdown::Decline
@@ -120,6 +170,32 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         // are literal mark data, never filtered by a plot navigation viewport.
         QueryPlan::InlineRows { .. } | QueryPlan::Singleton { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
+    }
+}
+
+/// Whether an output is a channel's own window over the grouped rows, a running
+/// total or a rank: over fewer groups it has other values, so a pan would
+/// change it. The edges of a stack are windows too, each within one bar, and
+/// are worked out again over the rows in view.
+fn runs_over_groups(output: &AggregateExpr) -> bool {
+    let AggregateExpr::Raw(text) = output else {
+        return false;
+    };
+    find_top_level_as(text).is_some_and(|at| {
+        let column = text[at + 4..].trim().trim_matches('"');
+        brightfield_spec::transform::is_computed_column(column)
+            && brightfield_spec::transform::text_has_window(&text[..at])
+    })
+}
+
+/// Whether the rows of `plan` have a computed channel's `column`.
+fn computes(plan: &QueryPlan, column: &str) -> bool {
+    match plan {
+        QueryPlan::Compute { input, columns, .. } => {
+            columns.iter().any(|expr| group_key_provides(expr, column)) || computes(input, column)
+        }
+        QueryPlan::Filter { input, .. } => computes(input, column),
+        _ => false,
     }
 }
 
@@ -233,8 +309,8 @@ impl NavigationFilterPass {
 
     /// Create a pass from optional x/y axis specifications.
     ///
-    /// This is the primary constructor used by the engine layer, translating
-    /// ViewExtent's `Option<(f64, f64)>` per axis into filter specs.
+    /// Both axes are taken as numbers. The engine layer builds its filters with
+    /// [`Self::new`], which says what each axis holds.
     pub fn from_extents(x: Option<(&str, f64, f64)>, y: Option<(&str, f64, f64)>) -> Self {
         let mut filters = Vec::new();
         if let Some((col, min, max)) = x {
@@ -242,6 +318,7 @@ impl NavigationFilterPass {
                 column: col.to_string(),
                 min,
                 max,
+                kind: AxisKind::Number,
             });
         }
         if let Some((col, min, max)) = y {
@@ -249,6 +326,7 @@ impl NavigationFilterPass {
                 column: col.to_string(),
                 min,
                 max,
+                kind: AxisKind::Number,
             });
         }
         Self { filters }
@@ -311,17 +389,19 @@ impl NavigationFilterPass {
         let mut out = Vec::with_capacity(self.filters.len());
         for f in &self.filters {
             match axis_pushdown(plan, &f.column) {
-                // The quoting matches `Pass::apply`'s predicate exactly, and
-                // `ScalarValue::Float`'s literal is `f64::to_string` — the same
-                // text the `{}` in `apply` writes. The two forms render
+                // The quoting matches `Pass::apply`'s predicate exactly, and both
+                // write the bounds `AxisFilter::bounds` gives. The two forms render
                 // byte-identically; `a_cube_clause_renders_exactly_what_the_pass_emits`
                 // holds them to it.
-                Pushdown::UnderGroupBy => out.push(Predicate::Interval {
-                    column: quoted_name(&f.column),
-                    lo: ScalarValue::Float(f.min),
-                    hi: ScalarValue::Float(f.max),
-                    meta: None,
-                }),
+                Pushdown::UnderGroupBy => {
+                    let (lo, hi) = f.bounds();
+                    out.push(Predicate::Interval {
+                        column: quoted_name(&f.column),
+                        lo,
+                        hi,
+                        meta: None,
+                    });
+                }
                 Pushdown::Decline => {}
                 Pushdown::Top => return None,
             }
@@ -339,9 +419,10 @@ impl Pass for NavigationFilterPass {
         let mut result = plan;
         for filter in &self.filters {
             let quoted = quoted_name(&filter.column);
+            let (lo, hi) = filter.bounds();
             let predicate = Predicate::And(vec![
-                Predicate::Expr(format!("{quoted} >= {}", filter.min)),
-                Predicate::Expr(format!("{quoted} <= {}", filter.max)),
+                Predicate::Expr(format!("{quoted} >= {}", lo.to_sql_literal())),
+                Predicate::Expr(format!("{quoted} <= {}", hi.to_sql_literal())),
             ]);
             result = match axis_pushdown(&result, &filter.column) {
                 Pushdown::Top => QueryPlan::Filter {
@@ -477,7 +558,7 @@ mod tests {
     // Aggregating plans — the placement that makes zoom and brush agree
     // -----------------------------------------------------------------------
 
-    use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, SortDir};
+    use crate::ir::{AggregateCall, AggregateFunction, SortDir};
 
     /// The shape every binning lowerer emits: `ORDER BY` over a `GROUP BY`
     /// whose key is a computed bin centre aliased BACK to the channel column,
@@ -673,12 +754,19 @@ mod tests {
     /// would give no sign of it. So they are compared as rendered SQL.
     #[test]
     fn a_cube_clause_renders_exactly_what_the_pass_emits() {
-        for (lo, hi) in [
-            (2.0_f64, 4.0_f64),
-            (0.1, 0.30000000000000004),
-            (-1.5e-7, 12345.678901234567),
+        for (min, max, kind) in [
+            (2.0_f64, 4.0_f64, AxisKind::Number),
+            (0.1, 0.30000000000000004, AxisKind::Number),
+            (-1.5e-7, 12345.678901234567, AxisKind::Number),
+            (1.5e15, 1.6e15, AxisKind::Time { zoned: false }),
+            (1.5e15, 1.6e15, AxisKind::Time { zoned: true }),
         ] {
-            let pass = NavigationFilterPass::from_extents(Some(("latency", lo, hi)), None);
+            let pass = NavigationFilterPass::new(vec![AxisFilter {
+                column: "latency".to_string(),
+                min,
+                max,
+                kind,
+            }]);
             let plan = binned_density_plan();
 
             // What `apply` lands, extracted from the plan it built.
@@ -698,7 +786,7 @@ mod tests {
                 rendered(clauses[0].clone()),
                 rendered(predicate.clone()),
                 "the cube's active clause and the emitted predicate must be the \
-                 same filter over [{lo}, {hi}]"
+                 same filter over [{min}, {max}]"
             );
         }
     }

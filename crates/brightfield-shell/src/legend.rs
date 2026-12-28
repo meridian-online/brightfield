@@ -581,7 +581,7 @@ pub(crate) fn declare_legends(
                         .legends
                         .opacity_data
                         .as_ref()
-                        .map(|(column, _)| column.clone()),
+                        .map(|(column, _)| plot.column_label(column).to_string()),
                     _ => plot_at_path(spec, &plot.path)
                         .and_then(|node| plot_legend_column(node, channel)),
                 },
@@ -981,7 +981,7 @@ pub fn legend_name(plot: &PlotHandle) -> Option<&str> {
     }
     let column = plot.fill_column.as_deref();
     if let Some(column) = column.filter(|column| *column != COUNT_COLUMN) {
-        return Some(column);
+        return Some(plot.column_label(column));
     }
     let transform = plot.marks.iter().find_map(|kind| match kind {
         MarkKind::Heatmap | MarkKind::DenseLine | MarkKind::RasterTile => Some(DENSITY_NAME),

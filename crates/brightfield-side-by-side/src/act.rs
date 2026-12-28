@@ -534,12 +534,16 @@ fn navigate(action: &Action, plot: &PlotHandle) -> Doing {
         }
     }
     let mut ends = action.selections.iter().filter_map(|s| numbers(&s.value));
-    let axis = |column: Option<&String>, ends: Option<[f64; 2]>| {
-        let ([a, b], column) = (ends?, column?);
-        Some(AxisExtent::new(column, a.min(b), a.max(b)))
+    let axis = |channel: Channel, column: Option<&String>, ends: Option<[f64; 2]>| {
+        // The capture holds a time in milliseconds, and an axis in microseconds.
+        let [a, b] = ends?.map(|v| match plot.scales.get(channel) {
+            Some(Scale::Time { .. }) => v * 1000.0,
+            _ => v,
+        });
+        Some(AxisExtent::new(column?, a.min(b), a.max(b)))
     };
-    let x = axis(plot.x_column.as_ref(), ends.next());
-    let y = axis(plot.y_column.as_ref(), ends.next());
+    let x = axis(Channel::X, plot.x_column.as_ref(), ends.next());
+    let y = axis(Channel::Y, plot.y_column.as_ref(), ends.next());
     if x.is_none() && y.is_none() {
         return Doing::Unable("the plot does not pan or zoom".to_string());
     }

@@ -125,7 +125,7 @@ pub enum ParseError {
     },
 
     /// A param declaration is structurally malformed.
-    #[error("malformed param definition `{name}`{location}", location = span.map_or(String::new(), |s| format!(" at byte {}", s.offset)))]
+    #[error("malformed param definition `{name}`{location}: {detail}", location = span.map_or(String::new(), |s| format!(" at byte {}", s.offset)))]
     MalformedParamDef {
         /// Name of the param that failed to parse.
         name: String,

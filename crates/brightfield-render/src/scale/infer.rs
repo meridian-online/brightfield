@@ -157,10 +157,11 @@ pub fn merge_linear_scale(
     );
 }
 
-/// [`merge_linear_scale`] for a mark whose cells reach past the values it
-/// holds, on an axis that may be one of time: a time scale widens to
-/// `[min, max]`, in microseconds. Only a mark that measured `min` and `max` in
-/// the axis's own column may call it, since a number is not a time.
+/// [`merge_linear_scale`] for a mark that is drawn past the values its scale
+/// was inferred from, a bar to its high edge or a cell to its own, on an axis
+/// that may be one of time: a time scale widens to `[min, max]`, in
+/// microseconds. Only a mark that measured `min` and `max` in the axis's own
+/// column may call it, since a number is not a time.
 pub(crate) fn merge_cell_extent(
     set: &mut ScaleSet,
     channel: Channel,

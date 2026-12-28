@@ -787,6 +787,21 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
     CONSUMED_MARK_OPTION_KEYS.contains(&key)
 }
 
+/// Whether a constant `src` is an address and not a column's name, as Plot tells
+/// them apart: a path (`./a.png`, `/a.png`) or one that starts with `blob:`,
+/// `data:`, `file:`, `http:` or `https:`.
+#[must_use]
+pub fn is_picture_address(src: &str) -> bool {
+    if src.trim_start_matches('.').starts_with('/') {
+        return true;
+    }
+    src.split_once(':').is_some_and(|(scheme, _)| {
+        ["blob", "data", "file", "http", "https"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
+}
+
 /// The specialist marks painted as pictures.
 const PICTURES: [&str; 3] = ["image", "denseLine", "rasterTile"];
 
@@ -804,8 +819,8 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         "stroke" => mark == "text" || PICTURES.contains(&mark),
         // A mesh is lines, and takes no fill.
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
-        // Both draw the count of rows in each cell, whatever `fill` asks for.
-        "fill" => matches!(mark, "heatmap" | "raster" | "image"),
+        // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
+        "fill" => matches!(mark, "heatmap" | "image"),
         "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "contour" | "image"),
         // A picture has no fill or edge of its own.
         "paintOrder" => PICTURES.contains(&mark),
@@ -1027,8 +1042,8 @@ const CSS_COLOUR_KEYWORDS: &[(&str, Option<[u8; 3]>)] = &[
 /// `parse::transforms::binned_histogram` for why a grouped one may not be); and
 /// `brightfield_render::channel::ChannelMap::from_mark` binds such a string as
 /// the mark's constant ink instead of as a column name. Unrecognised ⇒ treated
-/// as a column, which is the safe direction: the spec keeps its
-/// uncomputed-transform diagnostic instead of drawing a lie.
+/// as a column, which is the safe direction: a missing column is reported, and
+/// a wrong colour is not.
 ///
 /// **Recognising a literal is not the same as being able to paint it.** This
 /// answers "is it a colour, or a column"; [`css_colour_keyword_rgb`] answers

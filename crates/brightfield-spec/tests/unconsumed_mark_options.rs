@@ -211,18 +211,21 @@ fn no_shipped_example_silently_ignores_an_option() {
     );
 }
 
-/// `dot` draws constant, column, and `$param` radii, so those stay silent; a
-/// map transform such as `{sql: ...}` or `{count:}` on `dot` is not lowered
-/// and must still be reported (verified on `earthquakes-globe.yaml`).
+/// `dot` draws constant, column, `$param` and computed radii, so those stay
+/// silent, while a map that names no transform is still reported.
 #[test]
-fn dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent() {
+fn dot_r_reads_transforms_and_still_warns_on_a_map_that_names_none() {
     let globe = unconsumed(include_str!(
         "../vendor/mosaic-specs/yaml/earthquakes-globe.yaml"
     ));
     assert!(
-        globe.contains("dot:r") && globe.contains("dot:r.sql"),
-        "earthquakes-globe dot r:{{sql:}} transform must still warn: {globe:?}"
+        !globe.iter().any(|key| key.starts_with("dot:r")),
+        "earthquakes-globe's dot r: {{sql:}} is computed: {globe:?}"
     );
+    let unread = unconsumed(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: { radius: 4 }\n",
+    );
+    assert!(unread.contains("dot:r"), "{unread:?}");
     let plain = unconsumed(
         "params:\n  rad: 5\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: 4\n\
          \x20 - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: pop\n\
@@ -278,6 +281,60 @@ fn dot_channels_mapping_stays_silent_while_unreadable_shapes_warn() {
         non_string.contains("dot:channels"),
         "non-string channel value on dot must warn: {non_string:?}"
     );
+}
+
+/// An aggregate on `opacity` is read by a mark that groups its rows. Any other
+/// draws at full opacity, and says the setting was not used.
+#[test]
+fn an_aggregate_on_opacity_is_named_where_no_mark_reads_it() {
+    let said = |mark: &str, opacity: &str| {
+        let yaml = format!(
+            "data:\n  t: [{{ x: 1, y: 2, v: 3 }}]\nplot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: x, y: y, opacity: {opacity} }}\n"
+        );
+        parse_spec(&yaml, Format::Yaml)
+            .expect("parses")
+            .warnings
+            .iter()
+            .filter(|w| w.to_string().contains("opacity"))
+            .count()
+    };
+    for mark in ["hexbin", "raster"] {
+        assert_eq!(said(mark, "{ avg: v }"), 1, "{mark}");
+        assert_eq!(said(mark, "{ sql: v / 10 }"), 1, "{mark}");
+    }
+    assert_eq!(said("dot", "{ avg: v }"), 0);
+    assert_eq!(said("dot", "{ sql: v / 10 }"), 0);
+}
+
+/// An aggregate on an option of a mark that groups no rows is named once, and a
+/// value calculated for each row is read and not named.
+#[test]
+fn an_aggregate_on_a_mark_that_groups_no_rows_is_named() {
+    let said = |mark: &str, option: &str| {
+        let yaml = format!(
+            "data:\n  t: [{{ x: 1, y: 2, v: 3, c: a }}]\nplot:\n  - {{ mark: {mark}, data: {{ from: t }}, y: y, {option} }}\n"
+        );
+        parse_spec(&yaml, Format::Yaml)
+            .expect("parses")
+            .warnings
+            .len()
+    };
+    for (mark, option) in [
+        ("rasterTile", "x: x, weight: { sum: v }"),
+        ("denseLine", "x: x, z: { max: c }"),
+        ("denseLine", "x: x, z: { sql: max(c) }"),
+        ("denseLine", "x: { max: x }"),
+        ("denseLine", "x: { sql: max(x) }"),
+    ] {
+        assert_eq!(said(mark, option), 1, "{mark} {option}");
+    }
+    for (mark, option) in [
+        ("rasterTile", "x: x, weight: { sql: v * 9 }"),
+        ("denseLine", "x: x, z: { sql: upper(c) }"),
+        ("denseLine", "x: { sql: x * 2 }"),
+    ] {
+        assert_eq!(said(mark, option), 0, "{mark} {option}");
+    }
 }
 
 /// An option other marks read is named on the ones that pass over it, and what

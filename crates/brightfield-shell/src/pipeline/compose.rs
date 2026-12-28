@@ -38,7 +38,8 @@ use brightfield_render::scene::{
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
-    build_brushable_bindings, build_pan_zoom_bindings, rows_page, ChannelField, ComponentPath,
+    build_brushable_bindings, build_pan_zoom_bindings, computed_axis_column, rows_page,
+    ChannelField, ComponentPath,
 };
 use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
@@ -60,7 +61,7 @@ use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
 
-use super::handles::{hover_layer, shape_layer, PlotHandle};
+use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
@@ -254,6 +255,7 @@ fn skipped_plot_handle(
         undrawn_splits: Vec::new(),
         navigated_empty: false,
         fill_column: None,
+        column_labels: Vec::new(),
         legend_declared: false,
         legend_label: brightfield_spec::layout::AxisTitle::Derive,
         legend_below: None,
@@ -325,11 +327,21 @@ pub(super) struct Unselected {
 /// source rows. A fitted line answers one row whatever it is fitted to, and
 /// over no rows the extents in it are null
 /// (the fitted line in
-/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
+/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`). So does
+/// a mark placed by aggregates alone, whose place is then null.
 fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
     let fitted = matches!(kind, MarkKind::RegressionX | MarkKind::RegressionY);
+    let unplaced = |batch: &RecordBatch| {
+        batch.num_rows() == 1
+            && ["x", "x1", "x2", "y", "y1", "y2"].iter().any(|axis| {
+                batch
+                    .column_by_name(&brightfield_spec::transform::computed_column(axis))
+                    .is_some_and(|at| at.null_count() == 1)
+            })
+    };
     batches.iter().all(|batch| {
         batch.num_rows() == 0
+            || unplaced(batch)
             || fitted
                 && batch
                     .column_by_name("x_min")
@@ -541,8 +553,12 @@ pub(super) fn compose_from_results(
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let standalone_legends = brightfield_spec::layout::collect_legend_nodes(spec);
-    let brushable = build_brushable_bindings(spec);
-    let pan_zoom_all = build_pan_zoom_bindings(spec);
+    let brushable = session.map_or_else(
+        || build_brushable_bindings(spec),
+        Session::brushable_bindings,
+    );
+    let pan_zoom_all =
+        session.map_or_else(|| build_pan_zoom_bindings(spec), Session::pan_zoom_bindings);
     let mark_paths: Vec<String> = collect_marks_with_paths(spec)
         .into_iter()
         .map(|(_, path)| path)
@@ -710,6 +726,7 @@ pub(super) fn compose_from_results(
             let mut plot_group_column: Option<String> = None;
             let mut plot_fill_column: Option<String> = None;
             let mut plot_stroke_column: Option<String> = None;
+            let mut plot_column_labels: Vec<(String, String)> = Vec::new();
             // The marks this plot DREW, in draw order — the candidates a hover can
             // read. A mark the engine refused is not on screen, so a pointer
             // cannot be resting on it, and offering it here would hand a reader a
@@ -737,6 +754,14 @@ pub(super) fn compose_from_results(
                 };
                 plot_marks.push(kinds[mi]);
                 drawn.push(mi);
+                for labelled in computed_labels(&channel_maps[mi]) {
+                    if !plot_column_labels
+                        .iter()
+                        .any(|(column, _)| *column == labelled.0)
+                    {
+                        plot_column_labels.push(labelled);
+                    }
+                }
                 if plot_x_column.is_none() {
                     plot_x_column = channel_maps[mi].get(Channel::X).map(str::to_string);
                 }
@@ -1527,21 +1552,26 @@ pub(super) fn compose_from_results(
                 let Some(field) = field else {
                     return AxisBound::Number;
                 };
-                let col = field.name();
+                // What each mark's rows hold the field under.
+                let column = |mi: usize| {
+                    computed_axis_column(marks[mi], channel.wire_name(), field)
+                        .unwrap_or_else(|| field.name().to_string())
+                };
                 let at = plot_item_index(&plot.path, interactor_path);
                 let mut order: Vec<usize> = (0..drawn.len()).collect();
                 order.sort_by_key(|&k| {
                     interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[drawn[k]]))
                 });
                 for &k in &order {
-                    if channel_maps[drawn[k]].get(channel) == Some(col) {
-                        if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                    let col = column(drawn[k]);
+                    if channel_maps[drawn[k]].get(channel) == Some(col.as_str()) {
+                        if let Ok(f) = drawn_schemas[k].field_with_name(&col) {
                             return axis_bound_from_type(f.data_type());
                         }
                     }
                 }
                 for &k in &order {
-                    if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                    if let Ok(f) = drawn_schemas[k].field_with_name(&column(drawn[k])) {
                         return axis_bound_from_type(f.data_type());
                     }
                 }
@@ -1551,7 +1581,8 @@ pub(super) fn compose_from_results(
                         .iter()
                         .copied()
                         .filter(|mi| {
-                            !drawn.contains(mi) && channel_maps[*mi].get(channel) == Some(col)
+                            !drawn.contains(mi)
+                                && channel_maps[*mi].get(channel) == Some(column(*mi).as_str())
                         })
                         .collect();
                     undrawn.sort_by_key(|&mi| {
@@ -1559,7 +1590,7 @@ pub(super) fn compose_from_results(
                     });
                     for mi in undrawn {
                         if let Ok(schema) = session.mark_schema(mi) {
-                            if let Ok(f) = schema.field_with_name(col) {
+                            if let Ok(f) = schema.field_with_name(&column(mi)) {
                                 return axis_bound_from_type(f.data_type());
                             }
                         }
@@ -1720,6 +1751,7 @@ pub(super) fn compose_from_results(
                 // The legend scale is the plot's fill scale, or its stroke scale
                 // when no mark fills, so the name follows the same order.
                 fill_column: plot_fill_column.or(plot_stroke_column),
+                column_labels: plot_column_labels,
                 stack_offset: plot_nodes
                     .iter()
                     .find(|(p, _)| *p == plot.path)

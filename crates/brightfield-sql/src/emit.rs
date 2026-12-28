@@ -302,6 +302,9 @@ pub(crate) fn spec_value_to_sql_literal(val: &SpecValue) -> String {
         // same reason — it is a mark option consumed by `BarLowerer`, not a
         // value. Render the ordered column, which is the one identifier in it.
         SpecValue::Sort { by, .. } => quoted_name(by),
+        // A computed channel is lowered by its mark. Reaching here is
+        // degenerate too, and a bin has no SQL without its axis.
+        SpecValue::Transform(t) => t.expr.to_sql().unwrap_or_else(|| "NULL".to_string()),
     }
 }
 
@@ -932,7 +935,17 @@ fn lower_mark_plan_with_params(
 
     let read = reading_its_table(mark, spec, facts);
     let lowerer = find_lowerer(mark.kind, &lowerers);
-    let plan = lowerer.lower(&read, &ctx)?;
+    // A kind nothing draws is refused by name, whatever its channels hold.
+    let drawn = lowerers.iter().any(|(kind, _)| *kind == mark.kind);
+    let computed = if drawn {
+        crate::computed::lower_computed(&read, &ctx, lowerer)?
+    } else {
+        None
+    };
+    let plan = match computed {
+        Some(plan) => plan,
+        None => lowerer.lower(&read, &ctx)?,
+    };
     Ok((plan, (*mark_path).to_string()))
 }
 
@@ -985,6 +998,11 @@ fn plan_ranks_bands(plan: &QueryPlan) -> bool {
 /// semantics the pre-aggregation layer's cube rewrite reproduces, so the
 /// direct query and the cube-served query cannot disagree.
 fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
+    // A window over rows covers the ones the selection keeps, so the selection
+    // goes beneath it and nowhere else in the plan.
+    if holds_window(&plan) {
+        return filter_beneath_window(plan, &predicate);
+    }
     match plan {
         QueryPlan::Order { input, keys } => QueryPlan::Order {
             input: Box::new(apply_selection_filter(*input, predicate)),
@@ -1091,6 +1109,86 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             predicate,
         },
     }
+}
+
+/// Whether a computed column in `plan` reads the rows around it.
+fn holds_window(plan: &QueryPlan) -> bool {
+    match plan {
+        QueryPlan::Compute {
+            input, windowed, ..
+        } => *windowed || holds_window(input),
+        QueryPlan::Filter { input, .. }
+        | QueryPlan::Projection { input, .. }
+        | QueryPlan::Aggregation { input, .. }
+        | QueryPlan::AggregateScalar { input, .. }
+        | QueryPlan::Bin { input, .. }
+        | QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
+        | QueryPlan::Sample { input, .. }
+        | QueryPlan::PixelGrid { input, .. }
+        | QueryPlan::AttachShapes { input, .. } => holds_window(input),
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {
+            false
+        }
+    }
+}
+
+/// `plan` with `predicate` on the rows its windowed columns are worked out
+/// over.
+fn filter_beneath_window(mut plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
+    match &mut plan {
+        QueryPlan::Compute {
+            input,
+            windowed: true,
+            ..
+        } => {
+            let rows = std::mem::replace(
+                &mut **input,
+                QueryPlan::Singleton {
+                    columns: Vec::new(),
+                },
+            );
+            **input = QueryPlan::Filter {
+                input: Box::new(rows),
+                predicate: predicate.clone(),
+            };
+        }
+        // A range along the grid's own axis moves its ends, window or not.
+        QueryPlan::PixelGrid { input, grid } => {
+            let left = grid.narrow(predicate.clone());
+            if left != Predicate::True {
+                let rows = std::mem::replace(
+                    &mut **input,
+                    QueryPlan::Singleton {
+                        columns: Vec::new(),
+                    },
+                );
+                **input = filter_beneath_window(rows, &left);
+            }
+        }
+        QueryPlan::Compute { input, .. }
+        | QueryPlan::Filter { input, .. }
+        | QueryPlan::Projection { input, .. }
+        | QueryPlan::Aggregation { input, .. }
+        | QueryPlan::AggregateScalar { input, .. }
+        | QueryPlan::Bin { input, .. }
+        | QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
+        | QueryPlan::Sample { input, .. }
+        | QueryPlan::AttachShapes { input, .. } => {
+            let rows = std::mem::replace(
+                &mut **input,
+                QueryPlan::Singleton {
+                    columns: Vec::new(),
+                },
+            );
+            **input = filter_beneath_window(rows, predicate);
+        }
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {}
+    }
+    plan
 }
 
 /// The selection name a mark subscribes to via `data: { filterBy: $name }`,
@@ -1792,68 +1890,100 @@ fn emit_rows_plan(
 /// is absent from `params` is emitted verbatim, mirroring binding.rs's
 /// Interpolated fallthrough.
 ///
-/// Substitution is **string-literal aware**: a `$name` inside a single-quoted
-/// SQL string literal (e.g. within a `data.filter` expression like
-/// `label = 'cost is $k'`) is left untouched — only placeholders in SQL code are
-/// interpolated. Doubled quotes (`''`, the SQL escape for an embedded quote) are
-/// handled so an escaped quote does not prematurely close the literal.
+/// Three forms are read, as [`brightfield_spec::transform`] writes them:
+/// `$name` is the value as a literal, `$$name` the value as a quoted column
+/// name, and `$#name` a pair of values as the bounds of a window frame.
 ///
-/// Values route through [`spec_value_to_sql_literal`], which quotes/escapes
-/// strings, so interpolation is injection-safe for typed `SpecValue`s.
-fn interpolate_params(sql: &str, params: &ParamValues) -> String {
+/// A `$name` inside a quoted string, a quoted identifier or a comment is left
+/// as it is, as the tokeniser that finds a spec's params leaves it: only code
+/// is interpolated. A param with no value, or one whose value cannot take the
+/// form asked for, keeps its placeholder, so the query fails naming it.
+///
+/// Values route through `spec_value_to_sql_literal` or `quoted_name`,
+/// which escape them, so interpolation is injection-safe for typed
+/// `SpecValue`s.
+pub fn interpolate_params(sql: &str, params: &ParamValues) -> String {
+    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.char_indices().peekable();
-    let mut in_string = false;
-    while let Some((idx, c)) = chars.next() {
-        if in_string {
-            out.push(c);
-            if c == '\'' {
-                // A doubled '' is an escaped quote — stay inside the literal;
-                // a lone ' closes it.
-                if let Some(&(_, '\'')) = chars.peek() {
-                    out.push('\'');
-                    chars.next();
-                } else {
-                    in_string = false;
-                }
+    let mut at = 0;
+    while at < bytes.len() {
+        let skipped = match bytes[at] {
+            quote @ (b'\'' | b'"') => Some(quoted_end(bytes, at, quote)),
+            b'-' if bytes.get(at + 1) == Some(&b'-') => {
+                Some(sql[at..].find('\n').map_or(sql.len(), |n| at + n))
             }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                Some(sql[at + 2..].find("*/").map_or(sql.len(), |n| at + n + 4))
+            }
+            _ => None,
+        };
+        if let Some(end) = skipped {
+            out.push_str(&sql[at..end]);
+            at = end;
             continue;
         }
-        if c == '\'' {
-            in_string = true;
-            out.push(c);
+        if bytes[at] != b'$' {
+            let end = sql[at..]
+                .char_indices()
+                .nth(1)
+                .map_or(sql.len(), |(n, _)| at + n);
+            out.push_str(&sql[at..end]);
+            at = end;
             continue;
         }
-        if c != '$' {
-            out.push(c);
-            continue;
+        let form = bytes.get(at + 1).copied();
+        let start = at + 1 + usize::from(matches!(form, Some(b'$' | b'#')));
+        let end = sql[start..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(sql.len(), |n| start + n);
+        let written = params.get(&sql[start..end]).and_then(|value| match form {
+            Some(b'$') => match value {
+                SpecValue::String(name) => Some(quoted_name(name)),
+                _ => None,
+            },
+            Some(b'#') => brightfield_spec::transform::frame_bounds_of(value)
+                .map(|(from, to)| brightfield_spec::transform::frame_bounds_sql(&from, &to)),
+            _ => Some(param_literal(value)),
+        });
+        match written {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(&sql[at..end]),
         }
-        // `$` in SQL code — collect the following identifier run.
-        let name_start = idx + 1;
-        let mut name_end = name_start;
-        while let Some(&(k, nc)) = chars.peek() {
-            if nc.is_ascii_alphanumeric() || nc == '_' {
-                name_end = k + nc.len_utf8();
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if name_end > name_start {
-            let name = &sql[name_start..name_end];
-            if let Some(val) = params.get(name) {
-                out.push_str(&spec_value_to_sql_literal(val));
-                continue;
-            }
-            // Unknown param — leave `$name` intact.
-            out.push('$');
-            out.push_str(name);
-        } else {
-            // Lone `$`.
-            out.push('$');
-        }
+        at = end;
     }
     out
+}
+
+/// A param's value as a literal. A param written `{ date: '2013-05-13' }` holds
+/// an instant, as it does in Mosaic, and not a struct with one field.
+fn param_literal(value: &SpecValue) -> String {
+    if let SpecValue::Object(map) = value {
+        if let (1, Some(SpecValue::String(written))) = (map.len(), map.get("date")) {
+            let kind = if written.len() > "2013-05-13".len() {
+                "TIMESTAMP"
+            } else {
+                "DATE"
+            };
+            return format!("{kind} {}", sql_string_literal(written));
+        }
+    }
+    spec_value_to_sql_literal(value)
+}
+
+/// The end of the quoted text that opens at `start`, one past its closing
+/// quote. A doubled quote is part of the text.
+fn quoted_end(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut at = start + 1;
+    while at < bytes.len() {
+        if bytes[at] == quote {
+            if bytes.get(at + 1) != Some(&quote) {
+                return at + 1;
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    bytes.len()
 }
 
 /// The `by:` selection name of a mark's enclosing plot's `highlight` interactor,
@@ -1957,6 +2087,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::AttachShapes { .. } => true,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
+        | QueryPlan::Compute { input, .. }
         | QueryPlan::Bin { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
@@ -1990,6 +2121,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
+        | QueryPlan::Compute { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
         | QueryPlan::RankBands { input, .. }
