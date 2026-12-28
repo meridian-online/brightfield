@@ -3246,7 +3246,7 @@ steps:
 
     #[test]
     fn emptying_a_for_each_block_leaves_out_readers_of_its_items_table_until_landed() {
-        // 1. A `for_each` block whose sole inner step only writes a file is emptied;
+        // 1. A `for_each` block whose sole inner step writes a file is emptied;
         //    its `<block>_items` table has not landed, so `summary` reading it is left out
         //    while `unrelated` stays in the preview.
         let dir = tempfile::tempdir().expect("tempdir");
