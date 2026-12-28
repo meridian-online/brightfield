@@ -2330,8 +2330,8 @@ impl LiveDashboard {
     /// filters follow them; text that leaves the page holds their present
     /// values instead. The table it was read over is not called `source` there,
     /// so that name is left out too. A clause with a query anywhere in it keeps
-    /// the name throughout, in the brushes joined to it as well, and runs only
-    /// over a table of that name ([`without_source`]).
+    /// the name throughout, in the brushes joined to it as well, and needs a table
+    /// of that name to run over ([`without_source`]).
     #[must_use]
     pub fn clause_sql(&self, clause: &Predicate) -> String {
         without_source(&interpolate_params(
