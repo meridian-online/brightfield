@@ -1442,3 +1442,86 @@ fn an_unbundled_extension_in_a_check_file_is_beyond_the_managed_edition_inside_a
     );
     assert_eq!(found(&block_dir, Edition::Full), None);
 }
+
+#[test]
+fn database_write_is_judged_by_its_connection() {
+    let sqlite_dir = protocol(
+        "database_write_sqlite",
+        "name: write_sqlite\nengine: duckdb\nconnections:\n  local_sq:\n    type: sqlite\n    path: app.sqlite\n    read_only: false\nsteps:\n  - name: prepare\n    sql: models/prepare.sql\n  - name: publish_orders\n    op: database_write@1\n    with:\n      table: orders\n      connection: local_sq\n      into: orders\n      mode: replace\n",
+        &[("models/prepare.sql", "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n")],
+    );
+    assert_eq!(found(&sqlite_dir, Edition::Managed), None);
+    assert_eq!(found(&sqlite_dir, Edition::Full), None);
+
+    let sqlite_with = serde_json::json!({
+        "table": "orders",
+        "connection": "local_sq",
+        "into": "orders",
+        "mode": "replace",
+    });
+    assert_eq!(
+        beyond_edition::operator_step_in(
+            &sqlite_dir,
+            "publish_orders",
+            "database_write@1",
+            &sqlite_with,
+            Edition::Managed,
+        ),
+        None
+    );
+
+    let bq_dir = protocol(
+        "database_write_bigquery",
+        "name: write_bq\nengine: duckdb\nconnections:\n  warehouse:\n    type: bigquery\n    database: analytics\n    read_only: false\nsteps:\n  - name: prepare\n    sql: models/prepare.sql\n  - name: publish_orders\n    op: database_write@1\n    with:\n      table: orders\n      connection: warehouse\n      into: sales.orders\n      mode: replace\n",
+        &[("models/prepare.sql", "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n")],
+    );
+    let bq_manifest = Manifest::load(&bq_dir).expect("bigquery write manifest loads");
+    let expected = BeyondEdition {
+        step: "publish_orders".into(),
+        reason: Reason::Extension("bigquery".into()),
+    };
+    assert_eq!(found(&bq_dir, Edition::Managed), Some(expected.clone()));
+    assert_eq!(
+        every_step_beyond(&bq_dir, &bq_manifest, Edition::Managed),
+        vec![expected.clone()],
+        "referenced BigQuery connection should be attributed to publish_orders once"
+    );
+    assert_eq!(found(&bq_dir, Edition::Full), None);
+
+    let bq_with = serde_json::json!({
+        "table": "orders",
+        "connection": "warehouse",
+        "into": "sales.orders",
+        "mode": "replace",
+    });
+    assert_eq!(
+        beyond_edition::operator_step_in(
+            &bq_dir,
+            "publish_orders",
+            "database_write@1",
+            &bq_with,
+            Edition::Managed,
+        ),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        beyond_edition::operator_step_with_connections(
+            "publish_orders",
+            "database_write@1",
+            &bq_with,
+            &bq_manifest.connections,
+            Edition::Managed,
+        ),
+        Some(expected)
+    );
+    assert_eq!(
+        beyond_edition::operator_step_with_connections(
+            "publish_orders",
+            "database_write@1",
+            &bq_with,
+            &bq_manifest.connections,
+            Edition::Full,
+        ),
+        None
+    );
+}

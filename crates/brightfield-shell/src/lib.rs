@@ -45,6 +45,8 @@
 //!   reading the SAME step materialisation through the engine's windowed
 //!   rows seam — and the one Meridian table chrome the Steps sheet renders
 //!   through as well.
+//! - [`database_session`] — client for `arc database serve`, sending settings
+//!   and secrets over stdin and owning a per-session sample folder.
 //! - [`editor`] — the YAML spec editor: the highlighted code surface, its
 //!   read-only treatment, and the `EditorPane` item over the
 //!   `brightfield-model` save intelligence.
@@ -157,6 +159,7 @@ pub mod dashboard_file;
 pub mod dashboard_place;
 pub mod data_file;
 pub mod data_grid;
+pub mod database_session;
 pub mod default_app;
 pub mod destination_picker;
 pub mod devtools;
