@@ -2517,8 +2517,10 @@ fn red_green_palette_checks(
 
 /// The opacity options `maps` read from a column and scale to the range of the
 /// rows drawn, by their names in the file: a sample would move each. A plot
-/// that writes `opacityDomain` holds its options to those two ends, so it
-/// adds none.
+/// that writes `opacityDomain` holds its options to those two ends and is
+/// left out, as
+/// `sampling_an_opacity_column_is_refused_unless_the_plot_writes_its_ends`
+/// holds.
 fn opacity_options_from_columns<'a>(
     maps: impl Iterator<Item = &'a ChannelMap> + Clone,
 ) -> Vec<&'static str> {
