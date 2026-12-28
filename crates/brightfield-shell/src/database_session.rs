@@ -5,8 +5,9 @@
 //! [`DatabaseSession::open`] starts this same binary as `arc`
 //! (`BRIGHTFIELD_RUN_AS_ARC=1`, arguments `database serve`), sends the
 //! connection settings and any secrets on the first line of stdin (never in
-//! arguments or environment variables), and exchanges one JSON request and
-//! reply per line after `{"ready": true}`.
+//! arguments or environment variables;
+//! `no_secret_is_in_the_childs_arguments_or_environment`), and exchanges one
+//! JSON request and reply per line after `{"ready": true}`.
 //!
 //! Each session owns one user-private directory under [`std::env::temp_dir`],
 //! `brightfield-samples-<pid>-…`, where `sample` and `query` Parquet files
@@ -42,7 +43,7 @@ use crate::grants::GrantHold;
 use crate::run::{arc_command, without_colour_codes, Runner};
 use crate::secrets::SecretBinding;
 
-/// Prefix of every per-session sample directory under [`std::env::temp_dir`].
+/// Prefix of per-session sample directories under [`std::env::temp_dir`].
 pub const SAMPLES_DIR_PREFIX: &str = "brightfield-samples-";
 
 /// Monotonic counter keeping sample folders unique within one process.
@@ -460,7 +461,7 @@ impl DatabaseSession {
         }
     }
 
-    /// Drain every answer that has arrived since the last poll, updating
+    /// Drain pending answers that have arrived since the last poll, updating
     /// [`Self::state`] as handshake or termination events arrive.
     pub fn poll(&mut self) -> Vec<(RequestId, Result<Answer, DatabaseError>)> {
         self.pump();
@@ -1354,8 +1355,8 @@ pub fn sweep_orphaned_samples_in(root: &Path) -> usize {
         if pid == own_pid {
             continue;
         }
-        // `file_type()` does not follow symlinks, so a symlink under temp_dir
-        // is never followed or removed as a directory.
+        // `file_type()` does not follow symlinks, so a symlink under `root` is
+        // skipped rather than treated as a directory.
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
