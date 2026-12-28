@@ -2434,8 +2434,9 @@ fn classify_for_each_source(
     }
 }
 
-/// Record a produced output target from inside an optional `for_each` block, recording both
-/// concrete targets for inline `values:` and the non-bare wildcard pattern for downstream globs.
+/// Record a produced output target from inside an optional `for_each` block: inline `values:`
+/// record concrete targets (so sibling hand-placed seed files are not hidden); table- or
+/// file-backed lists fall back to a non-bare wildcard pattern.
 fn record_for_each_output(
     canonical_dir: &Path,
     raw: &str,
@@ -2451,6 +2452,7 @@ fn record_for_each_output(
         for path in paths {
             record_produced_target(canonical_dir, &path, force_dir, produced);
         }
+        return;
     }
     let expanded = expand_template_placeholders(raw, true);
     if !is_bare_top_level_wildcard(&expanded) {
@@ -2782,9 +2784,10 @@ fn collect_sql_text(
                         for p in paths {
                             record_one(&p, produced);
                         }
+                    } else {
+                        let expanded = expand_template_placeholders(&path, true);
+                        record_one(&expanded, produced);
                     }
-                    let expanded = expand_template_placeholders(&path, true);
-                    record_one(&expanded, produced);
                 } else {
                     record_one(&path, produced);
                 }

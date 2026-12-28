@@ -1265,6 +1265,61 @@ steps:
         blocker.contains("bare placeholder"),
         "expected bare-placeholder refusal, got: {blocker}"
     );
+
+    // 6. Sibling seed file beside inline `for_each.values` outputs: `data/sectors.csv` still
+    //    travels while produced `data/AAPL.csv` and `data/MSFT.csv` do not.
+    let sibling_dir = protocol(
+        "share_for_each_inline_output_keeps_sibling_seed",
+        "\
+name: for_each_sibling_seed
+db: build/p.duckdb
+steps:
+  - name: fetch_tickers
+    for_each:
+      values: [AAPL, MSFT]
+      key: ticker
+    steps:
+      - name: fetch_one
+        op: http_fetch@1
+        with:
+          url: \"https://example.org/{{ticker}}.csv\"
+          out: \"data/{{ticker}}.csv\"
+  - name: load_all
+    sql: models/load_all.sql
+",
+        &[
+            ("data/AAPL.csv", "p\n100\n"),
+            ("data/MSFT.csv", "p\n200\n"),
+            ("data/sectors.csv", "ticker,sector\nAAPL,Tech\n"),
+            (
+                "models/load_all.sql",
+                "CREATE OR REPLACE TABLE combined AS\n\
+                 SELECT * FROM read_csv('data/sectors.csv')\n\
+                 UNION ALL SELECT * FROM read_csv('data/*.csv');\n",
+            ),
+        ],
+    );
+    let sibling_plan =
+        share_protocol::plan(&sibling_dir).expect("share plan reads inline outputs with sibling");
+    assert_eq!(
+        sibling_plan.blocker(),
+        None,
+        "inline outputs plus sibling seed must not block Share: {:?}",
+        sibling_plan.sources
+    );
+    let sibling_labels: Vec<&str> = sibling_plan
+        .sources
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert!(
+        sibling_labels.contains(&"data/sectors.csv"),
+        "sibling seed file beside inline for_each outputs must travel: {sibling_labels:?}"
+    );
+    assert!(
+        !sibling_labels.contains(&"data/AAPL.csv") && !sibling_labels.contains(&"data/MSFT.csv"),
+        "produced inline for_each outputs must not travel as sources: {sibling_labels:?}"
+    );
 }
 
 /// A SQL step inside a block opens read-only in `StepPane` (since `arc sql rewrite` refuses
