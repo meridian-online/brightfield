@@ -2406,9 +2406,25 @@ fn expand_template_placeholders(path: &str, in_for_each: bool) -> std::borrow::C
     std::borrow::Cow::Owned(out)
 }
 
+/// Whether `candidate` names a local path outside the Protocol's folder (absolute, escaping via
+/// `..`, or resolving outside through symlinks). Remote URIs and `:memory:` return `false`.
+fn template_path_leaves_folder(canonical_dir: &Path, candidate: &str) -> bool {
+    let SourceKind::Local(local) = classify_uri(candidate) else {
+        return false;
+    };
+    absolute_local(local)
+        || escapes(Path::new(""), local)
+        || !stays_inside_after_symlinks(
+            canonical_dir,
+            &expand_local_path(local, canonical_dir, Path::new("")),
+        )
+}
+
 /// Classify a source path from inside an optional `for_each` block: inline `values:` are
 /// substituted into concrete paths; otherwise `{{column}}` becomes `*`, refusing a bare
-/// top-level wildcard that cannot identify which files are read.
+/// top-level wildcard that cannot identify which files are read. Any templated source that
+/// points outside the Protocol's folder is refused rather than marked to bring in, because
+/// `bring_in` cannot rewrite a `{{column}}` template literal.
 fn classify_for_each_source(
     canonical_dir: &Path,
     raw: &str,
@@ -2420,7 +2436,18 @@ fn classify_for_each_source(
         classify_source(canonical_dir, Path::new(""), raw, produced, builder);
         return;
     };
+    if template_path_leaves_folder(canonical_dir, raw) {
+        builder.push_refused(format!("{raw} is outside the Protocol's folder."));
+        return;
+    }
     if let Some(paths) = expand_inline_for_each(raw, fe) {
+        if paths
+            .iter()
+            .any(|path| template_path_leaves_folder(canonical_dir, path))
+        {
+            builder.push_refused(format!("{raw} is outside the Protocol's folder."));
+            return;
+        }
         for path in paths {
             classify_source(canonical_dir, Path::new(""), &path, produced, builder);
         }
@@ -2812,12 +2839,43 @@ fn collect_sql_text(
                 let has_template =
                     path.contains("{{") || data_path.as_deref().is_some_and(|dp| dp.contains("{{"));
                 if let Some(fe) = for_each.filter(|_| has_template) {
+                    if template_path_leaves_folder(canonical_dir, &path) {
+                        builder.push_refused(format!("{path} is outside the Protocol's folder."));
+                        continue;
+                    }
+                    if let Some(dp) = data_path
+                        .as_deref()
+                        .filter(|dp| template_path_leaves_folder(canonical_dir, dp))
+                    {
+                        builder.push_refused(format!("{dp} is outside the Protocol's folder."));
+                        continue;
+                    }
                     if let Some(paths) = expand_inline_for_each(&path, fe) {
                         let dps = data_path
                             .as_deref()
                             .map(|dp| expand_inline_for_each(dp, fe));
                         if dps.as_ref().is_none_or(Option::is_some) {
                             let dp_list = dps.and_then(|o| o);
+                            if paths
+                                .iter()
+                                .any(|p| template_path_leaves_folder(canonical_dir, p))
+                            {
+                                builder.push_refused(format!(
+                                    "{path} is outside the Protocol's folder."
+                                ));
+                                continue;
+                            }
+                            if let Some(dp_raw) = data_path.as_deref() {
+                                if dp_list.as_ref().is_some_and(|list| {
+                                    list.iter()
+                                        .any(|dp| template_path_leaves_folder(canonical_dir, dp))
+                                }) {
+                                    builder.push_refused(format!(
+                                        "{dp_raw} is outside the Protocol's folder."
+                                    ));
+                                    continue;
+                                }
+                            }
                             let count = paths.len().max(dp_list.as_ref().map_or(0, Vec::len));
                             for idx in 0..count {
                                 let Some(p) = paths.get(idx).or_else(|| paths.first()) else {

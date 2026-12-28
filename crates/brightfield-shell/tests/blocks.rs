@@ -1381,6 +1381,54 @@ steps:
         !shared_labels.iter().any(|l| l.contains("build/VOD.csv")),
         "output produced by second for_each block must not appear as a source: {shared_labels:?}"
     );
+
+    // 8. Outside templated path with inline `for_each.values` (existing files outside the
+    //    Protocol folder): refused as a blocker with nothing in `to_bring_in`, because
+    //    `bring_in` cannot rewrite a `{{ticker}}` template literal.
+    let outside_root = scratch()
+        .join("work")
+        .join("share_for_each_outside_inline_template");
+    let _ = std::fs::remove_dir_all(&outside_root);
+    let external_dir = outside_root.join("external_prices");
+    std::fs::create_dir_all(&external_dir).expect("external dir");
+    std::fs::write(external_dir.join("AAPL.csv"), "p\n100\n").expect("write external AAPL");
+    std::fs::write(external_dir.join("MSFT.csv"), "p\n200\n").expect("write external MSFT");
+    let proto_dir = outside_root.join("protocol");
+    std::fs::create_dir_all(proto_dir.join("models")).expect("proto models dir");
+    std::fs::write(
+        proto_dir.join("arcform.yaml"),
+        "\
+name: for_each_outside_template
+db: build/p.duckdb
+steps:
+  - name: each_ticker
+    for_each:
+      values: [AAPL, MSFT]
+      key: ticker
+    steps:
+      - name: read_ext
+        sql: models/read_ext.sql
+",
+    )
+    .expect("write manifest");
+    std::fs::write(
+        proto_dir.join("models/read_ext.sql"),
+        "CREATE OR REPLACE TABLE ext_rows AS SELECT * FROM read_csv('../external_prices/{{ticker}}.csv');\n",
+    )
+    .expect("write sql");
+    let outside_plan = share_protocol::plan(&proto_dir).expect("share plan reads outside template");
+    let outside_blocker = outside_plan
+        .blocker()
+        .expect("outside inline template must block Share");
+    assert!(
+        outside_blocker.contains("outside the Protocol's folder"),
+        "expected outside-folder blocker, got: {outside_blocker}"
+    );
+    assert!(
+        outside_plan.to_bring_in().is_empty(),
+        "outside inline template must not offer unrewritable bring-in entries: {:?}",
+        outside_plan.to_bring_in()
+    );
 }
 
 /// A SQL step inside a block opens read-only in `StepPane` (since `arc sql rewrite` refuses

@@ -89,23 +89,16 @@ impl MeridianApp {
     pub(super) fn editable_sink_steps(&self) -> std::collections::BTreeSet<String> {
         use crate::generated::StepEffect;
         let model = &self.protocol.doc.model;
-        let manifest = model
-            .manifest_dir()
-            .and_then(|dir| arc::spec::Manifest::load(dir).ok());
         model
             .generated()
             .into_iter()
             .flat_map(|generated| &generated.steps)
             .filter(|step| !model.is_typed(&step.name) && crate::generated::writes_file(step))
-            .filter(|step| {
-                manifest
-                    .as_ref()
-                    .is_none_or(|m| m.block_of(&step.name).is_none())
-            })
             .filter(|step| match &step.effect {
                 StepEffect::Generated(long_name) => self.form_slot(long_name).is_some(),
                 _ => false,
             })
+            .filter(|step| self.step_enclosing_block(&step.name).is_none())
             .map(|step| step.name.clone())
             .collect()
     }

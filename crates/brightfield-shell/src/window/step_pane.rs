@@ -1374,15 +1374,13 @@ impl MeridianApp {
     }
 
     /// The enclosing block name when `step` sits inside a block in the open Protocol.
-    fn step_enclosing_block(&self, step: &str) -> Option<String> {
+    ///
+    /// Reads from the in-memory `ProtocolReading` whenever it lists `step` (including `None` for
+    /// top-level steps), falling back to `arcform.yaml` when no reading is held yet.
+    pub(super) fn step_enclosing_block(&self, step: &str) -> Option<String> {
         if let Some(reading) = self.protocol.doc.model.reading() {
-            if let Some(block) = reading
-                .steps
-                .iter()
-                .find(|s| s.name == step)
-                .and_then(|s| s.block.as_deref())
-            {
-                return Some(block.to_string());
+            if let Some(found) = reading.steps.iter().find(|s| s.name == step) {
+                return found.block.clone();
             }
         }
         let dir = self.step_protocol_dir()?;
