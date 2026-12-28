@@ -1830,6 +1830,9 @@ fn main() -> Result<(), String> {
             brightfield_shell::protocol_archive::sweep_staging(
                 &brightfield_shell::protocols_dir::root(),
             );
+            // Sample folders left behind if an earlier Brightfield process crashed while a
+            // database browsing session was open.
+            brightfield_shell::database_session::sweep_orphaned_samples();
             brightfield_shell::apply_mode_without_unaligned_marker(&cc.egui_ctx, initial_mode);
             let (credentials_vault, credentials_load_error) = if shot_after.is_none() {
                 brightfield_shell::window::load_production_credentials_vault()

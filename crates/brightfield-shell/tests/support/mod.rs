@@ -12,6 +12,7 @@ pub mod operations;
 pub mod orders_protocol;
 pub mod picks;
 pub mod scenes;
+pub mod scripted_database;
 pub mod shipped_protocol;
 pub mod sink;
 pub mod writer;

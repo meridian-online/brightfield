@@ -35,10 +35,11 @@
 //! - a step whose SQL copies rows out to an Azure address ([`AZURE_SCHEMES`]), which DuckDB writes
 //!   through its `azure` extension. A copy to a local path, or to S3, R2 or Google Cloud Storage
 //!   through the built-in `httpfs`, runs;
-//! - a step or top-level `connections:` entry (or a non-DuckDB `engine:`) whose database type
-//!   requires a DuckDB extension the app does not have built in (such as `motherduck`, `bigquery`,
-//!   `snowflake`, `athena`, or `redshift`; `duckdb`, `sqlite`, `ducklake`, `postgres`, and `mysql`
-//!   run because their extensions are built in);
+//! - a step or top-level `connections:` entry (or a non-DuckDB `engine:`, or a `database_write`
+//!   operator step's `with.connection`) whose database type requires a DuckDB extension the app
+//!   does not have built in (such as `motherduck`, `bigquery`, `snowflake`, `athena`, or
+//!   `redshift`; `duckdb`, `sqlite`, `ducklake`, `postgres`, and `mysql` run because their
+//!   extensions are built in);
 //! - a top-level `secrets:` entry (or a step referencing one) whose service type requires a DuckDB
 //!   extension the app does not have built in (such as `ai` or `azure`; `httpfs`-backed secrets
 //!   like `s3`, `r2`, `gcs`, `http`, `huggingface`, and `bearer` run because `httpfs` is built in).
@@ -62,9 +63,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use arc::spec::{
-    build_secret_prelude, connection_prelude, ConnectionType, Manifest, Precondition, PreludeMode,
-    PreludeOptions, SecretPreludeOptions, Step,
+    build_secret_prelude, connection_prelude, Connection, ConnectionType, Manifest, Precondition,
+    PreludeMode, PreludeOptions, SecretPreludeOptions, Step,
 };
+use indexmap::IndexMap;
 
 use crate::edition::{Capability, Edition};
 
@@ -357,6 +359,9 @@ const EXTENSION_KEYS: &[&str] = &["extension"];
 /// The operator that runs another Protocol.
 const RUN_PROTOCOL: &str = "run_protocol";
 
+/// The operator that writes a Protocol table to a declared database connection.
+const DATABASE_WRITE: &str = "database_write";
+
 /// How many Protocols deep arc runs a Protocol that a step of another runs: `MAX_SUBFLOW_DEPTH`
 /// in arc's private `subflow` module, so the number is spelled here. arc refuses a run that goes
 /// deeper, so the walk into the other Protocols stops there too.
@@ -627,6 +632,18 @@ fn every_step_beyond_within(
                 if manifest.connections.contains_key(conn) {
                     referenced_connections.insert(conn);
                 }
+            } else if step.op.as_deref().is_some_and(writes_to_a_database) {
+                if let Some(conn) = step
+                    .with
+                    .as_ref()
+                    .and_then(serde_yaml::Value::as_mapping)
+                    .and_then(|m| m.get("connection"))
+                    .and_then(serde_yaml::Value::as_str)
+                {
+                    if manifest.connections.contains_key(conn) {
+                        referenced_connections.insert(conn);
+                    }
+                }
             } else if step.sql.is_some()
                 || step.check.is_some()
                 || step.measure.is_some()
@@ -746,12 +763,13 @@ pub fn operator_step(
     with: &serde_json::Value,
     edition: Edition,
 ) -> Option<BeyondEdition> {
-    operator_step_walked(None, name, op_ref, with, edition)
+    operator_step_walked(None, None, name, op_ref, with, edition)
 }
 
 /// [`operator_step`] for a step of the Protocol in `dir`, where a step that
-/// runs the Protocol in another folder is followed into it, as
-/// [`every_step_beyond`] follows a saved one.
+/// runs the Protocol in another folder is followed into it and a
+/// `database_write` step is judged by its connection in `dir`'s manifest, as
+/// [`every_step_beyond`] judges a saved one.
 #[must_use]
 pub fn operator_step_in(
     dir: &Path,
@@ -760,11 +778,26 @@ pub fn operator_step_in(
     with: &serde_json::Value,
     edition: Edition,
 ) -> Option<BeyondEdition> {
-    operator_step_walked(Some(dir), name, op_ref, with, edition)
+    operator_step_walked(Some(dir), None, name, op_ref, with, edition)
+}
+
+/// [`operator_step`] with `connections` from the Protocol's manifest, so a
+/// `database_write` step is judged by its connection's database type without
+/// rereading `arcform.yaml` from disk.
+#[must_use]
+pub fn operator_step_with_connections(
+    name: &str,
+    op_ref: &str,
+    with: &serde_json::Value,
+    connections: &IndexMap<String, Connection>,
+    edition: Edition,
+) -> Option<BeyondEdition> {
+    operator_step_walked(None, Some(connections), name, op_ref, with, edition)
 }
 
 fn operator_step_walked(
     dir: Option<&Path>,
+    connections: Option<&IndexMap<String, Connection>>,
     name: &str,
     op_ref: &str,
     with: &serde_json::Value,
@@ -775,8 +808,18 @@ fn operator_step_walked(
             .and_then(|obj| obj.get(key))
             .and_then(serde_json::Value::as_str)
     };
+    let loaded_manifest = if connections.is_none()
+        && !edition.allows(Capability::ExtensionInstall)
+        && writes_to_a_database(op_ref)
+    {
+        dir.and_then(|folder| crate::unknown_operator::load_manifest(folder).ok())
+    } else {
+        None
+    };
+    let effective_connections =
+        connections.or_else(|| loaded_manifest.as_ref().map(|m| &m.connections));
     let mut walk = dir.map(Walk::begun_in);
-    operator_beyond(op_ref, with_str, edition)
+    operator_beyond(op_ref, with_str, effective_connections, edition)
         .or_else(|| {
             runs_a_protocol(op_ref)
                 .then(|| with_str("protocol"))
@@ -801,11 +844,18 @@ fn runs_a_protocol(op_ref: &str) -> bool {
     op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim() == RUN_PROTOCOL
 }
 
-/// Why `edition` cannot run an `op:` operator step with `op_ref` and string
-/// lookup `with_str` over its `with:` mapping, if it cannot.
+/// Whether `op_ref`, with or without a version, is the operator that writes a table to a database.
+fn writes_to_a_database(op_ref: &str) -> bool {
+    op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim() == DATABASE_WRITE
+}
+
+/// Why `edition` cannot run an `op:` operator step with `op_ref`, string
+/// lookup `with_str` over its `with:` mapping, and the manifest's
+/// `connections`, if it cannot.
 fn operator_beyond<'a>(
     op_ref: &str,
     with_str: impl Fn(&str) -> Option<&'a str>,
+    connections: Option<&IndexMap<String, Connection>>,
     edition: Edition,
 ) -> Option<Reason> {
     if !crate::unknown_operator::is_known(op_ref) {
@@ -825,6 +875,15 @@ fn operator_beyond<'a>(
         for key in EXTENSION_KEYS {
             if let Some(file) = with_str(key) {
                 return Some(Reason::Extension(file.to_string()));
+            }
+        }
+        if writes_to_a_database(op_ref) {
+            if let Some(conn_name) = with_str("connection") {
+                if let Some(conn) = connections.and_then(|cs| cs.get(conn_name)) {
+                    if let Some(ext) = connection_type_extension_beyond(conn.r#type) {
+                        return Some(Reason::Extension(ext.to_string()));
+                    }
+                }
             }
         }
     }
@@ -909,7 +968,7 @@ fn step_beyond(
             with.and_then(|m| m.get(key))
                 .and_then(serde_yaml::Value::as_str)
         };
-        if let Some(reason) = operator_beyond(op, with_str, edition) {
+        if let Some(reason) = operator_beyond(op, with_str, Some(&manifest.connections), edition) {
             return Some(reason);
         }
         if runs_a_protocol(op) {
