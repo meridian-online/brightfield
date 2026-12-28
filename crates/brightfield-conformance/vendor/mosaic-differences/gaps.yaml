@@ -24,7 +24,7 @@
 - id: gesture-columns
   missing: A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing.
 - id: legends
-  missing: A plot that draws no mark draws its legends but makes no scale to compare, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
+  missing: A plot that draws no mark draws its legends but makes no scale to compare. A legend over a channel worked out in the spec, as the wind map's colour is, selects nothing.
 - id: cell-size
   missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
 - id: hexagons
@@ -36,7 +36,7 @@
 - id: scale-options
   missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
 - id: scale-types
-  missing: No size, opacity or symbol scale is made for the mark, because its channel is not read.
+  missing: No size or symbol scale is made for the mark, because its channel is not read.
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection

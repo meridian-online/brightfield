@@ -33,15 +33,14 @@ An option is counted once for each mark that takes it, and those not supported a
 | --- | ---: | ---: | --- |
 | `mark-options` | 26 | 83 | An option written on the mark is not read, such as an opacity, a curve, a tip or a link. |
 | `common-marks` | 18 | 47 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
-| `channel-expressions` | 14 | 128 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
+| `channel-expressions` | 14 | 129 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `cell-size` | 10 | 30 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
 | `specialist-marks` | 10 | 17 | The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn. |
 | `grid-colours` | 9 | 17 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
-| `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
+| `scale-types` | 5 | 8 | No size or symbol scale is made for the mark, because its channel is not read. |
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
 | `hexagons` | 3 | 28 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
-| `legends` | 3 | 27 | A plot that draws no mark draws its legends but makes no scale to compare, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
 | `rows-past-a-limit` | 2 | 7 | The check cannot compare a chart sorted to its top few after a brush, or click a bar in it that is not drawn. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
@@ -52,6 +51,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
 | `gesture-columns` | 1 | 1 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
 | `interactions` | 1 | 1 | Brushing a split plot selects nothing. |
+| `legends` | 1 | 11 | A plot that draws no mark draws its legends but makes no scale to compare. A legend over a channel worked out in the spec, as the wind map's colour is, selects nothing. |
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
 | `parameter-columns` | 1 | 12 | A channel whose column is named by a parameter is not read. |
 | `selection-options` | 1 | 4 | The selection options `include`, `empty` and `cross` are not yet applied when compiling a selection's predicate. |
@@ -84,7 +84,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | flights-density | 7 | 0 |
 | flights-hexbin | 8 | 6 |
 | gaia | 8 | 0 |
-| legends | 11 | 14 |
+| legends | 11 | 0 |
 | line | 0 | no interaction |
 | line-density | 1 | 1 |
 | line-multi-series | 10 | 0 |
@@ -99,7 +99,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | pan-zoom | 8 | 0 |
 | population-arrows | 5 | 0 |
 | presidential-opinion | 1 | 1 |
-| protein-design | 28 | 61 |
+| protein-design | 28 | 60 |
 | region-tests | 17 | 0 |
 | seattle-temp | 13 | no interaction |
 | seattle-weather-pivot | 0 | no interaction |

@@ -214,11 +214,6 @@
   brightfield: '19200 values, 1 different: v1 x19200 (#26746039)'
   cause: channel-expressions
 - layer: 4
-  at: plot 2, legend 1, click, plot 2 mark 2 (raster)
-  mosaic: changed
-  brightfield: as it opened
-  cause: legends
-- layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), x
   mosaic: 46 values, 1 to 3847, sum 19200
   brightfield: not read
