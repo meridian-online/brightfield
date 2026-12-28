@@ -1569,8 +1569,7 @@ impl ChannelMap {
     ///
     /// A channel [`splitting_channels`] names makes a stack, and the first of them
     /// answers for it (`a_binned_rect_split_by_any_channel_is_drawn_stacked`). A
-    /// `fill` column on a mark that does not bin is a colour
-    /// and not a stack, and an ungrouped rect bound to `[0, 1]` stack edges under
+    /// `fill` column on a mark that does not bin is a colour and not a stack, and an ungrouped rect bound to `[0, 1]` stack edges under
     /// `stackOffset: normalize` has no group
     /// (`ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group`).
     #[must_use]
@@ -1961,6 +1960,7 @@ mod tests {
             ("fill: c", true, Some("c")),
             ("stroke: c", true, Some("c")),
             ("z: c", true, Some("c")),
+            ("stroke: v, fill: c", true, Some("c")),
             ("fill: { avg: v }, stroke: c", true, Some("c")),
             ("fill: steelblue, stroke: red", false, None),
             ("fill: { avg: v }", false, None),

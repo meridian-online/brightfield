@@ -14,7 +14,7 @@ use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::emit::emit_query;
 use brightfield_sql::ir::{Predicate, ScalarValue};
 use brightfield_sql::lower::GeometryKey;
-use duckdb::arrow::array::{Array, Float64Array, StringArray};
+use duckdb::arrow::array::{Array, Float64Array, Int64Array, StringArray};
 use duckdb::arrow::compute::cast;
 use duckdb::arrow::datatypes::DataType;
 use indexmap::IndexMap;
@@ -1589,4 +1589,76 @@ plot:
     assert_eq!(numbers(&grouped, "__bf_ch_width"), [9.0, 9.0, 9.0]);
     let one = session.execute_mark(2).expect("one picture");
     assert_eq!(rows(&one), 1);
+}
+
+/// A bin and a date part over times with a zone are cut in UTC, as the axis is
+/// drawn, and draw in a session that can fetch nothing: DuckDB's own functions
+/// over such a time are in an extension.
+#[test]
+fn times_with_a_zone_are_cut_in_utc_with_nothing_fetched() {
+    const HOUR: i64 = 3_600_000_000;
+    let start = 1_704_067_200_000_000_i64;
+    // 48 hours from midnight UTC on 31 January, so the month turns half way.
+    let drawn = |x: &str, column: &str| {
+        let extensions = tempfile::tempdir().expect("a folder for extensions");
+        let spec = parse_spec(
+            &format!(
+                "data:\n  t:\n    query: SELECT CAST((TIMESTAMP '2024-01-31' + INTERVAL (i) \
+                 HOUR)::VARCHAR || '+00' AS TIMESTAMPTZ) AS at FROM range(48) r(i)\n\
+                 plot:\n  - {{ mark: rectY, data: {{ from: t }}, x: {x}, y: {{ count: }} }}\n"
+            ),
+            Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let analysis = analyse_spec(&spec).expect("the spec is analysed");
+        let options = LoadOptions {
+            network: NetworkPolicy::Disabled,
+            extension_directory: Some(extensions.path().to_path_buf()),
+            ..LoadOptions::default()
+        };
+        let mut session = Engine::new()
+            .load_spec_with(spec, analysis, None, &options)
+            .expect("the page loads")
+            .session;
+        let batches = session
+            .execute_mark(0)
+            .unwrap_or_else(|e| panic!("{x}: {e}"));
+        let mut edges = Vec::new();
+        for batch in &batches {
+            let held = batch
+                .column_by_name(column)
+                .unwrap_or_else(|| panic!("{x}: no `{column}` in {:?}", batch.schema()));
+            let held = cast(held, &DataType::Int64).expect("a time");
+            let held = held.as_any().downcast_ref::<Int64Array>().unwrap();
+            edges.extend(held.values().iter().copied());
+        }
+        edges.sort_unstable();
+        edges
+    };
+    let jan_31 = start + 30 * 24 * HOUR;
+    let (feb_1, day) = (jan_31 + 24 * HOUR, 24 * HOUR);
+    for (x, lows, highs) in [
+        (
+            "{ bin: at, interval: day }",
+            vec![jan_31, feb_1],
+            vec![feb_1, feb_1 + day],
+        ),
+        (
+            "{ bin: at, interval: month }",
+            vec![start, feb_1],
+            vec![feb_1, start + 60 * day],
+        ),
+    ] {
+        assert_eq!(drawn(x, "__bf_ch_x"), lows, "{x}");
+        assert_eq!(drawn(x, "__bf_bin_x2"), highs, "{x}");
+    }
+    // A unit picked from the extent, whichever it is, cuts the two days apart.
+    let picked = drawn("{ bin: at }", "at");
+    assert!(
+        picked.contains(&jan_31) && picked.contains(&feb_1),
+        "{picked:?}"
+    );
+    // Days since 1970: the first of January and of February 2012.
+    assert_eq!(drawn("{ dateMonth: at }", "__bf_ch_x"), [15_340, 15_371]);
 }

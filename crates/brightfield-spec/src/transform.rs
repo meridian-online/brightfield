@@ -488,11 +488,13 @@ impl TransformCall {
         let name = self.name.sql_name();
         let call = match self.name {
             TransformName::Column => return args.into_iter().next(),
-            TransformName::DateMonth => format!("make_date(2012, month({}), 1)", args[0]),
-            TransformName::DateMonthDay => {
-                format!("make_date(2012, month({0}), day({0}))", args[0])
+            TransformName::DateMonth => {
+                format!("make_date(2012, month({}), 1)", utc_time(&args[0]))
             }
-            TransformName::DateDay => format!("make_date(2012, 1, day({}))", args[0]),
+            TransformName::DateMonthDay => {
+                format!("make_date(2012, month({0}), day({0}))", utc_time(&args[0]))
+            }
+            TransformName::DateDay => format!("make_date(2012, 1, day({}))", utc_time(&args[0])),
             TransformName::CentroidX | TransformName::CentroidY => {
                 format!("{name}(st_centroid({}))", args[0])
             }
@@ -693,6 +695,14 @@ impl BinOptions {
     pub fn counts_time(&self, is_date: impl FnOnce() -> bool) -> bool {
         self.interval.as_deref() == Some("number") && is_date()
     }
+}
+
+/// The SQL of a date or a time, with a zone or without, as the time in UTC with
+/// none. DuckDB's own functions take that, and those over a time with a zone are
+/// in an extension.
+#[must_use]
+pub fn utc_time(sql: &str) -> String {
+    format!("make_timestamp(epoch_us({sql}))")
 }
 
 /// The SQL of a date or a time as the number a numeric bin cuts: milliseconds.
@@ -1366,7 +1376,7 @@ mod tests {
             ("{ variance: v }", r#"var_samp("v")"#),
             (
                 "{ dateMonthDay: d }",
-                r#"make_date(2012, month("d"), day("d"))"#,
+                r#"make_date(2012, month(make_timestamp(epoch_us("d"))), day(make_timestamp(epoch_us("d"))))"#,
             ),
             ("{ centroidX: geom }", r#"st_x(st_centroid("geom"))"#),
             ("{ kllSketch: v }", r#"datasketch_kll(200, "v")"#),
@@ -1374,7 +1384,7 @@ mod tests {
             ("{ lag: [v, 2, 0] }", r#"lag("v", 2, 0) OVER ()"#),
             (
                 "{ sum: { sum: v }, orderby: { dateMonth: d } }",
-                r#"sum(sum("v")) OVER (ORDER BY make_date(2012, month("d"), 1))"#,
+                r#"sum(sum("v")) OVER (ORDER BY make_date(2012, month(make_timestamp(epoch_us("d"))), 1))"#,
             ),
             ("{ avg: { sql: 'a / b' } }", "avg(a / b)"),
             ("{ column: $c }", "$$c"),

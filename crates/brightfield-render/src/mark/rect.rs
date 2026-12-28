@@ -145,15 +145,14 @@ impl MarkRenderer for RectRenderer {
         };
 
         let counts = selected_counts(batch);
-        // A stacked binned rect carries its segment's raw measure in the column
-        // `ChannelMap::stack_measure` names, a plain histogram's in `__bf_count`,
-        // beside its stack edges (`__bf_stack_y1`/`__bf_stack_y2` or `_x1`/`_x2`).
-        // Under `stackOffset: normalize` those edges are per-bin shares in
-        // `[0, 1]`, while `__bf_selected_count` stays a raw selected row count.
-        // Using `__bf_count` as the denominator keeps both sides in count units
-        // under both count-stacked and normalised stacks; when `__bf_count` is
-        // absent (unstacked rects or synthetic stacked batches without it), the
-        // edge span `ybv - yav` / `xbv - xav` remains the denominator.
+        // A stacked binned rect carries its segment's own measure, a count or a
+        // sum, in the column `ChannelMap::stack_measure` names, beside its stack
+        // edges (`__bf_stack_y1`/`__bf_stack_y2` or `_x1`/`_x2`). Under
+        // `stackOffset: normalize` those edges are per-bin shares in `[0, 1]`,
+        // while `__bf_selected_count` is the selected part of that measure, so
+        // the measure is what it is a fraction of. A map that names no measure
+        // is read as a plain histogram's, in `__bf_count`; where the batch has
+        // no such column, the edge span `ybv - yav` / `xbv - xav` is used.
         let stacked = match self.kind {
             RectKind::Y => channel_map.get(Channel::Y1) == Some(crate::channel::STACK_LO_Y_COL),
             RectKind::X => channel_map.get(Channel::X1) == Some(crate::channel::STACK_LO_X_COL),
@@ -222,12 +221,11 @@ impl MarkRenderer for RectRenderer {
             //
             // Only a value form has a baseline to grow that part from; the
             // fully-ranged `rect` has none, so it keeps the deemphasised whole.
-            // The fraction is of the SEGMENT's own total: on a stacked rect
-            // carrying `__bf_count`, that raw segment count matches
-            // `__bf_selected_count` even when `stackOffset: normalize` scales
-            // the drawn edges into `[0, 1]`; otherwise the edge span `ybv - yav`
-            // (or `xbv - xav`) gives the bar's value on unstacked rects and the
-            // segment height on un-normalised stacked batches without `__bf_count`.
+            // The fraction is of the SEGMENT's own total, `segment_totals`, which
+            // is in the units of `__bf_selected_count` even when
+            // `stackOffset: normalize` scales the drawn edges into `[0, 1]`;
+            // otherwise the edge span `ybv - yav` (or `xbv - xav`) gives the
+            // bar's value on unstacked rects.
             let part = match self.kind {
                 RectKind::Y => {
                     let total = match &segment_totals {
@@ -618,6 +616,81 @@ mod tests {
             2,
             "the NaN-edged row is dropped; the two finite bins draw"
         );
+    }
+
+    /// The selected part of a normalised stack of sums is a fraction of the
+    /// segment's own sum, which is not in the column a histogram counts into.
+    #[test]
+    fn a_normalised_stack_of_sums_highlights_a_fraction_of_the_sum() {
+        use brightfield_spec::ast::Component;
+        let spec = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ v: 1, c: a }]\nplot:\n  - { mark: rectY, data: { from: t }, \
+             x: { bin: v }, y: { sum: { sql: v * 2 } }, stroke: c }\nstackOffset: normalize\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let Some(Component::Plot(plot)) = &spec.root else {
+            panic!("a plot");
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("a mark");
+        };
+        let cm = ChannelMap::from_mark_in(mark, Some(plot));
+        let measure = cm.stack_measure().expect("a stack");
+        assert_ne!(measure, DENSITY_COUNT_COL);
+
+        // Two segments of a sum of 4, each half of the bar: 1 and 3 selected.
+        let columns = [
+            (cm.get(Channel::X1).unwrap(), [0.0, 0.0]),
+            (cm.get(Channel::X2).unwrap(), [1.0, 1.0]),
+            (cm.get(Channel::Y1).unwrap(), [0.0, 0.5]),
+            (cm.get(Channel::Y2).unwrap(), [0.5, 1.0]),
+            (measure, [4.0, 4.0]),
+            (SELECTED_COUNT_COLUMN, [1.0, 3.0]),
+        ];
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(
+                columns
+                    .iter()
+                    .map(|(name, _)| Field::new(*name, DataType::Float64, false))
+                    .collect::<Vec<_>>(),
+            )),
+            columns
+                .iter()
+                .map(|(_, held)| Arc::new(Float64Array::from(held.to_vec())) as _)
+                .collect(),
+        )
+        .unwrap();
+        let mut scales = ScaleSet::new();
+        for (channel, range_start, range_end) in
+            [(Channel::X, 0.0, 100.0), (Channel::Y, 200.0, 0.0)]
+        {
+            scales.insert(
+                channel,
+                Scale::Linear {
+                    domain_min: 0.0,
+                    domain_max: 1.0,
+                    range_start,
+                    range_end,
+                },
+            );
+        }
+        let mut scene = Scene::new();
+        RectRenderer { kind: RectKind::Y }.render(&mut scene, &batch, &cm, &scales, None);
+        let drawn: Vec<f32> = scene
+            .encoding()
+            .path_data
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
+        // A quarter of the lower segment and three quarters of the upper.
+        for edge in [175.0, 25.0] {
+            assert!(
+                drawn.iter().any(|v| (v - edge).abs() < 0.01),
+                "no edge at {edge}: {drawn:?}"
+            );
+        }
     }
 
     /// On a normalised stacked rect (`__bf_stack_*` edges in `[0, 1]`),

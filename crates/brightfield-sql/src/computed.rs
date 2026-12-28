@@ -328,6 +328,7 @@ fn cut(
         column,
         options,
         is_date: ctx.dates.contains(&(table.to_string(), value.to_string())),
+        is_zoned: ctx.zoned.contains(&(table.to_string(), value.to_string())),
         scale: match key {
             "x" => ctx.scales.axis(PlotAxis::X),
             "y" => ctx.scales.axis(PlotAxis::Y),

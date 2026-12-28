@@ -14,3 +14,5 @@
 ### Changed
 
 - A chart that uses a transform Brightfield left blank before is now drawn.
+- A histogram split by any channel, such as `stroke`, stacks its segments instead
+  of drawing them over one another, as one split by `fill` already did.

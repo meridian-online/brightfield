@@ -2325,12 +2325,13 @@ impl LiveDashboard {
             .map(|clause| self.clause_sql(&clause))
     }
 
-    /// `clause` as SQL that runs by itself. A brush over an expression holds
+    /// `clause` as SQL to run away from the page. A brush over an expression holds
     /// the expression with its params still named, so that the charts it
     /// filters follow them; text that leaves the page holds their present
     /// values instead. The table it was read over is not called `source` there,
-    /// so that name is left out too, except from an expression that holds a query
-    /// of its own ([`without_source`]).
+    /// so that name is left out too. A clause with a query anywhere in it keeps
+    /// the name throughout, in the brushes joined to it as well, and runs only
+    /// over a table of that name ([`without_source`]).
     #[must_use]
     pub fn clause_sql(&self, clause: &Predicate) -> String {
         without_source(&interpolate_params(

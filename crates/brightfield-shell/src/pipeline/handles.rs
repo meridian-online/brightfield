@@ -68,9 +68,10 @@ pub struct PlotHandle {
     /// [`PlotHandle::x_column`].
     pub y_column: Option<String>,
     /// **The column this plot's bins are split by**, when one of its marks is
-    /// a binned rect whose `fill:` named a column — the fact that decides
-    /// whether a normalise control is offered here at all, and the column that
-    /// control names in its hover text.
+    /// a binned rect with a channel that splits its bars, `fill` first — the fact
+    /// that decides whether a normalise control is offered here at all, and the
+    /// column that control names in its hover text. A computed channel's column
+    /// is named there by its label.
     ///
     /// Read off the drawn mark's channel map
     /// ([`ChannelMap::stacked_group`](brightfield_render::channel::ChannelMap::stacked_group)),

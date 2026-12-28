@@ -1697,7 +1697,8 @@ pub(crate) fn grouping_fill(
 }
 
 /// The two stack-offset expressions a grouped binned rect emits: where this
-/// segment's slab starts on the value axis and where it ends, in count units.
+/// segment's slab starts on the value axis and where it ends, in the measure's
+/// own units.
 ///
 /// **A running total over the bin, in the bin's own category order.** The
 /// window partitions on the bin's low edge — the same expression the GROUP BY
@@ -1720,8 +1721,8 @@ pub(crate) fn grouping_fill(
 /// `an_occupied_bin_reaches_the_full_height_under_normalise` reads the stack
 /// tops off the raster rather than the ratio off a helper.
 ///
-/// `facets` are the split's columns on a plot of small multiples. They join
-/// the partition, so a stack is over one panel's rows and not the plot's.
+/// On a plot of small multiples the caller puts the split's columns in
+/// [`Stack::partition`], so a stack is over one panel's rows and not the plot's.
 ///
 /// A bin with no rows produces no row here, so a count's divisor is positive
 /// wherever it is evaluated and there is no zero to guard.

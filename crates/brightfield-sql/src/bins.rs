@@ -12,8 +12,9 @@
 
 use brightfield_spec::ast::{BinOperand, Mark, MarkData, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::ScaleType;
-use brightfield_spec::transform::BinOptions;
+use brightfield_spec::transform::{utc_time, BinOptions};
 
+use crate::ir::zoned_instant;
 use crate::lower::{
     bin_edge, bin_spec_field, bin_step_layers, quoted_name, BinSpecField, SourceFacts,
 };
@@ -46,40 +47,56 @@ pub(crate) struct Binned<'a> {
     pub options: &'a BinOptions,
     /// Whether the value is a date or a time.
     pub is_date: bool,
+    /// Whether the value is a time with a zone. It is cut in UTC, as its axis is
+    /// drawn, and by way of a time without one: `time_bucket` over a time with a
+    /// zone is a function of an extension, which DuckDB would have to download.
+    pub is_zoned: bool,
     pub scale: ScaleType,
 }
 
 /// The two edges of the bin each row falls in.
 pub(crate) fn bin(of: &Binned<'_>) -> Bin {
     let offset = of.options.offset.unwrap_or(0.0);
+    let time = if of.is_zoned {
+        utc_time(of.column)
+    } else {
+        of.column.to_string()
+    };
+    let edge = |sql: String| {
+        if of.is_zoned {
+            zoned_instant(&format!("epoch_us({sql})"))
+        } else {
+            sql
+        }
+    };
     match of.options.interval.as_deref() {
         Some("number") => numbers(of, offset),
         None if !of.is_date => numbers(of, offset),
         None | Some("date") => {
             let by = quoted_name(&format!("__bf_bin_step_{}", of.channel));
             let steps = of.options.steps.unwrap_or(DATE_STEPS);
-            let low = format!("time_bucket({by}, {})", of.column);
+            let low = format!("time_bucket({by}, {time})");
             Bin {
                 scheme: vec![format!("{} AS {by}", date_step(of.table, of.value, steps))],
-                high: format!("({low} + {by})"),
-                low: if offset == 0.0 {
+                high: edge(format!("({low} + {by})")),
+                low: edge(if offset == 0.0 {
                     low
                 } else {
                     format!("({low} + {by} * {offset})")
-                },
+                }),
             }
         }
         Some(unit) => {
             let step = of.options.step.unwrap_or(1.0);
-            let low = format!("time_bucket(INTERVAL '{step} {unit}', {})", of.column);
+            let low = format!("time_bucket(INTERVAL '{step} {unit}', {time})");
             Bin {
                 scheme: Vec::new(),
-                high: format!("({low} + INTERVAL '{step} {unit}')"),
-                low: if offset == 0.0 {
+                high: edge(format!("({low} + INTERVAL '{step} {unit}')")),
+                low: edge(if offset == 0.0 {
                     low
                 } else {
                     format!("({low} + INTERVAL '{} {unit}')", offset * step)
-                },
+                }),
             }
         }
     }
@@ -214,12 +231,9 @@ pub fn binned_operands(spec: &Spec, facts: &SourceFacts) -> Vec<(String, String)
         for value in mark.options.values() {
             let sql = match value {
                 ValueOrParamRef::Value(SpecValue::Bin { operand, .. }) => Some(operand.sql()),
-                ValueOrParamRef::Value(SpecValue::Transform(t)) => t
-                    .as_bin()
-                    .filter(|(_, options)| {
-                        matches!(options.interval.as_deref(), None | Some("number"))
-                    })
-                    .and_then(|(operand, _)| operand.to_sql()),
+                ValueOrParamRef::Value(SpecValue::Transform(t)) => {
+                    t.as_bin().and_then(|(operand, _)| operand.to_sql())
+                }
                 _ => None,
             };
             if let Some(sql) = sql {
