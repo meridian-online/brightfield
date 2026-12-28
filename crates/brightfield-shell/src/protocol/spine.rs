@@ -432,8 +432,9 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
 
     // Partition rows into contiguous lane sections broken by section headers
     // (`StageHeader`, `GroupHeader`, `Caption`) and by exiting a group back to
-    // stage depth (`depth <= 1`) so gutter edges never cross headers or jump
-    // across indentation boundaries.
+    // stage depth (`depth <= 1`) so gutter edges stay inside one section
+    // without crossing headers or indentation boundaries
+    // (`stage_header_leaves_no_dangling_vertical_lane`).
     let mut section_of: Vec<usize> = Vec::with_capacity(rows.len());
     let mut section = 0usize;
     let mut in_group = false;
