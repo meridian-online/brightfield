@@ -293,10 +293,20 @@ impl RampScale {
         }
     }
 
-    /// The value `fraction` of the way along the ramp from its low end.
+    /// The value `fraction` of the way along the ramp from its low end. At
+    /// either end it is that end as the scale holds it, and not the sum that
+    /// reaches it, which can round a hair short.
     #[must_use]
     pub fn value_at(&self, fraction: f64) -> f64 {
         let t = fraction.clamp(0.0, 1.0);
+        let (Self::Linear { min, max } | Self::Log { min, max } | Self::Diverging { min, max, .. }) =
+            *self;
+        if t <= 0.0 {
+            return min;
+        }
+        if t >= 1.0 {
+            return max;
+        }
         match *self {
             Self::Linear { min, max } => min + t * (max - min),
             Self::Log { min, max } => (min.ln() + t * (max.ln() - min.ln())).exp(),
@@ -736,6 +746,43 @@ mod tests {
             panic!("a range");
         };
         assert!(number(&hi).unwrap() >= 0.1 + 0.2, "{hi:?}");
+        // An end one step of the float past a digit, on each kind of ramp.
+        let past_one = 1.0 + f64::EPSILON;
+        for scale in [
+            RampScale::Linear {
+                min: -1.0,
+                max: past_one,
+            },
+            RampScale::Diverging {
+                min: -1.0,
+                pivot: 0.25,
+                max: past_one,
+            },
+            RampScale::Log {
+                min: 0.001,
+                max: past_one,
+            },
+        ] {
+            assert_eq!(scale.value_at(1.0), past_one, "{scale:?}");
+            let ends = RampDrawn { scale, ..ramp };
+            let Some(Interaction::Select {
+                predicate: SqlPredicate::Interval { lo, hi, .. },
+                ..
+            }) = ramp_brush(
+                &act("v", None),
+                &ends,
+                egui::pos2(0.0, 5.0),
+                egui::pos2(200.0, 5.0),
+            )
+            else {
+                panic!("a range");
+            };
+            assert!(number(&hi).unwrap() >= past_one, "{scale:?} {hi:?}");
+            assert!(
+                number(&lo).unwrap() <= scale.value_at(0.0),
+                "{scale:?} {lo:?}"
+            );
+        }
         // A drag whose two ends are at one place covers no range, on a digit
         // or off one.
         for x in [10.0, 61.0, 130.0, 400.0] {
