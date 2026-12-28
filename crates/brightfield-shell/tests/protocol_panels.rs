@@ -225,14 +225,14 @@ plot:
 #[test]
 fn an_unsupported_mark_is_its_tiles_message() {
     let fixture = ran_fixture(CO2);
-    edit(&fixture.dir.join(CHANGE), "mark: barX", "mark: waffleY");
+    edit(&fixture.dir.join(CHANGE), "mark: barX", "mark: rule");
     let panels = loaded(&fixture.dir);
 
     assert_eq!(
         problems(&panels, CHANGE),
-        [PanelProblem::Unsupported(vec!["waffleY".into()])]
+        [PanelProblem::Unsupported(vec!["rule".into()])]
     );
-    assert!(problems(&panels, CHANGE)[0].message().contains("waffleY"));
+    assert!(problems(&panels, CHANGE)[0].message().contains("rule"));
     assert_draws(&panels, SINCE);
 }
 

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use crate::mark::{is_specialist, SpecialistOptions};
 use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
@@ -227,6 +228,7 @@ pub struct ChannelMap {
     bar_stack: Option<BarStack>,
     area_stack: Option<BarStack>,
     facets: MarkFacets,
+    specialist: SpecialistOptions,
     grid_bins: Option<i64>,
     grid_cell_size: (Option<f64>, Option<f64>),
     style: MarkStyle,
@@ -251,6 +253,9 @@ pub struct BarStack {
     pub band: Channel,
     /// The axis the rows are stacked along.
     pub value: Channel,
+    /// Whether the mark is drawn with no categories, its rows then making one
+    /// stack: true of a waffle, where a bar draws nothing.
+    pub whole: bool,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -611,6 +616,11 @@ impl ChannelMap {
         self.style.stroke_width = Some(NumberOrColumn::Number(width));
     }
 
+    /// Hand an `image` mark the pictures read so far.
+    pub fn set_pictures(&mut self, pictures: std::sync::Arc<crate::mark::Pictures>) {
+        self.specialist.set_pictures(pictures);
+    }
+
     /// Set the horizontal pixel offset (`dx:` mark option).
     pub fn set_dx(&mut self, dx: f64) {
         self.dx = Some(dx);
@@ -688,6 +698,18 @@ impl ChannelMap {
     #[must_use]
     pub fn inset(&self) -> Option<f64> {
         self.inset
+    }
+
+    /// The options only the specialist marks read, empty for any other mark.
+    #[must_use]
+    pub fn specialist(&self) -> &SpecialistOptions {
+        &self.specialist
+    }
+
+    /// The same options, for a layer drawn a panel at a time to hold a scale
+    /// over all of its rows.
+    pub fn specialist_mut(&mut self) -> &mut SpecialistOptions {
+        &mut self.specialist
     }
 
     /// The paint options the mark sets: its opacities, stroke, dashes, blending
@@ -1105,6 +1127,9 @@ impl ChannelMap {
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
             apply_opacity_option(&mut cm, mark.kind, v);
         }
+        if is_specialist(mark.kind) {
+            cm.specialist = SpecialistOptions::of(mark, &IndexMap::new());
+        }
         cm.style = MarkStyle::of(mark, &IndexMap::new());
         if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
             cm.set_filter_column(filter.column_name().to_string());
@@ -1122,8 +1147,12 @@ impl ChannelMap {
             }
         }
         cm.bar_stack = match mark.kind {
-            MarkKind::BarY => Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2])),
-            MarkKind::BarX => Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2])),
+            MarkKind::BarY | MarkKind::WaffleY => {
+                Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2]))
+            }
+            MarkKind::BarX | MarkKind::WaffleX => {
+                Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2]))
+            }
             _ => None,
         }
         .filter(|(_, _, ends)| {
@@ -1131,13 +1160,21 @@ impl ChannelMap {
                 .iter()
                 .any(|end| mark.options.contains_key(end.wire_name()))
         })
-        .map(|(band, value, _)| BarStack { band, value });
+        .map(|(band, value, _)| BarStack {
+            band,
+            value,
+            whole: matches!(mark.kind, MarkKind::WaffleX | MarkKind::WaffleY),
+        });
         cm.area_stack = match mark.kind {
             MarkKind::AreaY => Some((Channel::X, Channel::Y)),
             MarkKind::AreaX => Some((Channel::Y, Channel::X)),
             _ => None,
         }
-        .map(|(band, value)| BarStack { band, value });
+        .map(|(band, value)| BarStack {
+            band,
+            value,
+            whole: false,
+        });
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1351,6 +1388,27 @@ impl ChannelMap {
                     cm.insert(Channel::R, col.clone());
                 }
             }
+        }
+        if is_specialist(mark.kind) {
+            cm.specialist = SpecialistOptions::of(mark, params);
+            cm.specialist.set_plot_has_scheme(
+                plot.is_some_and(|plot| plot.attributes.contains_key("colorScheme")),
+            );
+            let length_scale = plot
+                .and_then(|plot| plot.attributes.get("lengthScale"))
+                .and_then(|written| match written {
+                    SpecValue::Param(p) => match params.get(&p.0)? {
+                        ParamNode::Value(v) => Some(v),
+                        _ => None,
+                    },
+                    v => Some(v),
+                });
+            cm.specialist.set_length_in_pixels(match length_scale {
+                // Plot turns the scale off for `null`, which reads the same.
+                Some(SpecValue::Null) => true,
+                Some(SpecValue::String(kind)) => kind == "identity",
+                _ => false,
+            });
         }
         cm.style = MarkStyle::of(mark, params);
         cm.set_projection(MarkProjection::of(mark.kind, plot));

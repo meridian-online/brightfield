@@ -108,8 +108,12 @@ ignore = [
   "RUSTSEC-2025-0141",
   "RUSTSEC-2024-0320",
   # rustybuzz 0.20.1 and ttf-parser 0.25.1 — unmaintained-crate NOTICES, not
-  # vulnerabilities: Typst's text shaper and font parser. They read only the
-  # fonts bundled with meridian-design. No safe upgrade exists.
+  # vulnerabilities: the text shaper and font parser of Typst and of resvg. For
+  # Typst they read only the fonts bundled with meridian-design. For resvg,
+  # which brightfield-shell draws an `image` mark's SVG pictures with, they read
+  # the fonts installed on the computer and shape the words a picture holds,
+  # which may be a stranger's; a picture brings no font of its own. No safe
+  # upgrade exists.
   "RUSTSEC-2026-0206",
   "RUSTSEC-2026-0192",
   # zip 6.0.0: four advisories in `ZipArchive::extract` and
@@ -148,10 +152,11 @@ ignore = [
   # names; none uses `ZipStreamReader`.
   "RUSTSEC-2026-0548",
   # atomic-polyfill 1.0.3: an unmaintained-crate NOTICE, not a vulnerability,
-  # with no safe upgrade. Arrives with dovetail through finetype-core's
-  # phonenumber build dependency (heapless 0.7 -> postcard 1.1), which reads
-  # phone-number metadata into a table at build time. Drop when finetype-core
-  # moves off the crate.
+  # with no safe upgrade. Arrives with phonenumber's build dependency
+  # (heapless 0.7 -> postcard 1.1), which reads phone-number metadata into a
+  # table at build time, by two routes: dovetail through finetype-core, and
+  # arcform, whose standardise_contact operator reads phone numbers with it.
+  # Drop when both have moved off the crate.
   "RUSTSEC-2023-0089",
   # chrono 0.4.41, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
   # NOTICES, not vulnerabilities, published together when chrono's maintainers
@@ -183,32 +188,4 @@ ignore = [
   # operator reads a Windows event log with, and which uses it to decode the
   # log's ANSI strings. Drop this waiver when evtx moves off the crate.
   "RUSTSEC-2021-0153",
-  # suppaftp 8.0.5: a VULNERABILITY. A carriage return or line feed in a user
-  # name, password or path ends the FTP command it is sent in and starts
-  # another, so whoever chooses those strings can send the server commands of
-  # their own inside the signed-in session. It arrives with arcform, which
-  # moves files to and from an FTP server through it, and with opendal's FTP
-  # service, which arcform lists a server's folders through. Both ask for
-  # suppaftp 8, so the fixed 10.0.2 cannot be chosen from here. The pinned
-  # arcform refuses a control character in the address a step gives for a
-  # store (`parse_store_url`), which every FTP step is read through, so a
-  # Protocol's author cannot put a line break in the server or path a step
-  # names, and a file is sent under the name in that address, not its own. What
-  # still reaches the client unchecked is the user name and password, and the
-  # names a server returns in a listing. A returned name is only sent back to
-  # that server. The user name and password come from the analyst's
-  # environment or saved credentials, or from a `dotenv:` file in the
-  # Protocol's folder, which its author can write; an author who supplies the
-  # sign-in that way sends commands in a session of their own and not the
-  # analyst's. Drop this waiver when arcform and opendal move to suppaftp
-  # 10.0.2 or later.
-  "RUSTSEC-2026-0271",
-  # async-std 1.13.2 and pin-utils 0.1.1: unmaintained-crate NOTICES, not
-  # vulnerabilities. async-std is discontinued, and pin-utils arrives under
-  # it. Both come with suppaftp 8.0.5, the FTP client above, whose async
-  # client is built on async-std. arcform and opendal's FTP service ask for
-  # suppaftp 8, so neither can be moved from here. Drop these with the waiver
-  # above, when arcform and opendal move to a suppaftp that is off async-std.
-  "RUSTSEC-2025-0052",
-  "RUSTSEC-2026-0441",
 ]

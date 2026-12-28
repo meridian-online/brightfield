@@ -218,7 +218,7 @@ impl Session {
     /// `rule` or `hexgrid` sibling with no positional column of its own is
     /// skipped rather than filtered on a column it never selected.
     ///
-    /// A bar or an area that stacks its rows takes no extent on its value axis. The
+    /// A bar, a waffle or an area that stacks its rows takes no extent on its value axis. The
     /// extent there is a range of totals, and the column holds the rows the
     /// totals are made of, so a filter on it would take rows out of the stack
     /// it is a view of. The scale crops the mark instead.
@@ -244,8 +244,7 @@ impl Session {
             {
                 return None;
             }
-            let stacked = brightfield_spec::analysis::stacked_rows(mark, Some(&self.param_state));
-            match stacked.map(|s| s.value_key) {
+            match brightfield_spec::analysis::stacked_axis(mark, Some(&self.param_state)) {
                 Some("x") => x_col = None,
                 Some(_) => y_col = None,
                 None => {}
@@ -385,6 +384,32 @@ mod tests {
             batches.iter().any(|b| b.column_by_name("k").is_some()),
             "the param column must survive navigation"
         );
+    }
+
+    /// A zoom along a stack is over its totals, so it takes no rows out of a
+    /// waffle with no categories, whose rows are one stack. A dot's rows stand
+    /// where their values are, and are narrowed.
+    #[test]
+    fn a_zoom_along_a_waffle_with_no_categories_keeps_its_rows() {
+        let rows = |mark: &str, channel: &str| {
+            let yaml = format!(
+                "data:\n  t:\n    - {{ n: 30 }}\n    - {{ n: 55 }}\n    - {{ n: 12 }}\n\
+                 plot:\n  - {{ mark: {mark}, data: {{ from: t }}, {channel}: n }}\n"
+            );
+            let (spec, analysis) = parse_and_analyse(&yaml);
+            let engine = Engine::new();
+            let mut session = engine.load_spec(spec, analysis, None).unwrap().session;
+            let extent = Some(("n", 50.0, 97.0));
+            let results = match channel {
+                "x" => session.update_extent(extent, None),
+                _ => session.update_extent(None, extent),
+            };
+            let batches = results[0].1.as_ref().expect("the mark is read");
+            batches.iter().map(|b| b.num_rows()).sum::<usize>()
+        };
+        assert_eq!(rows("waffleY", "y"), 3);
+        assert_eq!(rows("waffleX", "x"), 3);
+        assert_eq!(rows("dot", "y"), 1);
     }
 
     // --- (nav): update_extent with navigation filter ---
@@ -554,5 +579,43 @@ yDomain: [0, 100]
             !session.source_facts.nav_domains.contains_key(&0),
             "stale index 0 entry must be dropped after reload"
         );
+    }
+
+    /// A pixel grid whose plot writes its ends is asked for again over the view,
+    /// so nothing says it still covers rows outside. Without written ends it
+    /// does cover them, and is named.
+    #[test]
+    fn a_pixel_grid_over_written_ends_follows_the_view() {
+        use super::{AxisExtent, NavigationExtent};
+
+        for mark in ["rasterTile", "denseLine"] {
+            for (ends, declined) in [
+                ("xDomain: [0, 100]\nyDomain: [0, 100]\n", vec![]),
+                ("xDomain: [0, 100]\n", vec!["py"]),
+                ("", vec!["px", "py"]),
+            ] {
+                let (spec, analysis) = parse_and_analyse(&format!(
+                    "data:\n  pts:\n    - {{ px: 20.0, py: 20.0 }}\n    - {{ px: 90.0, py: 50.0 }}\n\
+                     plot:\n  - mark: {mark}\n    data: {{ from: pts }}\n    x: px\n    y: py\n{ends}"
+                ));
+                let mut session = Engine::new()
+                    .load_spec(spec, analysis, None)
+                    .unwrap()
+                    .session;
+                session.set_navigation_extent(
+                    "root",
+                    NavigationExtent {
+                        x: Some(AxisExtent::new("px", 10.5, 60.0)),
+                        y: Some(AxisExtent::new("py", 5.0, 40.0)),
+                    },
+                );
+                let axes: Vec<String> = session
+                    .declined_navigation("root")
+                    .into_iter()
+                    .flat_map(|mark| mark.axes)
+                    .collect();
+                assert_eq!(axes, declined, "{mark} with {ends:?}");
+            }
+        }
     }
 }

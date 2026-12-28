@@ -16,10 +16,15 @@ use crate::text::{measure_width, TextAnchor};
 
 use super::area::{area_shapes, AreaAxis};
 use super::bar::bar_spans;
+use super::delaunay::{net_shapes, DelaunayKind};
 use super::dot::{dot_position, DotRadius};
+use super::image::picture_shapes;
 use super::line::line_series;
 use super::series::LinePainter;
+use super::specialist::RowShape;
 use super::text::{placed_labels, TEXT_MARK_SIZE};
+use super::vector::{hexagons, vectors, VectorShape};
+use super::waffle::waffle_shapes;
 use super::{
     column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
     RectKind, RectRenderer, RuleAxis, LINE_STROKE_WIDTH,
@@ -50,6 +55,7 @@ pub fn elements(
             }
         };
     let batch = filtered_storage.as_ref().unwrap_or(batch);
+    let net = |net| net_shapes(net, batch, channel_map, scales);
     let found = match kind {
         MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle => {
             dots(batch, channel_map, scales)
@@ -68,6 +74,32 @@ pub fn elements(
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
         MarkKind::Text => labels(batch, channel_map, scales),
         MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
+        MarkKind::WaffleX => waffle_shapes(BarAxis::X, batch, channel_map, scales).map(filled),
+        MarkKind::WaffleY => waffle_shapes(BarAxis::Y, batch, channel_map, scales).map(filled),
+        MarkKind::Hexagon => Some(filled(hexagons(batch, channel_map, scales))),
+        MarkKind::Image => picture_shapes(batch, channel_map, scales).map(filled),
+        MarkKind::Vector | MarkKind::VectorX | MarkKind::VectorY | MarkKind::Spike => {
+            match vectors(kind == MarkKind::Spike, batch, channel_map, scales) {
+                (VectorShape::Spike, shapes) => Some(filled(shapes)),
+                (VectorShape::Arrow, shapes) => {
+                    Some(lined(shapes, stroke_width(batch, channel_map)))
+                }
+            }
+        }
+        MarkKind::Voronoi => Some(filled(net(DelaunayKind::Voronoi))),
+        MarkKind::Hull => Some(filled(net(DelaunayKind::Hull))),
+        MarkKind::VoronoiMesh => Some(lined(
+            net(DelaunayKind::VoronoiMesh),
+            stroke_width(batch, channel_map),
+        )),
+        MarkKind::DelaunayMesh => Some(lined(
+            net(DelaunayKind::DelaunayMesh),
+            stroke_width(batch, channel_map),
+        )),
+        MarkKind::DelaunayLink => Some(lined(
+            net(DelaunayKind::DelaunayLink),
+            stroke_width(batch, channel_map),
+        )),
         _ => {
             debug_assert!(
                 kind.draws_a_summary() || kind.status() == ImplStatus::Unimplemented,
@@ -91,6 +123,31 @@ pub fn elements(
         }
     }
     found
+}
+
+/// Shapes picked anywhere inside them, whether or not they are filled in.
+fn filled(shapes: Vec<RowShape>) -> Vec<Element> {
+    shapes
+        .into_iter()
+        .map(|shape| Element {
+            row: shape.row,
+            outline: Outline::Filled(shape.placed()),
+        })
+        .collect()
+}
+
+/// Shapes with no inside, picked along their lines.
+fn lined(shapes: Vec<RowShape>, width: impl Fn(usize) -> f64) -> Vec<Element> {
+    shapes
+        .into_iter()
+        .map(|shape| Element {
+            row: shape.row,
+            outline: Outline::Stroke {
+                path: shape.placed(),
+                width: width(shape.row),
+            },
+        })
+        .collect()
 }
 
 /// Where each row of `batch` sits, from its `x` and `y`: the points a nearest
@@ -695,6 +752,96 @@ mod tests {
         }
     }
 
+    /// A specialist mark paints the shapes it lists, so what is held here is that
+    /// a click at a row's own place finds that row.
+    #[test]
+    fn a_specialist_mark_is_picked_at_each_rows_place() {
+        let columns = || {
+            vec![
+                ("x", numbers(&[Some(1.0), Some(2.0), Some(3.0), Some(4.0)])),
+                (
+                    "y",
+                    numbers(&[Some(10.0), Some(30.0), Some(20.0), Some(5.0)]),
+                ),
+            ]
+        };
+        let xy = [(Channel::X, "x"), (Channel::Y, "y")];
+        let batch = RecordBatch::try_from_iter(columns()).expect("rows");
+        let mut map = ChannelMap::new();
+        for (channel, column) in xy {
+            map.insert(channel, column.to_string());
+        }
+        let scales = infer_scales(&batch, &map, X, Y);
+        let places = row_points(&batch, &map, &scales);
+        for kind in [
+            MarkKind::Hexagon,
+            MarkKind::Vector,
+            MarkKind::VectorX,
+            MarkKind::VectorY,
+            MarkKind::Spike,
+            MarkKind::Voronoi,
+        ] {
+            let (found, ..) = paths(kind, columns(), &xy, MarkStyle::default());
+            assert_eq!(found.len(), 4, "{kind}");
+            for (row, place) in places.iter().enumerate() {
+                let place = place.expect("placed");
+                let place = match kind {
+                    // A spike stands on its place, so it is clicked just above.
+                    MarkKind::Spike => place - kurbo::Vec2::new(0.0, 2.0),
+                    // These points lie on the frame, where their cells are cut.
+                    MarkKind::Voronoi => place.lerp(Point::new(320.0, 235.0), 0.01),
+                    _ => place,
+                };
+                assert_eq!(crate::pick::at(&found, place), Some(row), "{kind}");
+            }
+        }
+        for kind in [
+            MarkKind::Hull,
+            MarkKind::VoronoiMesh,
+            MarkKind::DelaunayMesh,
+        ] {
+            let (found, ..) = paths(kind, columns(), &xy, MarkStyle::default());
+            let rows: Vec<usize> = found.iter().map(|e| e.row).collect();
+            assert_eq!(rows, [0], "{kind} is one shape");
+        }
+        let (links, ..) = paths(MarkKind::DelaunayLink, columns(), &xy, MarkStyle::default());
+        assert!(links.len() >= 5, "four points have five edges or more");
+    }
+
+    /// A picture is picked by its box, and one that has not been read by nothing.
+    #[test]
+    fn a_picture_is_picked_once_it_is_drawn() {
+        let batch = RecordBatch::try_from_iter([
+            ("x", numbers(&[Some(1.0), Some(2.0)])),
+            ("y", numbers(&[Some(1.0), Some(2.0)])),
+        ])
+        .expect("rows");
+        let spec = "plot:\n  - { mark: image, data: { from: t }, x: x, y: y, src: ./a.png }\n";
+        let spec = brightfield_spec::parse_spec(spec, brightfield_spec::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let Some(brightfield_spec::Component::Plot(plot)) = &spec.root else {
+            panic!("a plot");
+        };
+        let brightfield_spec::Component::Mark(mark) = &plot.items[0] else {
+            panic!("a mark");
+        };
+        let mut map = ChannelMap::from_mark(mark);
+        let scales = infer_scales(&batch, &map, X, Y);
+        let places = row_points(&batch, &map, &scales);
+        for read in [false, true] {
+            let mut pictures = crate::mark::Pictures::default();
+            let picture = crate::mark::Picture::new(1, 1, vec![255; 4]).filter(|_| read);
+            pictures.insert("./a.png", picture);
+            map.specialist_mut().set_pictures(Arc::new(pictures));
+            let found = elements(MarkKind::Image, &batch, &map, &scales);
+            for (row, place) in places.iter().enumerate() {
+                let picked = crate::pick::at(&found, place.expect("placed"));
+                assert_eq!(picked, read.then_some(row));
+            }
+        }
+    }
+
     /// A line's curve and series and an area's stacked bands are what a click is
     /// tested against, and each is reached at the width it is drawn.
     #[test]
@@ -726,6 +873,29 @@ mod tests {
             assert_eq!(drawn, again, "{kind:?}");
             if let Outline::Stroke { width, .. } = found[0].outline {
                 assert_eq!(width, 9.0);
+            }
+        }
+    }
+
+    /// A click on a waffle's cells finds its row, standing or lying.
+    #[test]
+    fn a_waffle_is_picked_by_its_cells() {
+        let names = || words(&["a", "b", "c"]);
+        let counts = || numbers(&[Some(30.0), Some(55.0), Some(12.0)]);
+        for (kind, x, y) in [
+            (MarkKind::WaffleY, names(), counts()),
+            (MarkKind::WaffleX, counts(), names()),
+        ] {
+            let columns = vec![("x", x), ("y", y)];
+            let xy = [(Channel::X, "x"), (Channel::Y, "y")];
+            let (found, ..) = paths(kind, columns, &xy, MarkStyle::default());
+            assert_eq!(found.len(), 3, "{kind}");
+            for element in &found {
+                let Outline::Filled(path) = &element.outline else {
+                    panic!("{kind} is filled");
+                };
+                let middle = path.bounding_box().center();
+                assert_eq!(crate::pick::at(&found, middle), Some(element.row), "{kind}");
             }
         }
     }

@@ -24,11 +24,15 @@ pub mod parquet_export;
 pub mod parse_international_address;
 pub mod pdf_read;
 pub mod reconcile;
+pub mod run_protocol;
+pub mod script;
 pub mod secret_env;
 pub mod splink;
 pub mod standardise_contact;
 pub mod stata_write;
 pub mod statistics_read;
+pub mod statsforecast;
+pub mod surprise;
 pub mod web_creds;
 
 use std::cell::RefCell;
@@ -207,6 +211,10 @@ pub struct OperatorFieldCx<'a> {
     pub mode: crate::design::Mode,
 }
 
+/// A slot's own check of a draft, given the Protocol's folder when it is
+/// known: the faults it finds, each a `with:` key and a sentence.
+pub type SlotCheck = fn(&OperatorDraft, Option<&Path>) -> Vec<(String, String)>;
+
 /// Declarative slot for one packaged operator built in Brightfield's window.
 pub struct OperatorUi {
     /// Bare operator name matching `arc::words::of` (e.g. `"parquet_export"`).
@@ -228,6 +236,14 @@ pub struct OperatorUi {
     /// Optional per-key custom widget hook; returns `true` when the slot drew a
     /// bespoke widget and `false` to fall through to the shared schema renderer.
     pub field_widget: Option<fn(&str, &mut OperatorFieldCx<'_>, &mut egui::Ui) -> bool>,
+    /// Optional check of the draft against what arc reads only when the step
+    /// runs, such as a file in the Protocol's folder (the second argument, when
+    /// it is known). Each fault is a `with:` key and the sentence drawn under
+    /// that key's field, and any fault stops Keep and Save.
+    pub check: Option<SlotCheck>,
+    /// Whether the step starts a program from outside the app, which only the
+    /// full edition runs: the command is then greyed in the other edition.
+    pub full_edition: bool,
     /// Default slugged lower-case step name derived from the draft.
     pub name_rule: fn(&OperatorDraft) -> String,
     /// Optional lines the form says under its notice, read from the draft at each draw: what
@@ -273,6 +289,7 @@ impl std::fmt::Debug for OperatorUi {
             .field("verb", &self.verb)
             .field("stage", &self.stage)
             .field("start", &self.start)
+            .field("full_edition", &self.full_edition)
             .finish_non_exhaustive()
     }
 }
@@ -298,6 +315,12 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("archive_create", archive_create::slot),
     ("stata_write", stata_write::slot),
     ("google_sheets_write", google_sheets_write::slot),
+    ("uv", script::uv_slot),
+    ("bun", script::bun_slot),
+    ("uvr", script::uvr_slot),
+    ("run_protocol", run_protocol::slot),
+    ("statsforecast", statsforecast::slot),
+    ("surprise", surprise::slot),
     ("standardise_contact", standardise_contact::slot),
     (
         "parse_international_address",
@@ -313,7 +336,8 @@ thread_local! {
 
 /// Build the [`VerbEntry`] for `ui`, reusing the pre-declared entry's static
 /// label and help text from `brightfield_keys::operations::all_operator_entries`
-/// when present and deriving availability needs and altitudes from `ui.start`.
+/// when present and deriving availability needs and altitudes from `ui.start`
+/// and `ui.full_edition`.
 #[must_use]
 pub fn verb_entry(ui: &'static OperatorUi) -> VerbEntry {
     let declared = brightfield_keys::operations::all_operator_entries()
@@ -324,17 +348,24 @@ pub fn verb_entry(ui: &'static OperatorUi) -> VerbEntry {
     let help = declared
         .as_ref()
         .map_or("Configure and record an operator step", |entry| entry.help);
-    let (needs, scope_applicability) = match ui.start {
-        OperatorStart::Protocol | OperatorStart::RemoteDestination { .. } => (
-            brightfield_keys::operations::OPERATOR_NEEDS_PROTOCOL,
+    use brightfield_keys::operations as keys;
+    let (needs, scope_applicability) = match (ui.start, ui.full_edition) {
+        (OperatorStart::Protocol | OperatorStart::RemoteDestination { .. }, false) => (
+            keys::OPERATOR_NEEDS_PROTOCOL,
             vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         ),
-        OperatorStart::Table { .. } => (
-            brightfield_keys::operations::OPERATOR_NEEDS_TABLE,
+        (OperatorStart::Protocol | OperatorStart::RemoteDestination { .. }, true) => (
+            keys::OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
+            vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        ),
+        (OperatorStart::Table { .. }, false) => (keys::OPERATOR_NEEDS_TABLE, vec![Altitude::View]),
+        (OperatorStart::Table { .. }, true) => (
+            keys::OPERATOR_NEEDS_TABLE_FULL_EDITION,
             vec![Altitude::View],
         ),
-        OperatorStart::Spine { .. } => (
-            brightfield_keys::operations::OPERATOR_NEEDS_SPINE,
+        (OperatorStart::Spine { .. }, false) => (keys::OPERATOR_NEEDS_SPINE, vec![Altitude::View]),
+        (OperatorStart::Spine { .. }, true) => (
+            keys::OPERATOR_NEEDS_SPINE_FULL_EDITION,
             vec![Altitude::View],
         ),
     };
@@ -547,6 +578,8 @@ mod tests {
         binding_specs: &[],
         defaults: empty_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: publish_name,
         follow: None,
         notes: None,
@@ -574,6 +607,12 @@ mod tests {
                 "archive_create",
                 "stata_write",
                 "google_sheets_write",
+                "uv",
+                "bun",
+                "uvr",
+                "run_protocol",
+                "statsforecast",
+                "surprise",
                 "standardise_contact",
                 "parse_international_address",
                 "reconcile",
@@ -603,6 +642,55 @@ mod tests {
         );
         assert!(by_verb("op-ducklake-publish").is_none());
         assert!(by_op_name("ducklake_publish").is_none());
+    }
+
+    #[test]
+    fn a_full_edition_slot_needs_the_full_edition_and_the_others_do_not() {
+        use brightfield_keys::{Grant, Need};
+        let grant = Need::Grant(Grant::FullEdition);
+        for ui in built() {
+            let entry = verb_entry(ui);
+            assert_eq!(
+                entry.needs.iter().any(|r| r.need == grant),
+                ui.full_edition,
+                "{}",
+                ui.verb
+            );
+        }
+        // A built slot is marked when its operator starts a program from
+        // outside the app, by the table the edition check reads.
+        for ui in built() {
+            let starts_one = crate::beyond_edition::OPERATORS
+                .iter()
+                .find(|(name, _)| *name == ui.op_name)
+                .is_none_or(|(_, program)| {
+                    program.is_some_and(|p| p != crate::beyond_edition::FINETYPE)
+                });
+            assert_eq!(ui.full_edition, starts_one, "{}", ui.op_name);
+        }
+        assert!(by_verb("op-uv").is_some_and(|u| u.full_edition));
+        assert!(by_verb("op-dlt").is_some_and(|u| u.full_edition));
+        assert!(by_verb("op-convert-charset").is_some_and(|u| !u.full_edition));
+        assert!(by_verb("op-run-protocol").is_some_and(|u| !u.full_edition));
+        static FULL: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export",
+            stage: Stage::Publish,
+            icon: "download",
+            start: OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: None,
+            check: None,
+            full_edition: true,
+            name_rule: publish_name,
+            follow: None,
+            notes: None,
+        };
+        let needs = verb_entry(&FULL).needs;
+        assert!(needs.iter().any(|r| r.need == grant));
+        assert_eq!(needs.len(), verb_entry(&parquet_export::UI).needs.len() + 1);
     }
 
     #[test]

@@ -11,13 +11,14 @@
 //! are named in `WINDOW_OPTIONS`, which `brightfield-shell`'s own probe covers.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use brightfield_engine::{concat_batches, Engine, RecordBatch};
 use brightfield_render::channel::ChannelMap;
 use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::layout::ChartLayout;
-use brightfield_render::mark::{default_renderers, find_renderer, MarkRenderer};
+use brightfield_render::mark::{default_renderers, find_renderer, MarkRenderer, Picture, Pictures};
 use brightfield_render::scale::{infer_scales_multi, ColourOverride, PinnedDomains};
 use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
 use brightfield_render::title::ResolvedTitles;
@@ -30,6 +31,7 @@ use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format, ImplStatus};
 use brightfield_sql::{collect_marks, plot_of_each_mark};
 use vello::Scene;
+use vello_encoding::Patch;
 
 /// Options only the window reads, by mark.
 const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
@@ -47,7 +49,11 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         mark,
         "ruleX" | "ruleY" | "line" | "lineX" | "lineY" | "contour" | "regressionX" | "regressionY"
     );
+    // Lines, the least of which cross at their ends and not at corners.
+    let mesh = matches!(mark, "voronoiMesh" | "delaunayMesh" | "delaunayLink");
     match key {
+        // Which way a browser fetches tiles ahead of a pan.
+        "dim" => true,
         "fill" | "fillOpacity" if strokes_only => true,
         // The column makes the axis a rule crosses from end to end, so another
         // column there leaves the rule where it was.
@@ -64,7 +70,7 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         "fill" if regression => true,
         "stroke" if picture => true,
         key if picture && key.starts_with("stroke") => true,
-        "strokeLinejoin" | "strokeMiterlimit" => no_corners || regression,
+        "strokeLinejoin" | "strokeMiterlimit" => no_corners || regression || mesh,
         "strokeLinecap" => closed,
         _ => false,
     }
@@ -103,6 +109,10 @@ fn channels(mark: &str) -> &'static str {
         "densityX" => "x: a",
         "densityY" => "y: a",
         "geo" => "geometry: outline",
+        "waffleX" => "x: b, y: c",
+        "waffleY" => "x: c, y: b",
+        "image" => "x: a, y: b, src: c",
+        "sphere" | "graticule" => "",
         _ => "x: a, y: b",
     }
 }
@@ -116,6 +126,9 @@ fn beside(key: &str) -> &'static str {
         "tension" => "curve: cardinal",
         "markerStart" | "markerMid" | "markerEnd" => "marker: dot",
         "facet" => "fx: d",
+        "preserveAspectRatio" => "width: 40, height: 10",
+        "weight" => "pixelSize: 20",
+        "round" => "unit: 1.5",
         _ => "",
     }
 }
@@ -155,6 +168,19 @@ fn values(key: &str) -> &'static [&'static str] {
         "facet" => &["null"],
         "filter" => &["{ sql: a % 2 = 1 }"],
         "frameAnchor" => &["top-left"],
+        "length" | "width" | "height" => &["30"],
+        "rotate" => &["45"],
+        "shape" => &["arrow", "spike"],
+        "anchor" => &["start", "end"],
+        "src" => &["d"],
+        "preserveAspectRatio" => &["none"],
+        "imageRendering" => &["pixelated"],
+        "interpolate" => &["linear", "none"],
+        "pixelSize" | "bandwidth" => &["8"],
+        "unit" => &["0.5"],
+        "multiple" => &["2", "5"],
+        "normalize" => &["false"],
+        "origin" => &["[5, 5]"],
         _ => &["3", "n", "true"],
     }
 }
@@ -231,7 +257,11 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
     let maps: Vec<ChannelMap> = marks
         .iter()
         .zip(&plots)
-        .map(|(mark, plot)| ChannelMap::from_mark_in_spec(mark, *plot, &parsed.spec.params))
+        .map(|(mark, plot)| {
+            let mut map = ChannelMap::from_mark_in_spec(mark, *plot, &parsed.spec.params);
+            map.specialist_mut().set_pictures(pictures());
+            map
+        })
         .collect();
     let layout = ChartLayout::new(320.0, 240.0);
     let registry = default_renderers();
@@ -245,7 +275,9 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
         .zip(renderers)
         .map(|((batch, map), renderer)| (batch, map, renderer))
         .collect();
-    let scene = if split {
+    // The plot fits a globe to its frame, and there are no axes without it.
+    let globe = |kind| matches!(kind, MarkKind::Sphere | MarkKind::Graticule);
+    let scene = if split || marks.iter().any(|mark| globe(mark.kind)) {
         whole_plot(&layers, layout)
     } else {
         marks_alone(&layers, layout)
@@ -263,8 +295,17 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
         .iter()
         .map(|run| format!("{} {:?}", run.font_size, run.transform))
         .collect();
+    let images: Vec<_> = encoding
+        .resources
+        .patches
+        .iter()
+        .filter_map(|patch| match patch {
+            Patch::Image { image, .. } => Some(image.data.data()),
+            _ => None,
+        })
+        .collect();
     Some(format!(
-        "{:?} {:?} {:?} {:?} {:?} {:?} {glyphs:?} {runs:?}",
+        "{:?} {:?} {:?} {:?} {:?} {:?} {glyphs:?} {runs:?} {images:?}",
         encoding.path_tags.iter().map(|t| t.0).collect::<Vec<_>>(),
         encoding.path_data,
         encoding.draw_tags.iter().map(|t| t.0).collect::<Vec<_>>(),
@@ -272,6 +313,17 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
         encoding.transforms,
         encoding.styles,
     ))
+}
+
+/// A picture for each name an `image` mark's `src` finds in the rows: a dark
+/// one and, for every other, a light one, each twice as wide as it is high.
+fn pictures() -> Arc<Pictures> {
+    let mut pictures = Pictures::default();
+    for (at, name) in ["p", "q", "u", "v", "w"].into_iter().enumerate() {
+        let ink = if at % 2 == 0 { 40 } else { 200 };
+        pictures.insert(name, Picture::new(2, 1, vec![ink; 8]));
+    }
+    Arc::new(pictures)
 }
 
 /// A chart of one `mark` with `options`, each written as `key: value`. A later
@@ -289,7 +341,13 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
         .map(|(key, value)| format!("    {key}: {value}\n"))
         .collect();
     let data = if mark == "geo" { SHAPES } else { DATA };
-    format!("params:\n  p: {{ select: single }}\n{data}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}")
+    // A globe is drawn through a projection, and only there.
+    let plot = if matches!(mark, "sphere" | "graticule") {
+        "projectionType: orthographic\n"
+    } else {
+        ""
+    };
+    format!("params:\n  p: {{ select: single }}\n{data}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}{plot}")
 }
 
 fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {

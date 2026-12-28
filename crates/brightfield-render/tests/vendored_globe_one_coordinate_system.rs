@@ -171,8 +171,7 @@ fn render_globe() -> (ScaleSet, Vec<(f64, f64)>) {
         let batch = match mark.kind {
             MarkKind::Geo => &geo,
             MarkKind::Dot => &dot,
-            // `sphere` is Unimplemented and has no renderer; the engine would
-            // hand this composition nothing for it.
+            // `sphere` holds no data to place: `specialist_marks` draws it.
             _ => continue,
         };
         metas.push((
@@ -184,7 +183,7 @@ fn render_globe() -> (ScaleSet, Vec<(f64, f64)>) {
     assert_eq!(
         metas.len(),
         2,
-        "the globe's drawable marks are one geo and one dot"
+        "the globe's marks with data are one geo and one dot"
     );
 
     let entries: Vec<ChartData<'_>> = metas

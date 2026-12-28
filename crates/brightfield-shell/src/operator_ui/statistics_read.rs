@@ -46,6 +46,8 @@ pub static UI: OperatorUi = OperatorUi {
     binding_specs: &[],
     defaults,
     field_widget: None,
+    check: None,
+    full_edition: false,
     name_rule: step_name,
     follow: Some(follow),
     notes: None,

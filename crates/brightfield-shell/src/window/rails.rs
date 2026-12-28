@@ -898,14 +898,16 @@ impl MeridianApp {
     }
 
     /// Whether anything still holds the rail an ask opened: a field asking at
-    /// the grid's foot, an operation's form, the check form, the by-example
-    /// form, or Retype's picker.
+    /// the grid's foot, an operation's form, the check form, the command form,
+    /// the by-example form, an operator's form, a step's settings, or Retype's
+    /// picker.
     fn rail_still_asked(&self) -> bool {
         self.charts.doc.foot_asking().is_some()
             || self.charts.doc.making().is_some_and(|making| {
                 making.form().is_some() && making.spec.long_name != "join-tables"
             })
             || self.charts.doc.making_check().is_some()
+            || self.charts.doc.making_command().is_some()
             || self.charts.doc.making_by_example().is_some()
             || self.charts.doc.making_operator().is_some()
             || self.charts.doc.making_settings().is_some()
@@ -1080,6 +1082,15 @@ impl MeridianApp {
             self.step_values_mirrored = None;
             return;
         };
+        // A kept step is in no file yet, so arc would answer that the Protocol
+        // has no step of that name: it is not asked, and the pane draws the
+        // step the window holds
+        // (`a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+        if self.protocol.doc.model.is_typed(&step) {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        }
         let Some(dir) = self.step_values_dir() else {
             self.protocol.doc.step_values = None;
             self.step_values_mirrored = None;

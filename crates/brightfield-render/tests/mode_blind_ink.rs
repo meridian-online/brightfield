@@ -27,7 +27,7 @@
 //! 1. no colour is in both modes' scenes except the ones [`MODE_INVARIANT`]
 //!    names and justifies;
 //! 2. the set of renderers that drew no colour at all is exactly [`SILENT`],
-//!    which is empty — held by
+//!    held by
 //!    `the_marks_these_fixtures_drive_are_the_committed_set`. A fixture that
 //!    stops making a mark draw turns claim 1 into a statement about an empty
 //!    set, which is the shape of a guard that cannot fail, so the silence is
@@ -49,9 +49,9 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use vello::Scene;
 
-use brightfield_render::channel::{Channel, ChannelMap};
+use brightfield_render::channel::{Channel, ChannelMap, MarkProjection};
 use brightfield_render::ink::ChartInk;
-use brightfield_render::mark::default_renderers;
+use brightfield_render::mark::{default_renderers, globe_frame, Projection};
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_spec::vocab::MarkKind;
 
@@ -75,7 +75,8 @@ const MODE_INVARIANT: &[(&str, &str)] = &[];
 /// Renderers no fixture makes draw, and why — the marks the sweep above is
 /// silent about.
 ///
-/// It ships EMPTY: each kind [`default_renderers`] registers draws under at
+/// It holds the marks that paint nothing but data ink or the author's own
+/// pictures. Every other kind [`default_renderers`] registers draws under at
 /// least one of [`fixtures`] — `the_marks_these_fixtures_drive_are_the_committed_set`
 /// is the test that holds it — including the ones that read a column the SQL
 /// lowerer synthesises (`__bf_count`, `__bf_hex_dx`/`__bf_hex_dy`), which the
@@ -84,7 +85,20 @@ const MODE_INVARIANT: &[(&str, &str)] = &[];
 /// The list is asserted EQUAL to what the run observes rather than as a
 /// superset, which is the point of it: a fixture edit that stops driving a mark
 /// does not quietly shrink what claim 1 covers, it reddens and names the mark.
-const SILENT: &[(MarkKind, &str)] = &[];
+const SILENT: &[(MarkKind, &str)] = &[
+    (
+        MarkKind::DenseLine,
+        "paints one picture of cells coloured by the fill ramp, and no other ink",
+    ),
+    (
+        MarkKind::RasterTile,
+        "paints one picture of cells coloured by the fill ramp, and no other ink",
+    ),
+    (
+        MarkKind::Image,
+        "paints the author's pictures, whose colours no mode changes",
+    ),
+];
 
 /// One way of driving a renderer: the batch it reads, the channels it is bound
 /// on, and the scales those channels resolve through.
@@ -305,6 +319,16 @@ fn cells_scales(ink: ChartInk) -> ScaleSet {
     s
 }
 
+/// A globe's frame, as a plot holding a `sphere` or a `graticule` is scaled.
+fn globe_scales(ink: ChartInk) -> ScaleSet {
+    let mut s = ScaleSet::in_ink(ink);
+    let (u0, u1, v0, v1) = globe_frame(Projection::Orthographic).expect("it has a frame");
+    s.insert(Channel::X, linear((u0, u1), X_RANGE));
+    s.insert(Channel::Y, linear((v0, v1), Y_RANGE));
+    s.set_projection(Projection::Orthographic, None);
+    s
+}
+
 fn grid_scales(ink: ChartInk) -> ScaleSet {
     let mut s = ScaleSet::in_ink(ink);
     s.insert(Channel::X, linear((0.0, 5.0), X_RANGE));
@@ -375,6 +399,16 @@ fn fixtures() -> Vec<Fixture> {
             channels: ChannelMap::new(),
             scales: xy_scales,
         },
+        Fixture {
+            name: "globe",
+            batch: batch(),
+            channels: {
+                let mut channels = ChannelMap::new();
+                channels.set_projection(MarkProjection::Through(Projection::Orthographic));
+                channels
+            },
+            scales: globe_scales,
+        },
     ]
 }
 
@@ -414,7 +448,27 @@ fn drawn(
     );
     let mut scene = Scene::new();
     renderer.render(&mut scene, &fixture.batch, &fixture.channels, &set, None);
-    scene.encoding().draw_data.iter().copied().collect()
+    colours(&scene)
+}
+
+/// What `scene` paints, leaving out the blend mode and opacity a layer is opened
+/// with: those sit in the same list and are no colour.
+fn colours(scene: &Scene) -> HashSet<u32> {
+    /// vello's tag for opening a layer or a clip.
+    const BEGIN_CLIP: u32 = 0x49;
+    let encoding = scene.encoding();
+    let mut data = encoding.draw_data.as_slice();
+    let mut found = HashSet::new();
+    for tag in &encoding.draw_tags {
+        // A tag says in these bits how many words it wrote.
+        let (own, rest) = data.split_at(((tag.0 >> 2) & 0x7) as usize);
+        data = rest;
+        if tag.0 != BEGIN_CLIP {
+            found.extend(own);
+        }
+    }
+    assert!(data.is_empty(), "a tag's words were miscounted");
+    found
 }
 
 /// How close a drawn colour has to sit to the ramp to count as ramp ink: one

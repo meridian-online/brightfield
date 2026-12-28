@@ -675,6 +675,16 @@ pub fn plot_of_each_mark(spec: &Spec) -> Vec<Option<&PlotNode>> {
     out
 }
 
+/// Whether the mark's enclosing plot rounds the ends of its axes.
+fn enclosing_plot_axis_ends(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::AxisEnds {
+    plot_of_each_mark(spec)
+        .get(mark_index)
+        .copied()
+        .flatten()
+        .map(|plot| brightfield_spec::layout::resolve_axis_ends_in(plot, &spec.params))
+        .unwrap_or_default()
+}
+
 /// Collect marks paired with their depth-first component paths.
 ///
 /// Path format mirrors `brightfield-engine`'s `build_mark_index_map`:
@@ -913,6 +923,7 @@ fn lower_mark_plan_with_params(
         scales: enclosing_plot_scales(spec, mark_index),
         domains: enclosing_plot_domains(spec, mark_index, param_values, facts),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
+        axis_ends: enclosing_plot_axis_ends(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys: &facts.geometry_keys,
         dates: &facts.dates,
@@ -1047,6 +1058,13 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
                 input: Box::new(apply_selection_filter(*input, predicate)),
                 predicate: outer,
             }
+        }
+        QueryPlan::PixelGrid { input, mut grid } => {
+            let input = match grid.narrow(predicate) {
+                Predicate::True => input,
+                predicate => Box::new(QueryPlan::Filter { input, predicate }),
+            };
+            QueryPlan::PixelGrid { input, grid }
         }
         // The rows are grouped inside the join, and that is where a selection
         // narrows them: every shape stays in the result and only its value
@@ -1935,6 +1953,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
     match plan {
         QueryPlan::Aggregation { .. }
         | QueryPlan::AggregateScalar { .. }
+        | QueryPlan::PixelGrid { .. }
         | QueryPlan::AttachShapes { .. } => true,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -1966,6 +1985,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
         | QueryPlan::Singleton { .. }
+        | QueryPlan::PixelGrid { .. }
         | QueryPlan::InlineRows { .. }
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
@@ -2068,6 +2088,7 @@ mod query_tests {
             scales: brightfield_spec::layout::PlotScales::default(),
             domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
+            axis_ends: Default::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
             dates: &std::collections::BTreeSet::new(),
@@ -2332,14 +2353,14 @@ mod query_tests {
 
     #[test]
     fn emit_query_unsupported_mark() {
-        // Use a mark kind that has no lowerer (voronoi is the unimplemented
+        // Use a mark kind that has no lowerer (rule is the unimplemented
         // stand-in now that geo is wired — the placeholder swap dance).
-        let src = "plot:\n  - mark: voronoi\n    data: { from: flights }\ndata:\n  flights: { file: flights.parquet }\n";
+        let src = "plot:\n  - mark: rule\n    data: { from: flights }\ndata:\n  flights: { file: flights.parquet }\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let result = emit_query(&spec, 0, None, None);
         assert!(result.is_err());
         match result.unwrap_err() {
-            EmitError::UnsupportedMark { kind } => assert_eq!(kind, "voronoi"),
+            EmitError::UnsupportedMark { kind } => assert_eq!(kind, "rule"),
             other => panic!("expected UnsupportedMark, got {other:?}"),
         }
     }
@@ -2594,6 +2615,34 @@ plot:
             "highlight must not filter rows: {}",
             emitted.sql
         );
+    }
+
+    /// A mark that draws no rows has none to be in the selection, and its query
+    /// has no column for the predicate to name.
+    #[test]
+    fn a_highlight_leaves_a_mark_that_reads_no_table_alone() {
+        for mark in ["sphere", "graticule", "hexgrid"] {
+            let text = format!(
+                "params:\n  brush: {{ select: single }}\nplot:\n- {{ mark: {mark} }}\n\
+                 - {{ mark: dot, data: {{ from: t }}, x: a, y: b }}\n\
+                 - {{ select: highlight, by: $brush }}\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("a > 1".to_string()),
+                )],
+            )];
+            let sql = |index| {
+                emit_query(&spec, index, None, Some(&selections))
+                    .expect("emit")
+                    .sql
+            };
+            assert!(!sql(0).contains("a > 1"), "{mark}: {}", sql(0));
+            assert!(sql(1).contains("a > 1"), "the dot is still dimmed");
+        }
     }
 
     /// with NO live selection a highlight plot's mark emits SQL
