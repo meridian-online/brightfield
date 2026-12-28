@@ -24,12 +24,13 @@ use super::{
 /// - Timestamp -> TimeScale
 ///
 /// `x_range` and `y_range` are the pixel ranges for x and y axes respectively.
-/// Fold any literal channel values (e.g. `y: 0`) into the scale set so a
-/// constant-positioned mark (like a baseline rule) is placed correctly. A
-/// literal on a positional axis extends an existing Linear scale's domain to
-/// include the value (so an off-range literal stays on-plot), or — when no
-/// column gave that axis a scale — synthesises a Linear scale around the value.
-/// Non-linear (Band/Time/Colour) scales are left unchanged.
+/// Fold literal channel values (e.g. `y: 0`) into the scale set so a
+/// constant-positioned mark (like a baseline or target rule) stays on-plot. A
+/// literal on a positional axis extends an existing `Linear`, `Log` (for
+/// finite positive values) or `Symlog` (for finite values) scale's domain to
+/// include the value while keeping its transform, or — when no column gave
+/// that axis a scale — synthesises a `Linear` scale around the value.
+/// `Band`, `Time` and colour scales are left unchanged.
 fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
     set: &mut ScaleSet,
     literals: I,
@@ -53,7 +54,27 @@ fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
                 range_start,
                 range_end,
             }),
-            Some(_) => None, // non-linear axis: can't merge a numeric literal
+            Some(Scale::Log {
+                domain_min,
+                domain_max,
+                ..
+            }) if value.is_finite() && value > 0.0 => Some(Scale::Log {
+                domain_min: domain_min.min(value),
+                domain_max: domain_max.max(value),
+                range_start,
+                range_end,
+            }),
+            Some(Scale::Symlog {
+                domain_min,
+                domain_max,
+                ..
+            }) if value.is_finite() => Some(Scale::Symlog {
+                domain_min: domain_min.min(value),
+                domain_max: domain_max.max(value),
+                range_start,
+                range_end,
+            }),
+            Some(_) => None, // band/time/colour axis, or non-positive literal on log
             None => {
                 // No column scale on this axis — synthesise one spanning 0..value
                 // (baseline-friendly), guarding against a zero span.
@@ -2417,5 +2438,79 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn extend_scales_with_literals_widens_log_and_symlog() {
+        let x_range = (0.0, 100.0);
+        let y_range = (100.0, 0.0);
+
+        let mut log_set = ScaleSet::new();
+        log_set.insert(
+            Channel::Y,
+            Scale::Log {
+                domain_min: 1.0,
+                domain_max: 800.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        super::extend_scales_with_literals(
+            &mut log_set,
+            [(Channel::Y, 1000.0), (Channel::Y, 0.0), (Channel::Y, -5.0)].into_iter(),
+            x_range,
+            y_range,
+        );
+        match log_set.get(Channel::Y) {
+            Some(Scale::Log {
+                domain_min,
+                domain_max,
+                ..
+            }) => assert_eq!((*domain_min, *domain_max), (1.0, 1000.0)),
+            other => panic!("expected widened Log scale, got {other:?}"),
+        }
+
+        let mut symlog_set = ScaleSet::new();
+        symlog_set.insert(
+            Channel::Y,
+            Scale::Symlog {
+                domain_min: 1.0,
+                domain_max: 50.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        super::extend_scales_with_literals(
+            &mut symlog_set,
+            [(Channel::Y, -10.0), (Channel::Y, 200.0)].into_iter(),
+            x_range,
+            y_range,
+        );
+        match symlog_set.get(Channel::Y) {
+            Some(Scale::Symlog {
+                domain_min,
+                domain_max,
+                ..
+            }) => assert_eq!((*domain_min, *domain_max), (-10.0, 200.0)),
+            other => panic!("expected widened Symlog scale, got {other:?}"),
+        }
+
+        let mut band_set = ScaleSet::new();
+        band_set.insert(
+            Channel::X,
+            Scale::Band {
+                categories: vec!["a".to_string(), "b".to_string()],
+                range_start: 0.0,
+                range_end: 100.0,
+                padding: 0.1,
+            },
+        );
+        super::extend_scales_with_literals(
+            &mut band_set,
+            [(Channel::X, 5.0)].into_iter(),
+            x_range,
+            y_range,
+        );
+        assert!(matches!(band_set.get(Channel::X), Some(Scale::Band { .. })));
     }
 }

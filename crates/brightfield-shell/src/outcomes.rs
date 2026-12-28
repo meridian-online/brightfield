@@ -212,6 +212,13 @@ impl Outcome {
             }
             Typed::Target(channel) => {
                 let at = number_of(text)?;
+                let log = facts
+                    .row(channel, RANGE_ROW)
+                    .and_then(|r| r.range.as_ref())
+                    .is_some_and(|range| range.log);
+                if log && brightfield_render::scale::log_ends_refused(at) {
+                    return Err(crate::shelf::log_refusal(at));
+                }
                 facts
                     .target_line(channel, at)
                     .map(|edit| Change::Edits(vec![edit]))

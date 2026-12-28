@@ -282,6 +282,82 @@ fn a_log_axis_refuses_an_end_at_zero() {
     assert!(answer("y-ends", "0 to 100").is_ok(), "y is linear");
 }
 
+/// A target line on a log axis refuses zero or negative values and widens the
+/// drawn log domain for a positive target above the data; symlog accepts zero
+/// and negative targets; a pinned domain stays pinned.
+#[test]
+fn a_target_line_on_a_log_or_symlog_axis_widens_or_refuses() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::Scale;
+
+    let mut log_chart = Chart::open(&format!("{DOTS}yScale: log\n"));
+    let y_target = log_chart.named("y-target");
+    for bad in ["0", "-5"] {
+        let refused = log_chart
+            .with_facts(|facts| y_target.answered(facts, bad))
+            .expect_err("a log axis refuses non-positive targets");
+        assert!(refused.contains("log scale"), "{bad}: {refused}");
+    }
+    let change = log_chart
+        .with_facts(|facts| y_target.answered(facts, "1000"))
+        .expect("a positive log target is accepted");
+    let table = log_chart.table.clone();
+    assert!(log_chart
+        .doc
+        .keep_change(0, 0, &y_target.id, &y_target.label, &change, &table));
+    match log_chart.doc.composed.plots[0].scales.get(Channel::Y) {
+        Some(Scale::Log { domain_max, .. }) => {
+            assert!(
+                *domain_max >= 1000.0,
+                "log y domain should widen to include 1000, got {domain_max}"
+            );
+        }
+        other => panic!("expected Log y scale, got {other:?}"),
+    }
+
+    let mut pinned = Chart::open(&format!("{DOTS}yScale: log\nyDomain: [1, 100]\n"));
+    let y_target = pinned.named("y-target");
+    let change = pinned
+        .with_facts(|facts| y_target.answered(facts, "1000"))
+        .expect("a positive log target is accepted on a pinned log axis");
+    let table = pinned.table.clone();
+    assert!(pinned
+        .doc
+        .keep_change(0, 0, &y_target.id, &y_target.label, &change, &table));
+    match pinned.doc.composed.plots[0].scales.get(Channel::Y) {
+        Some(Scale::Log {
+            domain_min,
+            domain_max,
+            ..
+        }) => {
+            assert_eq!((*domain_min, *domain_max), (1.0, 100.0));
+        }
+        other => panic!("expected pinned Log y scale, got {other:?}"),
+    }
+
+    let mut symlog = Chart::open(&format!("{DOTS}yScale: symlog\n"));
+    let y_target = symlog.named("y-target");
+    assert!(symlog
+        .with_facts(|facts| y_target.answered(facts, "0"))
+        .is_ok());
+    let change = symlog
+        .with_facts(|facts| y_target.answered(facts, "-10"))
+        .expect("symlog accepts negative targets");
+    let table = symlog.table.clone();
+    assert!(symlog
+        .doc
+        .keep_change(0, 0, &y_target.id, &y_target.label, &change, &table));
+    match symlog.doc.composed.plots[0].scales.get(Channel::Y) {
+        Some(Scale::Symlog { domain_min, .. }) => {
+            assert!(
+                *domain_min <= -10.0,
+                "symlog y domain should widen to include -10, got {domain_min}"
+            );
+        }
+        other => panic!("expected Symlog y scale, got {other:?}"),
+    }
+}
+
 /// A target line stands on an axis that runs over numbers: not on a map, nor on
 /// a band whose names are numbers.
 #[test]
