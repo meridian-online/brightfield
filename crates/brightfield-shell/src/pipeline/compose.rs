@@ -754,7 +754,19 @@ pub(super) fn compose_from_results(
                 };
                 plot_marks.push(kinds[mi]);
                 drawn.push(mi);
-                for labelled in computed_labels(&channel_maps[mi]) {
+                // An opacity option is no channel of the map, so the name a
+                // legend over a calculated one prints is read from the file.
+                let opacity_labels = ["opacity", "fillOpacity", "strokeOpacity"]
+                    .into_iter()
+                    .filter_map(|option| {
+                        brightfield_spec::transform::channel_output(marks[mi], option)
+                    })
+                    .filter(|output| output.column != output.label)
+                    .map(|output| (output.column, output.label));
+                for labelled in computed_labels(&channel_maps[mi])
+                    .into_iter()
+                    .chain(opacity_labels)
+                {
                     if !plot_column_labels
                         .iter()
                         .any(|(column, _)| *column == labelled.0)
@@ -2505,8 +2517,8 @@ fn red_green_palette_checks(
 
 /// The opacity options `maps` read from a column and scale to the range of the
 /// rows drawn, by their names in the file: a sample would move each. A plot
-/// that writes `opacityDomain` holds all three to those two ends, so none of
-/// its options is among them.
+/// that writes `opacityDomain` holds its options to those two ends, so it
+/// adds none.
 fn opacity_options_from_columns<'a>(
     maps: impl Iterator<Item = &'a ChannelMap> + Clone,
 ) -> Vec<&'static str> {
