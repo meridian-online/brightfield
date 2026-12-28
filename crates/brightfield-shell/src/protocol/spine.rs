@@ -204,9 +204,10 @@ pub struct SpineRow {
     /// What the row is, in words: `file`, `table`, `dashboard`,
     /// `sql · not run`, `stage`, `group`, `drawer`.
     pub kind: String,
-    /// Indentation level: `0` for a stage header, `1` for top-level members or
+    /// Nesting level: `0` for a stage header, `1` for top-level members or
     /// group headers inside a stage, `2+` for group members, multi-output child
-    /// assets, drawers, and expanded drawer steps.
+    /// assets (which share their section's gutter origin with their parent
+    /// step), drawers, and expanded drawer steps (which inset from `depth`).
     pub depth: u8,
     /// The marker at the row's leading end.
     pub marker: SpineMarker,
@@ -574,6 +575,9 @@ pub(crate) fn with_pending_step(
             }
             after += 1;
         }
+        if after > idx + 1 && !spine.rows[idx].lanes.to_below.contains(&parent_lane) {
+            spine.rows[idx].lanes.to_below.push(parent_lane);
+        }
         after
     } else {
         row.lanes.node = Some(0);
@@ -904,7 +908,7 @@ impl ProtocolModel {
 
     /// **The spine**: uniform left stage headers in topological band order,
     /// authored group headers, merged 1:1 `(Step, Asset)` rows, multi-output
-    /// parent step + indented assets, and collapsible plumbing drawers.
+    /// parent step + child assets, and collapsible plumbing drawers.
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
@@ -1334,7 +1338,7 @@ impl ProtocolModel {
 
         // Count visible non-source outputs per producing step within this band
         // so multi-output steps (>= 2 assets, e.g. `load.sql`) render as parent
-        // step + indented child assets, while 1:1 pairs merge into one row.
+        // step + child assets, while 1:1 pairs merge into one row.
         let step_outputs = self.visible_outputs_by_step(&visible_band_nodes);
 
         let mut emitted_groups: BTreeSet<usize> = BTreeSet::new();
@@ -1528,7 +1532,8 @@ impl ProtocolModel {
         }
 
         // Multi-output step (`>= 2` non-plumbing produced assets): render as a
-        // parent `SpineRole::Step` row followed by indented child `Asset` rows.
+        // parent `SpineRole::Step` row followed by child `Asset` rows sharing
+        // the section's gutter origin.
         if let Some(step) = producer {
             if let Some(outputs) = step_outputs.get(step) {
                 if outputs.len() >= 2 && !ctx.emitted_steps.contains(step) {
@@ -3833,5 +3838,122 @@ mod tests {
             [0],
             "intra-group dataflow edge still connects to build/sec_entities.parquet"
         );
+
+        // 3. Group-exit indentation boundary inside one stage: when a grouped
+        //    step feeds an ungrouped step in the same stage (with no header
+        //    between them), lanes close cleanly at the group exit so no edge
+        //    crosses from the indented group gutter into the unindented stage
+        //    gutter.
+        let mut group_exit_sql = std::collections::BTreeMap::new();
+        group_exit_sql.insert(
+            "prep_step".to_string(),
+            Ok("CREATE TABLE grouped_out AS SELECT 1 AS id;".to_string()),
+        );
+        group_exit_sql.insert(
+            "stage_step".to_string(),
+            Ok("CREATE TABLE ungrouped_out AS SELECT * FROM grouped_out;".to_string()),
+        );
+        let group_exit_manifest = brightfield_protocol::manifest::parse_manifest_str(
+            r"
+name: group_exit_demo
+steps:
+  - name: prep_step
+    stage: shape
+    group: prep
+    sql: models/prep_step.sql
+  - name: stage_step
+    stage: shape
+    sql: models/stage_step.sql
+",
+        )
+        .expect("parse group-exit manifest");
+        let group_exit_graph =
+            brightfield_protocol::graph::build_graph(&group_exit_manifest, &group_exit_sql);
+        let group_exit_inputs = crate::protocol::ProtocolInputs {
+            protocol: "group_exit_demo".to_string(),
+            graph_full: group_exit_graph,
+            sql_sources: group_exit_sql
+                .into_iter()
+                .filter_map(|(k, v)| v.ok().map(|sql| (k, sql)))
+                .collect(),
+            ..crate::protocol::ProtocolInputs::empty()
+        };
+        let mut group_exit_model = ProtocolModel::new(group_exit_inputs, Flow::Vertical);
+        group_exit_model.expand_all_folds();
+        let exit_rows = group_exit_model.spine();
+        assert_clean_headers("group_exit", &exit_rows);
+        let grouped_idx = exit_rows
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == "grouped_out")
+            .expect("grouped_out row");
+        let ungrouped_idx = exit_rows
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == "ungrouped_out")
+            .expect("ungrouped_out row");
+        assert_eq!(
+            ungrouped_idx,
+            grouped_idx + 1,
+            "ungrouped_out must directly follow grouped_out with no header between them: {exit_rows:#?}"
+        );
+        assert_eq!(exit_rows[grouped_idx].depth, 2);
+        assert_eq!(exit_rows[ungrouped_idx].depth, 1);
+        assert!(
+            exit_rows[grouped_idx].lanes.through.is_empty()
+                && exit_rows[grouped_idx].lanes.to_below.is_empty(),
+            "grouped_out must close lanes cleanly at the group exit: {:?}",
+            exit_rows[grouped_idx].lanes
+        );
+        assert!(
+            exit_rows[ungrouped_idx].lanes.through.is_empty()
+                && exit_rows[ungrouped_idx].lanes.from_above.is_empty(),
+            "ungrouped_out must not receive a cross-indentation lane from grouped_out: {:?}",
+            exit_rows[ungrouped_idx].lanes
+        );
+    }
+
+    #[test]
+    fn with_pending_step_connects_parent_through_intervening_plumbing_drawer() {
+        use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker};
+        use crate::spine::{PendingSpineStep, PendingStepKind};
+
+        let mut parent = SpineRow::plain(PlainSpineRow {
+            label: "orders".to_string(),
+            kind: "table".to_string(),
+            depth: 1,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.demo.orders".to_string()),
+            struck: false,
+        });
+        parent.lanes.node = Some(0);
+        let drawer = SpineRow::plain(PlainSpineRow {
+            label: "2 ingest steps".to_string(),
+            kind: "drawer".to_string(),
+            depth: 2,
+            marker: SpineMarker::None,
+            role: SpineRole::PlumbingDrawer,
+            selected: false,
+            id: Some("asset.demo.orders".to_string()),
+            struck: false,
+        });
+        let spine = Spine {
+            rows: vec![parent, drawer],
+        };
+        let pending = PendingSpineStep {
+            kind: PendingStepKind::Filter,
+            summary: "filter total > 0".to_string(),
+            parent_table: "orders".to_string(),
+        };
+        let next = with_pending_step(spine, &pending);
+        assert_eq!(next.rows.len(), 3);
+        assert_eq!(
+            next.rows[0].lanes.to_below,
+            vec![0],
+            "parent table must extend lane 0 downward to meet its drawer's through lane"
+        );
+        assert_eq!(next.rows[1].lanes.through, vec![0]);
+        assert_eq!(next.rows[2].role, SpineRole::Pending);
+        assert_eq!(next.rows[2].lanes.from_above, vec![0]);
     }
 }

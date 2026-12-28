@@ -850,10 +850,12 @@ fn spine_list_ui_with_filter(
         .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
 
     let mut in_group = false;
+    let mut open_drawer_depth: Option<u8> = None;
     for (i, row) in spine.rows.iter().enumerate() {
         match row.role {
             SpineRole::StageHeader => {
                 in_group = false;
+                open_drawer_depth = None;
                 let (record, toggled) =
                     stage_header_row(ui, row, style.folds, (style.muted)(row), mode);
                 rows.push(record);
@@ -863,6 +865,7 @@ fn spine_list_ui_with_filter(
             }
             SpineRole::GroupHeader => {
                 in_group = true;
+                open_drawer_depth = None;
                 let (record, toggled) =
                     group_header_row(ui, row, style.folds, (style.muted)(row), mode);
                 rows.push(record);
@@ -871,6 +874,11 @@ fn spine_list_ui_with_filter(
                 }
             }
             SpineRole::PlumbingDrawer => {
+                open_drawer_depth = row
+                    .fold
+                    .as_ref()
+                    .is_some_and(|f| !f.folded)
+                    .then_some(row.depth);
                 let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
                 let (record, toggled) = plumbing_drawer_row(
                     ui,
@@ -908,14 +916,25 @@ fn spine_list_ui_with_filter(
                 }
             }
             SpineRole::Pending => {
+                open_drawer_depth = None;
                 let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
                 rows.push(pending_spine_row(ui, row, section_indent, mode));
             }
             _ => {
+                let inside_open_drawer = open_drawer_depth.is_some_and(|d| row.depth > d);
+                if !inside_open_drawer {
+                    open_drawer_depth = None;
+                }
                 if row.role == SpineRole::Caption || (in_group && row.depth <= 1) {
                     in_group = false;
                 }
-                let section_indent = if in_group { spacing::SPACE_3 } else { 0.0 };
+                let section_indent = if inside_open_drawer {
+                    f32::from(row.depth.saturating_sub(1).min(2)) * spacing::SPACE_3
+                } else if in_group {
+                    spacing::SPACE_3
+                } else {
+                    0.0
+                };
                 let (record, clicks) = spine_row(
                     ui,
                     row,
@@ -1675,9 +1694,15 @@ fn group_header_row(
     )
 }
 
+/// Centre x-coordinate of gutter `lane` starting at `origin`, matching
+/// [`meridian_egui::step_row()`].
+fn gutter_lane_x(origin: f32, lane: u8, t: &meridian_egui::Tokens) -> f32 {
+    origin + t.gutter_pad + f32::from(lane) * t.gutter_lane + t.gutter_lane / 2.0
+}
+
 /// Paint any active vertical `through` lanes for a non-`step_row` spine row
 /// (`PlumbingDrawer` or `DrawerStep`) at the exact gutter x-coordinates used
-/// by [`meridian_egui::step_row`]. Returns the trailing edge of the painted
+/// by [`meridian_egui::step_row()`]. Returns the trailing edge of the painted
 /// gutter when at least one lane was drawn, or `None` when `through` is empty.
 fn paint_through_lanes(
     ui: &egui::Ui,
@@ -1698,7 +1723,7 @@ fn paint_through_lanes(
     );
     let origin = rect.left() + section_indent;
     for &lane in through {
-        let x = origin + t.gutter_pad + f32::from(lane) * t.gutter_lane + t.gutter_lane / 2.0;
+        let x = gutter_lane_x(origin, lane, t);
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             stroke,
@@ -2817,14 +2842,13 @@ fn pending_spine_row(
     let through_stroke = egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle));
     let origin = rect.left() + section_indent;
     for &lane in &row.lanes.through {
-        let x = origin + b.pad_x + f32::from(lane) * t.gutter_lane + t.step_mark / 2.0;
+        let x = gutter_lane_x(origin, lane, t);
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             through_stroke,
         );
     }
-    let lane_idx = f32::from(row.lanes.node.unwrap_or(0));
-    let mark_x = origin + b.pad_x + lane_idx * t.gutter_lane + t.step_mark / 2.0;
+    let mark_x = gutter_lane_x(origin, row.lanes.node.unwrap_or(0), t);
     let mark_y = rect.center().y;
     let r = t.step_mark / 2.0;
     let node_continues = row
@@ -3498,6 +3522,107 @@ mod tests {
         assert!(
             !has_lane_when_empty,
             "plumbing drawer with empty through must paint no vertical lane"
+        );
+
+        // Pending row beneath a drawer aligns its lane x with the drawer's through lane.
+        let mut pending_row =
+            crate::protocol::spine::pending_step_row(&crate::spine::PendingSpineStep {
+                kind: crate::spine::PendingStepKind::Filter,
+                summary: "filter total > 0".to_string(),
+                parent_table: "orders".to_string(),
+            });
+        pending_row.lanes.node = Some(0);
+        pending_row.lanes.from_above = vec![0];
+        pending_row.lanes.through = vec![0];
+        let mut pending_rec = None;
+        let pending_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 40.0), |ui| {
+                pending_rec = Some(pending_spine_row(ui, &pending_row, 0.0, Mode::Light));
+            });
+        });
+        let p_rec = pending_rec.expect("pending row drawn");
+        let pending_lane_x = p_rec.rect.left() + control::GUTTER_PAD + control::GUTTER_LANE / 2.0;
+        let has_aligned_pending_lane = pending_out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                (a.x - pending_lane_x).abs() < 0.5
+                    && (b.x - pending_lane_x).abs() < 0.5
+                    && (a.y - p_rec.rect.top()).abs() < 0.5
+                    && (b.y - p_rec.rect.bottom()).abs() < 0.5
+            }
+            _ => false,
+        });
+        assert!(
+            has_aligned_pending_lane,
+            "pending row through-lane must align with drawer through-lane at x={pending_lane_x}"
+        );
+
+        // A table revealed inside an open plumbing drawer (e.g. during table pick)
+        // stays nested to the right of its outcome row.
+        let outcome = SpineRow {
+            label: "orders".to_string(),
+            kind: "table".to_string(),
+            depth: 1,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.demo.orders".to_string()),
+            step: Some("silver_orders".to_string()),
+            stage: Some(brightfield_protocol::ResolvedStage::Acquire),
+            badge_text: None,
+            kind_badge: None,
+            hidden_matches: 0,
+            dimmed: false,
+            count_badge: None,
+            struck: false,
+            state: Some(SpineState::Ok),
+            output: None,
+            row_count: None,
+            quarantine_step: None,
+            timing: None,
+            fold: None,
+            lanes: crate::spine::Lanes {
+                node: Some(0),
+                ..Default::default()
+            },
+            marks: Vec::new(),
+            shown: None,
+        };
+        let mut open_drawer = drawer.clone();
+        open_drawer.fold = Some(SpineFold {
+            family: "asset.demo.orders".to_string(),
+            kind: SpineFoldKind::Drawer,
+            folded: false,
+            members: 2,
+        });
+        let mut revealed_table = outcome.clone();
+        revealed_table.label = "raw_orders".to_string();
+        revealed_table.depth = 3;
+        revealed_table.id = Some("asset.demo.raw_orders".to_string());
+        revealed_table.step = Some("raw_orders".to_string());
+        let pick_spine = Spine {
+            rows: vec![outcome, open_drawer, revealed_table],
+        };
+        let mut pick_rows = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(248.0, 200.0), |ui| {
+                pick_rows = spine_list_ui(ui, &pick_spine, &style, Mode::Light).rows;
+            });
+        });
+        let orders_name_left = pick_rows
+            .iter()
+            .find(|r| r.label == "orders")
+            .expect("orders row")
+            .name_rect
+            .left();
+        let raw_name_left = pick_rows
+            .iter()
+            .find(|r| r.label == "raw_orders")
+            .expect("raw_orders row")
+            .name_rect
+            .left();
+        assert!(
+            raw_name_left > orders_name_left + spacing::SPACE_3,
+            "table revealed inside an open drawer must stay nested right of its outcome row: raw={raw_name_left} orders={orders_name_left}"
         );
     }
 }
