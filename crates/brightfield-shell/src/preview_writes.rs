@@ -642,7 +642,8 @@ fn names(read: &str, file: &str) -> bool {
 /// Whether the literal `read` names the written target `file` (which writes a
 /// directory when `is_dir` is true): the same path, a path inside it, or a glob
 /// that matches it (or, for a directory target, any strict prefix of the glob's
-/// segments matching the directory).
+/// segments matching the directory; or, for a pattern target from a `for_each`
+/// export, `file` matching `read`).
 fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
     let (read, file) = (plain(read), plain(file));
     let folder = file.trim_end_matches('/');
@@ -653,6 +654,146 @@ fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
                     .strip_prefix(folder)
                     .is_some_and(|rest| rest.starts_with('/'))))
         || glob_matches_path(read, folder, is_dir)
+        || (folder.contains('*') && glob_matches_path(folder, read, is_dir))
+}
+
+/// Expand a `{{column}}` template destination from a `for_each` block into concrete
+/// [`WrittenTarget`]s when `for_each.values` are written inline, or into a `*` pattern
+/// target when the list comes from a table or file
+/// (`emptying_a_for_each_block_leaves_out_readers_of_its_items_table_until_landed`).
+fn expand_for_each_targets(
+    path: &str,
+    is_dir: bool,
+    for_each: Option<&Value>,
+) -> Vec<WrittenTarget> {
+    let Some(fe) = for_each.filter(|_| path.contains("{{")) else {
+        return vec![WrittenTarget {
+            path: path.to_string(),
+            is_dir,
+        }];
+    };
+    if let (Some(items), Some(key)) = (
+        fe.get("values")
+            .and_then(Value::as_sequence)
+            .filter(|v| !v.is_empty()),
+        fe.get("key").and_then(Value::as_str),
+    ) {
+        let rendered: Option<Vec<String>> = items
+            .iter()
+            .map(|item| {
+                let mut out = String::with_capacity(path.len());
+                let mut rest = path;
+                while let Some(open) = rest.find("{{") {
+                    out.push_str(&rest[..open]);
+                    let after_open = &rest[open + 2..];
+                    let close = after_open.find("}}")?;
+                    let col = after_open[..close].trim();
+                    if col.is_empty() {
+                        return None;
+                    }
+                    let val = match item {
+                        Value::Mapping(map) => map.get(Value::String(col.to_string()))?,
+                        scalar if col == key => scalar,
+                        _ => return None,
+                    };
+                    match val {
+                        Value::String(s) => out.push_str(s),
+                        Value::Number(n) => out.push_str(&n.to_string()),
+                        Value::Bool(b) => out.push_str(&b.to_string()),
+                        _ => return None,
+                    }
+                    rest = &after_open[close + 2..];
+                }
+                out.push_str(rest);
+                Some(out)
+            })
+            .collect();
+        if let Some(paths) = rendered {
+            let mut seen = BTreeSet::new();
+            return paths
+                .into_iter()
+                .filter(|p| seen.insert(p.clone()))
+                .map(|p| WrittenTarget { path: p, is_dir })
+                .collect();
+        }
+    }
+    let mut pattern = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(open) = rest.find("{{") {
+        pattern.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        if let Some(close) = after_open.find("}}") {
+            if close > 0 {
+                pattern.push('*');
+                rest = &after_open[close + 2..];
+                continue;
+            }
+        }
+        pattern.push_str("{{");
+        rest = after_open;
+    }
+    pattern.push_str(rest);
+    vec![WrittenTarget {
+        path: pattern,
+        is_dir,
+    }]
+}
+
+/// Whether at least one file or folder inside `dir` matches the wildcard `pattern`
+/// (from a table- or file-backed `for_each` export destination).
+fn pattern_exists_on_disk(dir: &Path, pattern: &str, is_dir: bool) -> bool {
+    let pattern = plain(pattern).trim_end_matches('/');
+    let parts: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let fixed_len = parts
+        .iter()
+        .take_while(|p| !p.contains('*') && !p.contains('?') && !p.contains('['))
+        .count();
+    let mut start = dir.to_path_buf();
+    for seg in &parts[..fixed_len] {
+        start.push(seg);
+    }
+    if !start.exists() {
+        return false;
+    }
+    fn walk(
+        root: &Path,
+        current: &Path,
+        pattern: &str,
+        is_dir: bool,
+        remaining_depth: usize,
+    ) -> bool {
+        let Ok(entries) = std::fs::read_dir(current) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if glob_matches_path(pattern, &rel_str, is_dir) && (!is_dir || path.is_dir()) {
+                return true;
+            }
+            if remaining_depth > 0
+                && entry
+                    .file_type()
+                    .is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
+                && walk(root, &path, pattern, is_dir, remaining_depth - 1)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    let max_depth = if parts.contains(&"**") {
+        16
+    } else {
+        parts.len().saturating_sub(fixed_len).saturating_sub(1)
+    };
+    walk(dir, &start, pattern, is_dir, max_depth)
 }
 
 /// Whether the glob `pattern` matches `path`, segment by segment, supporting
@@ -1173,7 +1314,7 @@ impl Without {
         let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
 
         // The step `step` without its writing; whether any of it is left.
-        let mut strip = |step: &mut Value| -> Result<bool, WithoutErr> {
+        let mut strip = |step: &mut Value, for_each: Option<&Value>| -> Result<bool, WithoutErr> {
             let op = step.get("op").and_then(Value::as_str);
             let nested = step
                 .get("with")
@@ -1197,7 +1338,7 @@ impl Without {
                 }
                 writes_a_file = true;
                 let op_str = op.unwrap_or_default();
-                unwritten.extend(to.into_iter().map(|(key, path)| {
+                unwritten.extend(to.into_iter().flat_map(|(key, path)| {
                     let is_dir = path.ends_with('/')
                         || (op_name(op_str) == "lake_descriptor" && key == "all")
                         || (op_name(op_str) == "parquet_export"
@@ -1205,10 +1346,7 @@ impl Without {
                             && with
                                 .and_then(|w| w.get("partition_by"))
                                 .is_some_and(|v| !v.is_null()));
-                    WrittenTarget {
-                        path: path.to_string(),
-                        is_dir,
-                    }
+                    expand_for_each_targets(path, is_dir, for_each)
                 }));
                 return Ok(false);
             }
@@ -1238,11 +1376,10 @@ impl Without {
                 return Ok(true);
             }
             writes_a_file = true;
-            unwritten.extend(found.writes.iter().filter_map(|w| {
-                Some(WrittenTarget {
-                    path: w.to.clone()?,
-                    is_dir: w.is_dir,
-                })
+            unwritten.extend(found.writes.iter().flat_map(|w| {
+                w.to.as_deref()
+                    .map(|path| expand_for_each_targets(path, w.is_dir, for_each))
+                    .unwrap_or_default()
             }));
             if !found.makes_more {
                 return Ok(false);
@@ -1261,7 +1398,7 @@ impl Without {
                     continue;
                 }
                 if let Some(step) = hooks.get_mut(hook) {
-                    if !strip(step)? {
+                    if !strip(step, None)? {
                         hooks.remove(hook);
                         hook_stripped = true;
                     }
@@ -1273,11 +1410,12 @@ impl Without {
             let mut kept = Vec::with_capacity(steps.len());
             for mut step in std::mem::take(steps) {
                 let top_name = name_of(&step).to_string();
+                let block_for_each = step.get("for_each").cloned();
                 if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
                     if conn_left_out.contains(&top_name) {
                         for mut child in std::mem::take(inner) {
                             left_out.insert(name_of(&child).to_string());
-                            let _ = strip(&mut child);
+                            let _ = strip(&mut child, block_for_each.as_ref());
                         }
                         left_out.insert(top_name);
                         continue;
@@ -1286,12 +1424,12 @@ impl Without {
                     for mut child in std::mem::take(inner) {
                         let child_name = name_of(&child).to_string();
                         if conn_left_out.contains(&child_name) {
-                            let _ = strip(&mut child);
+                            let _ = strip(&mut child, block_for_each.as_ref());
                             left_out.insert(child_name);
                             continue;
                         }
                         let sql = child.get("sql").cloned();
-                        if strip(&mut child)? {
+                        if strip(&mut child, block_for_each.as_ref())? {
                             if child.get("sql") != sql.as_ref() {
                                 cut.insert(child_name);
                                 let whole = sql.as_ref().and_then(Value::as_str);
@@ -1317,12 +1455,12 @@ impl Without {
                     if conn_left_out.contains(&top_name) {
                         // Best-effort collection of any files this left-out step
                         // would have written, so readers of those files wait too.
-                        let _ = strip(&mut step);
+                        let _ = strip(&mut step, None);
                         left_out.insert(top_name);
                         continue;
                     }
                     let sql = step.get("sql").cloned();
-                    if strip(&mut step)? {
+                    if strip(&mut step, None)? {
                         if step.get("sql") != sql.as_ref() {
                             cut.insert(top_name);
                             let whole = sql.as_ref().and_then(Value::as_str);
@@ -1353,12 +1491,24 @@ impl Without {
         let (written, unwritten): (Vec<WrittenTarget>, Vec<WrittenTarget>) = unwritten
             .into_iter()
             .map(|mut target| {
-                if !target.path.contains("://") && dir.join(plain(&target.path)).is_dir() {
+                if !target.path.contains("://")
+                    && !target.path.contains('*')
+                    && dir.join(plain(&target.path)).is_dir()
+                {
                     target.is_dir = true;
                 }
                 target
             })
-            .partition(|to| !to.path.contains("://") && dir.join(plain(&to.path)).exists());
+            .partition(|to| {
+                if to.path.contains("://") {
+                    return false;
+                }
+                if to.path.contains('*') {
+                    pattern_exists_on_disk(dir, &to.path, to.is_dir)
+                } else {
+                    dir.join(plain(&to.path)).exists()
+                }
+            });
         let db = arc::spec::protocol_db_path(dir).map_err(|e| WithoutErr::Transient {
             why: e.to_string(),
             writes_a_file,
@@ -3277,6 +3427,11 @@ steps:
         )
         .unwrap();
         std::fs::write(
+            dir.path().join("models/read_a.sql"),
+            "CREATE OR REPLACE TABLE a_rows AS SELECT * FROM read_csv('exports/a.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
             dir.path().join("models/unrelated.sql"),
             "CREATE OR REPLACE TABLE w AS SELECT * FROM seed;\n",
         )
@@ -3298,6 +3453,8 @@ steps:
         sql: models/export_item.sql
   - name: summary
     sql: models/summary.sql
+  - name: read_a
+    sql: models/read_a.sql
   - name: unrelated
     sql: models/unrelated.sql
 ",
@@ -3317,12 +3474,17 @@ steps:
             without.left_out
         );
         assert!(
+            without.left_out.contains("read_a"),
+            "reader of unwritten for_each export exports/a.csv must wait for Run: {:?}",
+            without.left_out
+        );
+        assert!(
             !without.left_out.contains("unrelated"),
             "unrelated step stays in preview: {:?}",
             without.left_out
         );
 
-        // Once `load_each_items` has landed in the database, `summary` previews over it.
+        // Once `load_each_items` has landed and `exports/a.csv` is on disk, both readers preview.
         let db_path = dir.path().join("build/p.duckdb");
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
         {
@@ -3330,12 +3492,19 @@ steps:
             conn.execute_batch("CREATE TABLE load_each_items AS SELECT 'a' AS ticker;")
                 .unwrap();
         }
+        std::fs::create_dir_all(dir.path().join("exports")).unwrap();
+        std::fs::write(dir.path().join("exports/a.csv"), "id\n1\n").unwrap();
         let landed_without = Without::of(dir.path(), false)
-            .expect("plans with landed items table")
+            .expect("plans with landed items table and existing export file")
             .expect("emptied block still stripped");
         assert!(
             !landed_without.left_out.contains("summary"),
             "reader previews once load_each_items has landed: {:?}",
+            landed_without.left_out
+        );
+        assert!(
+            !landed_without.left_out.contains("read_a"),
+            "reader previews once exports/a.csv exists on disk: {:?}",
             landed_without.left_out
         );
 
