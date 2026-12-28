@@ -96,7 +96,8 @@ jobs:
           path: ${{ runner.temp }}/finetype-bundle
           key: finetype-bundle-aarch64-apple-darwin-${{ hashFiles('packaging/finetype-pin.env') }}
 
-      # One alarm test runs a Protocol's forecast and recommend steps for real.
+      # One alarm test runs a Protocol's forecast and recommend steps for real,
+      # and another the Splink step.
       # arc starts them through `uv`, and runs the Protocol's SQL step through
       # the DuckDB CLI named in ARC_DUCKDB_BIN, the pinned one test.yml installs
       # the same way. This runner carries neither.

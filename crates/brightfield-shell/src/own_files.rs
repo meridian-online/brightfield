@@ -2016,7 +2016,8 @@ fn reopen_one_source_inner(
         profiles: Vec::new(),
     };
     sources_present(&p.dir, &p.sources)?;
-    let refused = run_preview_for_open_cancellable(&p.dir, runner, cancel)?;
+    let refused =
+        past_a_refused_download(run_preview_for_open_cancellable(&p.dir, runner, cancel))?;
     profile_with_cancel(&mut p, &LoadOptions::packaged(), cancel)?;
     Ok(Reopened {
         protocol: p,
@@ -2032,6 +2033,20 @@ pub struct Reopened {
     /// The step file in the Protocol's folder the system refused to read, which stopped the
     /// preview run; the tables are then the ones the last run made.
     pub refused: Option<PathBuf>,
+}
+
+/// What an open makes of its preview's `outcome` ([`run_preview_for_open`]): it also carries
+/// on past a run arc refused a download part-way through, as it does when a nested Protocol
+/// (`run_protocol`) needs a pack this computer lacks. The steps before it ran, the run's
+/// record says which step failed and why, and the Protocol opens over the tables that run
+/// left. A reload does not come through here, and says the failure.
+fn past_a_refused_download(
+    outcome: Result<Option<PathBuf>, String>,
+) -> Result<Option<PathBuf>, String> {
+    match outcome {
+        Err(log) if log.contains(crate::preview_writes::ARC_REFUSES_A_DOWNLOAD) => Ok(None),
+        outcome => outcome,
+    }
 }
 
 /// Run the preview an open of the Protocol in `dir` makes ([`run_preview`]), carrying on past a
@@ -2059,8 +2074,8 @@ fn run_preview_for_open_cancellable(
         // tables the last run made, as it does past a refused step file
         // (`an_own_files_protocol_reading_a_secret_still_reopens`).
         Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
-        // So does one whose file-writing step or database connection cannot be
-        // left out of the preview.
+        // So does one whose file-writing step, database connection or step left
+        // to Run cannot be left out of the preview.
         Err(log) if crate::preview_writes::is_not_previewed(&log) => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
@@ -2367,7 +2382,8 @@ fn reopen_inner(
     if !drop_after_preview {
         drop_unmade_silver(&p, &model)?;
     }
-    let refused = run_preview_for_open_cancellable(&p.dir, runner, cancel)?;
+    let refused =
+        past_a_refused_download(run_preview_for_open_cancellable(&p.dir, runner, cancel))?;
     if cancel.is_some_and(OpenCancel::is_cancelled) {
         return Err(OPEN_CANCELLED.to_string());
     }
@@ -2762,6 +2778,19 @@ pub(crate) fn source_needs_access(folders: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_carries_on_past_a_download_arc_refused_and_past_no_other_failure() {
+        let refused = format!(
+            "step nested failed\nerror: local assets: {}",
+            crate::preview_writes::ARC_REFUSES_A_DOWNLOAD
+        );
+        assert_eq!(past_a_refused_download(Err(refused)), Ok(None));
+        let other = Err("Catalog Error: no table".to_string());
+        assert_eq!(past_a_refused_download(other.clone()), other);
+        let file = Ok(Some(PathBuf::from("models/a.sql")));
+        assert_eq!(past_a_refused_download(file.clone()), file);
+    }
 
     /// An open of a Protocol holding its reopen lock reads as running to a caller that asks, and
     /// not once it lets go; another Protocol's open does not.

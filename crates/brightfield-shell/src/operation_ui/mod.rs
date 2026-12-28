@@ -72,6 +72,7 @@ pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
+pub mod parse_address;
 pub mod parse_xml;
 pub mod patch_rows;
 pub mod pick_survivor;
@@ -657,7 +658,7 @@ pub const OPERATIONS: [(&str, Slot); 91] = [
     ("read-elements", read_elements::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
-    ("parse-address", unbuilt),
+    ("parse-address", parse_address::ui),
     ("embed-text", unbuilt),
     ("train-text-classifier", unbuilt),
     ("classify-text", unbuilt),
