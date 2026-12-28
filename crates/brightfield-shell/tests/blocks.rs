@@ -493,6 +493,100 @@ fn removing_an_inner_step_removes_that_step() {
     assert!(!dir.join("models/drop_me.sql").exists());
 }
 
+/// Removing the only step inside a block removes the enclosing block and its SQL file cleanly
+/// instead of failing block validation with an empty block.
+#[test]
+fn removing_the_only_step_in_a_block_removes_the_block_and_its_sql_file() {
+    let dir = protocol(
+        "remove_sole_inner_step",
+        "name: block_rm_sole\nengine: duckdb\nsteps:\n  - name: seed\n    sql: models/seed.sql\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: sole_step\n        sql: models/sole_step.sql\n",
+        &[
+            (
+                "models/seed.sql",
+                "CREATE OR REPLACE TABLE seed AS SELECT 1 AS x;\n",
+            ),
+            (
+                "models/sole_step.sql",
+                "CREATE OR REPLACE TABLE extra AS SELECT 2 AS y;\n",
+            ),
+        ],
+    );
+
+    let res = operation::remove_step(&runner(), &dir, "sole_step")
+        .expect("removes sole inner step by removing its block");
+    assert_eq!(res, StepRemoval::Removed { left_behind: None });
+
+    let after = Manifest::load(&dir).expect("loads after");
+    let names: Vec<&str> = after
+        .in_run_order()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["seed"]);
+    assert!(dir.join("models/seed.sql").is_file());
+    assert!(!dir.join("models/sole_step.sql").exists());
+}
+
+/// Reopening an own-files Protocol whose manifest keeps a block or wait step that the pinned
+/// arc cannot execute yet carries on over the last run's tables instead of failing the open,
+/// while a genuine SQL failure still reports an error.
+#[test]
+fn reopening_an_own_files_protocol_with_a_kept_block_succeeds_over_its_tables() {
+    let block_dir = protocol(
+        "reopen_own_files_kept_block",
+        "name: own_block\ndb: build/p.duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: make_t\n        sql: models/make_t.sql\n",
+        &[(
+            "models/make_t.sql",
+            "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n",
+        )],
+    );
+    assert_eq!(
+        brightfield_shell::own_files::run_preview_for_open(&block_dir, &runner()),
+        Ok(None),
+        "kept block must not fail reopening an own-files Protocol"
+    );
+
+    let wait_dir = protocol(
+        "reopen_own_files_wait",
+        "name: own_wait\ndb: build/p.duckdb\nsteps:\n  - name: pause\n    wait:\n      for:\n        file: ready.flag\n      at_most_sec: 10\n",
+        &[],
+    );
+    assert_eq!(
+        brightfield_shell::own_files::run_preview_for_open(&wait_dir, &runner()),
+        Ok(None),
+        "wait step must not fail reopening an own-files Protocol"
+    );
+
+    let broken_dir = protocol(
+        "reopen_own_files_real_failure",
+        "name: own_broken\ndb: build/p.duckdb\nsteps:\n  - name: bad\n    sql: models/bad.sql\n",
+        &[("models/bad.sql", "SELECT * FROM nonexistent_table_xyz;\n")],
+    );
+    assert!(
+        brightfield_shell::own_files::run_preview_for_open(&broken_dir, &runner()).is_err(),
+        "genuine SQL failure must still fail the open"
+    );
+}
+
+/// Share's plan records a `wait.for.url` address as a remote reference source with no blocker.
+#[test]
+fn share_plan_lists_a_wait_url_as_a_remote_source() {
+    let dir = protocol(
+        "share_wait_url",
+        "name: wait_url\ndb: build/p.duckdb\nsteps:\n  - name: poll\n    wait:\n      for:\n        url: https://example.org/status\n      at_most_sec: 10\n",
+        &[],
+    );
+    let plan = share_protocol::plan(&dir).expect("share plan");
+    assert_eq!(plan.blocker(), None, "remote wait URL is not a blocker");
+    assert!(
+        plan.sources.iter().any(|s| {
+            s.label == "https://example.org/status" && s.fate == share_protocol::Fate::Reference
+        }),
+        "expected https://example.org/status as a remote reference in {:?}",
+        plan.sources
+    );
+}
+
 /// A hand-written `b6/1` run log is adopted, with a step skipped by `condition_no`
 /// (or `upstream_skipped`) read as not run rather than up to date; and editing an
 /// inner step's SQL on disk marks the run out of date.

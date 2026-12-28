@@ -919,8 +919,26 @@ pub(crate) fn is_failed_rows(step: &str, table: &str) -> bool {
     }
 }
 
-/// The name of every step in the manifest of the Protocol in `dir`, each the table it makes. A
-/// manifest that does not read names none here; the add that asks says why when it writes it.
+/// Entries inside `manifest`'s `steps:` list in run order, descending into blocks.
+fn yaml_steps(manifest: &serde_yaml::Value) -> Vec<&serde_yaml::Value> {
+    let mut out = Vec::new();
+    if let Some(steps) = manifest
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+    {
+        for step in steps {
+            out.push(step);
+            if let Some(inner) = step.get("steps").and_then(serde_yaml::Value::as_sequence) {
+                out.extend(inner.iter());
+            }
+        }
+    }
+    out
+}
+
+/// The name of each step in the manifest of the Protocol in `dir`, including
+/// steps inside blocks. A manifest that does not read names none here; the add
+/// that asks says why when it writes it.
 fn step_names(dir: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(dir.join("arcform.yaml")) else {
         return Vec::new();
@@ -928,11 +946,8 @@ fn step_names(dir: &Path) -> Vec<String> {
     let Ok(manifest) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
         return Vec::new();
     };
-    manifest
-        .get("steps")
-        .and_then(serde_yaml::Value::as_sequence)
+    yaml_steps(&manifest)
         .into_iter()
-        .flatten()
         .filter_map(|step| step.get("name")?.as_str().map(str::to_string))
         .collect()
 }
@@ -2077,13 +2092,23 @@ fn run_preview_for_open_cancellable(
         // So does one whose file-writing step, database connection or step left
         // to Run cannot be left out of the preview.
         Err(log) if crate::preview_writes::is_not_previewed(&log) => Ok(None),
+        // And one holding a block or wait that the pinned arc reads but cannot
+        // run yet (`reopening_an_own_files_protocol_with_a_kept_block_succeeds_over_its_tables`).
+        Err(log) if is_unbuilt_block_refusal(&log) => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }
 
+/// Whether `log` is arc's refusal to run a block or wait setting that the pinned
+/// arc reads in manifests and run records but does not execute yet.
+fn is_unbuilt_block_refusal(log: &str) -> bool {
+    log.contains("this version of arc reads ") && log.contains("but can't run it yet")
+}
+
 /// The step file in the Protocol folder `dir` that a failed run's `log` says the system refused:
-/// a `sql:` file the manifest names. `None` when the log names no refusal, or one of a path that
-/// is not one of the Protocol's step files.
+/// a `sql:`, `check:`, or `measure:` file the manifest names (including steps inside blocks).
+/// `None` when the log names no refusal, or one of a path that is not one of the Protocol's step
+/// files.
 fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
     let refused = crate::refusal::refusal_in_engine_text(log)?;
     let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -2093,11 +2118,14 @@ fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
     })?;
     let manifest = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
     let manifest: serde_yaml::Value = serde_yaml::from_str(&manifest).ok()?;
-    let named = manifest
-        .get("steps")
-        .and_then(serde_yaml::Value::as_sequence)?
-        .iter()
-        .filter_map(|s| s.get("sql").and_then(serde_yaml::Value::as_str))
+    let named = yaml_steps(&manifest)
+        .into_iter()
+        .filter_map(|s| {
+            s.get("sql")
+                .or_else(|| s.get("check"))
+                .or_else(|| s.get("measure"))
+                .and_then(serde_yaml::Value::as_str)
+        })
         .any(|sql| Path::new(sql) == rel);
     named.then(|| dir.join(rel))
 }
@@ -3635,5 +3663,48 @@ mod tests {
             .map(|s| s.success())
             .unwrap_or(false);
         assert!(!still_alive, "slow-arc child {pid} survived cancellation");
+    }
+
+    #[test]
+    fn step_names_and_refused_step_file_see_inside_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "\
+name: blocked
+steps:
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: load_prices
+        sql: models/load_prices.sql
+  - name: tail
+    sql: models/tail.sql
+",
+        )
+        .expect("write manifest");
+        let names = step_names(dir.path());
+        assert!(
+            names.contains(&"gate".to_string())
+                && names.contains(&"load_prices".to_string())
+                && names.contains(&"tail".to_string()),
+            "step_names must include blocks and inner steps: {names:?}"
+        );
+
+        let inner_path = dir.path().join("models/load_prices.sql");
+        let log = format!(
+            "error: could not read {}: Permission denied (os error 13)",
+            inner_path.display()
+        );
+        assert_eq!(
+            refused_step_file(dir.path(), &log),
+            Some(
+                std::path::absolute(dir.path())
+                    .unwrap_or_else(|_| dir.path().to_path_buf())
+                    .join("models/load_prices.sql")
+            ),
+            "refused_step_file must recognise an inner step's SQL file"
+        );
     }
 }

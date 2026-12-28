@@ -74,31 +74,35 @@ pub fn steps_changed(before: &str, after: &str) -> Option<(Vec<(String, StepMove
     let mut new: Value = serde_yaml::from_str(after).ok()?;
     let (was, is) = (take_steps(&mut old), take_steps(&mut new));
     let mut moves = Vec::new();
-    for (name, step) in &is {
-        match was.iter().find(|(n, _)| n == name) {
+    for (name, block, step) in &is {
+        match was.iter().find(|(n, _, _)| n == name) {
             None => moves.push((name.clone(), StepMove::Added)),
-            Some((_, old)) if old != step => moves.push((name.clone(), StepMove::Changed)),
+            Some((_, old_block, old_step)) if old_block != block || old_step != step => {
+                moves.push((name.clone(), StepMove::Changed));
+            }
             Some(_) => {}
         }
     }
-    for (name, _) in &was {
-        if !is.iter().any(|(n, _)| n == name) {
+    for (name, _, _) in &was {
+        if !is.iter().any(|(n, _, _)| n == name) {
             moves.push((name.clone(), StepMove::Removed));
         }
     }
-    let kept = |of: &[(String, Value)], among: &[(String, Value)]| -> Vec<String> {
+    let kept = |of: &[(String, Option<String>, Value)],
+                among: &[(String, Option<String>, Value)]|
+     -> Vec<String> {
         of.iter()
-            .map(|(name, _)| name.clone())
-            .filter(|name| among.iter().any(|(n, _)| n == name))
+            .map(|(name, _, _)| name.clone())
+            .filter(|name| among.iter().any(|(n, _, _)| n == name))
             .collect()
     };
     let reordered = kept(&was, &is) != kept(&is, &was);
     Some((moves, old != new || reordered))
 }
 
-/// `manifest`'s steps by name, taken out of it in run order, including steps
-/// nested inside blocks.
-fn take_steps(manifest: &mut Value) -> Vec<(String, Value)> {
+/// `manifest`'s steps by name with their enclosing block (when inside one),
+/// taken out of it in run order, including steps nested inside blocks.
+fn take_steps(manifest: &mut Value) -> Vec<(String, Option<String>, Value)> {
     let steps = manifest
         .as_mapping_mut()
         .and_then(|map| map.remove("steps"))
@@ -115,7 +119,7 @@ fn take_steps(manifest: &mut Value) -> Vec<(String, Value)> {
             .as_mapping_mut()
             .and_then(|map| map.remove("steps"))
             .and_then(|steps| steps.as_sequence().cloned());
-        out.push((name, step));
+        out.push((name.clone(), None, step));
         if let Some(inner) = inner {
             for child in inner {
                 let child_name = child
@@ -123,7 +127,7 @@ fn take_steps(manifest: &mut Value) -> Vec<(String, Value)> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                out.push((child_name, child));
+                out.push((child_name, Some(name.clone()), child));
             }
         }
     }
@@ -138,7 +142,7 @@ pub fn step_names(text: &str) -> Option<Vec<String>> {
     Some(
         take_steps(&mut manifest)
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|(name, _, _)| name)
             .collect(),
     )
 }
@@ -152,7 +156,7 @@ fn sql_files(text: &str) -> Vec<(String, String)> {
     };
     take_steps(&mut manifest)
         .into_iter()
-        .flat_map(|(name, step)| {
+        .flat_map(|(name, _, step)| {
             ["sql", "check", "measure"]
                 .into_iter()
                 .filter_map(|key| step.get(key).and_then(Value::as_str))
@@ -1313,5 +1317,40 @@ mod tests {
         assert_eq!(read(s.sql("joined")), "SELECT * FROM load -- plain join");
         assert_eq!(read(s.model_path()), "version: 0.2.0.dev0\n# plain model\n");
         assert!(!s.sql("clean_l").exists());
+    }
+
+    #[test]
+    fn moving_a_step_out_of_a_block_reports_it_as_changed() {
+        let before = "\
+name: p
+steps:
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: a
+        sql: models/a.sql
+      - name: b
+        sql: models/b.sql
+  - name: c
+    sql: models/c.sql
+";
+        let after = "\
+name: p
+steps:
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: a
+        sql: models/a.sql
+  - name: b
+    sql: models/b.sql
+  - name: c
+    sql: models/c.sql
+";
+        let (moves, beyond) = steps_changed(before, after).expect("manifests read");
+        assert!(
+            moves.contains(&("b".to_string(), StepMove::Changed)),
+            "moving step `b` out of block `gate` must report it changed: {moves:?}, beyond={beyond}"
+        );
     }
 }

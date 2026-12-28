@@ -1594,7 +1594,13 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    let Some(parts) = step_path(&before, name) else {
+    // Removing the only step inside a block would leave an empty block (which arc
+    // refuses), so delete the enclosing block entry instead.
+    let target_name = before
+        .block_of(name)
+        .filter(|block| block.steps.as_ref().is_some_and(|inner| inner.len() <= 1))
+        .map_or(name, |block| block.name.as_str());
+    let Some(parts) = step_path(&before, target_name) else {
         return Ok(StepRemoval::Gone);
     };
     let before_steps = before.in_run_order();
@@ -1602,10 +1608,10 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     let removed_names: std::collections::BTreeSet<&str> = before_steps
         .iter()
         .filter(|s| {
-            s.name == name
+            s.name == target_name
                 || before
                     .block_of(&s.name)
-                    .is_some_and(|block| block.name == name)
+                    .is_some_and(|block| block.name == target_name)
         })
         .map(|s| s.name.as_str())
         .collect();

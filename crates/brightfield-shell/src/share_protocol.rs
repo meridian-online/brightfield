@@ -518,6 +518,11 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         if let Some(file) = step.wait.as_ref().and_then(|w| w.r#for.file.as_deref()) {
             check_inline_manifest_file(&canonical_dir, file, false, &produced, &mut builder);
         }
+        if let Some(url) = step.wait.as_ref().and_then(|w| w.r#for.url.as_deref()) {
+            if matches!(classify_uri(url), SourceKind::Remote(_)) {
+                builder.push_remote(url);
+            }
+        }
         for inline_sql in [
             step.only_if.as_deref(),
             step.wait.as_ref().and_then(|w| w.r#for.query.as_deref()),

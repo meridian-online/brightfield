@@ -1419,7 +1419,12 @@ impl Without {
                 if step.kind == arc::spec::StepKind::Hook {
                     continue;
                 }
+                let block_out = step
+                    .block
+                    .as_ref()
+                    .is_some_and(|block| left_out.contains(block) || conn_left_out.contains(block));
                 let blocked = conn_left_out.contains(&step.name)
+                    || block_out
                     || step
                         .reads
                         .iter()
@@ -1737,7 +1742,8 @@ fn repeated_with(
         let follows: Vec<String> = pipeline(reading)
             .filter(|step| {
                 let mut reads = step.reads.iter();
-                reads.any(|table| made.contains(table) || changed.contains(table))
+                step.block.as_ref().is_some_and(|b| again.contains(b))
+                    || reads.any(|table| made.contains(table) || changed.contains(table))
                     || step.changes.iter().any(|table| made.contains(table))
             })
             .map(|step| step.name.clone())
@@ -1770,7 +1776,10 @@ fn with_what_shares_their_tables(
         let before = stand.len();
         for step in pipeline(reading) {
             let mut touches = step.reads.iter().chain(&step.creates).chain(&step.changes);
-            if ran.contains(&step.name) && touches.any(|table| tables.contains(table)) {
+            let block_stands = step.block.as_ref().is_some_and(|b| stand.contains(b));
+            if ran.contains(&step.name)
+                && (block_stands || touches.any(|table| tables.contains(table)))
+            {
                 stand.insert(step.name.clone());
             }
         }
@@ -1791,7 +1800,8 @@ fn with_what_reads_them(
     // In run order, so one pass meets each step after what it reads.
     for step in pipeline(reading) {
         let mut needs = step.reads.iter().chain(&step.changes);
-        if out.contains(&step.name) || needs.any(|name| unmade.contains(name)) {
+        let block_out = step.block.as_ref().is_some_and(|b| out.contains(b));
+        if out.contains(&step.name) || block_out || needs.any(|name| unmade.contains(name)) {
             out.insert(step.name.clone());
             unmade.extend(step.creates.iter().cloned());
         }
@@ -3003,6 +3013,152 @@ mod tests {
             hash, "left out of a preview",
             "left-out export step must be forgotten in _arcform_state when a cancelled stand-in \
              preview already committed an upstream step"
+        );
+    }
+
+    #[test]
+    fn dropping_a_block_leaves_out_downstream_readers_of_inner_tables() {
+        // 1. Block whose `only_if` reads an unwritten export: the block is dropped,
+        //    so its inner table `u` is unmade and downstream reader `v` must wait
+        //    for Run while unrelated step `w` stays in the preview.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models");
+        std::fs::write(
+            dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/export.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/t.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/make_u.sql"),
+            "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/read_u.sql"),
+            "CREATE OR REPLACE TABLE v AS SELECT * FROM u;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT * FROM seed;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "\
+name: block_export_dep
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: export
+    sql: models/export.sql
+  - name: gate
+    only_if: \"SELECT count(*) > 0 FROM read_csv('exports/t.csv')\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: read_u
+    sql: models/read_u.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let without = Without::of(dir.path(), false)
+            .expect("plans without export")
+            .expect("stripped export and dependent block");
+        assert!(
+            without.left_out.contains("export"),
+            "{:?}",
+            without.left_out
+        );
+        assert!(without.left_out.contains("gate"), "{:?}", without.left_out);
+        assert!(
+            without.left_out.contains("make_u"),
+            "{:?}",
+            without.left_out
+        );
+        assert!(
+            without.left_out.contains("read_u"),
+            "downstream reader of dropped block's inner table must be left out: {:?}",
+            without.left_out
+        );
+        assert!(
+            !without.left_out.contains("unrelated"),
+            "unrelated step must remain in preview: {:?}",
+            without.left_out
+        );
+
+        // 2. Block whose `only_if` reads a server connection: dropping the block
+        //    leaves out its inner step and downstream reader `read_u`, keeping `unrelated`.
+        let conn_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(conn_dir.path().join("models")).expect("models");
+        std::fs::write(
+            conn_dir.path().join("models/make_u.sql"),
+            "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conn_dir.path().join("models/read_u.sql"),
+            "CREATE OR REPLACE TABLE v AS SELECT * FROM u;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conn_dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT 42 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conn_dir.path().join("arcform.yaml"),
+            "\
+name: block_conn_dep
+db: build/p.duckdb
+connections:
+  pg:
+    type: postgres
+    host: localhost
+    database: app
+steps:
+  - name: gate
+    only_if: \"SELECT count(*) > 0 FROM pg.flags\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: read_u
+    sql: models/read_u.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let conn_without = Without::of(conn_dir.path(), false)
+            .expect("plans without server connection")
+            .expect("stripped server block");
+        assert!(
+            conn_without.left_out.contains("gate"),
+            "{:?}",
+            conn_without.left_out
+        );
+        assert!(
+            conn_without.left_out.contains("make_u"),
+            "{:?}",
+            conn_without.left_out
+        );
+        assert!(
+            conn_without.left_out.contains("read_u"),
+            "downstream reader of server-blocked block's inner table must be left out: {:?}",
+            conn_without.left_out
+        );
+        assert!(
+            !conn_without.left_out.contains("unrelated"),
+            "unrelated step must remain in preview: {:?}",
+            conn_without.left_out
         );
     }
 }
