@@ -700,8 +700,10 @@ pub fn right_band_width() -> f32 {
 
 /// The widest band a plot gives up at its right when a legend's title widens
 /// the block past [`block_width`], in logical points: the gap between the plot
-/// and the block plus [`MAX_BLOCK_WIDTH`]. A legend that writes its own
-/// `width:` is not held to it (`right_block_width`).
+/// and the block plus [`MAX_BLOCK_WIDTH`]. This is the ceiling for a legend
+/// that writes no `width:`, `tickSize:` or side margin. A legend's own
+/// `width:` stands in place of it, and a `tickSize:` or a side margin adds to
+/// it (`right_block_width`).
 #[must_use]
 pub fn max_right_band_width() -> f32 {
     spacing::CONTROL_GAP + MAX_BLOCK_WIDTH
