@@ -517,7 +517,8 @@ is, whether the colour paints numbers or names.
 
 **Brightfield behaviour.** `colorDomain: Fixed` pins a colour that paints numbers and one that
 paints names. For numbers the pin holds the two ends of a ramp, a
-diverging scale or a stepped one, and a diverging scale's pivot. For names
+diverging scale or a stepped one, and a diverging scale's pivot, for the
+fill and for the stroke, each of which has a scale of its own. For names
 it holds the list of names and their order, on whichever of fill and
 stroke carries the colour scale. Both are taken from the scales the
 plot's first composition drew against, so a plot whose first render is
@@ -527,19 +528,16 @@ keeps the scale's own colours and kind, and a fresh scale of another kind
 scale) stands as inferred. A name the first composition did not hold is
 listed after the pinned names when rows bring it.
 
-One case is NOT pinned, and a spec using it gets a colour inferred from
-the rows it is currently drawing: a number column on `stroke`, which
-builds no ramp here. Where the shelf's domain row sets `fixed`, the edit
-rebuilds the dashboard and the rebuild drops any committed selection, so
-the pin is taken from the unfiltered rows.
+Where the shelf's domain row sets `fixed`, the edit rebuilds the
+dashboard and the rebuild drops any committed selection, so the pin is
+taken from the unfiltered rows.
 
 
 **Rationale.** A colour is pinned so that a value keeps its colour while another tile
 sweeps the rows, which lets a reader compare the subset with the whole,
 and so that a legend that filters its own plot goes on listing the names
 it has not chosen. The capture moment is copied from Mosaic for the
-reason DEV-0005 gives for the positional pins. A number on `stroke` is
-left for a change of its own.
+reason DEV-0005 gives for the positional pins.
 
 
 **Conformance layers suppressed:** 3

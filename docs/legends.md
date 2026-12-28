@@ -14,7 +14,7 @@ This note records what each legend draws and from what, where a plot's legends s
 
 - **A legend is drawn from the scale the marks wear.** The swatches are the palette the marks were painted with and the labels are the scale's own categories, so a legend cannot say something the chart does not draw. `LegendSpec` holds what a legend says with no drawing type in it, so a unit test can assert it.
 - **The "Other" row.** Brightfield's own palette has eight colours and is never started again. A colour with more names than that keeps the first seven and folds the rest into one last row named "Other", or "Other (2)" beside a real name "Other" (DEV-0004). The row stands for several names, so a click on it chooses nothing. A palette the plot writes as `colorRange` cycles, with a row for every name.
-- **A symbol legend's shapes.** The shapes are the plot's `symbolRange` when each of its entries names one. Otherwise they are taken in turn from seven filled shapes (circle, cross, diamond, square, star, triangle, wye) when the first mark that sets `symbol:` also sets a `fill:` other than `none`, and from seven outlined ones (circle, plus, times, triangle2, asterisk, square2, diamond2) when it does not, starting again when the names outnumber them. A row wears its name's colour when the column that picks the shape picks the colour too, and the legend's ink otherwise. `brightfield-render/src/symbol.rs` holds the fourteen outlines, each with the area of a circle of the same radius, or close to it for the ones made of lines.
+- **A symbol legend's shapes.** The shapes are the plot's `symbolRange` when each of its entries names one. Otherwise they are taken in turn from seven filled shapes (circle, cross, diamond, square, star, triangle, wye) when the first mark that sets `symbol:` is drawn filled in, and from seven outlined ones (circle, plus, times, triangle2, asterisk, square2, diamond2) when it is drawn as a ring or the plot has no such mark, starting again when the names outnumber them. The renderer that draws the mark says which (`mark_is_filled`): a dot is filled in unless it names a stroke and no fill. A row wears its name's colour when the column that picks the shape picks the colour too, and the legend's ink otherwise. `brightfield-render/src/symbol.rs` holds the fourteen outlines, each with the area of a circle of the same radius, or close to it for the ones made of lines.
 - **The legend draws the shapes; the marks do not yet.** A dot is drawn as a circle whatever its `symbol:` says. The symbol legend still tells the names apart and can be clicked, and the recorded differences from Mosaic say that no symbol scale is made for the mark.
 - **A legend's name.** Its `label:` when it writes one, and no name for `label: null` or an empty one. Without a `label:`, a colour legend takes the plot's `colorLabel`, then the column's name, then `count` or `density` for a colour a transform made. An opacity legend takes the name of the opacity column, and a symbol legend the name of the symbol column.
 
@@ -76,7 +76,7 @@ A legend with `as: $name` publishes to that selection, whether it stands alone o
 - **What is chosen is read from the clause, not kept by the legend.** Each time the page is composed, the legend reads what its selection holds of its column (`LegendHeld::of`): its own clause, or under `select: single` whichever clause stands. So whatever clears the clause, the legend, **Clear selection** or another view, also undims the rows and takes the range off the ramp. Every surface that draws the legend reads the same record (`Composed::legend_acts`).
 - **How a value is written.** A name is published as text, which DuckDB reads as the column's own type, so a symbol legend over a column of numbers matches by the label its row wears. A legend over a column of dates or times is drawn in microseconds and publishes times. The legend learns which from the type a mark of its plot returns for the column, once for each legend.
 - **A range reaches the ramp's ends.** Each end of a brushed range is cut outward to a digit the ramp can tell apart, the low end down and the high end up, and a range that reaches an end of the ramp is no tighter than the ramp's own end there. So a drag over the whole ramp keeps the rows at both ends. A ramp that a pane or a band shows part of is still read along its whole length. A drag whose two ends stand at one place covers no range and publishes nothing.
-- **Only the chart pane takes the pointer.** It records the legends it drew, each cut at what the pane shows, and reads a press against that record, so a row the pane hides takes no click. A click on a legend is no click on its plot: what the plot's own interactions hold is left as it was.
+- **Only the chart pane takes the pointer.** It records the legends it drew, each cut at what the pane shows, and reads a press against that record, so a row the pane hides takes no click. A click on a legend is no click on its plot: what the plot's own interactions hold is left as it was. Where the window draws the shelf band, a click on a chart's legend opens the Inspector's Change section (`docs/inspector.md`); a press on a row or a ramp of a legend that names a selection is the selection's and opens nothing, and a click on the rest of such a legend, its name or the room between its rows, opens the section as on any other legend.
 
 ### A plot with no marks: the placeholder column
 
@@ -90,18 +90,19 @@ A legend that filters its own plot would otherwise lose the rows it has not chos
 - **An explicit `colorDomain` list** stands as written.
 - **With neither**, the legend lists the names now drawn, as Mosaic's does, so a plot filtered by its own legend is left with the one name it chose.
 - **When the pin clears.** It is kept and dropped with the pin on a colour's ends: a pan or a zoom leaves it, and a rebuilt dashboard starts without it. Setting `fixed` on the chart shelf's domain row rebuilds the dashboard, which drops any held selection, so the pin is taken from the unfiltered rows.
-- **A number column on `stroke` is still not pinned**, because it builds no ramp here (DEV-0016).
+- **A number column's two ends are pinned beside the names**, on the fill and on the stroke, each of which has a scale of its own (DEV-0016).
 
 ## The opacity scale
 
 Marks and the opacity legend read one scale, built in `brightfield-render/src/opacity.rs` as a ramp of one ink whose alpha is the opacity. A value on the legend's ramp is as solid as a mark drawn at that value.
 
-- **`opacityDomain`** is two numbers, low first: the values a mark is clear and solid at. Without it each mark reads the two ends from its own rows: 0 and 1 when every value lies between them, and otherwise 0, or its least value when that is below zero, and its largest.
+- **`opacityDomain`** is two numbers, low first: the values a mark is clear and solid at. Without it each mark reads the two ends of a column of opacities from its own rows: 0 and 1 when every value lies between them, and otherwise 0, or its least value when that is below zero, and its largest.
 - **`opacityRange`** is two numbers or more: the opacities the scale runs between. Without it they run from 0 to 1.
 - **`opacityScale: log`** runs along the logarithm. With no `opacityDomain` the ends are the smallest value above zero and the largest, since zero has no logarithm. A `log` scale whose low end is not above zero, or whose two ends are one value, is drawn straight.
 - **`opacityScale: quantize`** runs in steps: one for each opacity `opacityRange` lists when it lists more than two, and five spread between its ends otherwise.
 - **A plot that writes none of the three is drawn as before.**
-- **Keys not read.** Any other name for `opacityScale` is drawn straight, and the plot's other `opacity` keys are not read. A mark is drawn through the scale by its `opacity:` column alone: a column on `fillOpacity` or `strokeOpacity` is not drawn through it, though a legend's clause can name one.
+- **Keys not read.** Any other name for `opacityScale` is drawn straight, and the plot's other `opacity` keys are not read.
+- **Three options, one scale.** A column on a mark's `opacity:`, `fillOpacity:` or `strokeOpacity:` is drawn through the one scale, as the three share one opacity scale in Mosaic, and a number written there is the opacity itself. The legend shows the first of the three that holds a column on the first mark that has one.
 
 ## Warnings
 
@@ -120,10 +121,9 @@ A legend with `as:` and no `for:`, in a file where no plot draws a plain column 
 - **A dot's shape.** The symbol legend draws each shape, and the dots themselves are circles.
 - **A legend over a channel that is no plain column selects nothing** and says so. Mosaic's published wind map has such a legend, and there it selects.
 - **"Other".** Names past the palette's seventh share one row that takes no click (DEV-0004).
-- **A number column on `stroke` under `colorDomain: Fixed`** is not pinned (DEV-0016).
 - **Where a legend stands.** A plot's legend is drawn in the band at the plot's right or under the plot, never over the data area. A standalone legend for a plot with marks is drawn there too, and not in the box the layout keeps where it is written.
 
-`DEVIATIONS.md` holds the two numbered ones. The comparison with Mosaic's own output (`docs/mosaic-side-by-side.md`) clicks and brushes each published legend and compares the rows every view is left with. It cannot compare the scale of a plot with no marks, because Brightfield draws such a plot's legends from its keys and makes no scale.
+`DEVIATIONS.md` holds the numbered one, and DEV-0016 says what `colorDomain: Fixed` pins. The comparison with Mosaic's own output (`docs/mosaic-side-by-side.md`) clicks and brushes each published legend and compares the rows every view is left with. It cannot compare the scale of a plot with no marks, because Brightfield draws such a plot's legends from its keys and makes no scale.
 
 ## Design rulings
 

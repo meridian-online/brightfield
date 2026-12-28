@@ -2,9 +2,9 @@
 //! Mosaic, and `DEVIATIONS.md` carries it.**
 //!
 //! Mosaic fixes a colour scale's domain under `colorDomain: Fixed` whether the
-//! colour paints numbers or names; brightfield pins both, and leaves a number
-//! column on `stroke` inferred. A deviation nobody wrote down is one the
-//! next reader meets as a bug.
+//! colour paints numbers or names; brightfield pins both, a number's two ends
+//! on the fill and on the stroke, and keeps the scale's own kind. A deviation
+//! nobody wrote down is one the next reader meets as a bug.
 //!
 //! The drift gate in `generate_deviations.rs` holds `DEVIATIONS.md` equal to a
 //! regeneration; this reads the entry itself, so a record dropped from the
@@ -37,7 +37,7 @@ fn entry() -> Deviation {
 }
 
 #[test]
-fn a_pinned_colour_is_recorded_for_a_number_on_the_stroke_and_not_for_names() {
+fn a_pinned_colour_is_recorded_as_pinning_names_and_numbers_on_fill_and_stroke() {
     let entry = entry();
     assert!(
         entry.surface.contains("`colorDomain: Fixed`"),
@@ -49,14 +49,16 @@ fn a_pinned_colour_is_recorded_for_a_number_on_the_stroke_and_not_for_names() {
         "Mosaic pins a colour of names as well: {}",
         entry.mosaic_behaviour
     );
+    let said = entry
+        .brightfield_behaviour
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        entry.brightfield_behaviour.contains("NOT pinned")
-            && entry
-                .brightfield_behaviour
-                .contains("a number column on `stroke`")
-            && !entry.brightfield_behaviour.contains("category names"),
-        "brightfield leaves a number on the stroke unpinned, and pins names: {}",
-        entry.brightfield_behaviour
+        said.contains("for the fill and for the stroke")
+            && said.contains("the list of names and their order")
+            && !said.contains("NOT pinned"),
+        "brightfield pins names, and a number's ends on the fill and on the stroke: {said}"
     );
 }
 

@@ -484,3 +484,126 @@ fn a_legend_over_a_column_of_times_filters_by_times() {
     assert!(stage.held("pick").is_empty());
     assert_eq!(stage.rows(1), 11);
 }
+
+/// Where the window draws the shelf band, a click on a chart's legend opens
+/// what the legend could become. A click on a row of a legend that names a
+/// selection is the selection's alone: it filters and asks the window for
+/// nothing. A click on the same legend's name, which is no row, asks for the
+/// legend's section and publishes nothing.
+///
+/// The chart pane is drawn by itself, with the band said to be drawn, since a
+/// window draws the band only over a table's own chart, whose file names no
+/// selection on a legend.
+#[test]
+fn a_click_on_a_row_filters_and_a_click_on_the_legends_name_opens_its_section() {
+    use brightfield_shell::app::{ChartDoc, CHART};
+    use brightfield_shell::chart_item::ChartItem;
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::outcomes::Part;
+    use brightfield_workbench::{Item, ItemCtx, PaneKey};
+
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("spec.yaml");
+    let spec = format!(
+        "{DATA}plot:\n\
+         - {{ mark: dot, data: {{ from: t, filterBy: $pick }}, x: year, y: n, fill: kind, r: 6 }}\n\
+         - {{ legend: color, as: $pick }}\n\
+         width: 520\nheight: 320\ncolorDomain: Fixed\n"
+    );
+    std::fs::write(&path, spec).expect("written");
+    let (live, composed) =
+        brightfield_shell::pipeline::live_spec(path.to_str().expect("utf-8")).expect("loads");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let mut item = ChartItem::new();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+    let mut frame = |doc: &mut ChartDoc, events: Vec<egui::Event>| {
+        doc.axis_targets_live = true;
+        doc.hero_pane = Some(screen);
+        let mut requests = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            let mut cx = ItemCtx::new(
+                Mode::Light,
+                PaneKey::new(CHART),
+                egui_tiles::TileId::from_u64(1),
+                false,
+                &mut requests,
+            );
+            Item::ui(&mut item, doc, ui, &mut cx);
+        });
+    };
+    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    let mut click = |doc: &mut ChartDoc, pos: egui::Pos2| {
+        frame(doc, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        frame(doc, vec![button(pos, false)]);
+        frame(doc, Vec::new());
+    };
+    let held = |doc: &mut ChartDoc| -> Vec<String> {
+        let live = doc.live_coordinator().expect("a live document");
+        live.session()
+            .current_selections()
+            .get("pick")
+            .map(|held| held.iter().map(|(_, clause)| clause.to_string()).collect())
+            .unwrap_or_default()
+    };
+    // Two frames lay the page out and record its legend.
+    click(&mut doc, egui::pos2(-10.0, -10.0));
+    assert_eq!(doc.take_part_request().map(|r| r.part), None);
+    let row = {
+        let drawn = &doc.legends_drawn[0];
+        let b = drawn
+            .legend
+            .spec
+            .labels()
+            .iter()
+            .position(|l| *l == "b")
+            .expect("a row b");
+        drawn
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                LegendPart::Entry { index, rect } if *index == b => Some(rect.center()),
+                _ => None,
+            })
+            .expect("the row is drawn")
+    };
+    click(&mut doc, row);
+    assert_eq!(held(&mut doc), ["\"kind\" = 'b'"]);
+    assert_eq!(
+        doc.take_part_request().map(|r| r.part),
+        None,
+        "a click that filters asks for no section"
+    );
+
+    // The legend's name stands above its first row. Read where it is now: a
+    // held selection brings the pane's own bar in over the chart.
+    let name = {
+        let drawn = &doc.legends_drawn[0];
+        let top = drawn
+            .parts
+            .iter()
+            .map(|part| match part {
+                LegendPart::Entry { rect, .. }
+                | LegendPart::Ramp { rect, .. }
+                | LegendPart::Step { rect, .. } => rect.top(),
+            })
+            .fold(f32::INFINITY, f32::min);
+        let name = egui::pos2(drawn.rect.left() + 4.0, (drawn.rect.top() + top) / 2.0);
+        assert!(drawn.rect.contains(name) && name.y < top, "the name's row");
+        name
+    };
+    click(&mut doc, name);
+    assert_eq!(doc.take_part_request().map(|r| r.part), Some(Part::Legend));
+    assert_eq!(held(&mut doc), ["\"kind\" = 'b'"], "nothing published");
+}
