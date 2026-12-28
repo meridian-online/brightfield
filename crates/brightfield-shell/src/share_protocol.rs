@@ -1900,7 +1900,8 @@ fn plan_manifest_operator_edit(
             "path",
         ] {
             if (key == "schema" && op_base == "describe_write")
-                || (key == "model" && op_base == "statsforecast")
+                || (key == "model"
+                    && matches!(op_base, "statsforecast" | "sklearn_linear" | "sklearn_mlp"))
             {
                 continue;
             }
@@ -1911,12 +1912,18 @@ fn plan_manifest_operator_edit(
             }
         }
 
-        if op_base == "surprise" {
-            for key in ["ratings", "pairs"] {
-                if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
-                    if rewrite_str(val) {
-                        changed += 1;
-                    }
+        let extra_inputs: &[&str] = match op_base {
+            "surprise" => &["ratings", "pairs"],
+            "ydf_apply" => &["score"],
+            "sklearn_mlp" => &["train", "score"],
+            "highs" => &["variables", "constraints", "coefficients", "quadratic"],
+            "model_store" => &["from"],
+            _ => &[],
+        };
+        for key in extra_inputs {
+            if let Some(val) = with.get_mut(serde_yaml::Value::String((*key).to_string())) {
+                if rewrite_str(val) {
+                    changed += 1;
                 }
             }
         }
@@ -1924,8 +1931,15 @@ fn plan_manifest_operator_edit(
         if !input_names_a_table(op_base) {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
-                    matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
-                        || looks_like_operator_file(canonical_dir, input)
+                    matches!(
+                        op_base,
+                        "umap_project"
+                            | "statsforecast"
+                            | "find_topics"
+                            | "hmmlearn"
+                            | "rules"
+                            | "reduce_columns"
+                    ) || looks_like_operator_file(canonical_dir, input)
                 });
                 if should_check && rewrite_str(val) {
                     changed += 1;
@@ -2271,7 +2285,8 @@ fn collect_operator_step(
         "path",
     ] {
         if (key == "schema" && op_base == "describe_write")
-            || (key == "model" && op_base == "statsforecast")
+            || (key == "model"
+                && matches!(op_base, "statsforecast" | "sklearn_linear" | "sklearn_mlp"))
         {
             continue;
         }
@@ -2280,11 +2295,17 @@ fn collect_operator_step(
         }
     }
 
-    if op_base == "surprise" {
-        for key in ["ratings", "pairs"] {
-            if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
-                classify_source(canonical_dir, Path::new(""), path, produced, builder);
-            }
+    let extra_inputs: &[&str] = match op_base {
+        "surprise" => &["ratings", "pairs"],
+        "ydf_apply" => &["score"],
+        "sklearn_mlp" => &["train", "score"],
+        "highs" => &["variables", "constraints", "coefficients", "quadratic"],
+        "model_store" => &["from"],
+        _ => &[],
+    };
+    for key in extra_inputs {
+        if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
+            classify_source(canonical_dir, Path::new(""), path, produced, builder);
         }
     }
 
@@ -2293,8 +2314,15 @@ fn collect_operator_step(
     // (including schema-qualified `silver.orders`).
     if !input_names_a_table(op_base) {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-            if matches!(op_base, "umap_project" | "statsforecast" | "find_topics")
-                || looks_like_operator_file(canonical_dir, input)
+            if matches!(
+                op_base,
+                "umap_project"
+                    | "statsforecast"
+                    | "find_topics"
+                    | "hmmlearn"
+                    | "rules"
+                    | "reduce_columns"
+            ) || looks_like_operator_file(canonical_dir, input)
             {
                 classify_source(canonical_dir, Path::new(""), input, produced, builder);
             }
@@ -2360,6 +2388,33 @@ fn collect_operator_step(
     }
     if op_base == "find_topics" {
         if let Some(target) = with.get("weights").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, false, produced);
+        }
+    }
+    if op_base == "sklearn_mlp" {
+        if let Some(target) = with.get("model").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, true, produced);
+        }
+    }
+    if op_base == "model_store" {
+        if let Some(target) = with.get("store").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, true, produced);
+        }
+    }
+    if op_base == "hmmlearn" {
+        for key in ["parameters", "log_likelihoods"] {
+            if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
+                record_produced_target(canonical_dir, target, false, produced);
+            }
+        }
+    }
+    if op_base == "highs" {
+        if let Some(target) = with.get("summary").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, false, produced);
+        }
+    }
+    if op_base == "reduce_columns" {
+        if let Some(target) = with.get("fit").and_then(serde_yaml::Value::as_str) {
             record_produced_target(canonical_dir, target, false, produced);
         }
     }

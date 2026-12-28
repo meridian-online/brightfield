@@ -587,6 +587,231 @@ fn share_plan_lists_a_wait_url_as_a_remote_source() {
     );
 }
 
+/// Opening a data-file Protocol or one-source own-files Protocol that also holds a `wait:` step
+/// succeeds and lists the load, generated step, and wait step without refusing the folder.
+#[test]
+fn generated_and_own_files_protocols_with_a_wait_open_listing_each_step() {
+    // 1. Data-file Protocol with a generated filter step plus a `wait:` step opens cleanly
+    //    through arc's reading route with all steps present.
+    let dir = protocol(
+        "generated_with_wait",
+        "\
+name: data_wait
+engine: duckdb
+steps:
+  - name: load_items
+    sql: models/01_load.sql
+  - name: filter_items
+    sql: models/02_filter.sql
+  - name: pause
+    wait:
+      for:
+        sec: 1
+",
+        &[
+            ("items.csv", "id,val\n1,10\n2,20\n"),
+            (
+                "models/01_load.sql",
+                "CREATE OR REPLACE TABLE items AS SELECT * FROM read_csv_auto('items.csv');\n",
+            ),
+            (
+                "models/02_filter.sql",
+                "-- generated: arc 0.3.0\n-- operation: {\"operation\":\"filter-rows\",\"values\":{\"table\":\"items\",\"where\":\"val > 10\"}}\nCREATE OR REPLACE TABLE filter_items AS\nSELECT * FROM items WHERE val > 10;\n",
+            ),
+        ],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("trust");
+    let spec = dir.join("arcform.yaml");
+    let boot = Boot::open(&spec.to_string_lossy(), Flow::Vertical, None)
+        .expect("generated Protocol with wait opens cleanly");
+    let model = ProtocolModel::new(boot.protocol, Flow::Vertical);
+    let step_names: Vec<String> = model
+        .spine()
+        .into_iter()
+        .filter_map(|row| row.step_id().map(str::to_owned))
+        .collect();
+    for expected in ["load_items", "filter_items", "pause"] {
+        assert!(
+            step_names.iter().any(|s| s == expected),
+            "expected {expected} in spine {step_names:?}"
+        );
+    }
+
+    // 2. One-source own-files Protocol with a `wait:` step opens via `generated_protocol_of_one_source`
+    //    without erroring on the wait step having no model file.
+    let own_dir = protocol(
+        "one_source_with_wait",
+        "\
+name: own_wait
+db: build/p.duckdb
+steps:
+  - name: load_items
+    sql: models/01_load.sql
+  - name: silver_items
+    sql: models/02_silver.sql
+  - name: pause
+    wait:
+      for:
+        sec: 1
+",
+        &[
+            ("items.csv", "id,val\n1,10\n2,20\n"),
+            (
+                "models/01_load.sql",
+                "CREATE OR REPLACE TABLE raw_items AS SELECT * FROM read_csv_auto('items.csv');\n",
+            ),
+            (
+                "models/02_silver.sql",
+                "CREATE OR REPLACE TABLE items AS SELECT * FROM raw_items;\n",
+            ),
+        ],
+    );
+    let source = brightfield_shell::data_file::open(&own_dir.join("items.csv").to_string_lossy())
+        .expect("opens items.csv")
+        .protocol;
+    let made_with: std::collections::HashSet<String> =
+        ["load_items".to_string(), "silver_items".to_string()]
+            .into_iter()
+            .collect();
+    let manifest_text = std::fs::read_to_string(own_dir.join("arcform.yaml")).expect("reads yaml");
+    let generated = brightfield_shell::generated::generated_protocol_of_one_source(
+        &manifest_text,
+        &own_dir,
+        &source,
+        &source.name,
+        &made_with,
+    )
+    .expect("one-source Protocol with wait must not error");
+    assert!(generated.is_some(), "returns GeneratedProtocol");
+}
+
+/// Share's plan treats `sklearn_linear`'s `model` table and `sklearn_mlp`'s `model` folder as
+/// outputs rather than missing source files, and records new operators' output files as produced
+/// so downstream readers do not treat them as sources.
+#[test]
+fn share_plan_handles_new_operator_models_and_outputs() {
+    let dir = protocol(
+        "share_new_operators",
+        "\
+name: ml_share
+db: build/p.duckdb
+steps:
+  - name: train_lin
+    op: sklearn_linear@1
+    with:
+      table: features
+      target_column: label
+      features: [x]
+      algorithm: softmax_regression
+      model: species_model
+  - name: train_mlp
+    op: sklearn_mlp@1
+    with:
+      train: data/train.parquet
+      label: label
+      model: build/mlp_model
+      out: build/mlp_preds.parquet
+  - name: fit_hmm
+    op: hmmlearn@1
+    with:
+      input: data/train.parquet
+      order_by: id
+      values: [x]
+      states: 2
+      out: build/states.parquet
+      parameters: build/hmm_params.parquet
+      log_likelihoods: build/hmm_ll.parquet
+  - name: reduce
+    op: reduce_columns@1
+    with:
+      input: data/train.parquet
+      columns: [x, y]
+      method: pca
+      components: 1
+      out: build/reduced.parquet
+      fit: build/pca_fit.json
+  - name: read_outputs
+    sql: models/read_outputs.sql
+",
+        &[
+            ("data/train.parquet", "placeholder"),
+            (
+                "models/read_outputs.sql",
+                "CREATE OR REPLACE TABLE combined AS\n\
+                 SELECT * FROM read_parquet('build/hmm_params.parquet')\n\
+                 UNION ALL SELECT * FROM read_parquet('build/hmm_ll.parquet');\n",
+            ),
+        ],
+    );
+    let plan = share_protocol::plan(&dir).expect("share plan reads");
+    assert_eq!(
+        plan.blocker(),
+        None,
+        "sklearn_linear/sklearn_mlp/hmmlearn/reduce_columns outputs must not block Share: {:?}",
+        plan.sources
+    );
+    let labels: Vec<&str> = plan.sources.iter().map(|s| s.label.as_str()).collect();
+    assert!(
+        labels.contains(&"data/train.parquet"),
+        "genuine input stays listed: {labels:?}"
+    );
+    for produced in [
+        "species_model",
+        "build/mlp_model",
+        "build/hmm_params.parquet",
+        "build/hmm_ll.parquet",
+        "build/pca_fit.json",
+    ] {
+        assert!(
+            !labels.iter().any(|l| l.contains(produced)),
+            "produced target {produced} must not appear as a source: {labels:?}"
+        );
+    }
+}
+
+/// Trying to open Edit step on an operator step inside a block refuses before opening a form and
+/// names the enclosing block.
+#[test]
+fn editing_an_operator_step_inside_a_block_refuses_before_opening_a_form() {
+    let dir = protocol(
+        "edit_op_in_block",
+        "\
+name: block_edit
+db: build/p.duckdb
+steps:
+  - name: fetch_each
+    for_each:
+      values: [a, b]
+      key: item
+    steps:
+      - name: fetch_item
+        op: http_fetch@1
+        with:
+          url: \"https://example.org/{{item}}.csv\"
+          out: \"build/{{item}}.csv\"
+",
+        &[],
+    );
+    let mut win = open_window(&dir);
+    let ctx = win.ctx.clone();
+    let started = win.app.start_edit_operator_step("fetch_item", &ctx);
+    assert!(!started, "must refuse editing an operator inside a block");
+    assert!(
+        win.app.open_overlay().is_none(),
+        "must not open a form when refusing an inner operator edit"
+    );
+    let status = win
+        .app
+        .operation_said()
+        .expect("refusal written to operation status band");
+    assert!(
+        status.contains("fetch_each") && status.contains("arcform.yaml"),
+        "refusal should name the enclosing block and manifest: {status}"
+    );
+}
+
 /// A hand-written `b6/1` run log is adopted, with a step skipped by `condition_no`
 /// (or `upstream_skipped`) read as not run rather than up to date; and editing an
 /// inner step's SQL on disk marks the run out of date.

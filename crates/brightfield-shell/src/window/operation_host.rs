@@ -4920,6 +4920,16 @@ impl MeridianApp {
                 return false;
             }
         };
+        if let Some(block) = manifest.block_of(step_name) {
+            self.say_operation(
+                ctx,
+                format!(
+                    "{step_name} sits inside block {} and is edited in arcform.yaml.",
+                    block.name
+                ),
+            );
+            return false;
+        }
         let Some((op_ref, with, description_line)) = manifest
             .leaves()
             .into_iter()
