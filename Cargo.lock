@@ -301,10 +301,11 @@ dependencies = [
 [[package]]
 name = "arcform"
 version = "0.3.0"
-source = "git+https://github.com/meridian-online/arcform?rev=b2756aa8cf7a50dbe13f8ad43f761ce76fb2bace#b2756aa8cf7a50dbe13f8ad43f761ce76fb2bace"
+source = "git+https://github.com/meridian-online/arcform?rev=dee8cacc2cfbe0da21ef882316f03bdb8c5368fe#dee8cacc2cfbe0da21ef882316f03bdb8c5368fe"
 dependencies = [
  "aes-siv",
  "base64 0.22.1",
+ "bhtsne",
  "brush-builtins",
  "brush-core",
  "brush-parser",
@@ -322,6 +323,8 @@ dependencies = [
  "indexmap",
  "libc",
  "libpostal-sys",
+ "linfa-linalg",
+ "ndarray 0.16.1",
  "opendal",
  "opendal-http-transport-reqwest",
  "owo-colors",
@@ -329,6 +332,7 @@ dependencies = [
  "phonenumber",
  "polars-core",
  "polars-readstat-rs",
+ "rayon",
  "regex",
  "reqwest 0.13.5",
  "ring",
@@ -341,6 +345,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "sqlparser 0.64.0",
+ "stacker",
  "suppaftp",
  "tar",
  "thiserror 2.0.24",
@@ -854,6 +859,18 @@ dependencies = [
  "blowfish",
  "pbkdf2 0.13.0",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "bhtsne"
+version = "0.5.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34f986a2c2709d337dd35841f9c2fe4de9f25e9077d8f35938b285038eb2a412"
+dependencies = [
+ "num-traits",
+ "rand 0.9.4",
+ "rand_distr 0.5.1",
+ "rayon",
 ]
 
 [[package]]
@@ -5634,6 +5651,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
+name = "linfa-linalg"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02a834c0ec063937688a0d13573aa515ab8c425bd8de3154b908dd3b9c197dc4"
+dependencies = [
+ "ndarray 0.16.1",
+ "num-traits",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "link-section"
 version = "0.19.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6001,6 +6029,22 @@ dependencies = [
  "spirv",
  "thiserror 2.0.24",
  "unicode-ident",
+]
+
+[[package]]
+name = "ndarray"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "882ed72dce9365842bf196bdeedf5055305f11fc8c03dee7bb0194a6cad34841"
+dependencies = [
+ "approx",
+ "matrixmultiply",
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "portable-atomic",
+ "portable-atomic-util",
+ "rawpointer",
 ]
 
 [[package]]
@@ -11049,7 +11093,7 @@ dependencies = [
  "log",
  "maplit",
  "metrics",
- "ndarray",
+ "ndarray 0.17.2",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -11077,7 +11121,7 @@ dependencies = [
  "lazy_static",
  "libm",
  "maplit",
- "ndarray",
+ "ndarray 0.17.2",
  "nom 8.0.0",
  "nom-language",
  "num-integer",

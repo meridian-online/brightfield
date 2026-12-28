@@ -254,7 +254,11 @@ pub(super) fn classify_protocol_run_outcome(
             StepKind::Op => "other",
             StepKind::Command => "command",
             StepKind::Hook => "hook",
-            StepKind::Check | StepKind::Measure | StepKind::Unknown => "other",
+            StepKind::Check
+            | StepKind::Measure
+            | StepKind::Block
+            | StepKind::Wait
+            | StepKind::Unknown => "other",
         });
         classify_operator_kind(raw)
     });

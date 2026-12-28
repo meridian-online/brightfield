@@ -1331,3 +1331,114 @@ fn a_refused_check_beside_an_unknown_operator_names_its_file_as_written() {
         "{refused}"
     );
 }
+
+#[test]
+fn a_command_inside_a_block_is_beyond_the_managed_edition() {
+    let dir = protocol(
+        "block_command_step",
+        "name: block_cmd\nengine: duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: clean\n        command: uv run clean.py\n",
+        &[],
+    );
+    let b = found(&dir, Edition::Managed).expect("a command inside a block is found");
+    assert_eq!(
+        b,
+        BeyondEdition {
+            step: "clean".into(),
+            reason: Reason::CommandStep("uv".into()),
+        }
+    );
+    assert_eq!(found(&dir, Edition::Full), None);
+}
+
+#[test]
+fn an_unbundled_extension_in_sql_inside_a_block_is_beyond_the_managed_edition() {
+    let dir = protocol(
+        "block_sql_extension",
+        "name: block_ext\nengine: duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: hex\n        sql: models/hex.sql\n",
+        &[(
+            "models/hex.sql",
+            "LOAD h3;\nCREATE OR REPLACE TABLE hex AS SELECT 1 AS id;\n",
+        )],
+    );
+    let b = found(&dir, Edition::Managed).expect("unbundled extension in block SQL is found");
+    assert_eq!(
+        b,
+        BeyondEdition {
+            step: "hex".into(),
+            reason: Reason::Extension("h3".into()),
+        }
+    );
+    assert_eq!(found(&dir, Edition::Full), None);
+}
+
+#[test]
+fn install_in_a_condition_or_wait_query_is_beyond_the_managed_edition() {
+    let cond_dir = protocol(
+        "block_condition_install",
+        "name: cond_install\nengine: duckdb\nsteps:\n  - name: gate\n    only_if: \"INSTALL h3 FROM community; SELECT true\"\n    steps:\n      - name: inner\n        sql: models/inner.sql\n",
+        &[("models/inner.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS x;\n")],
+    );
+    let b = found(&cond_dir, Edition::Managed).expect("INSTALL in only_if is found");
+    assert_eq!(
+        b,
+        BeyondEdition {
+            step: "gate".into(),
+            reason: Reason::Install("h3".into()),
+        }
+    );
+    assert_eq!(found(&cond_dir, Edition::Full), None);
+
+    let wait_dir = protocol(
+        "wait_query_install",
+        "name: wait_install\nengine: duckdb\nsteps:\n  - name: await_ready\n    wait:\n      for:\n        query: \"INSTALL h3 FROM community; SELECT true\"\n      at_most_sec: 10\n",
+        &[],
+    );
+    let b = found(&wait_dir, Edition::Managed).expect("INSTALL in wait query is found");
+    assert_eq!(
+        b,
+        BeyondEdition {
+            step: "await_ready".into(),
+            reason: Reason::Install("h3".into()),
+        }
+    );
+    assert_eq!(found(&wait_dir, Edition::Full), None);
+}
+
+#[test]
+fn an_unbundled_extension_in_a_check_file_is_beyond_the_managed_edition_inside_a_block_or_out() {
+    let flat_dir = protocol(
+        "flat_check_extension",
+        "name: flat_check_ext\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/load.sql\n  - name: check_h3\n    check: checks/check_h3.sql\n    risk: bad cells\n",
+        &[
+            ("models/load.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n"),
+            ("checks/check_h3.sql", "LOAD h3;\nSELECT * FROM t WHERE false;\n"),
+        ],
+    );
+    let b = found(&flat_dir, Edition::Managed).expect("extension in top-level check is found");
+    assert_eq!(
+        b,
+        BeyondEdition {
+            step: "check_h3".into(),
+            reason: Reason::Extension("h3".into()),
+        }
+    );
+    assert_eq!(found(&flat_dir, Edition::Full), None);
+
+    let block_dir = protocol(
+        "block_check_extension",
+        "name: block_check_ext\nengine: duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: load\n        sql: models/load.sql\n      - name: check_h3\n        check: checks/check_h3.sql\n        risk: bad cells\n",
+        &[
+            ("models/load.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n"),
+            ("checks/check_h3.sql", "LOAD h3;\nSELECT * FROM t WHERE false;\n"),
+        ],
+    );
+    let b = found(&block_dir, Edition::Managed).expect("extension in block check is found");
+    assert_eq!(
+        b,
+        BeyondEdition {
+            step: "check_h3".into(),
+            reason: Reason::Extension("h3".into()),
+        }
+    );
+    assert_eq!(found(&block_dir, Edition::Full), None);
+}

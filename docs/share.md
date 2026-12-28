@@ -68,7 +68,7 @@ The row is not called "Save Protocol" because `save-protocol` is already ⌘S, a
 
 **A Protocol travels only if it can be faithfully recreated where it lands.** Its steps clean data downstream and never change a source, so reaching the same sources, named the same way, is enough to reproduce it. A Protocol that arrives and runs differently from how it ran for the sender is a failure, and that includes one whose receiver points a missing source at their own copy: Hugh ruled that this is a deviation in the Protocol and bad data practice. So Share refuses a Protocol that cannot travel, says why and what to do instead, and never offers repointing.
 
-`share_protocol::plan` reads every source path the archive opener checks (the manifest's database and dotenv list, step SQL, `.sources.json`, each `datapackage.json`, and fetch operators) and gives each a `Fate`:
+`share_protocol::plan` reads every source path the archive opener checks (the manifest's database and dotenv list, step SQL including steps inside blocks, `for_each.file`, `wait.for.file`, inline SQL in `only_if` and `wait.for.query`, `.sources.json`, each `datapackage.json`, and fetch operators) and gives each a `Fate`:
 
 | Source | Fate | What the dialog says |
 |---|---|---|
@@ -119,7 +119,7 @@ Save opens the save panel in `exports/` with `<name>.zip`, writes the archive, a
 
 It is built from an allow-list, not from the whole folder minus exclusions, so nothing leaves that the dialog did not list. It holds:
 
-- the authored files: `arcform.yaml` and the SQL files it names (`sql:`, `check:`, and `measure:` steps and hooks), `models/`, `charts/`, `dashboards/`, `panels/`, the configured bound report (`arcform.yaml`'s `report:` path, or `report.md` when present), each `packages/*/datapackage.json`, `.sources.json`, the model file and the provenance log;
+- the authored files: `arcform.yaml` and the SQL files it names (`sql:`, `check:`, and `measure:` steps including those inside blocks, and hooks), `models/`, `charts/`, `dashboards/`, `panels/`, the configured bound report (`arcform.yaml`'s `report:` path, or `report.md` when present), each `packages/*/datapackage.json`, `.sources.json`, the model file and the provenance log;
 - the small files that travel;
 - `.results/`: the tables read by `panels/`, `charts/`, `dashboards/` (including charts embedded by dashboards), and the bound report (deduplicated from `arc::spec::report_dependencies`), written as Parquet from the last run's database, plus `.results/run-summary.json` written from `arc::spec::run_summary` when a run exists (carrying run metadata, step and asset summaries, measures, and check verdicts, with local host paths scrubbed). Together they allow charts, dashboards, and the bound report preview to render on arrival before the receiver presses Trust without opening a DuckDB database or executing Protocol SQL. The dialog lists their combined size because they hold rows and summaries of the analyst's data. `protocol_panels::load_shipped`, `protocol_panels::load_report_charts`, and `export::prepare_report` read `.results/` when the folder carries no database or runs in confined mode.
 

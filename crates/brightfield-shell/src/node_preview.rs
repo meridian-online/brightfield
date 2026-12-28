@@ -95,9 +95,12 @@ pub enum PreviewPlan {
     /// The Protocol runs in a scratch copy with these URLs read as samples.
     Sample { fetches: Vec<String> },
     /// The node needs no source read over the network, but the Protocol has
-    /// steps that would read one in full, or steps arc generated that write a
-    /// file. It runs in a scratch copy without them, so its rows are whole,
-    /// nothing is fetched and no file is written for the analyst.
+    /// steps that would read one in full, steps arc generated that write a
+    /// file, or a block or `wait:` step the node does not need (which the
+    /// pinned arc reads but does not execute yet). It runs in a scratch copy
+    /// without them, so its rows are whole, no network fetch runs, and no file
+    /// is written for the analyst
+    /// (`preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition`).
     Isolated,
     /// A source the node needs is read over the network in a way a sample
     /// cannot read, so only a full run shows the node. `source` is its URL,
@@ -144,18 +147,84 @@ impl Upstream {
         }
         self.steps.contains(step) || out.is_some_and(|out| self.files.contains(plain(out)))
     }
+
+    /// `self` widened to include any enclosing block whose inner step is needed
+    /// (along with its sibling inner steps, which travel with the block) and,
+    /// when `reading` is provided, steps that produce assets read by a needed
+    /// block's condition, list, or kept siblings.
+    pub(crate) fn with_enclosing_blocks(
+        &self,
+        dir: &Path,
+        manifest: &arc::spec::Manifest,
+        reading: Option<&arc::spec::ProtocolReading>,
+    ) -> Self {
+        if self.steps.is_empty() && self.files.is_empty() {
+            return self.clone();
+        }
+        let mut widened = self.clone();
+        let add_block = |widened: &mut Self, block: &arc::spec::Step| -> bool {
+            let mut changed = widened.steps.insert(block.name.clone());
+            for child in block.steps.as_deref().unwrap_or(&[]) {
+                changed |= widened.steps.insert(child.name.clone());
+            }
+            changed
+        };
+        for block in manifest.blocks() {
+            let inner_needed =
+                widened.steps.contains(&block.name)
+                    || block.steps.as_deref().unwrap_or(&[]).iter().any(|child| {
+                        widened.needs(&child.name, file_written(dir, child).as_deref())
+                    });
+            if inner_needed {
+                add_block(&mut widened, block);
+            }
+        }
+        if let Some(reading) = reading {
+            loop {
+                let mut added = false;
+                let needed_reads: BTreeSet<&str> = reading
+                    .steps
+                    .iter()
+                    .filter(|s| {
+                        s.kind != arc::spec::StepKind::Hook && widened.steps.contains(&s.name)
+                    })
+                    .flat_map(|s| s.reads.iter().chain(&s.changes).map(String::as_str))
+                    .collect();
+                for s in &reading.steps {
+                    if s.kind == arc::spec::StepKind::Hook || widened.steps.contains(&s.name) {
+                        continue;
+                    }
+                    if s.creates
+                        .iter()
+                        .chain(&s.changes)
+                        .any(|asset| needed_reads.contains(asset.as_str()))
+                    {
+                        widened.steps.insert(s.name.clone());
+                        if let Some(block) = manifest.block_of(&s.name) {
+                            add_block(&mut widened, block);
+                        }
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
+                }
+            }
+        }
+        widened
+    }
 }
 
 /// A step of a manifest that a run would read over the network for: one whose
 /// file is not on disk, or one arc runs on each run ([`READS_EVERY_RUN`]).
 struct NetworkStep {
-    /// Its index among the manifest's steps.
-    at: usize,
+    /// Its step name.
+    name: String,
     /// What a pane calls its source: its URL, or its name.
     source: String,
     /// Where it writes, when its `with:` says.
     out: Option<String>,
-    /// Whether a sample can read it: an `http_fetch` of rows to a file.
+    /// Whether a sample can read it: an `http_fetch` of rows to a file outside a block.
     sampleable: bool,
 }
 
@@ -201,10 +270,23 @@ pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String>
 /// not on disk, and each arc runs on each run ([`READS_EVERY_RUN`]).
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
     manifest
-        .top_level_steps()
-        .iter()
-        .enumerate()
-        .filter_map(|(at, step)| {
+        .leaves()
+        .into_iter()
+        .filter_map(|step| {
+            let block_needed = manifest
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None));
+            if let Some(url) = step.wait.as_ref().and_then(|w| w.r#for.url.as_deref()) {
+                if !needs.needs(&step.name, None) && !block_needed {
+                    return None;
+                }
+                return Some(NetworkStep {
+                    name: step.name.clone(),
+                    source: url.to_string(),
+                    out: None,
+                    sampleable: false,
+                });
+            }
             // A nested Protocol that sends rows waits for a full run as a network
             // operator does.
             let nested = step
@@ -216,7 +298,7 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
                 is_network_op(op) || crate::preview_writes::sends_rows(dir, op, nested)
             })?;
             let out = written_by(step);
-            if !needs.needs(&step.name, out.as_deref()) {
+            if !needs.needs(&step.name, out.as_deref()) && !block_needed {
                 return None;
             }
             // arc skips a fetch whose file is there, and runs a listing all the same.
@@ -230,10 +312,15 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
                 .and_then(|with| ADDRESS_KEYS.iter().find_map(|key| with.get(*key)))
                 .and_then(serde_yaml::Value::as_str)
                 .map(str::to_string);
-            let sampleable =
-                is_fetch_op(op) && out.is_some() && url.as_deref().and_then(reader_of).is_some();
+            // A fetch inside a block (list, condition or retry) is never sampled over
+            // the network: only a full run evaluates the block and fetches its sources.
+            let in_block = manifest.block_of(&step.name).is_some();
+            let sampleable = !in_block
+                && is_fetch_op(op)
+                && out.is_some()
+                && url.as_deref().and_then(reader_of).is_some();
             Some(NetworkStep {
-                at,
+                name: step.name.clone(),
                 source: url.unwrap_or_else(|| step.name.clone()),
                 out,
                 sampleable,
@@ -253,39 +340,52 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// sampled; any other such step can only be run in full. A Protocol with such
 /// steps the node does not need runs without them, in a copy, and so does one
 /// with a step arc generated that writes a file: only the analyst's Run writes
-/// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`).
+/// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`),
+/// or one holding a block or `wait:` step the node does not need
+/// (`preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition`).
 #[must_use]
 pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> PreviewPlan {
-    let mut landed_server: Option<String> = None;
-    if crate::preview_connections::has_server_connection(manifest) {
-        let reading = arc::spec::read_protocol(
-            dir,
-            &arc::spec::ReadOptions {
-                duckdb: crate::run::reading_duckdb(),
-            },
+    let has_server = crate::preview_connections::has_server_connection(manifest);
+    let reading = if has_server || manifest.blocks().next().is_some() {
+        Some(
+            arc::spec::read_protocol(
+                dir,
+                &arc::spec::ReadOptions {
+                    duckdb: crate::run::reading_duckdb(),
+                },
+            )
+            .unwrap_or_else(|_| arc::spec::ProtocolReading {
+                name: manifest.name.clone(),
+                steps: Vec::new(),
+                assets: Vec::new(),
+                warnings: Vec::new(),
+                connections: Vec::new(),
+            }),
         )
-        .unwrap_or_else(|_| arc::spec::ProtocolReading {
-            name: manifest.name.clone(),
-            steps: Vec::new(),
-            assets: Vec::new(),
-            warnings: Vec::new(),
-            connections: Vec::new(),
-        });
+    } else {
+        None
+    };
+    let widened = needs.with_enclosing_blocks(dir, manifest, reading.as_ref());
+    let needs = &widened;
+
+    let mut landed_server: Option<String> = None;
+    if has_server {
+        let reading = reading.as_ref().expect("reading loaded for server check");
         let landed = arc::spec::protocol_db_path(dir)
             .ok()
             .and_then(|db| crate::preview_connections::landed_relations(&db).ok())
             .unwrap_or_default();
-        for step in manifest.top_level_steps() {
-            if !needs.needs(&step.name, file_written(dir, step).as_deref()) {
+        for step in manifest.in_run_order() {
+            let block_needed = manifest
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None));
+            if !needs.needs(&step.name, file_written(dir, step).as_deref()) && !block_needed {
                 continue;
             }
             let sql = crate::preview_connections::step_sql_text(dir, step);
-            let Some(connection) = crate::preview_connections::server_reached(
-                manifest,
-                &reading,
-                step,
-                sql.as_deref(),
-            ) else {
+            let Some(connection) =
+                crate::preview_connections::server_reached(manifest, reading, step, sql.as_deref())
+            else {
                 continue;
             };
             let creates: &[String] = reading
@@ -315,12 +415,20 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         }
         fetches.push(step.source);
     }
+    // A Protocol holding a block or wait that this node does not need runs in
+    // a scratch copy so `sample_run` drops the unneeded block/wait instead of
+    // handing it to `arc run`, which does not execute blocks or waits yet.
+    let has_unneeded_block_or_wait = manifest
+        .in_run_order()
+        .into_iter()
+        .any(|step| (step.is_block() || step.wait.is_some()) && !needs.needs(&step.name, None));
     let plan = if !fetches.is_empty() {
         PreviewPlan::Sample { fetches }
-    } else if network_steps(dir, manifest, &Upstream::default()).is_empty()
+    } else if !has_unneeded_block_or_wait
+        && network_steps(dir, manifest, &Upstream::default()).is_empty()
         && !manifest
-            .top_level_steps()
-            .iter()
+            .leaves()
+            .into_iter()
             .any(|step| exported_by(dir, step).is_some())
     {
         PreviewPlan::Run
@@ -348,10 +456,13 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
 /// The catalogue of the first `lake_descriptor` step of `manifest` the node
 /// standing on `needs` needs, or the step's name for a step with no catalogue.
 fn needed_descriptor(manifest: &arc::spec::Manifest, needs: &Upstream) -> Option<String> {
-    manifest.top_level_steps().iter().find_map(|step| {
+    manifest.leaves().into_iter().find_map(|step| {
         let op = step.op.as_deref()?;
+        let block_needed = manifest
+            .block_of(&step.name)
+            .is_some_and(|block| needs.needs(&block.name, None));
         if op.split_once('@').map_or(op, |(name, _)| name) != "lake_descriptor"
-            || !needs.needs(&step.name, written_by(step).as_deref())
+            || (!needs.needs(&step.name, written_by(step).as_deref()) && !block_needed)
         {
             return None;
         }
@@ -543,6 +654,21 @@ pub fn sample_run(
     needs: &Upstream,
 ) -> Result<PathBuf, String> {
     let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    let block_reading = (manifest.blocks().next().is_some()).then(|| {
+        arc::spec::read_protocol(
+            dir,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .ok()
+    });
+    let widened = needs.with_enclosing_blocks(
+        dir,
+        &manifest,
+        block_reading.as_ref().and_then(Option::as_ref),
+    );
+    let needs = &widened;
     let fetches = network_steps(dir, &manifest, needs);
     if let Some(step) = fetches.iter().find(|step| !step.sampleable) {
         return Err(not_sampleable(&step.source));
@@ -565,7 +691,7 @@ pub fn sample_run(
     }
     // A file the node reads that another step exports is written in the copy,
     // and so has to be one of the folder's own.
-    for step in manifest.top_level_steps() {
+    for step in manifest.leaves() {
         let Some(to) = exported_by(dir, step) else {
             continue;
         };
@@ -575,6 +701,44 @@ pub fn sample_run(
                 "{} writes outside the Protocol's folder, so a preview does not run it. A \
                  full run shows this node.",
                 step.name
+            ));
+        }
+    }
+    // Needed network steps whose output file is already on disk (such as under
+    // `build/`, which `copy_folder` skips) are copied into the scratch folder
+    // and removed from its manifest so the preview does not re-fetch them
+    // (`preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition`).
+    let on_disk_fetches: Vec<(&str, String)> = manifest
+        .leaves()
+        .into_iter()
+        .filter_map(|step| {
+            let block_needed = manifest
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None));
+            let nested = step
+                .with
+                .as_ref()
+                .and_then(|with| with.get("protocol"))
+                .and_then(serde_yaml::Value::as_str);
+            let op = step.op.as_deref().filter(|op| {
+                is_network_op(op) || crate::preview_writes::sends_rows(dir, op, nested)
+            })?;
+            let reads_again = READS_EVERY_RUN.contains(&op.split_once('@').map_or(op, |(n, _)| n));
+            if reads_again {
+                return None;
+            }
+            let out = written_by(step)?;
+            if !needs.needs(&step.name, Some(&out)) && !block_needed {
+                return None;
+            }
+            dir.join(&out).exists().then_some((step.name.as_str(), out))
+        })
+        .collect();
+    for (_, out) in &on_disk_fetches {
+        if !stays_inside(out) {
+            return Err(format!(
+                "{out} is outside the Protocol's folder, so a sample would write it. A \
+                 full run shows this node."
             ));
         }
     }
@@ -589,6 +753,43 @@ pub fn sample_run(
         .unwrap_or_default();
     copy_folder(dir, &folder, &skip, true)
         .map_err(|e| format!("could not copy the Protocol to sample it: {e}"))?;
+
+    if !on_disk_fetches.is_empty() {
+        let canon_dir = dir.canonicalize().ok();
+        for (_, out) in &on_disk_fetches {
+            let src = dir.join(out);
+            let dst = folder.join(out);
+            if dst.exists() {
+                continue;
+            }
+            if std::fs::symlink_metadata(&src)
+                .ok()
+                .is_some_and(|m| m.file_type().is_symlink())
+            {
+                return Err(format!(
+                    "{out} links outside the Protocol's folder, so a preview does not copy it."
+                ));
+            }
+            if let (Some(base), Ok(resolved)) = (canon_dir.as_ref(), src.canonicalize()) {
+                if !resolved.starts_with(base) {
+                    return Err(format!(
+                        "{out} is outside the Protocol's folder, so a preview does not copy it."
+                    ));
+                }
+            }
+            if src.is_dir() {
+                copy_folder(&src, &dst, &[], false)
+                    .map_err(|e| format!("could not copy {out} for preview: {e}"))?;
+            } else {
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("could not prepare folder for {out}: {e}"))?;
+                }
+                std::fs::copy(&src, &dst)
+                    .map_err(|e| format!("could not copy {out} for preview: {e}"))?;
+            }
+        }
+    }
 
     if !fetches.is_empty() {
         let ua = crate::user_agent::brightfield_user_agent();
@@ -612,23 +813,57 @@ pub fn sample_run(
                 .map_err(|e| format!("{} could not be sampled: {e}", source_name(&step.source)))?;
         }
     }
-    // Last first, so each index still names its step.
-    let sampled: BTreeSet<usize> = fetches.iter().map(|step| step.at).collect();
-    let edits: Vec<arc::spec::SpecEdit> = manifest
-        .top_level_steps()
+    // Last first, so each index still names its step or block.
+    let sampled: BTreeSet<&str> = fetches
         .iter()
-        .enumerate()
-        .rev()
-        .filter(|(at, step)| {
-            sampled.contains(at) || !needs.needs(&step.name, file_written(dir, step).as_deref())
-        })
-        .map(|(at, _)| arc::spec::SpecEdit::Delete {
-            path: vec![
-                arc::spec::PathPart::Key("steps".to_string()),
-                arc::spec::PathPart::Index(at),
-            ],
-        })
+        .map(|step| step.name.as_str())
+        .chain(on_disk_fetches.iter().map(|(name, _)| *name))
         .collect();
+    let mut edits: Vec<arc::spec::SpecEdit> = Vec::new();
+    // top level: builds SpecEdit::Delete indices for unneeded top-level steps and blocks in the copy.
+    for (at, step) in manifest.top_level_steps().iter().enumerate().rev() {
+        if let Some(inner) = step.steps.as_ref() {
+            let block_needed = needs.needs(&step.name, None);
+            let keep_inner: Vec<bool> = inner
+                .iter()
+                .map(|child| {
+                    !sampled.contains(child.name.as_str())
+                        && (block_needed
+                            || needs.needs(&child.name, file_written(dir, child).as_deref()))
+                })
+                .collect();
+            if !keep_inner.iter().any(|k| *k) {
+                edits.push(arc::spec::SpecEdit::Delete {
+                    path: vec![
+                        arc::spec::PathPart::Key("steps".to_string()),
+                        arc::spec::PathPart::Index(at),
+                    ],
+                });
+            } else {
+                for (inner_at, keep) in keep_inner.into_iter().enumerate().rev() {
+                    if !keep {
+                        edits.push(arc::spec::SpecEdit::Delete {
+                            path: vec![
+                                arc::spec::PathPart::Key("steps".to_string()),
+                                arc::spec::PathPart::Index(at),
+                                arc::spec::PathPart::Key("steps".to_string()),
+                                arc::spec::PathPart::Index(inner_at),
+                            ],
+                        });
+                    }
+                }
+            }
+        } else if sampled.contains(step.name.as_str())
+            || !needs.needs(&step.name, file_written(dir, step).as_deref())
+        {
+            edits.push(arc::spec::SpecEdit::Delete {
+                path: vec![
+                    arc::spec::PathPart::Key("steps".to_string()),
+                    arc::spec::PathPart::Index(at),
+                ],
+            });
+        }
+    }
     if !edits.is_empty() {
         arc::spec::edit_spec(&folder, &edits)
             .map_err(|e| format!("Could not take steps out of the sampled copy: {e}"))?;

@@ -598,7 +598,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 91] = [
+pub const OPERATIONS: [(&str, Slot); 98] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -658,6 +658,13 @@ pub const OPERATIONS: [(&str, Slot); 91] = [
     ("read-elements", read_elements::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
+    ("train-linear-model", unbuilt),
+    ("apply-model", unbuilt),
+    ("cluster-rows", unbuilt),
+    ("test-means", unbuilt),
+    ("test-groups", unbuilt),
+    ("test-counts", unbuilt),
+    ("simulate-rows", unbuilt),
     ("parse-address", parse_address::ui),
     ("embed-text", unbuilt),
     ("train-text-classifier", unbuilt),

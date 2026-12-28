@@ -1455,6 +1455,7 @@ pub fn record_check(
         &brightfield_protocol::HistoryStore::Arcform,
         dir,
     );
+    // top level: a new check step appends to the top-level step list (replacing an empty list).
     let out = if manifest.top_level_steps().is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
@@ -1502,15 +1503,69 @@ pub enum StepRemoval {
 /// take out exactly the step it was asked for, and the manifest was put back as arc found it.
 pub const CHANGED_MEANWHILE: &str = "The Protocol changed while the step was being removed, so it was not removed. Save again to remove it from the Protocol as it is now.";
 
+/// The `SpecEdit` path to the step (or block) named `step` in `manifest`:
+/// `steps[name=<step>]` for a top-level entry, and
+/// `steps[name=<block>].steps[name=<step>]` for a step inside a block.
+/// `None` when `manifest` holds no such step.
+#[must_use]
+pub fn step_path(manifest: &arc::spec::Manifest, step: &str) -> Option<Vec<arc::spec::PathPart>> {
+    if let Some(block) = manifest.block_of(step) {
+        return Some(vec![
+            arc::spec::PathPart::from("steps"),
+            arc::spec::PathPart::Named(block.name.clone()),
+            arc::spec::PathPart::from("steps"),
+            arc::spec::PathPart::Named(step.to_string()),
+        ]);
+    }
+    // top level: checks whether `step` is a top-level step or block after checking nested steps.
+    manifest
+        .top_level_steps()
+        .iter()
+        .any(|s| s.name == step)
+        .then(|| {
+            vec![
+                arc::spec::PathPart::from("steps"),
+                arc::spec::PathPart::Named(step.to_string()),
+            ]
+        })
+}
+
+/// Format a `PathPart` slice as the `arc edit-protocol` CLI path string.
+fn cli_path(parts: &[arc::spec::PathPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            arc::spec::PathPart::Key(k) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(k);
+            }
+            arc::spec::PathPart::Index(i) => {
+                out.push('[');
+                out.push_str(&i.to_string());
+                out.push(']');
+            }
+            arc::spec::PathPart::Named(name) => {
+                out.push_str("[name=");
+                out.push_str(name);
+                out.push(']');
+            }
+        }
+    }
+    out
+}
+
 /// **Remove the step `name` from the Protocol in `dir`, through arc**: `arc edit-protocol delete
-/// steps[<i>]`, which takes the step's entry out of `arcform.yaml` with the comment flush above it,
+/// steps[name=<name>]` (or `steps[name=<block>].steps[name=<name>]` for a step inside a block),
+/// which takes the step's entry out of `arcform.yaml` with the comment flush above it,
 /// leaves every other byte as it was, checks the result still loads before it writes, and keeps the
 /// state it replaces in the Protocol's history. arc refuses a result a later step's `depends_on`
 /// breaks, and the folder is then left as it was.
 ///
-/// arc deletes by position, and an agent may write `arcform.yaml` between the read that finds the
-/// step's position and arc's own read, or after arc's write. So the manifest is read immediately
-/// before arc is asked, and read again after, and there are three outcomes:
+/// An agent may write `arcform.yaml` between our read and arc's own read, or after arc's write.
+/// So the manifest is read immediately before arc is asked, and read again after, and there are
+/// three outcomes:
 ///
 /// - **Removed.** The steps read after are exactly the steps read before, in order, less `name`:
 ///   [`StepRemoval::Removed`] (`removing_a_typed_sql_step_is_a_draft_until_save`). The SQL file
@@ -1539,43 +1594,76 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    let Some(at) = before.top_level_steps().iter().position(|s| s.name == name) else {
+    // Removing a block removes the block and its inner steps; removing the sole
+    // step inside a block deletes the enclosing block entry so arc does not
+    // refuse an empty block.
+    let (target_name, removed_names) = crate::protocol::removal_scope_from_manifest(
+        &before,
+        name,
+        &std::collections::BTreeSet::new(),
+    );
+    let Some(parts) = step_path(&before, &target_name) else {
         return Ok(StepRemoval::Gone);
     };
+    let before_steps = before.in_run_order();
     // The history as it stands, so the entries arc's delete adds are known for its own.
     let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
         &brightfield_protocol::HistoryStore::Arcform,
         dir,
     );
     let history_before = history_ids(runner, dir);
-    let path = format!("steps[{at}]");
+    let path = cli_path(&parts);
     let out = arc_with_args(runner, dir, &["edit-protocol", "delete", &path]);
     if !out.succeeded {
+        // Another writer may have removed or renamed the step between our read
+        // and arc's delete by name; report the concurrent edit plainly.
+        if read()
+            .ok()
+            .is_some_and(|now| step_path(&now, name).is_none())
+        {
+            return Err(CHANGED_MEANWHILE.to_string());
+        }
         return Err(refusal(&out.stderr));
     }
     let after = read().ok();
-    let expected: Vec<&str> = before
-        .top_level_steps()
+    let expected: Vec<&str> = before_steps
         .iter()
         .map(|s| s.name.as_str())
-        .filter(|n| *n != name)
+        .filter(|n| !removed_names.contains(*n))
         .collect();
     if let Some(after) = &after {
-        let left: Vec<&str> = after
-            .top_level_steps()
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect();
-        if left == expected {
-            let model = before.top_level_steps()[at]
-                .sql
-                .as_deref()
-                .or(before.top_level_steps()[at].check.as_deref());
-            let still_named = after
-                .top_level_steps()
+        let after_steps = after.in_run_order();
+        let left: Vec<&str> = after_steps.iter().map(|s| s.name.as_str()).collect();
+        let block_unchanged = target_name == name
+            || block_still_held_sole_step(
+                runner,
+                dir,
+                history_before.as_deref(),
+                &target_name,
+                name,
+            );
+        if left == expected && block_unchanged {
+            let mut left_behind = None;
+            for step in before_steps
                 .iter()
-                .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
-            let left_behind = delete_model(dir, model.filter(|_| !still_named));
+                .filter(|s| removed_names.contains(s.name.as_str()))
+            {
+                let model = step
+                    .sql
+                    .as_deref()
+                    .or(step.check.as_deref())
+                    .or(step.measure.as_deref());
+                let still_named = after_steps.iter().any(|s| {
+                    s.sql.as_deref() == model
+                        || s.check.as_deref() == model
+                        || s.measure.as_deref() == model
+                });
+                if let Some(why) = delete_model(dir, model.filter(|_| !still_named)) {
+                    if left_behind.is_none() {
+                        left_behind = Some(why);
+                    }
+                }
+            }
             snap.finish();
             return Ok(StepRemoval::Removed { left_behind });
         }
@@ -1584,10 +1672,10 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
         return Err(CHANGED_MEANWHILE.to_string());
     }
     let missing = after.map(|after| {
-        before
-            .top_level_steps()
+        let after_steps = after.in_run_order();
+        before_steps
             .iter()
-            .filter(|s| !after.top_level_steps().iter().any(|a| a.name == s.name))
+            .filter(|s| !after_steps.iter().any(|a| a.name == s.name))
             .map(|s| s.name.clone())
             .collect::<Vec<_>>()
     });
@@ -1624,6 +1712,40 @@ fn history_ids(runner: &Runner, dir: &Path) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// Verify from arc's pre-delete history checkpoint that deleting `block` on behalf
+/// of removing its sole inner step `step` did not also sweep away another inner step
+/// added concurrently between our read and arc's delete.
+fn block_still_held_sole_step(
+    runner: &Runner,
+    dir: &Path,
+    before: Option<&[String]>,
+    block: &str,
+    step: &str,
+) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    let Some(ids) = history_ids(runner, dir) else {
+        return false;
+    };
+    let Some(checkpoint) = delete_checkpoint(before, &ids) else {
+        return false;
+    };
+    let shown = arc_with_args(runner, dir, &["history", "show", checkpoint]);
+    if !shown.succeeded {
+        return false;
+    }
+    let Ok(manifest) = brightfield_protocol::parse_manifest_str(&shown.stdout) else {
+        return false;
+    };
+    let sole = manifest
+        .blocks()
+        .find(|b| b.name == block)
+        .and_then(|b| b.steps.as_deref())
+        .is_some_and(|inner| inner.len() == 1 && inner[0].name == step);
+    sole
 }
 
 /// **Put `arcform.yaml` back as arc found it before the delete**, through `arc history restore`,
@@ -1668,6 +1790,27 @@ fn delete_entries<'a>(before: &[String], ids: &'a [String]) -> Option<(&'a str, 
     };
     let new = |id: &String| !before.contains(id);
     (new(older) && new(newer) && before.ends_with(kept)).then_some((older, newer))
+}
+
+/// The pre-delete history checkpoint id for a single `arc edit-protocol delete`
+/// (`delete_checkpoint_handles_deduplicated_checkpoint`).
+///
+/// Normally `arc` records two new entries (checkpoint then save, [`delete_entries`]).
+/// When `arcform.yaml` already matched the newest history entry before the delete,
+/// `arc` skips the duplicate checkpoint and records a single new save entry; in that
+/// case the entry right before the save (the newest entry of `before`) holds the
+/// text `arc` read.
+fn delete_checkpoint<'a>(before: &[String], ids: &'a [String]) -> Option<&'a str> {
+    if let Some((checkpoint, _)) = delete_entries(before, ids) {
+        return Some(checkpoint);
+    }
+    let [kept @ .., save] = ids else {
+        return None;
+    };
+    let is_new = !before.contains(save);
+    (is_new && !kept.is_empty() && before.ends_with(kept))
+        .then(|| kept.last().map(String::as_str))
+        .flatten()
 }
 
 /// The file `relative` names inside `dir`, when it is a path inside it written relative to it:
@@ -2478,6 +2621,37 @@ mod removal_tests {
         // An entry gone from the middle is not pruning.
         assert_eq!(
             delete_entries(&before, &ids(&["a", "c", "d", "x", "y"])),
+            None
+        );
+    }
+
+    #[test]
+    fn delete_checkpoint_handles_deduplicated_checkpoint() {
+        let before = ids(&["a", "b", "c", "d"]);
+        // Two new entries: checkpoint then save.
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "x", "y"])),
+            Some("x")
+        );
+        // Deduplicated checkpoint: one new save entry, without and with pruning.
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "y"])),
+            Some("d")
+        );
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["b", "c", "d", "y"])),
+            Some("d")
+        );
+        // Empty prior history cannot deduplicate a checkpoint.
+        assert_eq!(delete_checkpoint(&[], &ids(&["y"])), None);
+        // Nothing new, extra edits, or an entry gone from the middle are refused.
+        assert_eq!(delete_checkpoint(&before, &before), None);
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "p", "q", "y"])),
+            None
+        );
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "c", "d", "y"])),
             None
         );
     }

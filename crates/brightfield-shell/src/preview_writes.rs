@@ -98,6 +98,51 @@ fn said(writes_a_file: bool, only_run: bool) -> &'static str {
     }
 }
 
+/// Step mappings inside `manifest`'s `steps:` list, descending into blocks.
+fn yaml_steps(manifest: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    if let Some(steps) = manifest.get("steps").and_then(Value::as_sequence) {
+        for step in steps {
+            out.push(step);
+            if let Some(inner) = step.get("steps").and_then(Value::as_sequence) {
+                out.extend(inner.iter());
+            }
+        }
+    }
+    out
+}
+
+/// Remove steps (or blocks) whose names are in `left_out` from `steps`, descending
+/// into blocks. Removing a block adds its inner steps to `left_out`, and a block
+/// left empty after stripping inner steps is dropped with its name added to `left_out`
+/// and returned in the list of newly emptied blocks.
+fn retain_steps_without(steps: &mut Vec<Value>, left_out: &mut BTreeSet<String>) -> Vec<String> {
+    let mut kept = Vec::with_capacity(steps.len());
+    let mut emptied = Vec::new();
+    for mut step in std::mem::take(steps) {
+        let name = name_of(&step).to_string();
+        if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
+            if left_out.contains(&name) {
+                for child in inner.iter() {
+                    left_out.insert(name_of(child).to_string());
+                }
+                continue;
+            }
+            inner.retain(|child| !left_out.contains(name_of(child)));
+            if inner.is_empty() {
+                left_out.insert(name.clone());
+                emptied.push(name);
+                continue;
+            }
+            kept.push(step);
+        } else if !left_out.contains(&name) {
+            kept.push(step);
+        }
+    }
+    *steps = kept;
+    emptied
+}
+
 /// The steps of the Protocol in `dir` that read a downloaded asset pack this machine lacks
 /// or holds corrupt, by arc's own preflight. A run is never given leave to download, and arc
 /// refuses the whole of one that would need to, so a preview leaves these steps to Run, where
@@ -117,11 +162,9 @@ fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<Stri
         .ok()
         .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
         .is_some_and(|manifest| {
-            let steps = manifest.get("steps").and_then(Value::as_sequence);
             let hooks = manifest.get("hooks").and_then(Value::as_mapping);
-            steps
+            yaml_steps(&manifest)
                 .into_iter()
-                .flatten()
                 .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
                 .any(|step| step.get("op").is_some())
         });
@@ -208,11 +251,9 @@ fn sends_rows_at(dir: &Path, op: &str, protocol: Option<&str>, depth: usize) -> 
     else {
         return true;
     };
-    let steps = manifest.get("steps").and_then(Value::as_sequence);
     let hooks = manifest.get("hooks").and_then(Value::as_mapping);
-    steps
+    yaml_steps(&manifest)
         .into_iter()
-        .flatten()
         .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         .any(|step| {
             let protocol = step
@@ -513,14 +554,21 @@ pub(crate) const SENDS_ROWS: [&str; 1] = ["reconcile"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 8] = [
+const REFUSES_LINKS: [&str; 15] = [
     "run_protocol",
     "ydf",
+    "ydf_apply",
+    "model_store",
     "opendal_list",
     "archive_create",
     "stata_write",
     "statsforecast",
     "surprise",
+    "hmmlearn",
+    "highs",
+    "sklearn_mlp",
+    "rules",
+    "reduce_columns",
     "find_topics",
 ];
 
@@ -582,6 +630,10 @@ fn name_of(step: &Value) -> &str {
 struct WrittenTarget {
     path: String,
     is_dir: bool,
+    /// Original unexpanded `{{column}}` template text when this target came from a `for_each`
+    /// export, so a reader using the same raw template (including a bare `{{dest}}`) still
+    /// matches even when `*` would not.
+    raw: Option<String>,
 }
 
 /// Whether the literal `read` names the written `file`: the same path, a file
@@ -591,10 +643,87 @@ fn names(read: &str, file: &str) -> bool {
     names_target(read, file, file.ends_with('/'))
 }
 
+/// Whether two glob/path segments can match the same concrete segment (either side holding
+/// wildcards).
+fn segments_may_meet(a: &str, b: &str) -> bool {
+    a == b
+        || crate::share_protocol::glob_parts_match(&[a.to_string()], &[b.to_string()])
+        || crate::share_protocol::glob_parts_match(&[b.to_string()], &[a.to_string()])
+}
+
+/// Whether a wildcard target `pattern` (from a table- or file-backed `for_each` export, with
+/// `is_dir` when it writes a directory) can match the reader path or glob `read`.
+///
+/// For directory targets (such as `exports/*`), any read whose leading path segments meet
+/// `pattern` matches (including deeper files `exports/EU/year=2024/data.parquet` and globs
+/// `exports/EU/**/*.parquet`). File targets (such as `exports/*.csv`) match paths of
+/// compatible depth.
+fn pattern_target_matches_read(pattern: &str, read: &str, is_dir: bool) -> bool {
+    if pattern.is_empty()
+        || read.is_empty()
+        || pattern.contains("://") != read.contains("://")
+        || pattern.starts_with('/') != read.starts_with('/')
+        || crate::share_protocol::is_bare_top_level_wildcard(pattern)
+        || crate::share_protocol::is_bare_top_level_wildcard(read)
+    {
+        return false;
+    }
+    let t_parts: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    let r_parts: Vec<&str> = read.split('/').filter(|p| !p.is_empty()).collect();
+    if t_parts.is_empty() || r_parts.is_empty() {
+        return false;
+    }
+    if glob_matches_path(read, pattern, is_dir) || glob_matches_path(pattern, read, is_dir) {
+        return true;
+    }
+    if is_dir {
+        if r_parts.len() >= t_parts.len()
+            && !t_parts.contains(&"**")
+            && !r_parts[..t_parts.len()].contains(&"**")
+        {
+            return t_parts
+                .iter()
+                .zip(&r_parts[..t_parts.len()])
+                .all(|(t, r)| segments_may_meet(t, r));
+        }
+        if let Some(star_pos) = r_parts.iter().position(|p| *p == "**") {
+            let prefix_len = star_pos.min(t_parts.len());
+            return t_parts[..prefix_len]
+                .iter()
+                .zip(&r_parts[..prefix_len])
+                .all(|(t, r)| segments_may_meet(t, r));
+        }
+        false
+    } else {
+        if r_parts.len() == t_parts.len() && !t_parts.contains(&"**") && !r_parts.contains(&"**") {
+            return t_parts
+                .iter()
+                .zip(&r_parts)
+                .all(|(t, r)| segments_may_meet(t, r));
+        }
+        if let Some(star_pos) = r_parts.iter().position(|p| *p == "**") {
+            let suffix_len = r_parts.len() - star_pos - 1;
+            if star_pos + suffix_len <= t_parts.len() {
+                let prefix_ok = t_parts[..star_pos]
+                    .iter()
+                    .zip(&r_parts[..star_pos])
+                    .all(|(t, r)| segments_may_meet(t, r));
+                let suffix_ok = t_parts[t_parts.len() - suffix_len..]
+                    .iter()
+                    .zip(&r_parts[star_pos + 1..])
+                    .all(|(t, r)| segments_may_meet(t, r));
+                return prefix_ok && suffix_ok;
+            }
+        }
+        false
+    }
+}
+
 /// Whether the literal `read` names the written target `file` (which writes a
 /// directory when `is_dir` is true): the same path, a path inside it, or a glob
 /// that matches it (or, for a directory target, any strict prefix of the glob's
-/// segments matching the directory).
+/// segments matching the directory; or, for a pattern target from a `for_each`
+/// export, `file` meeting `read`).
 fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
     let (read, file) = (plain(read), plain(file));
     let folder = file.trim_end_matches('/');
@@ -605,6 +734,111 @@ fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
                     .strip_prefix(folder)
                     .is_some_and(|rest| rest.starts_with('/'))))
         || glob_matches_path(read, folder, is_dir)
+        || (folder.contains('*') && pattern_target_matches_read(folder, read, is_dir))
+}
+
+/// Expand a `{{column}}` template destination from a `for_each` block into concrete
+/// [`WrittenTarget`]s when `for_each.values` are written inline, or into a `*` pattern
+/// target when the list comes from a table or file, sharing the expansion rules with
+/// [`crate::share_protocol`]
+/// (`emptying_a_for_each_block_leaves_out_readers_of_its_items_table_until_landed`).
+fn expand_for_each_targets(
+    path: &str,
+    is_dir: bool,
+    for_each: Option<&arc::spec::ForEach>,
+) -> Vec<WrittenTarget> {
+    let Some(fe) = for_each.filter(|_| path.contains("{{")) else {
+        return vec![WrittenTarget {
+            path: path.to_string(),
+            is_dir,
+            raw: None,
+        }];
+    };
+    if let Some(paths) = crate::share_protocol::expand_inline_for_each(path, fe) {
+        return paths
+            .into_iter()
+            .map(|p| WrittenTarget {
+                path: p,
+                is_dir,
+                raw: None,
+            })
+            .collect();
+    }
+    let pattern = crate::share_protocol::expand_template_placeholders(path, true).into_owned();
+    vec![WrittenTarget {
+        path: pattern,
+        is_dir,
+        raw: Some(path.to_string()),
+    }]
+}
+
+/// Expand a reader literal from a step inside an optional `for_each` block into the concrete
+/// paths (for inline `values:`) or wildcard pattern (for table/file lists) it reads.
+fn expand_reader_literal(raw: &str, for_each: Option<&arc::spec::ForEach>) -> Vec<String> {
+    let Some(fe) = for_each.filter(|_| raw.contains("{{")) else {
+        return vec![raw.to_string()];
+    };
+    if let Some(paths) = crate::share_protocol::expand_inline_for_each(raw, fe) {
+        return paths;
+    }
+    vec![crate::share_protocol::expand_template_placeholders(raw, true).into_owned()]
+}
+
+/// Whether at least one file or folder inside `dir` matches the wildcard `pattern`
+/// (from a table- or file-backed `for_each` export destination).
+fn pattern_exists_on_disk(dir: &Path, pattern: &str, is_dir: bool) -> bool {
+    let pattern = plain(pattern).trim_end_matches('/');
+    let parts: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let fixed_len = parts
+        .iter()
+        .take_while(|p| !p.contains('*') && !p.contains('?') && !p.contains('['))
+        .count();
+    let mut start = dir.to_path_buf();
+    for seg in &parts[..fixed_len] {
+        start.push(seg);
+    }
+    if !start.exists() {
+        return false;
+    }
+    fn walk(
+        root: &Path,
+        current: &Path,
+        pattern: &str,
+        is_dir: bool,
+        remaining_depth: usize,
+    ) -> bool {
+        let Ok(entries) = std::fs::read_dir(current) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if glob_matches_path(pattern, &rel_str, is_dir) && (!is_dir || path.is_dir()) {
+                return true;
+            }
+            if remaining_depth > 0
+                && entry
+                    .file_type()
+                    .is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
+                && walk(root, &path, pattern, is_dir, remaining_depth - 1)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    let max_depth = if parts.contains(&"**") {
+        16
+    } else {
+        parts.len().saturating_sub(fixed_len).saturating_sub(1)
+    };
+    walk(dir, &start, pattern, is_dir, max_depth)
 }
 
 /// Whether the glob `pattern` matches `path`, segment by segment, supporting
@@ -894,7 +1128,7 @@ pub(crate) fn strip_for_sample_secret_check(
     let mut raw: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
     let has_server = crate::preview_connections::has_server_connection(loaded);
     let has_writable_local = crate::preview_connections::has_writable_local_connection(loaded);
-    let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
+    let has_db_write_op = loaded.leaves().into_iter().any(|s| {
         s.op.as_deref()
             .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
     });
@@ -968,13 +1202,15 @@ pub(crate) fn strip_for_sample_secret_check(
     }
 
     let kept_steps: BTreeSet<&str> = loaded
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .filter(|step| {
             let needed = needs.needs(
                 &step.name,
                 crate::node_preview::file_written(dir, step).as_deref(),
-            );
+            ) || loaded
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None));
             if !needed {
                 return false;
             }
@@ -990,7 +1226,18 @@ pub(crate) fn strip_for_sample_secret_check(
         .collect();
 
     if let Some(steps) = raw.get_mut("steps").and_then(Value::as_sequence_mut) {
-        steps.retain(|step| kept_steps.contains(name_of(step)));
+        let mut retained = Vec::with_capacity(steps.len());
+        for mut step in std::mem::take(steps) {
+            if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
+                inner.retain(|child| kept_steps.contains(name_of(child)));
+                if !inner.is_empty() {
+                    retained.push(step);
+                }
+            } else if kept_steps.contains(name_of(&step)) {
+                retained.push(step);
+            }
+        }
+        *steps = retained;
     }
     crate::preview_connections::without_servers(&mut raw);
     let yaml = serde_yaml::to_string(&raw).map_err(|e| e.to_string())?;
@@ -1047,7 +1294,7 @@ impl Without {
 
         let has_server = crate::preview_connections::has_server_connection(&loaded);
         let has_writable_local = crate::preview_connections::has_writable_local_connection(&loaded);
-        let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
+        let has_db_write_op = loaded.leaves().into_iter().any(|s| {
             s.op.as_deref()
                 .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
         });
@@ -1091,7 +1338,7 @@ impl Without {
                     }
                 }
             }
-            for step in loaded.top_level_steps() {
+            for step in loaded.in_run_order() {
                 let sql = crate::preview_connections::step_sql_text(dir, step);
                 if crate::preview_connections::server_reached(
                     &loaded,
@@ -1112,7 +1359,9 @@ impl Without {
         let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
 
         // The step `step` without its writing; whether any of it is left.
-        let mut strip = |step: &mut Value| -> Result<bool, WithoutErr> {
+        let mut strip = |step: &mut Value,
+                         for_each: Option<&arc::spec::ForEach>|
+         -> Result<bool, WithoutErr> {
             let op = step.get("op").and_then(Value::as_str);
             let nested = step
                 .get("with")
@@ -1136,7 +1385,7 @@ impl Without {
                 }
                 writes_a_file = true;
                 let op_str = op.unwrap_or_default();
-                unwritten.extend(to.into_iter().map(|(key, path)| {
+                unwritten.extend(to.into_iter().flat_map(|(key, path)| {
                     let is_dir = path.ends_with('/')
                         || (op_name(op_str) == "lake_descriptor" && key == "all")
                         || (op_name(op_str) == "parquet_export"
@@ -1144,10 +1393,7 @@ impl Without {
                             && with
                                 .and_then(|w| w.get("partition_by"))
                                 .is_some_and(|v| !v.is_null()));
-                    WrittenTarget {
-                        path: path.to_string(),
-                        is_dir,
-                    }
+                    expand_for_each_targets(path, is_dir, for_each)
                 }));
                 return Ok(false);
             }
@@ -1177,11 +1423,10 @@ impl Without {
                 return Ok(true);
             }
             writes_a_file = true;
-            unwritten.extend(found.writes.iter().filter_map(|w| {
-                Some(WrittenTarget {
-                    path: w.to.clone()?,
-                    is_dir: w.is_dir,
-                })
+            unwritten.extend(found.writes.iter().flat_map(|w| {
+                w.to.as_deref()
+                    .map(|path| expand_for_each_targets(path, w.is_dir, for_each))
+                    .unwrap_or_default()
             }));
             if !found.makes_more {
                 return Ok(false);
@@ -1200,38 +1445,85 @@ impl Without {
                     continue;
                 }
                 if let Some(step) = hooks.get_mut(hook) {
-                    if !strip(step)? {
+                    if !strip(step, None)? {
                         hooks.remove(hook);
                         hook_stripped = true;
                     }
                 }
             }
         }
+        let mut emptied_blocks: BTreeSet<String> = BTreeSet::new();
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let mut kept = Vec::with_capacity(steps.len());
             for mut step in std::mem::take(steps) {
-                let step_name = name_of(&step).to_string();
-                if conn_left_out.contains(&step_name) {
-                    // Best-effort collection of any files this left-out step
-                    // would have written, so readers of those files wait too.
-                    let _ = strip(&mut step);
-                    left_out.insert(step_name);
-                    continue;
-                }
-                let sql = step.get("sql").cloned();
-                if strip(&mut step)? {
-                    if step.get("sql") != sql.as_ref() {
-                        cut.insert(step_name);
-                        let whole = sql.as_ref().and_then(Value::as_str);
-                        let whole =
-                            whole.and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
-                        if !whole.is_some_and(|sql| rebuilds(&sql)) {
-                            cut_once.insert(name_of(&step).to_string());
+                let top_name = name_of(&step).to_string();
+                let block_for_each: Option<arc::spec::ForEach> = step
+                    .get("for_each")
+                    .cloned()
+                    .and_then(|v| serde_yaml::from_value(v).ok());
+                if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
+                    if conn_left_out.contains(&top_name) {
+                        for mut child in std::mem::take(inner) {
+                            left_out.insert(name_of(&child).to_string());
+                            let _ = strip(&mut child, block_for_each.as_ref());
+                        }
+                        left_out.insert(top_name);
+                        continue;
+                    }
+                    let mut kept_inner = Vec::with_capacity(inner.len());
+                    for mut child in std::mem::take(inner) {
+                        let child_name = name_of(&child).to_string();
+                        if conn_left_out.contains(&child_name) {
+                            let _ = strip(&mut child, block_for_each.as_ref());
+                            left_out.insert(child_name);
+                            continue;
+                        }
+                        let sql = child.get("sql").cloned();
+                        if strip(&mut child, block_for_each.as_ref())? {
+                            if child.get("sql") != sql.as_ref() {
+                                cut.insert(child_name);
+                                let whole = sql.as_ref().and_then(Value::as_str);
+                                let whole = whole
+                                    .and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
+                                if !whole.is_some_and(|sql| rebuilds(&sql)) {
+                                    cut_once.insert(name_of(&child).to_string());
+                                }
+                            }
+                            kept_inner.push(child);
+                        } else {
+                            left_out.insert(child_name);
                         }
                     }
-                    kept.push(step);
+                    if kept_inner.is_empty() {
+                        emptied_blocks.insert(top_name.clone());
+                        left_out.insert(top_name);
+                    } else {
+                        *inner = kept_inner;
+                        kept.push(step);
+                    }
                 } else {
-                    left_out.insert(step_name);
+                    if conn_left_out.contains(&top_name) {
+                        // Best-effort collection of any files this left-out step
+                        // would have written, so readers of those files wait too.
+                        let _ = strip(&mut step, None);
+                        left_out.insert(top_name);
+                        continue;
+                    }
+                    let sql = step.get("sql").cloned();
+                    if strip(&mut step, None)? {
+                        if step.get("sql") != sql.as_ref() {
+                            cut.insert(top_name);
+                            let whole = sql.as_ref().and_then(Value::as_str);
+                            let whole =
+                                whole.and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
+                            if !whole.is_some_and(|sql| rebuilds(&sql)) {
+                                cut_once.insert(name_of(&step).to_string());
+                            }
+                        }
+                        kept.push(step);
+                    } else {
+                        left_out.insert(top_name);
+                    }
                 }
             }
             *steps = kept;
@@ -1245,8 +1537,16 @@ impl Without {
             return Ok(None);
         }
 
+        // Separate wildcard targets (from table- or file-backed `for_each` exports) from
+        // concrete targets: concrete targets are checked on disk once, while wildcard targets
+        // decide presence per reader literal so an existing `exports/a.csv` does not mark a
+        // missing `exports/b.csv` as written.
+        let (pattern_targets, concrete_targets): (Vec<WrittenTarget>, Vec<WrittenTarget>) =
+            unwritten
+                .into_iter()
+                .partition(|to| !to.path.contains("://") && to.path.contains('*'));
         // An address cannot be looked for, so it counts as not there.
-        let (written, unwritten): (Vec<WrittenTarget>, Vec<WrittenTarget>) = unwritten
+        let (written, unwritten): (Vec<WrittenTarget>, Vec<WrittenTarget>) = concrete_targets
             .into_iter()
             .map(|mut target| {
                 if !target.path.contains("://") && dir.join(plain(&target.path)).is_dir() {
@@ -1271,9 +1571,20 @@ impl Without {
                 |(_, text)| text.clone(),
             )
         };
-        let reads_one_of = |step: &Value, files: &[WrittenTarget]| {
+        let step_literals = |step: &Value| -> Vec<String> {
             let mut read = string_literals(&sql_of(step));
-            for key in ["with", "depends_on"] {
+            if let Some(only_if) = step.get("only_if").and_then(Value::as_str) {
+                read.extend(string_literals(only_if));
+            }
+            if let Some(query) = step
+                .get("wait")
+                .and_then(|w| w.get("for"))
+                .and_then(|f| f.get("query"))
+                .and_then(Value::as_str)
+            {
+                read.extend(string_literals(query));
+            }
+            for key in ["with", "depends_on", "for_each", "wait"] {
                 if let Some(value) = step.get(key) {
                     strings(value, &mut read);
                 }
@@ -1281,23 +1592,73 @@ impl Without {
             if let Some(command) = step.get("command").and_then(Value::as_str) {
                 command_words(command, &mut read);
             }
-            read.iter().any(|read| {
-                files
-                    .iter()
-                    .any(|to| names_target(read, &to.path, to.is_dir))
-            }) || lists_above(step, files)
+            read
         };
-        let waits = |step: &Value| reads_one_of(step, &unwritten);
+        let reads_one_of =
+            |step: &Value, for_each: Option<&arc::spec::ForEach>, files: &[WrittenTarget]| {
+                let raw_reads = step_literals(step);
+                raw_reads.iter().any(|raw| {
+                    expand_reader_literal(raw, for_each).iter().any(|expanded| {
+                        let is_unexpanded = expanded.contains('*') || expanded.contains("{{");
+                        files.iter().any(|to| {
+                            (is_unexpanded && to.raw.as_deref() == Some(raw.as_str()))
+                                || names_target(expanded, &to.path, to.is_dir)
+                        })
+                    })
+                }) || lists_above(step, files)
+            };
+        let reads_pattern = |step: &Value,
+                             for_each: Option<&arc::spec::ForEach>,
+                             want_present: bool| {
+            if pattern_targets.is_empty() {
+                return false;
+            }
+            let raw_reads = step_literals(step);
+            raw_reads.iter().any(|raw| {
+                expand_reader_literal(raw, for_each).iter().any(|expanded| {
+                    let is_unexpanded = expanded.contains('*') || expanded.contains("{{");
+                    pattern_targets.iter().any(|to| {
+                        let matches = (is_unexpanded && to.raw.as_deref() == Some(raw.as_str()))
+                            || names_target(expanded, &to.path, to.is_dir);
+                        if !matches {
+                            return false;
+                        }
+                        let is_concrete_local = !expanded.contains("://")
+                            && !expanded.contains('*')
+                            && !expanded.contains('?')
+                            && !expanded.contains('[')
+                            && !expanded.contains("{{");
+                        let is_bare_wildcard =
+                            expanded.trim_start_matches("./").chars().all(|c| c == '*');
+                        let present = if is_concrete_local {
+                            dir.join(plain(expanded)).exists()
+                        } else if !expanded.contains("://")
+                            && !expanded.contains("{{")
+                            && !is_bare_wildcard
+                        {
+                            pattern_exists_on_disk(dir, expanded, false)
+                        } else {
+                            pattern_exists_on_disk(dir, &to.path, to.is_dir)
+                        };
+                        present == want_present
+                    })
+                })
+            })
+        };
+        let waits =
+            |step: &Value| reads_one_of(step, None, &unwritten) || reads_pattern(step, None, false);
         let mut unmade = BTreeSet::new();
 
         // Steps downstream of a left-out server or database-write step run over
         // already-landed tables when they exist in `db`, and wait otherwise.
+        let mut cached_landed: Option<BTreeSet<String>> = None;
         if !conn_left_out.is_empty() {
             let landed = if a_copy {
-                BTreeSet::new()
+                cached_landed.insert(BTreeSet::new())
             } else {
-                crate::preview_connections::landed_relations(&db)
-                    .map_err(|why| WithoutErr::Transient { why, writes_a_file })?
+                let relations = crate::preview_connections::landed_relations(&db)
+                    .map_err(|why| WithoutErr::Transient { why, writes_a_file })?;
+                cached_landed.insert(relations)
             };
             let protocol = match cached_reading.as_ref() {
                 Some(protocol) => protocol,
@@ -1306,60 +1667,153 @@ impl Without {
                 ),
             };
             let mut conn_unmade = BTreeSet::new();
-            for step in &protocol.steps {
-                if step.kind == arc::spec::StepKind::Hook {
-                    continue;
-                }
-                let blocked = conn_left_out.contains(&step.name)
-                    || step
-                        .reads
-                        .iter()
-                        .chain(&step.changes)
-                        .any(|table| conn_unmade.contains(table));
-                if blocked {
-                    left_out.insert(step.name.clone());
-                    for table in &step.creates {
-                        if !crate::preview_connections::is_landed(&landed, table) {
-                            conn_unmade.insert(table.clone());
+            let mut conn_blocked = conn_left_out.clone();
+            loop {
+                let mut added = false;
+                for step in &protocol.steps {
+                    if step.kind == arc::spec::StepKind::Hook {
+                        continue;
+                    }
+                    let block_out = step
+                        .block
+                        .as_ref()
+                        .is_some_and(|block| conn_blocked.contains(block));
+                    let blocked = conn_blocked.contains(&step.name)
+                        || block_out
+                        || step
+                            .reads
+                            .iter()
+                            .chain(&step.changes)
+                            .any(|table| conn_unmade.contains(table));
+                    if blocked {
+                        if conn_blocked.insert(step.name.clone()) {
+                            added = true;
+                        }
+                        left_out.insert(step.name.clone());
+                        for table in &step.creates {
+                            if !crate::preview_connections::is_landed(landed, table)
+                                && conn_unmade.insert(table.clone())
+                            {
+                                added = true;
+                            }
                         }
                     }
+                }
+                let newly_emptied = manifest
+                    .get_mut("steps")
+                    .and_then(Value::as_sequence_mut)
+                    .map(|steps| retain_steps_without(steps, &mut left_out))
+                    .unwrap_or_default();
+                if !newly_emptied.is_empty() {
+                    emptied_blocks.extend(newly_emptied.iter().cloned());
+                    conn_blocked.extend(newly_emptied);
+                    added = true;
+                }
+                if !added {
+                    break;
                 }
             }
             unmade.extend(conn_unmade);
             cut.retain(|name| !left_out.contains(name));
-            if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-                steps.retain(|step| !left_out.contains(name_of(step)));
-            }
         }
 
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-            let reading = |files: &[WrittenTarget]| -> BTreeSet<String> {
-                steps
+            let all_step_refs: Vec<(&Value, Option<arc::spec::ForEach>)> = steps
+                .iter()
+                .flat_map(|step| {
+                    let block_for_each: Option<arc::spec::ForEach> = step
+                        .get("for_each")
+                        .cloned()
+                        .and_then(|v| serde_yaml::from_value(v).ok());
+                    let inner = step
+                        .get("steps")
+                        .and_then(Value::as_sequence)
+                        .into_iter()
+                        .flatten()
+                        .map(move |child| (child, block_for_each.clone()));
+                    std::iter::once((step, None)).chain(inner)
+                })
+                .collect();
+            let reading = |files: &[WrittenTarget], want_present: bool| -> BTreeSet<String> {
+                all_step_refs
                     .iter()
-                    .filter(|step| reads_one_of(step, files))
-                    .map(|step| name_of(step).to_string())
+                    .filter(|(step, fe)| {
+                        reads_one_of(step, fe.as_ref(), files)
+                            || reads_pattern(step, fe.as_ref(), want_present)
+                    })
+                    .map(|(step, _)| name_of(step).to_string())
                     .collect()
             };
-            let (mut missing, there) = (reading(&unwritten), reading(&written));
+            let (mut missing, there) = (reading(&unwritten, false), reading(&written, true));
             // What reads the table of a step only Run runs waits for Run with it.
             missing.extend(left_to_run.iter().cloned());
             // The steps a repeat may harm. A copy has a database of its own, where
             // each step runs this once.
-            let once: BTreeSet<String> = steps
+            let once: BTreeSet<String> = all_step_refs
                 .iter()
-                .filter(|step| !a_copy && step.get("sql").is_some())
-                .filter(|step| {
+                .filter(|(step, _)| !a_copy && step.get("sql").is_some())
+                .filter(|(step, _)| {
                     // One without its writing no longer says what the writing read.
                     cut_once.contains(name_of(step)) || !rebuilds(&sql_of(step))
                 })
-                .map(|step| name_of(step).to_string())
+                .map(|(step, _)| name_of(step).to_string())
                 .collect();
             if once.is_empty() {
                 cut.clear();
             }
-            if !(missing.is_empty() && there.is_empty() && cut.is_empty()) {
-                let ran = crate::own_files::recorded_steps(&db)
-                    .map_err(|why| WithoutErr::Transient { why, writes_a_file })?;
+            // Add any step reading an unlanded table created by an emptied block
+            // (such as a `for_each` block's `<block>_items`) to `missing` and record
+            // those tables in `unmade` so hooks mentioning them are also dropped,
+            // without re-triggering stripped inner file exports already on disk.
+            let add_unlanded_blocks = |blocks: &BTreeSet<String>,
+                                       protocol: &arc::spec::ProtocolReading,
+                                       landed: &BTreeSet<String>,
+                                       missing: &mut BTreeSet<String>,
+                                       unmade: &mut BTreeSet<String>|
+             -> bool {
+                let unlanded_tables: BTreeSet<&str> = blocks
+                    .iter()
+                    .filter_map(|name| {
+                        protocol
+                            .steps
+                            .iter()
+                            .find(|s| s.name == *name && s.kind != arc::spec::StepKind::Hook)
+                    })
+                    .flat_map(|s| s.creates.iter())
+                    .filter(|table| !crate::preview_connections::is_landed(landed, table))
+                    .map(String::as_str)
+                    .collect();
+                if unlanded_tables.is_empty() {
+                    return false;
+                }
+                unmade.extend(unlanded_tables.iter().map(|t| (*t).to_string()));
+                let mut added = false;
+                for step in &protocol.steps {
+                    if step.kind == arc::spec::StepKind::Hook {
+                        continue;
+                    }
+                    if step
+                        .reads
+                        .iter()
+                        .chain(&step.changes)
+                        .any(|table| unlanded_tables.contains(table.as_str()))
+                        && missing.insert(step.name.clone())
+                    {
+                        added = true;
+                    }
+                }
+                added
+            };
+            if !emptied_blocks.is_empty() {
+                let landed = match cached_landed.as_ref() {
+                    Some(landed) => landed,
+                    None if a_copy => cached_landed.insert(BTreeSet::new()),
+                    None => {
+                        let relations = crate::preview_connections::landed_relations(&db)
+                            .map_err(|why| WithoutErr::Transient { why, writes_a_file })?;
+                        cached_landed.insert(relations)
+                    }
+                };
                 let protocol = match cached_reading.as_ref() {
                     Some(protocol) => protocol,
                     None => cached_reading.insert(
@@ -1367,12 +1821,51 @@ impl Without {
                             .map_err(|why| WithoutErr::Transient { why, writes_a_file })?,
                     ),
                 };
-                let (held, file_unmade) =
-                    held_for_run(protocol, missing, &there, &cut, &once, &ran);
-                left_out.extend(held);
-                unmade.extend(file_unmade);
+                add_unlanded_blocks(&emptied_blocks, protocol, landed, &mut missing, &mut unmade);
             }
-            steps.retain(|step| !left_out.contains(name_of(step)));
+            if !(missing.is_empty() && there.is_empty() && cut.is_empty()) {
+                let ran = crate::own_files::recorded_steps(&db)
+                    .map_err(|why| WithoutErr::Transient { why, writes_a_file })?;
+                let landed = match cached_landed.as_ref() {
+                    Some(landed) => landed,
+                    None if a_copy => cached_landed.insert(BTreeSet::new()),
+                    None => {
+                        let relations = crate::preview_connections::landed_relations(&db)
+                            .map_err(|why| WithoutErr::Transient { why, writes_a_file })?;
+                        cached_landed.insert(relations)
+                    }
+                };
+                let protocol = match cached_reading.as_ref() {
+                    Some(protocol) => protocol,
+                    None => cached_reading.insert(
+                        reading_of(dir)
+                            .map_err(|why| WithoutErr::Transient { why, writes_a_file })?,
+                    ),
+                };
+                loop {
+                    let (held, file_unmade) =
+                        held_for_run(protocol, missing.clone(), &there, &cut, &once, &ran);
+                    left_out.extend(held);
+                    unmade.extend(file_unmade);
+                    let newly_emptied: BTreeSet<String> =
+                        retain_steps_without(steps, &mut left_out)
+                            .into_iter()
+                            .collect();
+                    if newly_emptied.is_empty()
+                        || !add_unlanded_blocks(
+                            &newly_emptied,
+                            protocol,
+                            landed,
+                            &mut missing,
+                            &mut unmade,
+                        )
+                    {
+                        break;
+                    }
+                }
+            } else {
+                let _ = retain_steps_without(steps, &mut left_out);
+            }
         }
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
@@ -1388,11 +1881,9 @@ impl Without {
         }
         // A path that climbs out of the folder would climb out of the stand-in
         // instead, and reach another place.
-        let steps = manifest.get("steps").and_then(Value::as_sequence);
         let hooks = manifest.get("hooks").and_then(Value::as_mapping);
-        for step in steps
+        for step in yaml_steps(&manifest)
             .into_iter()
-            .flatten()
             .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         {
             if refuses_links(step) {
@@ -1619,7 +2110,8 @@ fn repeated_with(
         let follows: Vec<String> = pipeline(reading)
             .filter(|step| {
                 let mut reads = step.reads.iter();
-                reads.any(|table| made.contains(table) || changed.contains(table))
+                step.block.as_ref().is_some_and(|b| again.contains(b))
+                    || reads.any(|table| made.contains(table) || changed.contains(table))
                     || step.changes.iter().any(|table| made.contains(table))
             })
             .map(|step| step.name.clone())
@@ -1652,7 +2144,10 @@ fn with_what_shares_their_tables(
         let before = stand.len();
         for step in pipeline(reading) {
             let mut touches = step.reads.iter().chain(&step.creates).chain(&step.changes);
-            if ran.contains(&step.name) && touches.any(|table| tables.contains(table)) {
+            let block_stands = step.block.as_ref().is_some_and(|b| stand.contains(b));
+            if ran.contains(&step.name)
+                && (block_stands || touches.any(|table| tables.contains(table)))
+            {
                 stand.insert(step.name.clone());
             }
         }
@@ -1673,7 +2168,8 @@ fn with_what_reads_them(
     // In run order, so one pass meets each step after what it reads.
     for step in pipeline(reading) {
         let mut needs = step.reads.iter().chain(&step.changes);
-        if out.contains(&step.name) || needs.any(|name| unmade.contains(name)) {
+        let block_out = step.block.as_ref().is_some_and(|b| out.contains(b));
+        if out.contains(&step.name) || block_out || needs.any(|name| unmade.contains(name)) {
             out.insert(step.name.clone());
             unmade.extend(step.creates.iter().cloned());
         }
@@ -2170,12 +2666,14 @@ mod tests {
     fn every_operator_arc_stages_as_publish_is_left_out_or_only_checks() {
         // Each reads a file, says whether it is sound, and writes nothing.
         const CHECKS: [&str; 2] = ["finetype_validate", "frictionless_validate"];
+        // Left out of previews and copies by `preview_connections::written_to`.
+        const DATABASE_WRITERS: [&str; 1] = ["database_write"];
         for name in arc::spec::operator_catalog_names() {
             let publishes = arc::spec::default_stage_for_operator(name) == Some("publish");
             let keys = published_by(&format!("{name}@1"));
             assert_eq!(
                 keys.is_some(),
-                publishes && !CHECKS.contains(&name),
+                publishes && !CHECKS.contains(&name) && !DATABASE_WRITERS.contains(&name),
                 "{name}"
             );
             let writes = arc::spec::operator_roles(name)
@@ -2883,6 +3381,653 @@ mod tests {
             hash, "left out of a preview",
             "left-out export step must be forgotten in _arcform_state when a cancelled stand-in \
              preview already committed an upstream step"
+        );
+    }
+
+    #[test]
+    fn dropping_a_block_leaves_out_downstream_readers_of_inner_tables() {
+        // 1. Block whose `only_if` reads an unwritten export: the block is dropped,
+        //    so its inner table `u` is unmade and downstream reader `v` must wait
+        //    for Run while unrelated step `w` stays in the preview.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models");
+        std::fs::write(
+            dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/export.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/t.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/make_u.sql"),
+            "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/read_u.sql"),
+            "CREATE OR REPLACE TABLE v AS SELECT * FROM u;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT * FROM seed;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "\
+name: block_export_dep
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: export
+    sql: models/export.sql
+  - name: gate
+    only_if: \"SELECT count(*) > 0 FROM read_csv('exports/t.csv')\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: read_u
+    sql: models/read_u.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let without = Without::of(dir.path(), false)
+            .expect("plans without export")
+            .expect("stripped export and dependent block");
+        assert!(
+            without.left_out.contains("export"),
+            "{:?}",
+            without.left_out
+        );
+        assert!(without.left_out.contains("gate"), "{:?}", without.left_out);
+        assert!(
+            without.left_out.contains("make_u"),
+            "{:?}",
+            without.left_out
+        );
+        assert!(
+            without.left_out.contains("read_u"),
+            "downstream reader of dropped block's inner table must be left out: {:?}",
+            without.left_out
+        );
+        assert!(
+            !without.left_out.contains("unrelated"),
+            "unrelated step must remain in preview: {:?}",
+            without.left_out
+        );
+
+        // 2. Block whose `only_if` reads a server connection: dropping the block
+        //    leaves out its inner step and downstream reader `read_u`, keeping `unrelated`.
+        let conn_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(conn_dir.path().join("models")).expect("models");
+        std::fs::write(
+            conn_dir.path().join("models/make_u.sql"),
+            "CREATE OR REPLACE TABLE u AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conn_dir.path().join("models/read_u.sql"),
+            "CREATE OR REPLACE TABLE v AS SELECT * FROM u;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conn_dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT 42 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conn_dir.path().join("arcform.yaml"),
+            "\
+name: block_conn_dep
+db: build/p.duckdb
+connections:
+  pg:
+    type: postgres
+    host: localhost
+    database: app
+steps:
+  - name: gate
+    only_if: \"SELECT count(*) > 0 FROM pg.flags\"
+    steps:
+      - name: make_u
+        sql: models/make_u.sql
+  - name: read_u
+    sql: models/read_u.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let conn_without = Without::of(conn_dir.path(), false)
+            .expect("plans without server connection")
+            .expect("stripped server block");
+        assert!(
+            conn_without.left_out.contains("gate"),
+            "{:?}",
+            conn_without.left_out
+        );
+        assert!(
+            conn_without.left_out.contains("make_u"),
+            "{:?}",
+            conn_without.left_out
+        );
+        assert!(
+            conn_without.left_out.contains("read_u"),
+            "downstream reader of server-blocked block's inner table must be left out: {:?}",
+            conn_without.left_out
+        );
+        assert!(
+            !conn_without.left_out.contains("unrelated"),
+            "unrelated step must remain in preview: {:?}",
+            conn_without.left_out
+        );
+    }
+
+    #[test]
+    fn emptying_a_for_each_block_leaves_out_readers_of_its_items_table_until_landed() {
+        // 1. A `for_each` block whose sole inner step writes a file is emptied;
+        //    its `<block>_items` table has not landed, so `summary` reading it is left out
+        //    while `unrelated` stays in the preview.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models");
+        std::fs::write(
+            dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/export_item.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/summary.sql"),
+            "CREATE OR REPLACE TABLE summary AS SELECT * FROM load_each_items;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/read_a.sql"),
+            "CREATE OR REPLACE TABLE a_rows AS SELECT * FROM read_csv('exports/a.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT * FROM seed;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("models/hook_summary.sql"),
+            "SELECT count(*) FROM load_each_items;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "\
+name: list_items_unlanded
+db: build/p.duckdb
+hooks:
+  on_success:
+    name: hook_summary
+    sql: models/hook_summary.sql
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: load_each
+    for_each:
+      values: [a, b]
+      key: ticker
+    steps:
+      - name: export_item
+        sql: models/export_item.sql
+  - name: summary
+    sql: models/summary.sql
+  - name: read_a
+    sql: models/read_a.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let without = Without::of(dir.path(), false)
+            .expect("plans without emptied list block")
+            .expect("emptied block stripped");
+        assert!(
+            without.left_out.contains("load_each"),
+            "{:?}",
+            without.left_out
+        );
+        assert!(
+            !without.manifest.contains("on_success"),
+            "hook reading unlanded load_each_items must be stripped:\n{}",
+            without.manifest
+        );
+        assert!(
+            without.left_out.contains("summary"),
+            "reader of emptied for_each block's items table must wait for Run: {:?}",
+            without.left_out
+        );
+        assert!(
+            without.left_out.contains("read_a"),
+            "reader of unwritten for_each export exports/a.csv must wait for Run: {:?}",
+            without.left_out
+        );
+        assert!(
+            !without.left_out.contains("unrelated"),
+            "unrelated step stays in preview: {:?}",
+            without.left_out
+        );
+
+        // Once `load_each_items` has landed and `exports/a.csv` is on disk, both readers and the
+        // hook preview.
+        let db_path = dir.path().join("build/p.duckdb");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        {
+            let conn = duckdb::Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE TABLE load_each_items AS SELECT 'a' AS ticker;")
+                .unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("exports")).unwrap();
+        std::fs::write(dir.path().join("exports/a.csv"), "id\n1\n").unwrap();
+        let landed_without = Without::of(dir.path(), false)
+            .expect("plans with landed items table and existing export file")
+            .expect("emptied block still stripped");
+        assert!(
+            landed_without.manifest.contains("on_success"),
+            "hook reading landed load_each_items must stay:\n{}",
+            landed_without.manifest
+        );
+        assert!(
+            !landed_without.left_out.contains("summary"),
+            "reader previews once load_each_items has landed: {:?}",
+            landed_without.left_out
+        );
+        assert!(
+            !landed_without.left_out.contains("read_a"),
+            "reader previews once exports/a.csv exists on disk: {:?}",
+            landed_without.left_out
+        );
+
+        // 2. A `for_each` block emptied by a server connection leaves out `summary` too.
+        let srv_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(srv_dir.path().join("models")).expect("models");
+        std::fs::write(
+            srv_dir.path().join("models/pull.sql"),
+            "CREATE OR REPLACE TABLE pulled AS SELECT * FROM pg.prices;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            srv_dir.path().join("models/summary.sql"),
+            "CREATE OR REPLACE TABLE summary AS SELECT * FROM load_each_items;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            srv_dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            srv_dir.path().join("arcform.yaml"),
+            "\
+name: list_items_server
+db: build/p.duckdb
+connections:
+  pg:
+    type: postgres
+    host: localhost
+    database: app
+steps:
+  - name: load_each
+    for_each:
+      values: [a, b]
+      key: ticker
+    steps:
+      - name: pull
+        sql: models/pull.sql
+  - name: summary
+    sql: models/summary.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let srv_without = Without::of(srv_dir.path(), false)
+            .expect("plans without server-emptied list block")
+            .expect("server block stripped");
+        assert!(
+            srv_without.left_out.contains("load_each"),
+            "{:?}",
+            srv_without.left_out
+        );
+        assert!(
+            srv_without.left_out.contains("summary"),
+            "reader of server-emptied for_each block's items table must wait for Run: {:?}",
+            srv_without.left_out
+        );
+        assert!(
+            !srv_without.left_out.contains("unrelated"),
+            "unrelated step stays in preview: {:?}",
+            srv_without.left_out
+        );
+
+        // 3. Inline `for_each` where a second inner step reads the same `{{ticker}}` export
+        //    template written by the first inner step: the inner reader waits in `left_out`
+        //    while the files are absent.
+        let inner_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(inner_dir.path().join("models")).expect("models");
+        std::fs::write(
+            inner_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            inner_dir.path().join("models/export_item.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            inner_dir.path().join("models/read_item.sql"),
+            "CREATE OR REPLACE TABLE item_rows AS SELECT * FROM read_csv('exports/{{ticker}}.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            inner_dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE w AS SELECT * FROM seed;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            inner_dir.path().join("arcform.yaml"),
+            "\
+name: list_inner_template_reader
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: load_each
+    for_each:
+      values: [a, b]
+      key: ticker
+    steps:
+      - name: export_item
+        sql: models/export_item.sql
+      - name: read_item
+        sql: models/read_item.sql
+  - name: unrelated
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let inner_without = Without::of(inner_dir.path(), false)
+            .expect("plans inner template reader")
+            .expect("export stripped");
+        assert!(
+            inner_without.left_out.contains("read_item"),
+            "inner step reading unwritten exports/{{{{ticker}}}}.csv must be left out: {:?}",
+            inner_without.left_out
+        );
+        assert!(
+            !inner_without.left_out.contains("unrelated"),
+            "unrelated step stays in preview: {:?}",
+            inner_without.left_out
+        );
+
+        // 4. File-backed `for_each` where `exports/a.csv` exists on disk while `exports/b.csv`
+        //    is missing: `read_a` previews while `read_b` is left out.
+        let file_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(file_dir.path().join("models")).expect("models");
+        std::fs::create_dir_all(file_dir.path().join("exports")).expect("exports");
+        std::fs::write(file_dir.path().join("tickers.txt"), "a\nb\n").unwrap();
+        std::fs::write(file_dir.path().join("exports/a.csv"), "id\n1\n").unwrap();
+        std::fs::write(
+            file_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            file_dir.path().join("models/export_item.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            file_dir.path().join("models/read_a.sql"),
+            "CREATE OR REPLACE TABLE a_rows AS SELECT * FROM read_csv('exports/a.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            file_dir.path().join("models/read_b.sql"),
+            "CREATE OR REPLACE TABLE b_rows AS SELECT * FROM read_csv('exports/b.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            file_dir.path().join("arcform.yaml"),
+            "\
+name: list_file_partial_disk
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: load_each
+    for_each:
+      file: tickers.txt
+      key: ticker
+    steps:
+      - name: export_item
+        sql: models/export_item.sql
+  - name: read_a
+    sql: models/read_a.sql
+  - name: read_b
+    sql: models/read_b.sql
+",
+        )
+        .unwrap();
+        let file_without = Without::of(file_dir.path(), false)
+            .expect("plans file-backed partial export")
+            .expect("export stripped");
+        assert!(
+            !file_without.left_out.contains("read_a"),
+            "reader of existing exports/a.csv must preview: {:?}",
+            file_without.left_out
+        );
+        assert!(
+            file_without.left_out.contains("read_b"),
+            "reader of missing exports/b.csv must be left out even though exports/a.csv exists: {:?}",
+            file_without.left_out
+        );
+
+        // 5. File-backed `for_each` writing partitioned directories (`exports/{{region}}`) with
+        //    `exports/US/year=2024/a.parquet` present and `exports/EU` absent: a reader of
+        //    `exports/EU/**/*.parquet` waits until EU's files exist on disk.
+        let part_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(part_dir.path().join("models")).expect("models");
+        std::fs::create_dir_all(part_dir.path().join("exports/US/year=2024")).expect("US dir");
+        std::fs::write(part_dir.path().join("regions.txt"), "US\nEU\n").unwrap();
+        std::fs::write(
+            part_dir.path().join("exports/US/year=2024/a.parquet"),
+            "placeholder",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 2024 AS year, 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("models/export_region.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{region}}' (FORMAT PARQUET, PARTITION_BY (year));\n",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("models/read_eu.sql"),
+            "CREATE OR REPLACE TABLE eu_rows AS SELECT * FROM read_parquet('exports/EU/**/*.parquet');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("arcform.yaml"),
+            "\
+name: list_partitioned_dir
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: export_each
+    for_each:
+      file: regions.txt
+      key: region
+    steps:
+      - name: export_region
+        sql: models/export_region.sql
+  - name: read_eu
+    sql: models/read_eu.sql
+",
+        )
+        .unwrap();
+        let part_missing = Without::of(part_dir.path(), false)
+            .expect("plans partitioned dir with EU missing")
+            .expect("export stripped");
+        assert!(
+            part_missing.left_out.contains("read_eu"),
+            "reader of exports/EU/**/*.parquet must wait while EU folder is absent: {:?}",
+            part_missing.left_out
+        );
+        std::fs::create_dir_all(part_dir.path().join("exports/EU/year=2024")).expect("EU dir");
+        std::fs::write(
+            part_dir.path().join("exports/EU/year=2024/b.parquet"),
+            "placeholder",
+        )
+        .unwrap();
+        let part_present = Without::of(part_dir.path(), false)
+            .expect("plans partitioned dir with EU present")
+            .expect("export still stripped");
+        assert!(
+            !part_present.left_out.contains("read_eu"),
+            "reader of exports/EU/**/*.parquet must preview once EU files exist: {:?}",
+            part_present.left_out
+        );
+
+        // 6. Two inline `for_each` blocks using the same template text `exports/{{ticker}}.csv`:
+        //    block 1 exports `[a, b]` with just `a` on disk, while block 2 reads `[a]`. Block 2's
+        //    reader expands to `exports/a.csv` alone and stays in preview instead of matching
+        //    block 1's missing `b` via raw template text.
+        let two_blocks_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(two_blocks_dir.path().join("models")).expect("models");
+        std::fs::create_dir_all(two_blocks_dir.path().join("exports")).expect("exports");
+        std::fs::write(two_blocks_dir.path().join("exports/a.csv"), "id\n1\n").unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("models/export_item.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("models/read_item.sql"),
+            "CREATE OR REPLACE TABLE got AS SELECT * FROM read_csv('exports/{{ticker}}.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("arcform.yaml"),
+            "\
+name: two_inline_lists
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: write_ab
+    for_each:
+      values: [a, b]
+      key: ticker
+    steps:
+      - name: export_item
+        sql: models/export_item.sql
+  - name: read_a_only
+    for_each:
+      values: [a]
+      key: ticker
+    steps:
+      - name: read_item
+        sql: models/read_item.sql
+",
+        )
+        .unwrap();
+        let two_blocks_without = Without::of(two_blocks_dir.path(), false)
+            .expect("plans two inline blocks")
+            .expect("export stripped");
+        assert!(
+            !two_blocks_without.left_out.contains("read_item"),
+            "inline reader over [a] must preview when exports/a.csv exists: {:?}",
+            two_blocks_without.left_out
+        );
+
+        // 7. File-backed `for_each` exporting to a bare `'{{path}}'` destination: an unrelated
+        //    step with plain SQL literals (`WHERE status = 'active'`) and `depends_on: [seed]`
+        //    must stay in preview, while an inner step reading `'{{path}}'` waits in `left_out`.
+        let bare_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(bare_dir.path().join("models")).expect("models");
+        std::fs::write(bare_dir.path().join("paths.txt"), "exports/a.csv\n").unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 'active' AS status;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/export_bare.sql"),
+            "COPY (SELECT * FROM seed) TO '{{path}}' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/read_bare.sql"),
+            "CREATE OR REPLACE TABLE bare_rows AS SELECT * FROM read_csv('{{path}}');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE active_rows AS SELECT * FROM seed WHERE status = 'active';\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("arcform.yaml"),
+            "\
+name: bare_template_export
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: export_each
+    for_each:
+      file: paths.txt
+      key: path
+    steps:
+      - name: export_bare
+        sql: models/export_bare.sql
+      - name: read_bare
+        sql: models/read_bare.sql
+  - name: unrelated
+    depends_on: [seed]
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let bare_without = Without::of(bare_dir.path(), false)
+            .expect("plans bare template export")
+            .expect("export stripped");
+        assert!(
+            !bare_without.left_out.contains("unrelated"),
+            "unrelated step with plain literal and depends_on must not match bare *: {:?}",
+            bare_without.left_out
+        );
+        assert!(
+            bare_without.left_out.contains("read_bare"),
+            "inner reader of same bare '{{{{path}}}}' template must wait in left_out: {:?}",
+            bare_without.left_out
         );
     }
 }

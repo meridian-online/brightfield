@@ -25,16 +25,15 @@ use super::run_state::{run_state_recorded, step_status_word};
 use super::spine::{rows_output, seam_kind_word, viewable_nodes, NodeView, PreviewedColumn};
 use super::ProtocolModel;
 
-/// **The later steps that read what the step `step` makes in `graph`**, in the
-/// order the Protocol runs them: each step through which an asset `step` makes
-/// flows on. What [`ProtocolModel::readers_of`] answers over the graph it
-/// draws, and what a Save asks again over the Protocol as it stands then.
+/// **The later steps outside `steps` that read what any step in `steps` makes in `graph`**,
+/// in the order the Protocol runs them: each step through which an asset made by a step in
+/// `steps` flows on.
 #[must_use]
-pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
+pub fn readers_of_set_in(graph: &AssetGraph, steps: &BTreeSet<String>) -> Vec<String> {
     let made: BTreeSet<&AssetId> = graph
         .nodes
         .iter()
-        .filter(|(_, node)| node.step.as_deref() == Some(step))
+        .filter(|(_, node)| node.step.as_deref().is_some_and(|s| steps.contains(s)))
         .map(|(id, _)| id)
         .collect();
     let mut readers: BTreeSet<&StepId> = BTreeSet::new();
@@ -43,13 +42,97 @@ pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
             .via
             .as_ref()
             .or_else(|| graph.nodes.get(&edge.to).and_then(|n| n.step.as_ref()));
-        if let Some(reader) = reader.filter(|r| r.as_str() != step) {
+        if let Some(reader) = reader.filter(|r| !steps.contains(r.as_str())) {
             readers.insert(reader);
         }
     }
     let mut readers: Vec<&StepId> = readers.into_iter().collect();
     readers.sort_by_key(|r| graph.seams.get(*r).map_or(usize::MAX, |s| s.index));
     readers.into_iter().cloned().collect()
+}
+
+/// **The later steps that read what the step `step` makes in `graph`**, in the
+/// order the Protocol runs them: each step through which an asset `step` makes
+/// flows on. What [`ProtocolModel::readers_of`] answers over the graph it
+/// draws, and what a Save asks again over the Protocol as it stands then.
+#[must_use]
+pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
+    let set = BTreeSet::from([step.to_string()]);
+    readers_of_set_in(graph, &set)
+}
+
+/// Which manifest entry deleting `step` removes and the full set of step names that removal
+/// deletes (`removing_a_block_or_its_sole_step_refuses_when_later_steps_read_it`):
+/// - Picking a block deletes the block and its inner steps.
+/// - Picking the sole remaining inner step of a block (ignoring steps in `already_removing`)
+///   deletes the enclosing block and its inner steps, since arc refuses an empty block.
+/// - Picking any other step deletes that step alone.
+#[must_use]
+pub fn removal_target_and_scope(
+    blocks: &[(&str, Vec<&str>)],
+    step: &str,
+    already_removing: &BTreeSet<String>,
+) -> (String, BTreeSet<String>) {
+    let target = blocks
+        .iter()
+        .find(|(_, inner)| inner.contains(&step))
+        .filter(|(_, inner)| {
+            !inner
+                .iter()
+                .any(|other| *other != step && !already_removing.contains(*other))
+        })
+        .map_or_else(|| step.to_string(), |(block, _)| (*block).to_string());
+    let mut scope = BTreeSet::new();
+    scope.insert(target.clone());
+    if let Some((_, inner)) = blocks.iter().find(|(block, _)| *block == target) {
+        for name in inner {
+            scope.insert((*name).to_string());
+        }
+    }
+    (target, scope)
+}
+
+/// [`removal_target_and_scope`] derived from a parsed [`arc::spec::Manifest`].
+#[must_use]
+pub fn removal_scope_from_manifest(
+    manifest: &arc::spec::Manifest,
+    step: &str,
+    already_removing: &BTreeSet<String>,
+) -> (String, BTreeSet<String>) {
+    let blocks: Vec<(&str, Vec<&str>)> = manifest
+        .blocks()
+        .map(|block| {
+            let inner = block
+                .steps
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|child| child.name.as_str())
+                .collect();
+            (block.name.as_str(), inner)
+        })
+        .collect();
+    removal_target_and_scope(&blocks, step, already_removing)
+}
+
+/// [`removal_target_and_scope`] derived from an in-memory [`arc::spec::ProtocolReading`].
+#[must_use]
+pub fn removal_scope_from_reading(
+    reading: &arc::spec::ProtocolReading,
+    step: &str,
+    already_removing: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut by_block: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for s in &reading.steps {
+        if s.kind == arc::spec::StepKind::Hook {
+            continue;
+        }
+        if let Some(block) = s.block.as_deref() {
+            by_block.entry(block).or_default().push(s.name.as_str());
+        }
+    }
+    let blocks: Vec<(&str, Vec<&str>)> = by_block.into_iter().collect();
+    removal_target_and_scope(&blocks, step, already_removing).1
 }
 
 /// The tables the chart or dashboard `chart` reads in `graph`: the tabular
@@ -1096,6 +1179,46 @@ impl ProtocolModel {
     #[must_use]
     pub fn readers_of(&self, step: &str) -> Vec<String> {
         readers_in(&self.graph_full, step)
+    }
+
+    /// Later steps outside `steps` that read an asset made by a step in `steps`.
+    #[must_use]
+    pub fn readers_of_set(&self, steps: &BTreeSet<String>) -> Vec<String> {
+        readers_of_set_in(&self.graph_full, steps)
+    }
+
+    /// The full set of step names deleting `step` removes (expanding a block to
+    /// its inner steps and a block's sole remaining inner step to its enclosing
+    /// block).
+    #[must_use]
+    pub fn removal_scope_of(
+        &self,
+        step: &str,
+        already_removing: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        if let Some(reading) = self.reading() {
+            return removal_scope_from_reading(reading, step, already_removing);
+        }
+        let dir = self
+            .source()
+            .map(|s| s.dir.as_path())
+            .or_else(|| self.manifest_dir());
+        if let Some(manifest) = dir.and_then(|dir| arc::spec::Manifest::load(dir).ok()) {
+            return removal_scope_from_manifest(&manifest, step, already_removing).1;
+        }
+        BTreeSet::from([step.to_string()])
+    }
+
+    /// Expand a list of drafted step removals into the full set of step names
+    /// they delete (including inner steps of removed blocks).
+    #[must_use]
+    pub fn expanded_removing(&self, removing: &[String]) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for step in removing {
+            let scope = self.removal_scope_of(step, &out);
+            out.extend(scope);
+        }
+        out
     }
 
     /// The tables the step `step` makes, by the labels the unfolded graph gives

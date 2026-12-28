@@ -3063,6 +3063,7 @@ steps:
             graph,
             &std::collections::BTreeMap::new(),
             Some(reading),
+            Some(&manifest),
         );
         ProtocolModel::new(inputs, Flow::Vertical)
     }

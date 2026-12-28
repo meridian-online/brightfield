@@ -29,9 +29,9 @@ use serde::Deserialize;
 pub const SUPPORTED_CONTRACT_VERSION: &str = "b5/1";
 
 /// Accepted `contract_version` family prefixes. `b5/` is `b4/` with the checks
-/// and measures arc records added, each with a default, so a `b4/` record still
-/// reads.
-pub const SUPPORTED_CONTRACT_FAMILIES: &[&str] = &["b4/", "b5/"];
+/// and measures arc records added, and `b6/` adds blocks and waits, each with a
+/// default, so earlier records still read.
+pub const SUPPORTED_CONTRACT_FAMILIES: &[&str] = &["b4/", "b5/", "b6/"];
 
 /// Top-level Protocol+Run contract document.
 #[derive(Debug, Clone, Deserialize)]
@@ -271,6 +271,10 @@ pub enum StepKind {
     /// A measure: one query that returns one row of named numbers. Its entry
     /// carries a [`MeasureSection`].
     Measure,
+    /// A block holding inner steps (list, condition, or retry).
+    Block,
+    /// A wait step.
+    Wait,
     /// A variant not known to this reader.
     #[serde(other)]
     Unknown,
@@ -538,6 +542,10 @@ pub enum SkipReason {
     PreconditionFresh,
     /// The step's modified-after precondition reported fresh.
     PreconditionModifiedAfter,
+    /// The step's conditional block evaluated to no. Proves nothing about freshness.
+    ConditionNo,
+    /// An upstream step this step reads was skipped by a condition. Proves nothing about freshness.
+    UpstreamSkipped,
     /// A reason this reader does not know. Proves nothing.
     Other,
 }
@@ -550,17 +558,24 @@ impl SkipReason {
             "hash_clean" => SkipReason::HashClean,
             "precondition_fresh" => SkipReason::PreconditionFresh,
             "precondition_modified_after" => SkipReason::PreconditionModifiedAfter,
+            "condition_no" => SkipReason::ConditionNo,
+            "upstream_skipped" => SkipReason::UpstreamSkipped,
             _ => SkipReason::Other,
         }
     }
 
     /// Whether this reason is the runner's own proof that the materialised
     /// data is current — a skip recorded *because* the data is fresh, as
-    /// opposed to a reason this reader cannot vouch for. The honesty rule
-    /// rides on this: only a proven skip may be presented as fresh.
+    /// opposed to a condition skip or a reason this reader cannot vouch for.
+    /// The honesty rule rides on this: only a proven skip may be presented as fresh.
     #[must_use]
     pub const fn proves_fresh(self) -> bool {
-        !matches!(self, SkipReason::Other)
+        matches!(
+            self,
+            SkipReason::HashClean
+                | SkipReason::PreconditionFresh
+                | SkipReason::PreconditionModifiedAfter
+        )
     }
 }
 
@@ -638,6 +653,14 @@ mod tests {
         assert!(SkipReason::HashClean.proves_fresh());
         assert!(SkipReason::PreconditionFresh.proves_fresh());
         assert!(SkipReason::PreconditionModifiedAfter.proves_fresh());
+        // Condition and upstream skips never prove freshness.
+        assert_eq!(SkipReason::parse("condition_no"), SkipReason::ConditionNo);
+        assert!(!SkipReason::ConditionNo.proves_fresh());
+        assert_eq!(
+            SkipReason::parse("upstream_skipped"),
+            SkipReason::UpstreamSkipped
+        );
+        assert!(!SkipReason::UpstreamSkipped.proves_fresh());
         // A reason from a future emitter is named, not trusted.
         assert_eq!(SkipReason::parse("gated_off"), SkipReason::Other);
         assert!(!SkipReason::Other.proves_fresh());

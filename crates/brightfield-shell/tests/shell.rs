@@ -36,6 +36,7 @@ mod axis_vocabulary_ticks;
 mod axis_vocabulary_unread;
 mod bar_aggregate_highlight;
 mod bare_chart_rails;
+mod blocks;
 mod boundaries;
 mod brand_mark;
 mod brush_data_area;

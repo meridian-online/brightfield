@@ -4920,9 +4920,19 @@ impl MeridianApp {
                 return false;
             }
         };
+        if let Some(block) = manifest.block_of(step_name) {
+            self.say_operation(
+                ctx,
+                format!(
+                    "{step_name} sits inside block {} and is edited in arcform.yaml.",
+                    block.name
+                ),
+            );
+            return false;
+        }
         let Some((op_ref, with, description_line)) = manifest
-            .top_level_steps()
-            .iter()
+            .leaves()
+            .into_iter()
             .find(|step| step.name == step_name)
             .and_then(|step| {
                 Some((

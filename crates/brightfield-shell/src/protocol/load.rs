@@ -551,7 +551,13 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
     let sql_by_step = manifest_sql(&sources);
     remember_step_readings(&reading, &sql_by_step);
-    let mut inputs = inputs_from_graph(manifest.name.clone(), graph_full, &sql_by_step, None);
+    let mut inputs = inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &sql_by_step,
+        None,
+        Some(&manifest),
+    );
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.source_steps = crate::own_files::folder_made_with_steps(dir)
         .map(|steps| steps.into_iter().collect())
@@ -617,6 +623,7 @@ pub fn load_protocol_through_arc_with_typed(
         } else {
             crate::one_step::typed_manifest_step(&step.name)?
         };
+        // top level: unsaved kept steps append to the top-level step list.
         manifest.top_level_steps_mut().push(manifest_step);
         add_kept_step(&mut reading, step);
     }
@@ -632,6 +639,7 @@ pub fn load_protocol_through_arc_with_typed(
         graph_full,
         &manifest_sql(&sources),
         Some(reading),
+        Some(&manifest),
     );
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.source_steps = crate::own_files::folder_made_with_steps(dir)
@@ -749,6 +757,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             StepReading {
                 name: step.name.clone(),
                 kind: StepKind::Op,
+                block: None,
                 operator: Some(OperatorRef {
                     name: raw_name.to_string(),
                     version: raw_ver.to_string(),
@@ -828,6 +837,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             StepReading {
                 name: step.name.clone(),
                 kind: StepKind::Command,
+                block: None,
                 operator: None,
                 statements: Vec::new(),
                 reads,
@@ -872,6 +882,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             } else {
                 StepKind::Sql
             },
+            block: None,
             operator: None,
             statements: vec![StatementReading {
                 index: 1,
@@ -966,8 +977,8 @@ pub(crate) fn embedded_sources(
 ) -> Result<BTreeMap<StepId, Result<String, String>>, String> {
     let mut missing: Vec<&str> = Vec::new();
     let sources: BTreeMap<StepId, Result<String, String>> = manifest
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .filter_map(|step| {
             let model = step
                 .sql
@@ -1039,6 +1050,7 @@ pub(crate) fn load_manifest_with_typed(
             sql_by_step.insert(step.name.clone(), crate::typed_sql::lineage_model(step));
             crate::one_step::typed_manifest_step(&step.name)?
         };
+        // top level: unsaved kept steps append to the top-level step list.
         manifest.top_level_steps_mut().push(manifest_step);
         add_kept_step(&mut reading, step);
     }
@@ -1049,6 +1061,7 @@ pub(crate) fn load_manifest_with_typed(
         graph_full,
         &sql_by_step,
         None,
+        Some(&manifest),
     ))
 }
 
@@ -1206,18 +1219,34 @@ fn read_protocol_from_path(
                 _ => {}
             }
         }
-        for step in steps
-            .and_then(serde_yaml::Value::as_sequence_mut)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_yaml::Value::as_mapping_mut)
-        {
+        fn point_step_sql(
+            step: &mut serde_yaml::Mapping,
+            abs_dir: &Path,
+            pointed: &mut Vec<(String, String)>,
+        ) {
+            if let Some(serde_yaml::Value::Sequence(inner)) = step.get_mut("steps") {
+                for child in inner
+                    .iter_mut()
+                    .filter_map(serde_yaml::Value::as_mapping_mut)
+                {
+                    point_step_sql(child, abs_dir, pointed);
+                }
+                return;
+            }
             for key in ["sql", "check", "measure"] {
                 if let Some(serde_yaml::Value::String(file)) = step.get_mut(key) {
                     let path = abs_dir.join(&*file).to_string_lossy().into_owned();
                     pointed.push((path.clone(), std::mem::replace(file, path)));
                 }
             }
+        }
+        for step in steps
+            .and_then(serde_yaml::Value::as_sequence_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_yaml::Value::as_mapping_mut)
+        {
+            point_step_sql(step, &abs_dir, &mut pointed);
         }
         if let Some(declared) = declared_hooks.and_then(serde_yaml::Value::as_mapping_mut) {
             for (key, value) in declared.iter_mut() {
@@ -1287,17 +1316,19 @@ fn read_protocol_in_memory(
     let mut staged_paths: Vec<(String, String)> = Vec::new();
     let mut source_errors: Vec<(String, String)> = Vec::new();
 
-    for (idx, step) in staged.top_level_steps_mut().iter_mut().enumerate() {
+    let mut idx = 0usize;
+    let mut stage_step = |step: &mut brightfield_protocol::Step| -> Result<(), String> {
         let Some(slot) = step
             .sql
             .as_mut()
             .or(step.check.as_mut())
             .or(step.measure.as_mut())
         else {
-            continue;
+            return Ok(());
         };
         let orig = slot.clone();
         let rel = format!("__bf_models/{idx}.sql");
+        idx += 1;
         *slot = rel.clone();
         staged_paths.push((rel.clone(), orig.clone()));
         match sources.get(&step.name) {
@@ -1313,6 +1344,17 @@ fn read_protocol_in_memory(
             None => {
                 source_errors.push((orig, "unavailable: model source not loaded".to_string()));
             }
+        }
+        Ok(())
+    };
+    // top level: rewrites model paths in place on both top-level and nested block steps for staging.
+    for step in staged.top_level_steps_mut() {
+        if let Some(inner) = step.steps.as_mut() {
+            for child in inner {
+                stage_step(child)?;
+            }
+        } else {
+            stage_step(step)?;
         }
     }
 
@@ -1365,7 +1407,7 @@ fn overlay_source_errors(
     manifest: &brightfield_protocol::Manifest,
     sources: &BTreeMap<StepId, Result<String, String>>,
 ) {
-    for step in manifest.top_level_steps() {
+    for step in manifest.leaves() {
         let Some(model) = step
             .sql
             .as_deref()
@@ -1421,6 +1463,7 @@ pub(super) fn inputs_from_graph(
     graph_full: AssetGraph,
     sql_by_step: &BTreeMap<StepId, String>,
     reading: Option<arc::spec::ProtocolReading>,
+    manifest: Option<&brightfield_protocol::Manifest>,
 ) -> ProtocolInputs {
     let sheet_rows = synth_sheet_rows(&graph_full);
     if let Some(reading) = &reading {
@@ -1458,7 +1501,7 @@ pub(super) fn inputs_from_graph(
         edits: EditOverlay::default(),
         marks: reading
             .as_ref()
-            .map(brightfield_protocol::marks::step_marks)
+            .map(|r| brightfield_protocol::marks::step_marks_for(r, manifest))
             .unwrap_or_default(),
         reading,
         manifest_dir: None,

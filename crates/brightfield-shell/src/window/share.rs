@@ -49,7 +49,7 @@ fn protocol_run_state_on_disk(dir: &Path) -> RunState {
     else {
         return RunState::NeverRun;
     };
-    for step in manifest.top_level_steps() {
+    for step in manifest.leaves() {
         let Some(sql_path) = step
             .sql
             .as_deref()

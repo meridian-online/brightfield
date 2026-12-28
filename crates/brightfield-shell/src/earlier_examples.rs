@@ -470,8 +470,20 @@ fn files_steps_make(manifest: &str) -> Vec<StepFile> {
         })
         .collect();
     let parsed: serde_yaml::Value = serde_yaml::from_str(manifest).unwrap_or_default();
-    let steps = parsed.get("steps").and_then(serde_yaml::Value::as_sequence);
-    for step in steps.into_iter().flatten() {
+    let steps = parsed
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .flat_map(|step| {
+            let inner = step
+                .get("steps")
+                .and_then(serde_yaml::Value::as_sequence)
+                .into_iter()
+                .flatten();
+            std::iter::once(step).chain(inner)
+        });
+    for step in steps {
         let op = step.get("op").and_then(serde_yaml::Value::as_str);
         if op.and_then(|op| op.split('@').next()) != Some("archive_extract") {
             continue;

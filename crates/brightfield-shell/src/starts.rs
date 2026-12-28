@@ -1653,6 +1653,14 @@ pub fn fetch_steps(manifest: &str) -> Vec<FetchStep> {
         .and_then(serde_yaml::Value::as_sequence)
         .into_iter()
         .flatten()
+        .flat_map(|step| {
+            let inner = step
+                .get("steps")
+                .and_then(serde_yaml::Value::as_sequence)
+                .into_iter()
+                .flatten();
+            std::iter::once(step).chain(inner)
+        })
         .filter(|step| {
             step.get("op")
                 .and_then(serde_yaml::Value::as_str)

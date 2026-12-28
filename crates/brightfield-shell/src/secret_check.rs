@@ -186,7 +186,7 @@ pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
     for input in manifest.inputs.values() {
         files.insert(dir.join(&input.path));
     }
-    for step in manifest.top_level_steps() {
+    for step in manifest.in_run_order() {
         for rel in step
             .sql
             .iter()
@@ -194,6 +194,8 @@ pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
             .chain(&step.measure)
             .chain(&step.produces)
             .chain(&step.depends_on)
+            .chain(step.for_each.as_ref().and_then(|f| f.file.as_ref()))
+            .chain(step.wait.as_ref().and_then(|w| w.r#for.file.as_ref()))
         {
             files.insert(dir.join(rel));
         }
@@ -342,6 +344,21 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
     let Ok(original) = arc::spec::Manifest::load(dir) else {
         return false;
     };
+    let block_reading = (original.blocks().next().is_some()).then(|| {
+        arc::spec::read_protocol(
+            dir,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .ok()
+    });
+    let widened = needs.with_enclosing_blocks(
+        dir,
+        &original,
+        block_reading.as_ref().and_then(Option::as_ref),
+    );
+    let needs = &widened;
     let Ok(manifest) = crate::preview_writes::strip_for_sample_secret_check(dir, &original, needs)
     else {
         return true;
@@ -350,13 +367,15 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
         return true;
     };
     let needed: BTreeSet<&str> = manifest
-        .top_level_steps()
-        .iter()
+        .in_run_order()
+        .into_iter()
         .filter(|step| {
             needs.needs(
                 &step.name,
                 crate::node_preview::file_written(dir, step).as_deref(),
-            )
+            ) || manifest
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None))
         })
         .map(|step| step.name.as_str())
         .collect();

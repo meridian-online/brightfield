@@ -22,7 +22,22 @@ use brightfield_protocol::HistoryStore;
 /// in the text it edits, so a step another writer moved is still the one edited.
 #[must_use]
 pub fn step_path(step: &str, keys: &[&str]) -> Vec<PathPart> {
-    let mut path = vec![PathPart::from("steps"), PathPart::Named(step.to_string())];
+    step_path_in(None, step, keys)
+}
+
+/// The path of `keys` in the step named `step`, nested under `block` when
+/// `block` is `Some` (`steps[name=<block>].steps[name=<step>].<keys>`).
+#[must_use]
+pub fn step_path_in(block: Option<&str>, step: &str, keys: &[&str]) -> Vec<PathPart> {
+    let mut path = match block {
+        Some(block) => vec![
+            PathPart::from("steps"),
+            PathPart::Named(block.to_string()),
+            PathPart::from("steps"),
+            PathPart::Named(step.to_string()),
+        ],
+        None => vec![PathPart::from("steps"), PathPart::Named(step.to_string())],
+    };
     path.extend(keys.iter().map(|key| PathPart::from(*key)));
     path
 }

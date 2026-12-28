@@ -676,6 +676,7 @@ impl MeridianApp {
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
         let item = command.step_item(&crate::operation::steps_sequence_indent(&text))?;
         let path = vec![PathPart::from("steps")];
+        // top level: a new command step appends to the top-level step list (replacing an empty list).
         let edit = if manifest.top_level_steps().is_empty() {
             SpecEdit::Replace {
                 path,
@@ -966,10 +967,32 @@ impl MeridianApp {
                             self.charts.doc.typed_steps(),
                         )?,
                     };
+                    let manifest_fallback = inputs
+                        .reading
+                        .is_none()
+                        .then(|| arc::spec::Manifest::load(&dir).ok())
+                        .flatten();
+                    let scope_for = |step: &str,
+                                     already: &std::collections::BTreeSet<String>|
+                     -> std::collections::BTreeSet<String> {
+                        if let Some(reading) = inputs.reading.as_ref() {
+                            crate::protocol::removal_scope_from_reading(reading, step, already)
+                        } else if let Some(manifest) = manifest_fallback.as_ref() {
+                            crate::protocol::removal_scope_from_manifest(manifest, step, already).1
+                        } else {
+                            std::collections::BTreeSet::from([step.to_string()])
+                        }
+                    };
+                    let mut removing_all = std::collections::BTreeSet::new();
+                    for pending in self.charts.doc.removing_steps() {
+                        let expanded = scope_for(&pending, &removing_all);
+                        removing_all.extend(expanded);
+                    }
+                    let scope = scope_for(&name, &std::collections::BTreeSet::new());
                     let readers: Vec<String> =
-                        crate::protocol::readers_in(&inputs.graph_full, &name)
+                        crate::protocol::readers_of_set_in(&inputs.graph_full, &scope)
                             .into_iter()
-                            .filter(|r| !self.charts.doc.is_removing(r))
+                            .filter(|r| !removing_all.contains(r))
                             .collect();
                     if !readers.is_empty() {
                         return Err(readers_sentence(&name, &readers));
@@ -1132,8 +1155,8 @@ impl MeridianApp {
         // A kept statement's name was fixed when it was kept, and it may be
         // recorded after this view, so the view's steps do not take it.
         let mut taken: std::collections::BTreeSet<String> = manifest
-            .top_level_steps()
-            .iter()
+            .in_run_order()
+            .into_iter()
             .map(|s| s.name.clone())
             .chain(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()))
             .collect();

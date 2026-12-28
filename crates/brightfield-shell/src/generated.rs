@@ -2209,6 +2209,13 @@ fn read_generated(
     let Ok(manifest) = brightfield_protocol::parse_manifest_str(manifest_text) else {
         return Ok(None);
     };
+    if manifest.blocks().next().is_some()
+        || manifest.leaves().iter().any(|step| step.wait.is_some())
+    {
+        return Ok(None);
+    }
+    // top level: Brightfield's generated Protocol shape is a flat load step followed by flat steps;
+    // blocks and waits are rejected immediately above so only top-level non-wait steps exist here.
     let Some((load, rest)) = manifest.top_level_steps().split_first() else {
         return Ok(None);
     };
@@ -2419,13 +2426,25 @@ pub fn generated_protocol_of_one_source(
         return Ok(None);
     };
     let (own, recorded): (Vec<_>, Vec<_>) = manifest
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .partition(|step| made_with.contains(&step.name));
+    // Wait steps have no model file to preview in the data-file chain; keep them
+    // in the manifest graph without passing them through `read_steps`.
+    let recorded: Vec<_> = recorded
+        .into_iter()
+        .filter(|step| step.wait.is_none())
+        .collect();
     let made: BTreeSet<String> = own
         .iter()
         .flat_map(|step| &step.produces)
         .map(|t| t.to_lowercase())
+        .chain(
+            manifest
+                .blocks()
+                .filter(|block| block.for_each.is_some())
+                .map(|block| format!("{}_items", block.name.to_lowercase())),
+        )
         .chain([source.name.to_lowercase()])
         .collect();
     let models = recorded.iter().map(|s| {
@@ -2476,8 +2495,8 @@ pub fn generated_protocol_of_folder_table(
     let mut read = Vec::new();
     let mut listed = Vec::new();
     for step in manifest
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .filter(|step| !made_with.contains(&step.name))
     {
         let parsed = if step.op.is_some() {
@@ -2547,8 +2566,8 @@ pub fn generated_protocol_of_hand_written_table(
     source: &crate::one_step::OneStepProtocol,
 ) -> Option<GeneratedProtocol> {
     let authors: std::collections::HashSet<String> = manifest
-        .top_level_steps()
-        .iter()
+        .in_run_order()
+        .into_iter()
         .filter(|step| {
             !step
                 .sql

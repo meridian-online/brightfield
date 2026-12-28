@@ -2113,7 +2113,7 @@ impl MeridianApp {
         if needs_scan {
             let mut joins = Vec::new();
             if let Ok(manifest) = arc::spec::Manifest::load(dir) {
-                for step in manifest.top_level_steps() {
+                for step in manifest.leaves() {
                     if let Some(header) = header_from_recorded_step(dir, &step.name) {
                         joins.push((step.name.clone(), header));
                     }

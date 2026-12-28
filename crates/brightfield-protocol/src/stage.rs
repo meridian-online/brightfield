@@ -1168,8 +1168,10 @@ fn derive_badges(
                     badges.insert(KindBadge::Splink);
                 }
                 // `text_embed` is no longer arc's, but a record an older arc made may name it.
-                "ydf" | "umap_project" | "statsforecast" | "surprise" | "find_topics"
-                | "analyse_text" | "image_embed" | "text_embed" => {
+                "ydf" | "ydf_apply" | "sklearn_linear" | "model_store" | "umap_project"
+                | "reduce_columns" | "statsforecast" | "surprise" | "hmmlearn" | "highs"
+                | "sklearn_mlp" | "rules" | "find_topics" | "analyse_text" | "image_embed"
+                | "text_embed" => {
                     badges.insert(KindBadge::Ml);
                 }
                 GATE_OP | DATAPACKAGE_DESCRIBE_OP | DESCRIBE_WRITE_OP => {
@@ -1183,8 +1185,8 @@ fn derive_badges(
                 }
                 // The file readers each load a table into the Protocol's
                 // database inside arc.
-                "ducklake_write" | "ducklake_publish" | "lake_descriptor" | "statistics_read"
-                | "pdf_read" | "evtx_read" => {
+                "ducklake_write" | "ducklake_publish" | "database_write" | "lake_descriptor"
+                | "statistics_read" | "pdf_read" | "evtx_read" => {
                     badges.insert(KindBadge::DuckDb);
                 }
                 _ => {

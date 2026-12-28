@@ -881,7 +881,9 @@ impl OneStepProtocol {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        if manifest.top_level_steps().len() == 1 {
+        // top level: a one-step Protocol has exactly one top-level SQL load step and no blocks.
+        if manifest.top_level_steps().len() == 1 && !manifest.top_level_steps()[0].is_block() {
+            // top level: inspects the lone top-level step checked above.
             let load = &manifest.top_level_steps()[0];
             let same_load = data_file_of_load(load, dir)
                 .as_deref()
@@ -905,11 +907,9 @@ impl OneStepProtocol {
             }
             return Ok(SaveWrites::Both);
         }
-        let Some(load) = manifest
-            .top_level_steps()
-            .first()
-            .filter(|_| manifest.top_level_steps().len() > 1)
-        else {
+        // top level: checks whether a multi-step manifest begins with Brightfield's own load step.
+        let top = manifest.top_level_steps();
+        let Some(load) = top.first().filter(|_| top.len() > 1) else {
             return Ok(SaveWrites::Both);
         };
         match data_file_of_load(load, dir) {
@@ -994,9 +994,13 @@ pub fn data_file_named_by(text: &str, dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let manifest = brightfield_protocol::parse_manifest_str(text).ok()?;
+    // top level: a one-step Protocol is recognised only when the manifest has a single non-block step.
     let [step] = manifest.top_level_steps() else {
         return None;
     };
+    if step.is_block() {
+        return None;
+    }
     data_file_of_load(step, dir)
 }
 
