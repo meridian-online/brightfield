@@ -1512,7 +1512,9 @@ fn below_tick(painter: &egui::Painter, x: f32, foot: f32, tick: Option<f32>, ink
 /// The block is drawn in the box the options ask for
 /// ([`LegendOptions::boxed`]): `band` itself for a legend with no size or margin of its own. A list
 /// that writes `columns:` is laid out in that many columns, filled one after
-/// the other, each as wide as its share of the room after the name. A ramp
+/// the other, each as wide as its share of the room after the name. Its rows
+/// are centred on the box's height, and start at the box's top when they are
+/// taller than it, so the first rows are the ones kept. A ramp
 /// under a `width:` runs the box's width and not [`BELOW_RAMP_MAX_WIDTH`].
 fn below_block(
     painter: &egui::Painter,
@@ -1555,6 +1557,13 @@ fn below_block(
         );
         left + size.x + spacing::CONTROL_GAP
     };
+    let at = BelowRamp {
+        band,
+        reach,
+        tick,
+        font: &font,
+        ink,
+    };
     match legend {
         LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
             let rows = list_rows(legend, ink, held);
@@ -1565,7 +1574,10 @@ fn below_block(
                 let per_column = rows.len().div_ceil(columns).max(1);
                 let cell = ((band.right() - x) / columns as f32).max(0.0);
                 let step = swatch + spacing::SPACE_2;
-                let top = centre - (per_column as f32 * step - spacing::SPACE_2) / 2.0;
+                // Centred on the band, or from the band's top when the rows
+                // are taller than it, so the rows cut away are the last.
+                let top =
+                    (centre - (per_column as f32 * step - spacing::SPACE_2) / 2.0).max(band.top());
                 let label_room = cell - swatch - spacing::ICON_LABEL_GAP - spacing::CONTROL_GAP;
                 for (i, row) in rows.iter().enumerate() {
                     // A column too narrow for a swatch and a letter draws no
@@ -1627,8 +1639,7 @@ fn below_block(
             }
         }
         LegendSpec::Sequential { min, max, stops } => {
-            let at = BelowRamp { band, reach, tick };
-            let ramp = below_ramp(painter, &at, stops, &font, &name_at);
+            let ramp = below_ramp(painter, &at, stops, &name_at);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
                 whole: ramp,
@@ -1643,8 +1654,7 @@ fn below_block(
             stops,
             ticks,
         } => {
-            let at = BelowRamp { band, reach, tick };
-            let ramp = below_ramp(painter, &at, stops, &font, &name_at);
+            let ramp = below_ramp(painter, &at, stops, &name_at);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
                 whole: ramp,
@@ -1658,8 +1668,7 @@ fn below_block(
             pivot,
             stops,
         } => {
-            let at = BelowRamp { band, reach, tick };
-            let ramp = below_ramp(painter, &at, stops, &font, &name_at);
+            let ramp = below_ramp(painter, &at, stops, &name_at);
             parts.push(LegendPart::Ramp {
                 rect: ramp,
                 whole: ramp,
@@ -1670,20 +1679,22 @@ fn below_block(
             below_value(painter, ramp, egui::Align::Max, *max, &font, ink, tick);
         }
         LegendSpec::Steps { colours, edges } => {
-            let at = BelowRamp { band, reach, tick };
-            below_steps(painter, &at, colours, edges, &font, &name_at, ink, parts);
+            below_steps(painter, &at, colours, edges, &name_at, parts);
         }
     }
     paint_held_span(painter, parts, legend, held, mode);
     whole
 }
 
-/// Where a ramp or a row of steps under a plot is drawn: the box, the widest
-/// it runs, and the tick its legend writes.
-struct BelowRamp {
+/// Where and in what a ramp or a row of steps under a plot is drawn: the box,
+/// the widest it runs, the tick its legend writes, and the font and ink of
+/// its values.
+struct BelowRamp<'a> {
     band: egui::Rect,
     reach: f32,
     tick: Option<f32>,
+    font: &'a egui::FontId,
+    ink: egui::Color32,
 }
 
 /// Where the ramp under a plot starts: the left edge after the name, the top of
@@ -1692,13 +1703,12 @@ struct BelowRamp {
 /// drawn first, level with the ramp.
 fn below_origin(
     painter: &egui::Painter,
-    at: &BelowRamp,
-    font: &egui::FontId,
+    at: &BelowRamp<'_>,
     name_at: &dyn Fn(&egui::Painter, f32, f32) -> f32,
 ) -> (f32, f32, f32) {
     let band = at.band;
     let value_height = painter
-        .layout_no_wrap(String::from("0"), font.clone(), egui::Color32::WHITE)
+        .layout_no_wrap(String::from("0"), at.font.clone(), egui::Color32::WHITE)
         .size()
         .y;
     let rows = BELOW_RAMP_HEIGHT + value_gap(at.tick) + value_height;
@@ -1718,18 +1728,16 @@ fn below_origin(
 /// one before it; the two at the ends are always drawn, and each is kept inside
 /// the row's own extent, as the ramp's are. A band with less width than a point
 /// for each step draws the name alone.
-#[allow(clippy::too_many_arguments)]
 fn below_steps(
     painter: &egui::Painter,
-    at: &BelowRamp,
+    at: &BelowRamp<'_>,
     colours: &[[f32; 4]],
     edges: &[f64],
-    font: &egui::FontId,
     name_at: &dyn Fn(&egui::Painter, f32, f32) -> f32,
-    ink: egui::Color32,
     parts: &mut Vec<LegendPart>,
 ) {
-    let (left, top, room) = below_origin(painter, at, font, name_at);
+    let (font, ink) = (at.font, at.ink);
+    let (left, top, room) = below_origin(painter, at, name_at);
     let Some(block) = step_block_size(room, colours.len()) else {
         return;
     };
@@ -1796,12 +1804,11 @@ fn below_steps(
 /// [`BELOW_RAMP_MAX_WIDTH`] wide.
 fn below_ramp(
     painter: &egui::Painter,
-    at: &BelowRamp,
+    at: &BelowRamp<'_>,
     stops: &[[f32; 4]],
-    font: &egui::FontId,
     name_at: &dyn Fn(&egui::Painter, f32, f32) -> f32,
 ) -> egui::Rect {
-    let (left, top, room) = below_origin(painter, at, font, name_at);
+    let (left, top, room) = below_origin(painter, at, name_at);
     let strip = (room / RAMP_STRIPS as f32).floor().max(1.0);
     let ramp = egui::Rect::from_min_size(
         egui::pos2(left, top),
@@ -3321,6 +3328,91 @@ mod tests {
             );
         });
         [(at_right, right), (rects(&out), below)]
+    }
+
+    /// A list under a plot that writes `columns:` centres its rows on the
+    /// band while they fit. Rows taller than the band start at the band's top,
+    /// so the first row is whole and the rows cut away are the last.
+    #[test]
+    fn a_list_in_columns_taller_than_its_band_starts_at_the_bands_top() {
+        let band = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(380.0, 44.0));
+        let tops = |rows: usize, columns: usize| -> Vec<(usize, egui::Rect)> {
+            let spec = LegendSpec::Categorical {
+                entries: (0..rows)
+                    .map(|i| LegendEntry {
+                        label: format!("name {i}"),
+                        colour: [0.2, 0.4, 0.6, 1.0],
+                        several: false,
+                    })
+                    .collect(),
+            };
+            let options = LegendOptions {
+                columns: Some(columns),
+                ..LegendOptions::default()
+            };
+            let ctx = egui::Context::default();
+            crate::design::install_fonts(&ctx);
+            let mut parts = Vec::new();
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                below_block(
+                    &ui.painter_at(band),
+                    band,
+                    &BlockLegend {
+                        legend: &spec,
+                        name: None,
+                        options: &options,
+                        held: None,
+                    },
+                    Mode::Light,
+                    &mut parts,
+                );
+            });
+            parts
+                .into_iter()
+                .map(|part| match part {
+                    LegendPart::Entry { index, rect } => (index, rect),
+                    other => panic!("a row, not {other:?}"),
+                })
+                .collect()
+        };
+
+        // Two rows fit, and stand as far from the band's top as from its foot.
+        let fits = tops(2, 1);
+        assert_eq!(fits.len(), 2);
+        let (above, below) = (
+            fits[0].1.top() - band.top(),
+            band.bottom() - fits[1].1.bottom(),
+        );
+        assert!(above > 0.0 && (above - below).abs() < 0.5, "{fits:?}");
+
+        // Six rows in one column, and twelve in two, are taller than the band.
+        for (rows, columns) in [(6, 1), (12, 2)] {
+            let laid = tops(rows, columns);
+            let per_column = rows / columns;
+            for column in 0..columns {
+                let first = laid[column * per_column].1;
+                assert_eq!(
+                    first.top(),
+                    band.top(),
+                    "{rows} rows in {columns}: {laid:?}"
+                );
+            }
+            // What the pane keeps of them is the first rows, whole.
+            let kept = parts_within(
+                laid.iter()
+                    .map(|(index, rect)| LegendPart::Entry {
+                        index: *index,
+                        rect: *rect,
+                    })
+                    .collect(),
+                band,
+            );
+            assert!(
+                matches!(kept.first(), Some(LegendPart::Entry { index: 0, rect }) if *rect == laid[0].1),
+                "{kept:?}"
+            );
+            assert!(kept.len() < rows, "{kept:?}");
+        }
     }
 
     /// While a legend's selection holds names, the rows it does not hold are

@@ -447,8 +447,9 @@ pub(crate) fn could_govern(
 /// `colorRange`. A list of names is a categorical scale in the page's palette,
 /// and two numbers are the ends of a ramp: about a pivot for `diverging`,
 /// along the logarithm for `log`, in steps for `quantize` and `quantile`, and
-/// straight for any other name, as a plot with rows draws them. `None` for a
-/// plot whose `colorDomain` is neither.
+/// straight for any other name, as a plot with rows draws them. A
+/// `colorRange` gives a `quantile` scale's steps their colours in place of the
+/// scheme's. `None` for a plot whose `colorDomain` is neither.
 fn declared_colour_scales(
     plot: &PlotNode,
     params: &IndexMap<String, ParamNode>,
@@ -473,10 +474,14 @@ fn declared_colour_scales(
         } else if resolve_colour_scale_log(plot, params) {
             Scale::log_sequential(&[lo, hi], ramp)?
         } else if resolve_colour_scale_quantile(plot, params) {
+            // A written `colorRange` gives the steps their colours, sampled at
+            // as many as there are steps, as it does for a plot with rows.
+            // The override below has nothing to set on a stepped scale.
+            let range = written.range.as_deref().filter(|range| range.len() >= 2);
             Scale::quantized(
                 lo,
                 hi,
-                &ramp,
+                range.unwrap_or(&ramp),
                 resolve_colour_steps(plot, params).unwrap_or(DEFAULT_QUANTILE_STEPS),
             )
         } else {
@@ -1638,6 +1643,36 @@ vconcat:
         assert_eq!(legends[0].name.as_deref(), Some("cylinders"));
         assert_eq!(legends[0].spec.labels(), ["4", "6", "8", "10"]);
         assert!(composed.plots[0].legend_right.is_some());
+    }
+
+    /// A plot with no mark that names `colorScale: quantile` draws its steps
+    /// in the colours its `colorRange` writes, the first step the first colour
+    /// and the last step the last, and in its scheme's without one.
+    #[test]
+    fn a_quantile_legend_of_a_plot_with_no_mark_wears_its_colour_range() {
+        let steps = |attributes: &str| {
+            let (plot, params) = first_plot(&format!(
+                "plot:\n  - legend: color\ncolorScale: quantile\ncolorDomain: [0, 100]\n\
+                 colorN: 3\n{attributes}"
+            ));
+            match declared_colour_legend(&plot, &params, ChartInk::for_mode(false)) {
+                Some(LegendSpec::Steps { colours, edges }) => (colours, edges),
+                other => panic!("steps, not {other:?}"),
+            }
+        };
+        let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+
+        let (written, edges) = steps("colorRange: ['#ff0000', '#0000ff']\n");
+        assert_eq!(edges.len(), 4);
+        assert_eq!(written.len(), 3);
+        assert_eq!((written[0], written[2]), (red, blue));
+
+        let (scheme, _) = steps("");
+        let viridis = SequentialScheme::default().stops();
+        assert_eq!(scheme.len(), 3);
+        assert_eq!(Some(&scheme[0]), viridis.first());
+        assert_eq!(Some(&scheme[2]), viridis.last());
+        assert_ne!(scheme, written);
     }
 
     /// `columns:` lays a list out in that many columns: with two, the third
