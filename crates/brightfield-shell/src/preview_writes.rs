@@ -643,11 +643,78 @@ fn names(read: &str, file: &str) -> bool {
     names_target(read, file, file.ends_with('/'))
 }
 
+/// Whether two glob/path segments can match the same concrete segment (either side holding
+/// wildcards).
+fn segments_may_meet(a: &str, b: &str) -> bool {
+    a == b
+        || crate::share_protocol::glob_parts_match(&[a.to_string()], &[b.to_string()])
+        || crate::share_protocol::glob_parts_match(&[b.to_string()], &[a.to_string()])
+}
+
+/// Whether a wildcard target `pattern` (from a table- or file-backed `for_each` export, with
+/// `is_dir` when it writes a directory) can match the reader path or glob `read`.
+///
+/// For directory targets (such as `exports/*`), any read whose leading path segments meet
+/// `pattern` matches (including deeper files `exports/EU/year=2024/data.parquet` and globs
+/// `exports/EU/**/*.parquet`). File targets (such as `exports/*.csv`) match paths of
+/// compatible depth.
+fn pattern_target_matches_read(pattern: &str, read: &str, is_dir: bool) -> bool {
+    let t_parts: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    let r_parts: Vec<&str> = read.split('/').filter(|p| !p.is_empty()).collect();
+    if t_parts.is_empty() || r_parts.is_empty() {
+        return false;
+    }
+    if glob_matches_path(read, pattern, is_dir) || glob_matches_path(pattern, read, is_dir) {
+        return true;
+    }
+    if is_dir {
+        if r_parts.len() >= t_parts.len()
+            && !t_parts.contains(&"**")
+            && !r_parts[..t_parts.len()].contains(&"**")
+        {
+            return t_parts
+                .iter()
+                .zip(&r_parts[..t_parts.len()])
+                .all(|(t, r)| segments_may_meet(t, r));
+        }
+        if let Some(star_pos) = r_parts.iter().position(|p| *p == "**") {
+            let prefix_len = star_pos.min(t_parts.len());
+            return t_parts[..prefix_len]
+                .iter()
+                .zip(&r_parts[..prefix_len])
+                .all(|(t, r)| segments_may_meet(t, r));
+        }
+        false
+    } else {
+        if r_parts.len() == t_parts.len() && !t_parts.contains(&"**") && !r_parts.contains(&"**") {
+            return t_parts
+                .iter()
+                .zip(&r_parts)
+                .all(|(t, r)| segments_may_meet(t, r));
+        }
+        if let Some(star_pos) = r_parts.iter().position(|p| *p == "**") {
+            let suffix_len = r_parts.len() - star_pos - 1;
+            if star_pos + suffix_len <= t_parts.len() {
+                let prefix_ok = t_parts[..star_pos]
+                    .iter()
+                    .zip(&r_parts[..star_pos])
+                    .all(|(t, r)| segments_may_meet(t, r));
+                let suffix_ok = t_parts[t_parts.len() - suffix_len..]
+                    .iter()
+                    .zip(&r_parts[star_pos + 1..])
+                    .all(|(t, r)| segments_may_meet(t, r));
+                return prefix_ok && suffix_ok;
+            }
+        }
+        false
+    }
+}
+
 /// Whether the literal `read` names the written target `file` (which writes a
 /// directory when `is_dir` is true): the same path, a path inside it, or a glob
 /// that matches it (or, for a directory target, any strict prefix of the glob's
 /// segments matching the directory; or, for a pattern target from a `for_each`
-/// export, `file` matching `read`).
+/// export, `file` meeting `read`).
 fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
     let (read, file) = (plain(read), plain(file));
     let folder = file.trim_end_matches('/');
@@ -658,7 +725,7 @@ fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
                     .strip_prefix(folder)
                     .is_some_and(|rest| rest.starts_with('/'))))
         || glob_matches_path(read, folder, is_dir)
-        || (folder.contains('*') && glob_matches_path(folder, read, is_dir))
+        || (folder.contains('*') && pattern_target_matches_read(folder, read, is_dir))
 }
 
 /// Expand a `{{column}}` template destination from a `for_each` block into concrete
@@ -684,7 +751,7 @@ fn expand_for_each_targets(
             .map(|p| WrittenTarget {
                 path: p,
                 is_dir,
-                raw: Some(path.to_string()),
+                raw: None,
             })
             .collect();
     }
@@ -1523,49 +1590,52 @@ impl Without {
                 let raw_reads = step_literals(step);
                 raw_reads.iter().any(|raw| {
                     expand_reader_literal(raw, for_each).iter().any(|expanded| {
+                        let is_unexpanded = expanded.contains('*') || expanded.contains("{{");
                         files.iter().any(|to| {
-                            to.raw.as_deref() == Some(raw.as_str())
+                            (is_unexpanded && to.raw.as_deref() == Some(raw.as_str()))
                                 || names_target(expanded, &to.path, to.is_dir)
                         })
                     })
                 }) || lists_above(step, files)
             };
-        let reads_pattern =
-            |step: &Value, for_each: Option<&arc::spec::ForEach>, want_present: bool| {
-                if pattern_targets.is_empty() {
-                    return false;
-                }
-                let raw_reads = step_literals(step);
-                let matched_literal = raw_reads.iter().any(|raw| {
-                    expand_reader_literal(raw, for_each).iter().any(|expanded| {
-                        pattern_targets.iter().any(|to| {
-                            let matches = to.raw.as_deref() == Some(raw.as_str())
-                                || names_target(expanded, &to.path, to.is_dir);
-                            if !matches {
-                                return false;
-                            }
-                            let is_concrete_local = !expanded.contains("://")
-                                && !expanded.contains('*')
-                                && !expanded.contains('?')
-                                && !expanded.contains('[')
-                                && !expanded.contains("{{");
-                            let present = if is_concrete_local {
-                                dir.join(plain(expanded)).exists()
-                            } else {
-                                pattern_exists_on_disk(dir, &to.path, to.is_dir)
-                            };
-                            present == want_present
-                        })
+        let reads_pattern = |step: &Value,
+                             for_each: Option<&arc::spec::ForEach>,
+                             want_present: bool| {
+            if pattern_targets.is_empty() {
+                return false;
+            }
+            let raw_reads = step_literals(step);
+            raw_reads.iter().any(|raw| {
+                expand_reader_literal(raw, for_each).iter().any(|expanded| {
+                    let is_unexpanded = expanded.contains('*') || expanded.contains("{{");
+                    pattern_targets.iter().any(|to| {
+                        let matches = (is_unexpanded && to.raw.as_deref() == Some(raw.as_str()))
+                            || names_target(expanded, &to.path, to.is_dir);
+                        if !matches {
+                            return false;
+                        }
+                        let is_concrete_local = !expanded.contains("://")
+                            && !expanded.contains('*')
+                            && !expanded.contains('?')
+                            && !expanded.contains('[')
+                            && !expanded.contains("{{");
+                        let is_bare_wildcard =
+                            expanded.trim_start_matches("./").chars().all(|c| c == '*');
+                        let present = if is_concrete_local {
+                            dir.join(plain(expanded)).exists()
+                        } else if !expanded.contains("://")
+                            && !expanded.contains("{{")
+                            && !is_bare_wildcard
+                        {
+                            pattern_exists_on_disk(dir, expanded, false)
+                        } else {
+                            pattern_exists_on_disk(dir, &to.path, to.is_dir)
+                        };
+                        present == want_present
                     })
-                });
-                if matched_literal {
-                    return true;
-                }
-                pattern_targets.iter().any(|to| {
-                    let present = pattern_exists_on_disk(dir, &to.path, to.is_dir);
-                    present == want_present && lists_above(step, std::slice::from_ref(to))
                 })
-            };
+            })
+        };
         let waits =
             |step: &Value| reads_one_of(step, None, &unwritten) || reads_pattern(step, None, false);
         let mut unmade = BTreeSet::new();
@@ -1683,12 +1753,14 @@ impl Without {
                 cut.clear();
             }
             // Add any step reading an unlanded table created by an emptied block
-            // (such as a `for_each` block's `<block>_items`) to `missing` without
-            // re-triggering stripped inner file exports whose files are already on disk.
+            // (such as a `for_each` block's `<block>_items`) to `missing` and record
+            // those tables in `unmade` so hooks mentioning them are also dropped,
+            // without re-triggering stripped inner file exports already on disk.
             let add_unlanded_blocks = |blocks: &BTreeSet<String>,
                                        protocol: &arc::spec::ProtocolReading,
                                        landed: &BTreeSet<String>,
-                                       missing: &mut BTreeSet<String>|
+                                       missing: &mut BTreeSet<String>,
+                                       unmade: &mut BTreeSet<String>|
              -> bool {
                 let unlanded_tables: BTreeSet<&str> = blocks
                     .iter()
@@ -1705,6 +1777,7 @@ impl Without {
                 if unlanded_tables.is_empty() {
                     return false;
                 }
+                unmade.extend(unlanded_tables.iter().map(|t| (*t).to_string()));
                 let mut added = false;
                 for step in &protocol.steps {
                     if step.kind == arc::spec::StepKind::Hook {
@@ -1739,7 +1812,7 @@ impl Without {
                             .map_err(|why| WithoutErr::Transient { why, writes_a_file })?,
                     ),
                 };
-                add_unlanded_blocks(&emptied_blocks, protocol, landed, &mut missing);
+                add_unlanded_blocks(&emptied_blocks, protocol, landed, &mut missing, &mut unmade);
             }
             if !(missing.is_empty() && there.is_empty() && cut.is_empty()) {
                 let ran = crate::own_files::recorded_steps(&db)
@@ -1770,7 +1843,13 @@ impl Without {
                             .into_iter()
                             .collect();
                     if newly_emptied.is_empty()
-                        || !add_unlanded_blocks(&newly_emptied, protocol, landed, &mut missing)
+                        || !add_unlanded_blocks(
+                            &newly_emptied,
+                            protocol,
+                            landed,
+                            &mut missing,
+                            &mut unmade,
+                        )
                     {
                         break;
                     }
@@ -3475,10 +3554,19 @@ steps:
         )
         .unwrap();
         std::fs::write(
+            dir.path().join("models/hook_summary.sql"),
+            "SELECT count(*) FROM load_each_items;\n",
+        )
+        .unwrap();
+        std::fs::write(
             dir.path().join("arcform.yaml"),
             "\
 name: list_items_unlanded
 db: build/p.duckdb
+hooks:
+  on_success:
+    name: hook_summary
+    sql: models/hook_summary.sql
 steps:
   - name: seed
     sql: models/seed.sql
@@ -3507,6 +3595,11 @@ steps:
             without.left_out
         );
         assert!(
+            !without.manifest.contains("on_success"),
+            "hook reading unlanded load_each_items must be stripped:\n{}",
+            without.manifest
+        );
+        assert!(
             without.left_out.contains("summary"),
             "reader of emptied for_each block's items table must wait for Run: {:?}",
             without.left_out
@@ -3522,7 +3615,8 @@ steps:
             without.left_out
         );
 
-        // Once `load_each_items` has landed and `exports/a.csv` is on disk, both readers preview.
+        // Once `load_each_items` has landed and `exports/a.csv` is on disk, both readers and the
+        // hook preview.
         let db_path = dir.path().join("build/p.duckdb");
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
         {
@@ -3535,6 +3629,11 @@ steps:
         let landed_without = Without::of(dir.path(), false)
             .expect("plans with landed items table and existing export file")
             .expect("emptied block still stripped");
+        assert!(
+            landed_without.manifest.contains("on_success"),
+            "hook reading landed load_each_items must stay:\n{}",
+            landed_without.manifest
+        );
         assert!(
             !landed_without.left_out.contains("summary"),
             "reader previews once load_each_items has landed: {:?}",
@@ -3730,6 +3829,133 @@ steps:
             file_without.left_out.contains("read_b"),
             "reader of missing exports/b.csv must be left out even though exports/a.csv exists: {:?}",
             file_without.left_out
+        );
+
+        // 5. File-backed `for_each` writing partitioned directories (`exports/{{region}}`) with
+        //    `exports/US/year=2024/a.parquet` present and `exports/EU` absent: a reader of
+        //    `exports/EU/**/*.parquet` waits until EU's files exist on disk.
+        let part_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(part_dir.path().join("models")).expect("models");
+        std::fs::create_dir_all(part_dir.path().join("exports/US/year=2024")).expect("US dir");
+        std::fs::write(part_dir.path().join("regions.txt"), "US\nEU\n").unwrap();
+        std::fs::write(
+            part_dir.path().join("exports/US/year=2024/a.parquet"),
+            "placeholder",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 2024 AS year, 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("models/export_region.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{region}}' (FORMAT PARQUET, PARTITION_BY (year));\n",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("models/read_eu.sql"),
+            "CREATE OR REPLACE TABLE eu_rows AS SELECT * FROM read_parquet('exports/EU/**/*.parquet');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.path().join("arcform.yaml"),
+            "\
+name: list_partitioned_dir
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: export_each
+    for_each:
+      file: regions.txt
+      key: region
+    steps:
+      - name: export_region
+        sql: models/export_region.sql
+  - name: read_eu
+    sql: models/read_eu.sql
+",
+        )
+        .unwrap();
+        let part_missing = Without::of(part_dir.path(), false)
+            .expect("plans partitioned dir with EU missing")
+            .expect("export stripped");
+        assert!(
+            part_missing.left_out.contains("read_eu"),
+            "reader of exports/EU/**/*.parquet must wait while EU folder is absent: {:?}",
+            part_missing.left_out
+        );
+        std::fs::create_dir_all(part_dir.path().join("exports/EU/year=2024")).expect("EU dir");
+        std::fs::write(
+            part_dir.path().join("exports/EU/year=2024/b.parquet"),
+            "placeholder",
+        )
+        .unwrap();
+        let part_present = Without::of(part_dir.path(), false)
+            .expect("plans partitioned dir with EU present")
+            .expect("export still stripped");
+        assert!(
+            !part_present.left_out.contains("read_eu"),
+            "reader of exports/EU/**/*.parquet must preview once EU files exist: {:?}",
+            part_present.left_out
+        );
+
+        // 6. Two inline `for_each` blocks using the same template text `exports/{{ticker}}.csv`:
+        //    block 1 exports `[a, b]` with just `a` on disk, while block 2 reads `[a]`. Block 2's
+        //    reader expands to `exports/a.csv` alone and stays in preview instead of matching
+        //    block 1's missing `b` via raw template text.
+        let two_blocks_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(two_blocks_dir.path().join("models")).expect("models");
+        std::fs::create_dir_all(two_blocks_dir.path().join("exports")).expect("exports");
+        std::fs::write(two_blocks_dir.path().join("exports/a.csv"), "id\n1\n").unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("models/export_item.sql"),
+            "COPY (SELECT * FROM seed) TO 'exports/{{ticker}}.csv' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("models/read_item.sql"),
+            "CREATE OR REPLACE TABLE got AS SELECT * FROM read_csv('exports/{{ticker}}.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            two_blocks_dir.path().join("arcform.yaml"),
+            "\
+name: two_inline_lists
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: write_ab
+    for_each:
+      values: [a, b]
+      key: ticker
+    steps:
+      - name: export_item
+        sql: models/export_item.sql
+  - name: read_a_only
+    for_each:
+      values: [a]
+      key: ticker
+    steps:
+      - name: read_item
+        sql: models/read_item.sql
+",
+        )
+        .unwrap();
+        let two_blocks_without = Without::of(two_blocks_dir.path(), false)
+            .expect("plans two inline blocks")
+            .expect("export stripped");
+        assert!(
+            !two_blocks_without.left_out.contains("read_item"),
+            "inline reader over [a] must preview when exports/a.csv exists: {:?}",
+            two_blocks_without.left_out
         );
     }
 }
