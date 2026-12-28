@@ -118,7 +118,7 @@ pub use outline_pane::{
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
 pub use queries::{
     readers_in, readers_of_set_in, removal_scope_from_manifest, removal_scope_from_reading,
-    SinkDirCache,
+    removal_target_and_scope, SinkDirCache,
 };
 pub(crate) use run_state::human_bytes;
 pub use run_state::{
