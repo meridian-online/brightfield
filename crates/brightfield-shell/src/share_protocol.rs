@@ -2386,7 +2386,7 @@ pub(crate) fn expand_inline_for_each(
 
 /// Whether a glob pattern from template expansion has no folder or fixed stem (such as `*` or
 /// `./*`), which would match unrelated top-level files like `arcform.yaml`.
-fn is_bare_top_level_wildcard(pattern: &str) -> bool {
+pub(crate) fn is_bare_top_level_wildcard(pattern: &str) -> bool {
     let trimmed = pattern.trim_start_matches("./");
     !trimmed.is_empty() && trimmed.chars().all(|c| c == '*')
 }

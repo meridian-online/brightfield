@@ -659,6 +659,15 @@ fn segments_may_meet(a: &str, b: &str) -> bool {
 /// `exports/EU/**/*.parquet`). File targets (such as `exports/*.csv`) match paths of
 /// compatible depth.
 fn pattern_target_matches_read(pattern: &str, read: &str, is_dir: bool) -> bool {
+    if pattern.is_empty()
+        || read.is_empty()
+        || pattern.contains("://") != read.contains("://")
+        || pattern.starts_with('/') != read.starts_with('/')
+        || crate::share_protocol::is_bare_top_level_wildcard(pattern)
+        || crate::share_protocol::is_bare_top_level_wildcard(read)
+    {
+        return false;
+    }
     let t_parts: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
     let r_parts: Vec<&str> = read.split('/').filter(|p| !p.is_empty()).collect();
     if t_parts.is_empty() || r_parts.is_empty() {
@@ -3956,6 +3965,69 @@ steps:
             !two_blocks_without.left_out.contains("read_item"),
             "inline reader over [a] must preview when exports/a.csv exists: {:?}",
             two_blocks_without.left_out
+        );
+
+        // 7. File-backed `for_each` exporting to a bare `'{{path}}'` destination: an unrelated
+        //    step with plain SQL literals (`WHERE status = 'active'`) and `depends_on: [seed]`
+        //    must stay in preview, while an inner step reading `'{{path}}'` waits in `left_out`.
+        let bare_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(bare_dir.path().join("models")).expect("models");
+        std::fs::write(bare_dir.path().join("paths.txt"), "exports/a.csv\n").unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/seed.sql"),
+            "CREATE OR REPLACE TABLE seed AS SELECT 'active' AS status;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/export_bare.sql"),
+            "COPY (SELECT * FROM seed) TO '{{path}}' (HEADER, FORMAT CSV);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/read_bare.sql"),
+            "CREATE OR REPLACE TABLE bare_rows AS SELECT * FROM read_csv('{{path}}');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("models/unrelated.sql"),
+            "CREATE OR REPLACE TABLE active_rows AS SELECT * FROM seed WHERE status = 'active';\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bare_dir.path().join("arcform.yaml"),
+            "\
+name: bare_template_export
+db: build/p.duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: export_each
+    for_each:
+      file: paths.txt
+      key: path
+    steps:
+      - name: export_bare
+        sql: models/export_bare.sql
+      - name: read_bare
+        sql: models/read_bare.sql
+  - name: unrelated
+    depends_on: [seed]
+    sql: models/unrelated.sql
+",
+        )
+        .unwrap();
+        let bare_without = Without::of(bare_dir.path(), false)
+            .expect("plans bare template export")
+            .expect("export stripped");
+        assert!(
+            !bare_without.left_out.contains("unrelated"),
+            "unrelated step with plain literal and depends_on must not match bare *: {:?}",
+            bare_without.left_out
+        );
+        assert!(
+            bare_without.left_out.contains("read_bare"),
+            "inner reader of same bare '{{{{path}}}}' template must wait in left_out: {:?}",
+            bare_without.left_out
         );
     }
 }
