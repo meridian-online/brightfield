@@ -57,12 +57,12 @@ Under App Sandbox, `HOME` and `TMPDIR` resolve inside the app container, so `arc
 
 ### Protocols beyond the edition
 
-Before a run and on open, `crates/brightfield-shell/src/beyond_edition.rs` walks a Protocol's steps, lifecycle hooks, `connections:`, `secrets:`, and non-DuckDB `engine:` entries. In the managed edition, a Protocol is beyond the edition when it contains:
+Before a run and on open, `crates/brightfield-shell/src/beyond_edition.rs` walks a Protocol's steps (including steps inside blocks, block `only_if:` conditions, and `wait:` steps), lifecycle hooks, `connections:`, `secrets:`, and non-DuckDB `engine:` entries. In the managed edition, a Protocol is beyond the edition when it contains:
 
 - a `command:` step, a shell precondition, or a tool precondition that runs a shell command;
 - an `arc` operator that spawns an outside program (`uv`, `bun` or `uvr`), with `finetype` exempted because `Contents/Helpers/finetype` ships inside the bundle (any operator absent from `beyond_edition::OPERATORS` defaults to restricted rather than running unvetted);
 - a `run_protocol` step whose other Protocol is a folder holding anything in this list, a folder with no Protocol file to read before the run, or a name in the registry (below);
-- an unbundled DuckDB extension declared in `extensions:`, loaded with `LOAD`, or installed with `INSTALL`, or any `FORCE INSTALL`, `UPDATE EXTENSIONS`, non-`core` repository install, `VERSION` clause, or extension file path;
+- an unbundled DuckDB extension declared in `extensions:`, loaded with `LOAD`, or installed with `INSTALL` in a `sql:`, `check:`, or `measure:` file or in an inline `only_if:` or `wait.for.query` expression, or any `FORCE INSTALL`, `UPDATE EXTENSIONS`, non-`core` repository install, `VERSION` clause, or extension file path;
 - a SQL step that copies rows out to an Azure address (`az://`, `azure://`, `azblob://` or `abfss://`), which DuckDB writes through its unbundled `azure` extension. A copy to a local path runs, and so does one to S3, R2 or Google Cloud Storage, through the built-in `httpfs`;
 - a top-level `connections:` or `secrets:` entry (or non-DuckDB `engine:`) whose service type needs an unbundled extension (`motherduck`, `bigquery`, `snowflake`, `athena`, `redshift`, `ai`, `azure`; `duckdb`, `sqlite`, `ducklake`, `postgres`, `mysql`, and `httpfs`-backed secrets run).
 

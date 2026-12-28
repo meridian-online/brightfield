@@ -96,20 +96,38 @@ pub fn steps_changed(before: &str, after: &str) -> Option<(Vec<(String, StepMove
     Some((moves, old != new || reordered))
 }
 
-/// `manifest`'s steps by name, taken out of it.
+/// `manifest`'s steps by name, taken out of it in run order, including steps
+/// nested inside blocks.
 fn take_steps(manifest: &mut Value) -> Vec<(String, Value)> {
     let steps = manifest
         .as_mapping_mut()
         .and_then(|map| map.remove("steps"))
         .and_then(|steps| steps.as_sequence().cloned())
         .unwrap_or_default();
-    steps
-        .into_iter()
-        .map(|step| {
-            let name = step.get("name").and_then(Value::as_str).unwrap_or_default();
-            (name.to_owned(), step)
-        })
-        .collect()
+    let mut out = Vec::new();
+    for mut step in steps {
+        let name = step
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let inner = step
+            .as_mapping_mut()
+            .and_then(|map| map.remove("steps"))
+            .and_then(|steps| steps.as_sequence().cloned());
+        out.push((name, step));
+        if let Some(inner) = inner {
+            for child in inner {
+                let child_name = child
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                out.push((child_name, child));
+            }
+        }
+    }
+    out
 }
 
 /// The names of the steps in the Protocol text `text`, in order, or `None` when

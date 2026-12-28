@@ -257,7 +257,15 @@ fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
         .get("steps")
         .and_then(serde_yaml::Value::as_sequence)
         .into_iter()
-        .flatten();
+        .flatten()
+        .flat_map(|step| {
+            let inner = step
+                .get("steps")
+                .and_then(serde_yaml::Value::as_sequence)
+                .into_iter()
+                .flatten();
+            std::iter::once(step).chain(inner)
+        });
     // A hook is one step, written as a mapping under its name.
     let hooks = ["on_init", "on_success", "on_failure", "on_exit"]
         .into_iter()

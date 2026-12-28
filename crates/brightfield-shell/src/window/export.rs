@@ -306,7 +306,7 @@ fn sql_steps_stale(dir: &Path, manifest: &arc::spec::Manifest) -> bool {
     else {
         return false;
     };
-    for step in manifest.top_level_steps() {
+    for step in manifest.leaves() {
         let Some(sql_path) = step_sql_file(step) else {
             continue;
         };
@@ -347,8 +347,8 @@ fn probe_disk_report_state(dir: &Path, confined: bool, revision: u64) -> CachedR
     let sql_paths: Vec<PathBuf> = manifest
         .as_ref()
         .map(|m| {
-            m.top_level_steps()
-                .iter()
+            m.leaves()
+                .into_iter()
                 .filter_map(|s| step_sql_file(s).map(|rel| dir.join(rel)))
                 .collect()
         })

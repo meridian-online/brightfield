@@ -17,7 +17,7 @@ use serde_yaml::Value;
 
 use crate::design::Mode;
 use crate::edition::{Capability, Edition};
-use crate::manifest_edit::step_path;
+use crate::manifest_edit::step_path_in;
 use crate::operation::{steps_sequence_indent, yaml_scalar};
 use crate::protocol::ui_font;
 
@@ -43,6 +43,8 @@ const WAIT_PER_BACKOFF: f64 = 2.0;
 pub struct StepSettings {
     /// The step.
     pub step: String,
+    /// The block holding this step, when it is inside one.
+    block: Option<String>,
     /// What each of [`SETTING_KEYS`] holds as written, a key with no value as null.
     raw: serde_yaml::Mapping,
     /// The attempts the Protocol's `defaults.retry` gives a step with no retry of its own.
@@ -229,26 +231,42 @@ impl StepSettings {
     /// Why the text does not load as a manifest.
     pub fn read(text: &str, step: &str) -> Result<Option<Self>, String> {
         let manifest = brightfield_protocol::parse_manifest_str(text).map_err(|e| e.to_string())?;
-        let Some(at) = manifest
-            .top_level_steps()
-            .iter()
-            .position(|s| s.name == step)
-        else {
+        let all_steps = manifest.in_run_order();
+        let Some(held) = all_steps.into_iter().find(|s| s.name == step) else {
             return Ok(None);
         };
+        let block = manifest.block_of(step).map(|b| b.name.clone());
         let written: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
-        let written = written
-            .get("steps")
-            .and_then(|steps| steps.get(at))
-            .and_then(Value::as_mapping);
+        let top_steps = written.get("steps").and_then(Value::as_sequence);
+        let written = if let Some(block_name) = block.as_deref() {
+            top_steps
+                .and_then(|seq| {
+                    seq.iter()
+                        .find(|s| s.get("name").and_then(Value::as_str) == Some(block_name))
+                })
+                .and_then(|b| b.get("steps"))
+                .and_then(Value::as_sequence)
+                .and_then(|seq| {
+                    seq.iter()
+                        .find(|s| s.get("name").and_then(Value::as_str) == Some(step))
+                })
+                .and_then(Value::as_mapping)
+        } else {
+            top_steps
+                .and_then(|seq| {
+                    seq.iter()
+                        .find(|s| s.get("name").and_then(Value::as_str) == Some(step))
+                })
+                .and_then(Value::as_mapping)
+        };
         let raw = SETTING_KEYS
             .iter()
             .filter_map(|key| Some((Value::from(*key), written?.get(*key)?.clone())))
             .collect();
-        let held = &manifest.top_level_steps()[at];
         let retry = held.retry.as_ref();
         Ok(Some(Self {
             step: step.to_string(),
+            block,
             raw,
             inherited: manifest
                 .defaults
@@ -389,6 +407,8 @@ pub fn last_run_lines(step: &StepView) -> Vec<String> {
                 Some(SkipReason::PreconditionFresh | SkipReason::PreconditionModifiedAfter) => {
                     "its conditions for skipping held".to_string()
                 }
+                Some(SkipReason::ConditionNo) => "its block's condition said no".to_string(),
+                Some(SkipReason::UpstreamSkipped) => "a step it reads was skipped".to_string(),
                 Some(SkipReason::Other) | None => match step.skip_reason.as_deref() {
                     // Not a reason the contract reader takes as proof of fresh
                     // data, but the step's own conditions all the same.
@@ -618,7 +638,7 @@ impl MakingSettings {
         if wanted == *was {
             return Ok(Vec::new());
         }
-        let at = step_path(step, &[]);
+        let at = step_path_in(self.opened.block.as_deref(), step, &[]);
         let mut edits = Vec::new();
         if wanted.description != was.description {
             let value = (!wanted.description.is_empty()).then(|| yaml_scalar(&wanted.description));
@@ -669,8 +689,8 @@ impl MakingSettings {
         if (wanted.attempts, wanted.wait) == (was.attempts, was.wait) {
             return Vec::new();
         }
-        let step = step_path(&self.opened.step, &[]);
-        let retry = step_path(&self.opened.step, &["retry"]);
+        let step = step_path_in(self.opened.block.as_deref(), &self.opened.step, &[]);
+        let retry = step_path_in(self.opened.block.as_deref(), &self.opened.step, &["retry"]);
         let Some(attempts) = wanted.attempts else {
             return set(&step, "retry", self.opened.holds("retry"), None);
         };
@@ -713,8 +733,12 @@ impl MakingSettings {
 
     /// The edits to the step's conditions, a new one's dash `indent` spaces in.
     fn skip_edits(&self, wanted: &Says, indent: usize) -> Vec<SpecEdit> {
-        let step = step_path(&self.opened.step, &[]);
-        let list = step_path(&self.opened.step, &["preconditions"]);
+        let step = step_path_in(self.opened.block.as_deref(), &self.opened.step, &[]);
+        let list = step_path_in(
+            self.opened.block.as_deref(),
+            &self.opened.step,
+            &["preconditions"],
+        );
         let item = |at: usize| {
             let mut path = list.clone();
             path.push(at.into());

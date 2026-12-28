@@ -343,7 +343,7 @@ fn seam_kind(step: &Step) -> SeamKind {
                 .unwrap_or_else(|| step.name.clone()),
         },
         StepKind::Command => SeamKind::Command,
-        StepKind::Hook | StepKind::Unknown => SeamKind::Opaque,
+        StepKind::Hook | StepKind::Block | StepKind::Wait | StepKind::Unknown => SeamKind::Opaque,
     }
 }
 

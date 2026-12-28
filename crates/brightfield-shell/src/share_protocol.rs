@@ -466,11 +466,11 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // Read SQL files upfront (capped at `MAX_CHECKED_TEXT`) so cross-file writes to an attached
     // inside database are collected once and visible when classifying an `ATTACH` in an earlier
     // step (`a_writable_attached_inside_database_written_in_a_later_model_is_produced`).
+    let steps = manifest.in_run_order();
     let mut sql_texts: HashMap<PathBuf, String> = HashMap::new();
-    let mut step_sql_paths: Vec<Option<PathBuf>> =
-        Vec::with_capacity(manifest.top_level_steps().len());
+    let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(steps.len());
     let mut seen_sql = HashSet::new();
-    for step in manifest.top_level_steps() {
+    for step in &steps {
         let resolved_sql =
             step_sql_file(step).and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
         if let Some(sql_path) = &resolved_sql {
@@ -501,14 +501,37 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         collect_written_catalogs(text, &mut written_catalogs);
     }
 
-    // Walk manifest steps in execution order: operator steps declare remote URLs, local inputs,
-    // and intermediate outputs, and SQL steps name their model files. Each step's `sql:` path is
-    // also checked against the Protocol folder, as `protocol_archive` checks it on unpack.
+    // Walk manifest steps in execution order (blocks and inner steps alike): operator steps
+    // declare remote URLs, local inputs, and intermediate outputs, and SQL steps name their model
+    // files. Each step's `sql:` path, `for_each.file`, `wait.for.file`, and inline `only_if` /
+    // `wait.for.query` file literals are also checked against the Protocol folder, as
+    // `protocol_archive` checks them on unpack.
     let mut processed_sql = HashSet::new();
-    for (step, sql_path) in manifest.top_level_steps().iter().zip(step_sql_paths) {
+    for (step, sql_path) in steps.iter().zip(step_sql_paths) {
         collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
         if let Some(sql_rel) = step_sql_file(step) {
             check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
+        }
+        if let Some(file) = step.for_each.as_ref().and_then(|f| f.file.as_deref()) {
+            check_inline_manifest_file(&canonical_dir, file, true, &produced, &mut builder);
+        }
+        if let Some(file) = step.wait.as_ref().and_then(|w| w.r#for.file.as_deref()) {
+            check_inline_manifest_file(&canonical_dir, file, false, &produced, &mut builder);
+        }
+        for inline_sql in [
+            step.only_if.as_deref(),
+            step.wait.as_ref().and_then(|w| w.r#for.query.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            check_inline_sql_paths(
+                &canonical_dir,
+                inline_sql,
+                &written_catalogs,
+                &mut produced,
+                &mut builder,
+            );
         }
         if let Some(sql_path) = sql_path {
             if processed_sql.insert(sql_path.clone()) {
@@ -964,10 +987,11 @@ fn collect_archive_entries(
         entries,
     )?;
 
-    // 2. Every SQL file named by the manifest (steps and hooks) outside or inside `models/`.
+    // 2. Every SQL file named by the manifest (steps, inner block steps, and hooks) outside or
+    //    inside `models/`.
     let all_steps = manifest
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
         .chain(&manifest.hooks.on_failure)
@@ -1675,11 +1699,11 @@ fn plan_bring_in_edits(
 ) -> Result<Vec<PlannedEdit>, String> {
     let mut edits = Vec::new();
 
-    // 1. Every SQL file inside the Protocol folder (manifest step `sql:` paths + any other `.sql`
-    //    files in the folder).
+    // 1. Every SQL file inside the Protocol folder (manifest step `sql:` paths, including steps
+    //    inside blocks, + any other `.sql` files in the folder).
     let mut sql_paths: Vec<PathBuf> = Vec::new();
     let mut seen_sql: HashSet<PathBuf> = HashSet::new();
-    for step in manifest.top_level_steps() {
+    for step in manifest.leaves() {
         if let Some(sql_rel) = step_sql_file(step) {
             if let Some(sql_path) = resolve_sql_file(canonical_dir, sql_rel) {
                 if sql_path.starts_with(canonical_dir) && seen_sql.insert(sql_path.clone()) {
@@ -1847,7 +1871,7 @@ fn plan_manifest_operator_edit(
         false
     };
 
-    for step in steps {
+    let mut rewrite_step = |step: &mut serde_yaml::Value| {
         let op = step
             .get("op")
             .and_then(serde_yaml::Value::as_str)
@@ -1858,7 +1882,7 @@ fn plan_manifest_operator_edit(
             .get_mut("with")
             .and_then(serde_yaml::Value::as_mapping_mut)
         else {
-            continue;
+            return;
         };
 
         for key in [
@@ -1926,6 +1950,19 @@ fn plan_manifest_operator_edit(
                     }
                 }
             }
+        }
+    };
+
+    for step in steps {
+        if let Some(inner) = step
+            .get_mut("steps")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+        {
+            for child in inner {
+                rewrite_step(child);
+            }
+        } else {
+            rewrite_step(step);
         }
     }
 
@@ -2097,8 +2134,8 @@ fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
         }
     }
     let all_steps = manifest
-        .top_level_steps()
-        .iter()
+        .in_run_order()
+        .into_iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
         .chain(&manifest.hooks.on_failure)
@@ -2117,6 +2154,60 @@ fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
         }
     }
     out
+}
+
+/// Check a file path declared inline in `arcform.yaml` (`for_each.file` or `wait.for.file`).
+/// Paths outside the Protocol folder are refused as blockers because the archive opener refuses
+/// them and `bring_in` does not rewrite block/wait YAML fields.
+fn check_inline_manifest_file(
+    canonical_dir: &Path,
+    file: &str,
+    classify_inside: bool,
+    produced: &Produced,
+    builder: &mut PlanBuilder,
+) {
+    if matches!(classify_uri(file), SourceKind::Remote(_)) {
+        builder.push_remote(file);
+        return;
+    }
+    let candidate = expand_local_path(file, canonical_dir, Path::new(""));
+    let outside = absolute_local(file)
+        || escapes(Path::new(""), file)
+        || !stays_inside_after_symlinks(canonical_dir, &candidate);
+    if outside {
+        builder.push_refused(format!("{file} is outside the Protocol's folder."));
+    } else if classify_inside {
+        classify_source(canonical_dir, Path::new(""), file, produced, builder);
+    }
+}
+
+/// Check file literals read inside inline manifest SQL (`only_if:` or `wait.for.query:`).
+/// Local paths outside the Protocol folder are refused as blockers (matching the archive opener),
+/// while inside paths are classified through `collect_sql_text`.
+fn check_inline_sql_paths(
+    canonical_dir: &Path,
+    sql: &str,
+    written_catalogs: &HashSet<String>,
+    produced: &mut Produced,
+    builder: &mut PlanBuilder,
+) {
+    let mut has_outside = false;
+    for literal in file_literals(sql) {
+        if matches!(classify_uri(&literal), SourceKind::Remote(_)) {
+            continue;
+        }
+        let candidate = expand_local_path(&literal, canonical_dir, Path::new(""));
+        let outside = absolute_local(&literal)
+            || escapes(Path::new(""), &literal)
+            || !stays_inside_after_symlinks(canonical_dir, &candidate);
+        if outside {
+            builder.push_refused(format!("{literal} is outside the Protocol's folder."));
+            has_outside = true;
+        }
+    }
+    if !has_outside {
+        collect_sql_text(canonical_dir, sql, written_catalogs, produced, builder);
+    }
 }
 
 /// Record remote URLs, local inputs, and local intermediate outputs declared by an operator step's

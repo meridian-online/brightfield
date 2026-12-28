@@ -676,6 +676,7 @@ impl MeridianApp {
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
         let item = command.step_item(&crate::operation::steps_sequence_indent(&text))?;
         let path = vec![PathPart::from("steps")];
+        // top level: a new command step appends to the top-level step list (replacing an empty list).
         let edit = if manifest.top_level_steps().is_empty() {
             SpecEdit::Replace {
                 path,
@@ -1132,8 +1133,8 @@ impl MeridianApp {
         // A kept statement's name was fixed when it was kept, and it may be
         // recorded after this view, so the view's steps do not take it.
         let mut taken: std::collections::BTreeSet<String> = manifest
-            .top_level_steps()
-            .iter()
+            .in_run_order()
+            .into_iter()
             .map(|s| s.name.clone())
             .chain(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()))
             .collect();

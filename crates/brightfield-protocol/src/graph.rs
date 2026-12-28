@@ -470,8 +470,8 @@ pub fn load_model_sources(
     manifest_dir: &Path,
 ) -> BTreeMap<StepId, Result<String, String>> {
     manifest
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .filter_map(|step| {
             let model = step
                 .sql
@@ -1503,8 +1503,8 @@ pub fn build_graph(
 ) -> AssetGraph {
     let proto = manifest.name.clone();
     let irs: Vec<StepIr> = manifest
-        .top_level_steps()
-        .iter()
+        .in_run_order()
+        .into_iter()
         .enumerate()
         .map(|(i, s)| decode_step(s, i, sources))
         .collect();
@@ -1539,8 +1539,8 @@ pub fn build_graph_from_reading_unmarked(
         .map(|s| (s.name.as_str(), s))
         .collect();
     let irs: Vec<StepIr> = manifest
-        .top_level_steps()
-        .iter()
+        .in_run_order()
+        .into_iter()
         .enumerate()
         .map(|(i, s)| {
             decode_step_from_reading(
@@ -1564,7 +1564,10 @@ pub fn build_graph_from_reading(
     reading: &arc::spec::ProtocolReading,
 ) -> AssetGraph {
     let mut graph = build_graph_from_reading_unmarked(manifest, reading);
-    badge_marks(&mut graph, &crate::marks::step_marks(reading));
+    badge_marks(
+        &mut graph,
+        &crate::marks::step_marks_for(reading, Some(manifest)),
+    );
     graph
 }
 
@@ -2930,6 +2933,7 @@ steps:
         arc::spec::StepReading {
             name: name.to_string(),
             kind,
+            block: None,
             operator: None,
             statements,
             reads: reads.iter().map(|s| (*s).to_string()).collect(),

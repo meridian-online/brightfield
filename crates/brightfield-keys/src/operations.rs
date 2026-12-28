@@ -1401,6 +1401,15 @@ const OP_OPENDAL_PUT_BUILT: bool = true;
 const OP_ARCHIVE_CREATE_BUILT: bool = true;
 const OP_STATA_WRITE_BUILT: bool = true;
 const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = true;
+const OP_YDF_APPLY_BUILT: bool = false;
+const OP_SKLEARN_LINEAR_BUILT: bool = false;
+const OP_MODEL_STORE_BUILT: bool = false;
+const OP_HMMLEARN_BUILT: bool = false;
+const OP_HIGHS_BUILT: bool = false;
+const OP_SKLEARN_MLP_BUILT: bool = false;
+const OP_RULES_BUILT: bool = false;
+const OP_REDUCE_COLUMNS_BUILT: bool = false;
+const OP_DATABASE_WRITE_BUILT: bool = false;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]
@@ -1728,6 +1737,87 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-google-sheets-write",
                 "Write to Google Sheets",
                 "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
+            ),
+        ),
+        (
+            OP_YDF_APPLY_BUILT,
+            Stage::Model,
+            script_operator(
+                "op-ydf-apply",
+                "Apply a saved decision forest",
+                "Score a Parquet file with a decision forest an earlier YDF step saved, without its training data",
+            ),
+        ),
+        (
+            OP_SKLEARN_LINEAR_BUILT,
+            Stage::Model,
+            script_operator(
+                "op-sklearn-linear",
+                "Train a softmax regression or linear SVM with scikit-learn",
+                "Train a softmax regression or a linear SVM with scikit-learn, and keep the model as a table to read or apply later",
+            ),
+        ),
+        (
+            OP_MODEL_STORE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-model-store",
+                "Save or load a model",
+                "Save a trained model table to a folder, or load one back, refusing a model of another library or version",
+            ),
+        ),
+        (
+            OP_HMMLEARN_BUILT,
+            Stage::Model,
+            script_operator(
+                "op-hmmlearn",
+                "Find hidden states in sequences with hmmlearn",
+                "Fit a hidden Markov model to the sequences in a Parquet file and write the most likely state of each row, and the model and each sequence's log-likelihood when asked",
+            ),
+        ),
+        (
+            OP_HIGHS_BUILT,
+            Stage::Model,
+            script_operator(
+                "op-highs",
+                "Solve an optimisation problem with HiGHS",
+                "Find the best values for a set of decisions under limits, as a linear, mixed-integer or quadratic problem held in Parquet files",
+            ),
+        ),
+        (
+            OP_SKLEARN_MLP_BUILT,
+            Stage::Model,
+            script_operator(
+                "op-sklearn-mlp",
+                "Train a neural network with scikit-learn",
+                "Train a small neural network for classification or regression on a Parquet file with scikit-learn, save it, and write its predictions when asked",
+            ),
+        ),
+        (
+            OP_RULES_BUILT,
+            Stage::Model,
+            script_operator(
+                "op-rules",
+                "Find rules that describe a group",
+                "Find rules that describe a labelled group in a Parquet file, as SQL conditions with their support and precision",
+            ),
+        ),
+        (
+            OP_REDUCE_COLUMNS_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-reduce-columns",
+                "Reduce many columns to a few",
+                "Reduce many numeric columns of a Parquet file to a few with PCA, truncated SVD or t-SNE, keeping the PCA or SVD fit for appended rows",
+            ),
+        ),
+        (
+            OP_DATABASE_WRITE_BUILT,
+            Stage::Publish,
+            table_operator(
+                "op-database-write",
+                "Write to a database",
+                "Write a table to a table in a database, replacing its rows or adding the ones it does not hold yet",
             ),
         ),
     ]

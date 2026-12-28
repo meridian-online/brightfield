@@ -13,7 +13,7 @@ Brightfield's own Protocols are a data file's load followed by steps arc generat
 
 arc publishes one call, `arc::spec::read_protocol`, which reads a Protocol folder without running anything. For each step in run order it returns the step's kind, its operator name and version, each SQL statement with what it reads, creates and changes (or arc's reason for not reading it), and what the step declares under `depends_on:` and `produces:`. It also returns each asset with the step that creates it and the steps that change it. The same reading is `arc protocol read --json` on the command line and the `protocol_read` tool over MCP, so an agent sees what the window sees.
 
-`protocol::load_protocol_through_arc` turns that reading into the Protocol's steps, spine and graph (`brightfield_protocol::build_graph_from_reading`), and adopts the newest run record in the folder when one matches, so a Protocol that has run shows each step's state from that run. Three routes use it, which between them are every route that lays out a Protocol Brightfield did not generate:
+`protocol::load_protocol_through_arc` turns that reading into the Protocol's steps, spine and graph (`brightfield_protocol::build_graph_from_reading`), and adopts the newest run record in the folder when one matches (including `b6/1` records carrying blocks and waits, where `condition_no` and `upstream_skipped` read as not run rather than up to date), so a Protocol that has run shows each step's state from that run. Three routes use it, which between them are every route that lays out a Protocol Brightfield did not generate:
 
 - the open of a manifest that is neither a one-step data file nor Brightfield's generated shape;
 - the restricted open, before the Protocol is trusted;
@@ -69,7 +69,7 @@ Details of the rules:
 
 A step creates an asset when it brings it into being or replaces it whole: `CREATE TABLE`, `CREATE OR REPLACE`, `CREATE VIEW`, `COPY … TO` a file, and a declared `produces:` on an operator or `command:` step. A step changes an asset when it writes into one that already exists: `INSERT` (with `OR REPLACE` or `ON CONFLICT` too), `MERGE`, `UPDATE` and `DELETE`. arc tells the two apart from each statement's own verb.
 
-The ruling was that creation and changing are different. An upsert is a deliberate act, and SQL already says it is one, so "create, then upsert" across two steps is the ordinary shape and carries no mark. This keeps one creator for each asset, so "where did this come from" has one answer. A later `CREATE OR REPLACE` of an asset an earlier step created is a second creator and is marked, because it throws away what the first step made.
+The ruling was that creation and changing are different. An upsert is a deliberate act, and SQL already says it is one, so "create, then upsert" across two steps is the ordinary shape and carries no mark. This keeps one creator for each asset, so "where did this come from" has one answer. A later `CREATE OR REPLACE` of an asset an earlier step created is a second creator and is marked, because it throws away what the first step made, except when each creator sits in its own distinct conditional (`only_if:`) block, where each branch produces the table under its own condition.
 
 A change to a table from outside the Protocol is declared under `depends_on:`. Without the declaration the window cannot tell a deliberate write into an outside table from a step that would fail or write into a previous run's leftovers, so the declaration is what clears the mark.
 

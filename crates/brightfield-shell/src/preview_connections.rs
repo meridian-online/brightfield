@@ -173,7 +173,7 @@ pub(crate) fn op_name(op: &str) -> &str {
 /// Whether `step` is a pipeline step declared in `manifest.steps` (as opposed
 /// to a lifecycle hook).
 fn is_pipeline_step(manifest: &Manifest, step: &Step) -> bool {
-    manifest.top_level_steps().iter().any(|candidate| {
+    manifest.in_run_order().into_iter().any(|candidate| {
         candidate.name == step.name
             && candidate.sql == step.sql
             && candidate.check == step.check
@@ -610,7 +610,7 @@ fn step_declared_write(
 pub fn written_to(manifest: &Manifest, reading: &ProtocolReading, step: &str) -> Option<String> {
     let (all_conns, local_paths) = connection_maps(manifest);
 
-    if let Some(manifest_step) = manifest.top_level_steps().iter().find(|s| s.name == step) {
+    if let Some(manifest_step) = manifest.leaves().into_iter().find(|s| s.name == step) {
         if let Some(conn) = step_declared_write(manifest_step, &all_conns, &local_paths) {
             return Some(conn);
         }

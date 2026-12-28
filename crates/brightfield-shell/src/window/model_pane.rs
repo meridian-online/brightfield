@@ -1593,8 +1593,8 @@ impl MeridianApp {
                             rel.meta.materialised_step.as_deref().and_then(|s| {
                                 let in_manifest =
                                     arc::spec::Manifest::load(&dir).ok().is_some_and(|m| {
-                                        m.top_level_steps()
-                                            .iter()
+                                        m.leaves()
+                                            .into_iter()
                                             .any(|st| st.name.eq_ignore_ascii_case(s))
                                     });
                                 in_manifest.then(|| s.to_string())

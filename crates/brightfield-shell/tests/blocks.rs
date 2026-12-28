@@ -1,0 +1,911 @@
+//! Protocols holding blocks and waits: safety checks, previews, samples, archives, Share,
+//! unknown operators, removal, disk-edit staleness, `b6/1` run adoption, and the guard that
+//! every read of the top-level step list in `crates/*/src` says why.
+
+use std::io::Write as _;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use arc::spec::{Manifest, PathPart};
+use brightfield_protocol::contract::SkipReason;
+use brightfield_protocol::layout::Flow;
+use brightfield_shell::beyond_edition::{self, BeyondEdition, Reason};
+use brightfield_shell::design::Mode;
+use brightfield_shell::edition::Edition;
+use brightfield_shell::node_preview::{self, PreviewPlan, Upstream};
+use brightfield_shell::operation::{self, StepRemoval};
+use brightfield_shell::protocol::{load_protocol_through_arc, ProtocolModel};
+use brightfield_shell::protocol_archive;
+use brightfield_shell::secret_check;
+use brightfield_shell::share_protocol;
+use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_workbench::RunState;
+use sha2::{Digest, Sha256};
+
+use crate::support::harness::runner;
+use crate::support::scenes;
+
+fn open_window(dir: &Path) -> scenes::Window {
+    scenes::scratch();
+    brightfield_shell::trust::Store::current()
+        .trust(dir)
+        .expect("trust fixture protocol");
+    let mut win = scenes::Window::open(Boot::empty());
+    win.settle();
+    win.open_path(dir);
+    win
+}
+
+fn scratch() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("bf-blocks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["config", "history", "db", "protocols", "work", "archives"] {
+            std::fs::create_dir_all(root.join(sub)).expect("scratch subfolder");
+        }
+        let root = std::fs::canonicalize(&root).expect("canonical scratch");
+        std::env::set_var(
+            brightfield_shell::startup::CONFIG_DIR_VAR,
+            root.join("config"),
+        );
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            root.join("protocols"),
+        );
+        std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+        std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+        root
+    })
+}
+
+fn protocol(name: &str, manifest: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = scratch().join("work").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("protocol dir");
+    std::fs::write(dir.join("arcform.yaml"), manifest).expect("manifest");
+    for (rel, content) in files {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("parent dir");
+        }
+        std::fs::write(&path, content).expect("protocol file");
+    }
+    dir
+}
+
+fn zip_protocol(zip_name: &str, top: &str, files: &[(&str, &str)]) -> PathBuf {
+    let zip_path = scratch().join("archives").join(zip_name);
+    let file = std::fs::File::create(&zip_path).expect("zip file");
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (rel, content) in files {
+        writer
+            .start_file(format!("{top}/{rel}"), opts)
+            .expect("start entry");
+        writer.write_all(content.as_bytes()).expect("write entry");
+    }
+    writer.finish().expect("finish zip");
+    zip_path
+}
+
+struct CountingServer {
+    addr: String,
+    hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CountingServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local listener");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = format!("http://{}", listener.local_addr().expect("local addr"));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_bg = Arc::clone(&hits);
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\na\n1\n2\n");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            hits,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for CountingServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Previewing a step after a block that fetches sends no network request: neither when the step
+/// depends on the block's fetch (refused as `CannotSample`) nor when it is independent (run
+/// isolated in a scratch copy without the fetching block).
+#[test]
+fn previewing_a_step_after_a_block_that_fetches_sends_no_request() {
+    let server = CountingServer::start();
+    let url = format!("{}/data.csv", server.addr);
+    let manifest = format!(
+        "name: fetch_block\ndb: build/p.duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: fetch_data\n        op: http_fetch@1\n        with:\n          url: \"{url}\"\n          out: build/data.csv\n  - name: after_dep\n    sql: models/after_dep.sql\n  - name: after_indep\n    sql: models/after_indep.sql\n"
+    );
+    let dir = protocol(
+        "preview_after_fetch_block",
+        &manifest,
+        &[
+            (
+                "models/after_dep.sql",
+                "CREATE OR REPLACE TABLE after_dep AS SELECT * FROM read_csv('build/data.csv');\n",
+            ),
+            (
+                "models/after_indep.sql",
+                "CREATE OR REPLACE TABLE after_indep AS SELECT 42 AS answer;\n",
+            ),
+        ],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("trust");
+    let loaded = Manifest::load(&dir).expect("loads");
+
+    // Case 1: dependent step stands on the fetching block -> CannotSample, zero requests.
+    let dep_needs = Upstream::new(
+        [
+            "gate".to_string(),
+            "fetch_data".to_string(),
+            "after_dep".to_string(),
+        ],
+        ["build/data.csv".to_string()],
+    );
+    assert!(
+        matches!(
+            node_preview::preview_plan(&dir, &loaded, &dep_needs),
+            PreviewPlan::CannotSample { .. }
+        ),
+        "dependent step must not sample a fetch inside a block: {:?}",
+        node_preview::preview_plan(&dir, &loaded, &dep_needs)
+    );
+    let sample_scratch = tempfile::tempdir().expect("scratch");
+    assert!(
+        node_preview::sample_run(&dir, &runner(), sample_scratch.path(), &dep_needs).is_err(),
+        "sample_run refuses a fetch inside a block"
+    );
+    assert_eq!(server.hits(), 0, "dependent preview sent a network request");
+
+    // Case 2: independent step after the fetching block -> Isolated, block stripped, zero requests.
+    let indep_needs = Upstream::new(["after_indep".to_string()], []);
+    assert_eq!(
+        node_preview::preview_plan(&dir, &loaded, &indep_needs),
+        PreviewPlan::Isolated
+    );
+    let isolated_scratch = tempfile::tempdir().expect("scratch");
+    let copy_dir = node_preview::sample_run(&dir, &runner(), isolated_scratch.path(), &indep_needs)
+        .expect("independent step previews in scratch copy without the fetching block");
+    assert!(copy_dir.join("build/p.duckdb").is_file());
+    assert_eq!(server.hits(), 0, "isolated preview sent a network request");
+}
+
+/// A file-writing SQL step and a publishing operator inside a block are each left out of a
+/// preview run so no output file is written, while steps outside the block still run.
+#[test]
+fn a_file_writing_step_or_publisher_inside_a_block_is_left_out_of_a_preview() {
+    // 1. SQL COPY ... TO inside a block.
+    let sql_dir = protocol(
+        "preview_writes_block_sql",
+        "name: block_copy\ndb: build/p.duckdb\nsteps:\n  - name: make_t\n    sql: models/make_t.sql\n  - name: export_gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: write_csv\n        sql: models/write_csv.sql\n",
+        &[
+            (
+                "models/make_t.sql",
+                "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/write_csv.sql",
+                "COPY t TO 'exports/t.csv' (HEADER, DELIMITER ',');\n",
+            ),
+        ],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&sql_dir)
+        .expect("trust");
+    let finished = brightfield_shell::preview_writes::run(&sql_dir, &runner());
+    assert!(
+        finished.succeeded,
+        "preview runs without the block's COPY: {}",
+        finished.log
+    );
+    assert!(
+        !sql_dir.join("exports/t.csv").exists(),
+        "preview must not write the block's CSV"
+    );
+    let inputs = load_protocol_through_arc(
+        &sql_dir,
+        brightfield_shell::run::reading_duckdb().as_deref(),
+    )
+    .expect("reopens through arc");
+    assert!(
+        inputs.run.is_some(),
+        "preview leaving out the block and its inner step is adopted"
+    );
+
+    // 2. Publishing operator (`parquet_export@1`) inside a block.
+    let op_dir = protocol(
+        "preview_writes_block_op",
+        "name: block_pub\ndb: build/p.duckdb\nsteps:\n  - name: make_t\n    sql: models/make_t.sql\n  - name: pub_gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: export_parquet\n        op: parquet_export@1\n        with:\n          input: t\n          dest: exports/t.parquet\n",
+        &[(
+            "models/make_t.sql",
+            "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n",
+        )],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&op_dir)
+        .expect("trust");
+    let finished = brightfield_shell::preview_writes::run(&op_dir, &runner());
+    assert!(
+        finished.succeeded,
+        "preview runs without the block's parquet_export: {}",
+        finished.log
+    );
+    assert!(
+        !op_dir.join("exports/t.parquet").exists(),
+        "preview must not write the block's Parquet file"
+    );
+}
+
+/// A sample check sees a secret declared on a step inside a block.
+#[test]
+fn a_sample_asks_for_an_inner_steps_secret() {
+    let dir = protocol(
+        "sample_secret_in_block",
+        "name: block_secret\ndb: build/p.duckdb\nsteps:\n  - name: local_seed\n    sql: models/seed.sql\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: fetch_private\n        op: http_fetch@1\n        with:\n          url: \"https://example.test/private.csv\"\n          out: build/private.csv\n          headers_env:\n            Authorization: API_TOKEN\n",
+        &[(
+            "models/seed.sql",
+            "CREATE OR REPLACE TABLE seed AS SELECT 1 AS id;\n",
+        )],
+    );
+    let inner_needs = Upstream::new(["fetch_private".to_string()], []);
+    assert!(
+        secret_check::sample_needs_secrets(&dir, &inner_needs),
+        "sample naming an inner secret-bearing step defers for secrets"
+    );
+    let block_needs = Upstream::new(["gate".to_string()], []);
+    assert!(
+        secret_check::sample_needs_secrets(&dir, &block_needs),
+        "sample naming a block holding a secret-bearing step defers for secrets"
+    );
+    let unrelated_needs = Upstream::new(["local_seed".to_string()], []);
+    assert!(
+        !secret_check::sample_needs_secrets(&dir, &unrelated_needs),
+        "unrelated local step does not need the block's secret"
+    );
+}
+
+/// Both the archive opener and Share refuse paths outside the Protocol folder or on another Mac
+/// in: an inner step's SQL, `for_each.file`, `wait.for.file`, and inline SQL in `only_if` or
+/// `wait.for.query`.
+#[test]
+fn archive_and_share_refuse_outside_paths_in_blocks_and_waits() {
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let cases: [Case<'_>; 9] = [
+        (
+            "inner_sql_rel",
+            "name: p\nsteps:\n  - name: g\n    only_if: \"SELECT true\"\n    steps:\n      - name: s\n        sql: ../outside.sql\n",
+            &[],
+        ),
+        (
+            "inner_sql_abs",
+            "name: p\nsteps:\n  - name: g\n    only_if: \"SELECT true\"\n    steps:\n      - name: s\n        sql: /Users/someone/outside.sql\n",
+            &[],
+        ),
+        (
+            "for_each_file_rel",
+            "name: p\nsteps:\n  - name: g\n    for_each:\n      file: ../tickers.csv\n      key: ticker\n    steps:\n      - name: s\n        sql: models/s.sql\n",
+            &[("models/s.sql", "CREATE TABLE t AS SELECT 1 AS id;\n")],
+        ),
+        (
+            "for_each_file_abs",
+            "name: p\nsteps:\n  - name: g\n    for_each:\n      file: /Users/someone/tickers.csv\n      key: ticker\n    steps:\n      - name: s\n        sql: models/s.sql\n",
+            &[("models/s.sql", "CREATE TABLE t AS SELECT 1 AS id;\n")],
+        ),
+        (
+            "for_each_file_tilde",
+            "name: p\nsteps:\n  - name: g\n    for_each:\n      file: ~/tickers.csv\n      key: ticker\n    steps:\n      - name: s\n        sql: models/s.sql\n",
+            &[("models/s.sql", "CREATE TABLE t AS SELECT 1 AS id;\n")],
+        ),
+        (
+            "wait_file_rel",
+            "name: p\nsteps:\n  - name: w\n    wait:\n      for:\n        file: ../ready.flag\n      at_most_sec: 10\n",
+            &[],
+        ),
+        (
+            "wait_file_abs",
+            "name: p\nsteps:\n  - name: w\n    wait:\n      for:\n        file: /Users/someone/ready.flag\n      at_most_sec: 10\n",
+            &[],
+        ),
+        (
+            "only_if_query_outside",
+            "name: p\nsteps:\n  - name: g\n    only_if: \"SELECT count(*) > 0 FROM read_csv('../ext.csv')\"\n    steps:\n      - name: s\n        sql: models/s.sql\n",
+            &[("models/s.sql", "CREATE TABLE t AS SELECT 1 AS id;\n")],
+        ),
+        (
+            "wait_query_abs",
+            "name: p\nsteps:\n  - name: w\n    wait:\n      for:\n        query: \"SELECT count(*) > 0 FROM read_csv('/Users/someone/ext.csv')\"\n      at_most_sec: 10\n",
+            &[],
+        ),
+    ];
+
+    for (label, manifest, files) in cases {
+        let mut zip_files = vec![("arcform.yaml", manifest)];
+        zip_files.extend(files.iter().copied());
+        let zip_path = zip_protocol(&format!("{label}.zip"), label, &zip_files);
+        let unpack_into = tempfile::tempdir().expect("unpack dir");
+        let err = protocol_archive::unpack(&zip_path, unpack_into.path())
+            .expect_err(&format!("{label}: archive unpack must refuse outside path"));
+        assert!(
+            err.contains("outside the Protocol's folder")
+                || err.contains("a place on the Mac")
+                || err.contains("is a path inside the Protocol's folder"),
+            "{label}: unexpected archive error: {err}"
+        );
+
+        let dir = protocol(&format!("share_{label}"), manifest, files);
+        match share_protocol::plan(&dir) {
+            Ok(plan) => assert!(
+                plan.blocker().is_some(),
+                "{label}: Share must refuse outside path, got plan: {plan:?}"
+            ),
+            Err(err) => assert!(
+                err.contains("is a path inside the Protocol's folder"),
+                "{label}: unexpected Share error: {err}"
+            ),
+        }
+    }
+}
+
+/// A shared archive holds SQL files named by inner steps of a block, including `checks/` files
+/// outside `models/`.
+#[test]
+fn a_shared_copy_holds_an_inner_steps_sql_and_checks_file() {
+    let dir = protocol(
+        "share_block_inner_files",
+        "name: block_share\ndb: build/p.duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: build_t\n        sql: sql/build_t.sql\n      - name: check_t\n        check: checks/check_t.sql\n        risk: empty rows\n",
+        &[
+            ("sql/build_t.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n"),
+            ("checks/check_t.sql", "SELECT * FROM t WHERE id IS NULL;\n"),
+        ],
+    );
+    let plan = share_protocol::plan(&dir).expect("share plan");
+    assert_eq!(plan.blocker(), None, "clean block protocol can travel");
+    let out_zip = scratch().join("archives/block_share.zip");
+    share_protocol::write_archive(&dir, &out_zip).expect("writes archive");
+
+    let file = std::fs::File::open(&out_zip).expect("open archive");
+    let mut archive = zip::ZipArchive::new(file).expect("read archive");
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with("/sql/build_t.sql")),
+        "missing inner SQL file in {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("/checks/check_t.sql")),
+        "missing inner checks/ file in {names:?}"
+    );
+}
+
+/// An unknown operator inside a block opens the Protocol restricted, naming the step and
+/// pointing to a newer Brightfield.
+#[test]
+fn an_unknown_operator_inside_a_block_opens_restricted() {
+    let dir = protocol(
+        "unknown_op_in_block",
+        "name: block_future\nengine: duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: geocode_places\n        op: geocode@1\n        depends_on: [places]\n        produces: [located]\n",
+        &[],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("trust");
+
+    let found = beyond_edition::of_folder(&dir, Edition::Full)
+        .expect("unknown operator in block is beyond every edition");
+    assert_eq!(
+        found,
+        BeyondEdition {
+            step: "geocode_places".into(),
+            reason: Reason::UnknownOperator("geocode@1".into()),
+        }
+    );
+
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+    let ctx = egui::Context::default();
+    app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    let restricted = app
+        .restricted()
+        .expect("Protocol with unknown operator in block opens restricted");
+    let beyond = restricted.beyond.clone().expect("held for the step");
+    assert_eq!(beyond.step, "geocode_places");
+    assert!(beyond.wants_newer());
+    assert!(!restricted.offers_trust());
+}
+
+/// Removing an inner step removes that step and its model file while keeping the block and its
+/// sibling step intact.
+#[test]
+fn removing_an_inner_step_removes_that_step() {
+    let dir = protocol(
+        "remove_inner_step",
+        "name: block_rm\nengine: duckdb\nsteps:\n  - name: gate\n    only_if: \"SELECT true\"\n    steps:\n      - name: keep_me\n        sql: models/keep_me.sql\n      - name: drop_me\n        sql: models/drop_me.sql\n",
+        &[
+            (
+                "models/keep_me.sql",
+                "CREATE OR REPLACE TABLE a AS SELECT 1 AS x;\n",
+            ),
+            (
+                "models/drop_me.sql",
+                "CREATE OR REPLACE TABLE b AS SELECT 2 AS y;\n",
+            ),
+        ],
+    );
+    let before = Manifest::load(&dir).expect("loads before");
+    assert_eq!(
+        operation::step_path(&before, "drop_me"),
+        Some(vec![
+            PathPart::from("steps"),
+            PathPart::Named("gate".to_string()),
+            PathPart::from("steps"),
+            PathPart::Named("drop_me".to_string()),
+        ])
+    );
+
+    let res = operation::remove_step(&runner(), &dir, "drop_me").expect("removes inner step");
+    assert_eq!(res, StepRemoval::Removed { left_behind: None });
+
+    let after = Manifest::load(&dir).expect("loads after");
+    let leaf_names: Vec<&str> = after.leaves().iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(leaf_names, ["keep_me"]);
+    assert!(dir.join("models/keep_me.sql").is_file());
+    assert!(!dir.join("models/drop_me.sql").exists());
+}
+
+/// A hand-written `b6/1` run log in Task 4's shape is adopted, with a step skipped by
+/// `condition_no` (or `upstream_skipped`) read as not run, never as up to date; and editing an
+/// inner step's SQL on disk marks the run out of date.
+#[test]
+fn b6_log_is_adopted_condition_no_is_not_up_to_date_and_inner_sql_edit_marks_stale() {
+    let prices_sql = "CREATE OR REPLACE TABLE prices AS SELECT 1 AS p;\n";
+    let report_sql = "CREATE OR REPLACE TABLE report AS SELECT * FROM prices;\n";
+    let manifest_text = "name: cond_run\ndb: build/p.duckdb\nsteps:\n  - name: if_prices\n    only_if: \"SELECT true\"\n    steps:\n      - name: prices\n        sql: models/prices.sql\n  - name: report\n    sql: models/report.sql\n";
+    let dir = protocol(
+        "b6_adopt_and_stale",
+        manifest_text,
+        &[
+            ("models/prices.sql", prices_sql),
+            ("models/report.sql", report_sql),
+        ],
+    );
+    let manifest_sha = format!("{:x}", Sha256::digest(manifest_text.as_bytes()));
+    let runs_dir = dir.join("build/.arcform/runs");
+    std::fs::create_dir_all(&runs_dir).expect("runs dir");
+
+    // 1. Hand-written b6/1 run log where `if_prices` evaluated to false.
+    let skipped_log = serde_json::json!({
+        "contract_version": "b6/1",
+        "run": {
+            "run_id": "20261228-000001",
+            "protocol": {
+                "name": "cond_run",
+                "manifest_sha256": manifest_sha
+            },
+            "outcome": "success",
+            "checks": { "passed": 0, "warned": 0, "failed": 0, "not_run": 0 }
+        },
+        "assets": [
+            {
+                "id": "table:prices",
+                "kind": "table",
+                "name": "prices",
+                "produced_by": "prices",
+                "consumed_by": ["report"],
+                "from_earlier_run": "2026-12-27T10:00:00Z"
+            },
+            {
+                "id": "table:report",
+                "kind": "table",
+                "name": "report",
+                "produced_by": "report",
+                "consumed_by": []
+            }
+        ],
+        "steps": [
+            {
+                "name": "if_prices",
+                "kind": "block",
+                "status": { "state": "success" },
+                "block_info": {
+                    "condition": { "sql_text": "SELECT true", "answer": false }
+                }
+            },
+            {
+                "name": "prices",
+                "kind": "sql",
+                "block": "if_prices",
+                "sql": { "model_path": "models/prices.sql", "sql_text": prices_sql },
+                "status": { "state": "skipped", "skip_reason": "condition_no" }
+            },
+            {
+                "name": "report",
+                "kind": "sql",
+                "sql": { "model_path": "models/report.sql", "sql_text": report_sql },
+                "status": { "state": "skipped", "skip_reason": "upstream_skipped" }
+            }
+        ]
+    });
+    std::fs::write(
+        runs_dir.join("20261228-000001.json"),
+        serde_json::to_string_pretty(&skipped_log).unwrap(),
+    )
+    .expect("write b6 log");
+
+    let inputs =
+        load_protocol_through_arc(&dir, brightfield_shell::run::reading_duckdb().as_deref())
+            .expect("loads with b6 log");
+    assert!(inputs.run.is_some(), "b6/1 run log must be adopted");
+    let prices_view = inputs.steps.get("prices").expect("prices step recorded");
+    assert_eq!(
+        prices_view.skip_reason_kind(),
+        Some(SkipReason::ConditionNo)
+    );
+    let report_view = inputs.steps.get("report").expect("report step recorded");
+    assert_eq!(
+        report_view.skip_reason_kind(),
+        Some(SkipReason::UpstreamSkipped)
+    );
+
+    let model = ProtocolModel::new(inputs, Flow::Vertical);
+    assert_eq!(
+        model.step_run_state("prices"),
+        RunState::NeverRun,
+        "condition_no must read as not run, never up to date"
+    );
+    assert_eq!(
+        model.step_run_state("report"),
+        RunState::NeverRun,
+        "upstream_skipped must read as not run, never up to date"
+    );
+    for row in model.sheet().rows() {
+        if row.name == "prices" || row.name == "report" {
+            assert_ne!(
+                row.status,
+                brightfield_protocol::UP_TO_DATE,
+                "{} must not read up to date",
+                row.name
+            );
+        }
+    }
+
+    // 2. Write a newer b6/1 run log where `prices` succeeded, verify Fresh, then edit inner SQL.
+    let ok_log = serde_json::json!({
+        "contract_version": "b6/1",
+        "run": {
+            "run_id": "20261228-000002",
+            "protocol": {
+                "name": "cond_run",
+                "manifest_sha256": manifest_sha
+            },
+            "started_at": "2026-12-28T00:00:00Z",
+            "finished_at": "2026-12-28T00:00:01Z",
+            "outcome": "success"
+        },
+        "assets": [
+            {
+                "id": "table:prices",
+                "kind": "table",
+                "name": "prices",
+                "produced_by": "prices",
+                "consumed_by": ["report"]
+            },
+            {
+                "id": "table:report",
+                "kind": "table",
+                "name": "report",
+                "produced_by": "report",
+                "consumed_by": []
+            }
+        ],
+        "steps": [
+            {
+                "name": "if_prices",
+                "kind": "block",
+                "status": { "state": "success" },
+                "block_info": {
+                    "condition": { "sql_text": "SELECT true", "answer": true }
+                }
+            },
+            {
+                "name": "prices",
+                "kind": "sql",
+                "block": "if_prices",
+                "sql": { "model_path": "models/prices.sql", "sql_text": prices_sql },
+                "status": { "state": "success" }
+            },
+            {
+                "name": "report",
+                "kind": "sql",
+                "sql": { "model_path": "models/report.sql", "sql_text": report_sql },
+                "status": { "state": "success" }
+            }
+        ]
+    });
+    std::fs::write(
+        runs_dir.join("20261228-000002.json"),
+        serde_json::to_string_pretty(&ok_log).unwrap(),
+    )
+    .expect("write ok b6 log");
+
+    let fresh_inputs =
+        load_protocol_through_arc(&dir, brightfield_shell::run::reading_duckdb().as_deref())
+            .expect("loads ok b6 log");
+    let fresh_model = ProtocolModel::new(fresh_inputs, Flow::Vertical);
+    assert_eq!(fresh_model.step_run_state("prices"), RunState::Fresh);
+    assert_eq!(fresh_model.step_run_state("report"), RunState::Fresh);
+
+    // Before editing the inner step's SQL, Share sees the run as fresh (Save is available).
+    let mut win = open_window(&dir);
+    win.choose(brightfield_shell::window::SHARE_PROTOCOL);
+    assert_eq!(win.app.open_overlay(), Some("share-protocol"));
+    let fresh_drawn = win
+        .app
+        .share_dialog_drawn()
+        .expect("share dialog drew before edit")
+        .clone();
+    assert_eq!(
+        fresh_drawn.save_unavailable, None,
+        "fresh b6/1 run lets Share save before the inner SQL is edited"
+    );
+    win.press("escape");
+
+    // Edit the inner step's SQL on disk -> both Share's disk check and `load_model_sources` +
+    // `mark_stale_edits` detect the inner step edit and mark the run out of date.
+    std::fs::write(
+        dir.join("models/prices.sql"),
+        "CREATE OR REPLACE TABLE prices AS SELECT 2 AS p;\n",
+    )
+    .expect("edit inner sql");
+
+    win.choose(brightfield_shell::window::SHARE_PROTOCOL);
+    assert_eq!(win.app.open_overlay(), Some("share-protocol"));
+    let stale_drawn = win
+        .app
+        .share_dialog_drawn()
+        .expect("share dialog drew after edit")
+        .clone();
+    assert_eq!(
+        stale_drawn.save_unavailable.as_deref(),
+        Some("Run the Protocol to share it."),
+        "editing an inner step's SQL on disk marks the run out of date for Share"
+    );
+
+    let manifest = Manifest::load(&dir).expect("manifest loads");
+    let disk_sql: std::collections::BTreeMap<String, String> =
+        brightfield_protocol::graph::load_model_sources(&manifest, &dir)
+            .into_iter()
+            .filter_map(|(k, v)| v.ok().map(|s| (k, s)))
+            .collect();
+    assert!(
+        disk_sql.contains_key("prices"),
+        "load_model_sources must include inner steps"
+    );
+    let mut stale_inputs =
+        load_protocol_through_arc(&dir, brightfield_shell::run::reading_duckdb().as_deref())
+            .expect("reloads after inner SQL edit");
+    stale_inputs.mark_stale_edits(&disk_sql);
+    let stale_model = ProtocolModel::new(stale_inputs, Flow::Vertical);
+    assert_eq!(
+        stale_model.step_run_state("prices"),
+        RunState::StaleOwnEdit,
+        "editing an inner step's SQL marks it out of date"
+    );
+    assert_eq!(
+        stale_model.step_run_state("report"),
+        RunState::StaleUpstream,
+        "downstream step of an edited inner step is dragged stale"
+    );
+}
+
+/// Two conditional blocks making the same table do not raise `SecondCreator`.
+#[test]
+fn two_conditional_blocks_creating_one_table_carry_no_second_creator_mark() {
+    let dir = protocol(
+        "two_cond_creators",
+        "name: branches\nengine: duckdb\nsteps:\n  - name: from_api\n    only_if: \"SELECT true\"\n    steps:\n      - name: make_api\n        sql: models/make_api.sql\n  - name: from_file\n    only_if: \"SELECT false\"\n    steps:\n      - name: make_file\n        sql: models/make_file.sql\n",
+        &[
+            (
+                "models/make_api.sql",
+                "CREATE OR REPLACE TABLE t AS SELECT 1 AS id;\n",
+            ),
+            (
+                "models/make_file.sql",
+                "CREATE OR REPLACE TABLE t AS SELECT 2 AS id;\n",
+            ),
+        ],
+    );
+    let manifest = Manifest::load(&dir).expect("loads");
+    let reading =
+        arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default()).expect("arc reads");
+    let marks = brightfield_protocol::marks::step_marks_for(&reading, Some(&manifest));
+    assert!(
+        marks.is_empty(),
+        "two distinct conditional blocks making one table must not raise SecondCreator: {marks:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Guard: every read of `top_level_steps` / `top_level_steps_mut` in `crates/*/src`
+// explains why with a `// top level: ` comment on its line or one of the three above.
+// ---------------------------------------------------------------------------
+
+const TOP_LEVEL_WHY: &str = "// top level: ";
+
+fn opens_tests(lines: &[&str], at: usize) -> bool {
+    let line = lines[at].trim();
+    (line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test"))
+        && lines
+            .get(at + 1)
+            .is_some_and(|next| next.trim_start().starts_with("mod "))
+}
+
+fn unexplained_reads(file: &str, source: &str) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    let tests_start = (0..lines.len())
+        .position(|at| opens_tests(&lines, at))
+        .unwrap_or(lines.len());
+    let is_read = |line: &str| {
+        let code = line.trim_start();
+        if code.starts_with("//") {
+            return false;
+        }
+        ["top_level_steps(", "top_level_steps_mut("]
+            .iter()
+            .any(|call| {
+                code.match_indices(call)
+                    .any(|(at, _)| !code[..at].trim_end().ends_with("fn"))
+            })
+    };
+    (0..tests_start)
+        .filter(|at| is_read(lines[*at]))
+        .filter(|at| {
+            !lines[at.saturating_sub(3)..=*at]
+                .iter()
+                .any(|line| line.contains(TOP_LEVEL_WHY))
+        })
+        .map(|at| format!("{file}:{}", at + 1))
+        .collect()
+}
+
+fn test_modules(path: &Path, source: &str) -> Vec<PathBuf> {
+    let lines: Vec<&str> = source.lines().collect();
+    let stem = path.file_stem().unwrap().to_string_lossy();
+    let folder = if ["mod", "lib", "main"].contains(&stem.as_ref()) {
+        path.parent().unwrap().to_path_buf()
+    } else {
+        path.with_extension("")
+    };
+    (0..lines.len())
+        .filter(|at| opens_tests(&lines, *at))
+        .filter_map(|at| {
+            lines[at + 1]
+                .trim()
+                .strip_prefix("mod ")?
+                .strip_suffix(';')
+                .map(str::trim)
+        })
+        .flat_map(|name| [folder.join(format!("{name}.rs")), folder.join(name)])
+        .collect()
+}
+
+fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn the_guard_catches_an_unexplained_read() {
+    let one_line_bad = "fn f(m: &Manifest) { let _ = m.top_level_steps(); }\n";
+    assert_eq!(unexplained_reads("a.rs", one_line_bad), vec!["a.rs:1"]);
+
+    let one_line_ok =
+        "// top level: inspects flat shape\nfn f(m: &Manifest) { let _ = m.top_level_steps(); }\n";
+    assert!(unexplained_reads("a.rs", one_line_ok).is_empty());
+
+    let split_bad =
+        "fn f(m: &Manifest) {\n    let _ = m\n        .top_level_steps()\n        .len();\n}\n";
+    assert_eq!(unexplained_reads("b.rs", split_bad), vec!["b.rs:3"]);
+
+    let split_ok = "fn f(m: &Manifest) {\n    // top level: inspects flat shape\n    let _ = m\n        .top_level_steps()\n        .len();\n}\n";
+    assert!(unexplained_reads("b.rs", split_ok).is_empty());
+}
+
+#[test]
+fn every_read_of_the_top_level_list_says_why() {
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let crates_dir = workspace_root.join("crates");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&crates_dir)
+        .expect("crates dir")
+        .flatten()
+    {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    files.sort();
+    assert!(
+        files.len() > 50,
+        "workspace crate sources not found under {}",
+        crates_dir.display()
+    );
+    let sources: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(&path).unwrap();
+            (path, source)
+        })
+        .collect();
+    let tests: Vec<PathBuf> = sources
+        .iter()
+        .flat_map(|(path, source)| test_modules(path, source))
+        .collect();
+    let mut unexplained = Vec::new();
+    for (path, source) in &sources {
+        if tests.iter().any(|test| path.starts_with(test)) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(workspace_root)
+            .unwrap()
+            .display()
+            .to_string();
+        unexplained.extend(unexplained_reads(&rel, source));
+    }
+    assert!(
+        unexplained.is_empty(),
+        "reads of `top_level_steps` / `top_level_steps_mut` without a `{TOP_LEVEL_WHY}` comment:\n{}",
+        unexplained.join("\n")
+    );
+}

@@ -1302,7 +1302,7 @@ fn canonical_dir_key(path: &Path) -> PathBuf {
 fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, String)> {
     let manifest_text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
     let manifest: arc::spec::Manifest = serde_yaml::from_str(&manifest_text).ok()?;
-    let entry = manifest.top_level_steps().iter().find(|s| s.name == step)?;
+    let entry = manifest.leaves().into_iter().find(|s| s.name == step)?;
     let rel = entry
         .sql
         .as_deref()
@@ -1417,7 +1417,7 @@ impl MeridianApp {
             return true;
         };
         arc::spec::Manifest::load(&dir)
-            .is_ok_and(|m| m.top_level_steps().iter().all(|s| s.name != step))
+            .is_ok_and(|m| m.in_run_order().into_iter().all(|s| s.name != step))
     }
 
     /// Drop buffers and side-state for steps absent from both the Protocol

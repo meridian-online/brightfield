@@ -840,7 +840,7 @@ impl MeridianApp {
                 .ok()
                 .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
                 .and_then(|manifest| {
-                    let step = manifest.top_level_steps().iter().find(|s| s.name == name)?;
+                    let step = manifest.leaves().into_iter().find(|s| s.name == name)?;
                     std::fs::read_to_string(dir.join(step.sql.as_ref()?)).ok()
                 });
             self.step_sql_read = Some((name.clone(), dir.clone(), text));

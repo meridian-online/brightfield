@@ -1455,6 +1455,7 @@ pub fn record_check(
         &brightfield_protocol::HistoryStore::Arcform,
         dir,
     );
+    // top level: a new check step appends to the top-level step list (replacing an empty list).
     let out = if manifest.top_level_steps().is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
@@ -1530,6 +1531,59 @@ pub const CHANGED_MEANWHILE: &str = "The Protocol changed while the step was bei
 ///
 /// Why the manifest could not be read before the delete, arc's refusal without its `error: `
 /// prefix, or [`CHANGED_MEANWHILE`] when the delete was refused and the manifest was put back.
+/// The `SpecEdit` path to the step (or block) named `step` in `manifest`:
+/// `steps[name=<step>]` for a top-level entry, and
+/// `steps[name=<block>].steps[name=<step>]` for a step inside a block.
+/// `None` when `manifest` holds no such step.
+#[must_use]
+pub fn step_path(manifest: &arc::spec::Manifest, step: &str) -> Option<Vec<arc::spec::PathPart>> {
+    if let Some(block) = manifest.block_of(step) {
+        return Some(vec![
+            arc::spec::PathPart::from("steps"),
+            arc::spec::PathPart::Named(block.name.clone()),
+            arc::spec::PathPart::from("steps"),
+            arc::spec::PathPart::Named(step.to_string()),
+        ]);
+    }
+    // top level: checks whether `step` is a top-level step or block after checking nested steps.
+    manifest
+        .top_level_steps()
+        .iter()
+        .any(|s| s.name == step)
+        .then(|| {
+            vec![
+                arc::spec::PathPart::from("steps"),
+                arc::spec::PathPart::Named(step.to_string()),
+            ]
+        })
+}
+
+/// Format a `PathPart` slice as the `arc edit-protocol` CLI path string.
+fn cli_path(parts: &[arc::spec::PathPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            arc::spec::PathPart::Key(k) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(k);
+            }
+            arc::spec::PathPart::Index(i) => {
+                out.push('[');
+                out.push_str(&i.to_string());
+                out.push(']');
+            }
+            arc::spec::PathPart::Named(name) => {
+                out.push_str("[name=");
+                out.push_str(name);
+                out.push(']');
+            }
+        }
+    }
+    out
+}
+
 pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemoval, String> {
     let manifest_path = dir.join("arcform.yaml");
     let read = || -> Result<brightfield_protocol::Manifest, String> {
@@ -1539,43 +1593,71 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    let Some(at) = before.top_level_steps().iter().position(|s| s.name == name) else {
+    let Some(parts) = step_path(&before, name) else {
         return Ok(StepRemoval::Gone);
     };
+    let before_steps = before.in_run_order();
+    // Removing a block removes both the block and its inner steps.
+    let removed_names: std::collections::BTreeSet<&str> = before_steps
+        .iter()
+        .filter(|s| {
+            s.name == name
+                || before
+                    .block_of(&s.name)
+                    .is_some_and(|block| block.name == name)
+        })
+        .map(|s| s.name.as_str())
+        .collect();
     // The history as it stands, so the entries arc's delete adds are known for its own.
     let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
         &brightfield_protocol::HistoryStore::Arcform,
         dir,
     );
     let history_before = history_ids(runner, dir);
-    let path = format!("steps[{at}]");
+    let path = cli_path(&parts);
     let out = arc_with_args(runner, dir, &["edit-protocol", "delete", &path]);
     if !out.succeeded {
+        // Another writer may have removed or renamed the step between our read
+        // and arc's delete by name; report the concurrent edit plainly.
+        if read()
+            .ok()
+            .is_some_and(|now| step_path(&now, name).is_none())
+        {
+            return Err(CHANGED_MEANWHILE.to_string());
+        }
         return Err(refusal(&out.stderr));
     }
     let after = read().ok();
-    let expected: Vec<&str> = before
-        .top_level_steps()
+    let expected: Vec<&str> = before_steps
         .iter()
         .map(|s| s.name.as_str())
-        .filter(|n| *n != name)
+        .filter(|n| !removed_names.contains(*n))
         .collect();
     if let Some(after) = &after {
-        let left: Vec<&str> = after
-            .top_level_steps()
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect();
+        let after_steps = after.in_run_order();
+        let left: Vec<&str> = after_steps.iter().map(|s| s.name.as_str()).collect();
         if left == expected {
-            let model = before.top_level_steps()[at]
-                .sql
-                .as_deref()
-                .or(before.top_level_steps()[at].check.as_deref());
-            let still_named = after
-                .top_level_steps()
+            let mut left_behind = None;
+            for step in before_steps
                 .iter()
-                .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
-            let left_behind = delete_model(dir, model.filter(|_| !still_named));
+                .filter(|s| removed_names.contains(s.name.as_str()))
+            {
+                let model = step
+                    .sql
+                    .as_deref()
+                    .or(step.check.as_deref())
+                    .or(step.measure.as_deref());
+                let still_named = after_steps.iter().any(|s| {
+                    s.sql.as_deref() == model
+                        || s.check.as_deref() == model
+                        || s.measure.as_deref() == model
+                });
+                if let Some(why) = delete_model(dir, model.filter(|_| !still_named)) {
+                    if left_behind.is_none() {
+                        left_behind = Some(why);
+                    }
+                }
+            }
             snap.finish();
             return Ok(StepRemoval::Removed { left_behind });
         }
@@ -1584,10 +1666,10 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
         return Err(CHANGED_MEANWHILE.to_string());
     }
     let missing = after.map(|after| {
-        before
-            .top_level_steps()
+        let after_steps = after.in_run_order();
+        before_steps
             .iter()
-            .filter(|s| !after.top_level_steps().iter().any(|a| a.name == s.name))
+            .filter(|s| !after_steps.iter().any(|a| a.name == s.name))
             .map(|s| s.name.clone())
             .collect::<Vec<_>>()
     });

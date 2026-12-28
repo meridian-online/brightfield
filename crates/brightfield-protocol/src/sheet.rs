@@ -173,6 +173,8 @@ fn step_kind_label(kind: crate::contract::StepKind) -> &'static str {
         StepKind::Hook => "hook",
         StepKind::Check => "check",
         StepKind::Measure => "measure",
+        StepKind::Block => "block",
+        StepKind::Wait => "wait",
         StepKind::Unknown => "?",
     }
 }

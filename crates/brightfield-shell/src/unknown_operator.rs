@@ -31,7 +31,7 @@ use serde_yaml::{Mapping, Value};
 const HOOKS: &[&str] = &["on_init", "on_success", "on_failure", "on_exit"];
 
 /// The step keys that make a step something other than an operator step.
-const OTHER_KINDS: &[&str] = &["sql", "command", "check", "measure"];
+const OTHER_KINDS: &[&str] = &["sql", "command", "check", "measure", "wait", "steps"];
 
 /// The step keys that name a SQL file in the Protocol's folder.
 const SQL_KEYS: &[&str] = &["sql", "check", "measure"];
@@ -286,7 +286,23 @@ fn steps_mut(raw: &mut Value) -> Vec<&mut Mapping> {
     steps
 }
 
-/// The pipeline steps of the manifest `raw`, and its hooks, as YAML mappings.
+/// Collect every leaf step mapping from a YAML `steps:` sequence, descending into blocks.
+fn collect_step_mappings<'a>(seq: &'a mut [Value], out: &mut Vec<&'a mut Mapping>) {
+    for item in seq {
+        let Some(map) = item.as_mapping_mut() else {
+            continue;
+        };
+        if map.contains_key("steps") {
+            if let Some(Value::Sequence(inner)) = map.get_mut("steps") {
+                collect_step_mappings(inner, out);
+            }
+        } else {
+            out.push(map);
+        }
+    }
+}
+
+/// The pipeline steps of the manifest `raw` (descending into blocks), and its hooks, as YAML mappings.
 fn parts_mut(raw: &mut Value) -> (Vec<&mut Mapping>, Vec<&mut Mapping>) {
     let Some(top) = raw.as_mapping_mut() else {
         return (Vec::new(), Vec::new());
@@ -300,10 +316,10 @@ fn parts_mut(raw: &mut Value) -> (Vec<&mut Mapping>, Vec<&mut Mapping>) {
             _ => {}
         }
     }
-    let steps = steps
-        .and_then(Value::as_sequence_mut)
-        .map(|seq| seq.iter_mut().filter_map(Value::as_mapping_mut).collect())
-        .unwrap_or_default();
+    let mut leaf_steps = Vec::new();
+    if let Some(seq) = steps.and_then(Value::as_sequence_mut) {
+        collect_step_mappings(seq, &mut leaf_steps);
+    }
     let mut found = Vec::new();
     if let Some(hooks) = hooks.and_then(Value::as_mapping_mut) {
         for (key, value) in hooks.iter_mut() {
@@ -314,7 +330,7 @@ fn parts_mut(raw: &mut Value) -> (Vec<&mut Mapping>, Vec<&mut Mapping>) {
             }
         }
     }
-    (steps, found)
+    (leaf_steps, found)
 }
 
 /// Make `step` a stand-in when its operator is one arc does not know, and answer what it was.
@@ -412,7 +428,14 @@ fn put_back(manifest: &mut Manifest, unknown: &[Unknown]) {
             step.with.clone_from(&u.with);
         }
     };
-    manifest.top_level_steps_mut().iter_mut().for_each(restore);
+    // top level: restores stand-in operators on both top-level and nested block steps in place.
+    for step in manifest.top_level_steps_mut() {
+        if let Some(inner) = step.steps.as_mut() {
+            inner.iter_mut().for_each(restore);
+        } else {
+            restore(step);
+        }
+    }
     let hooks = &mut manifest.hooks;
     [
         &mut hooks.on_init,

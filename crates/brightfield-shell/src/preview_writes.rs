@@ -112,16 +112,55 @@ fn said(writes_a_file: bool, only_run: bool) -> &'static str {
 /// What the preflight said, in arc's words less the `error:` the job takes off its first
 /// line, when it could not be read. The preview is then held, since a run with a pack
 /// missing would be refused whole.
+/// Every step mapping inside `manifest`'s `steps:` list, descending into blocks.
+fn yaml_steps(manifest: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    if let Some(steps) = manifest.get("steps").and_then(Value::as_sequence) {
+        for step in steps {
+            out.push(step);
+            if let Some(inner) = step.get("steps").and_then(Value::as_sequence) {
+                out.extend(inner.iter());
+            }
+        }
+    }
+    out
+}
+
+/// Remove every step (or block) whose name is in `left_out` from `steps`, descending
+/// into blocks. Removing a block adds its inner steps to `left_out`, and stripping
+/// every inner step of a block drops the block and adds the block's name to `left_out`.
+fn retain_steps_without(steps: &mut Vec<Value>, left_out: &mut BTreeSet<String>) {
+    let mut kept = Vec::with_capacity(steps.len());
+    for mut step in std::mem::take(steps) {
+        let name = name_of(&step).to_string();
+        if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
+            if left_out.contains(&name) {
+                for child in inner.iter() {
+                    left_out.insert(name_of(child).to_string());
+                }
+                continue;
+            }
+            inner.retain(|child| !left_out.contains(name_of(child)));
+            if inner.is_empty() {
+                left_out.insert(name);
+                continue;
+            }
+            kept.push(step);
+        } else if !left_out.contains(&name) {
+            kept.push(step);
+        }
+    }
+    *steps = kept;
+}
+
 fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<String>, String> {
     let names_an_operator = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
         .ok()
         .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
         .is_some_and(|manifest| {
-            let steps = manifest.get("steps").and_then(Value::as_sequence);
             let hooks = manifest.get("hooks").and_then(Value::as_mapping);
-            steps
+            yaml_steps(&manifest)
                 .into_iter()
-                .flatten()
                 .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
                 .any(|step| step.get("op").is_some())
         });
@@ -208,11 +247,9 @@ fn sends_rows_at(dir: &Path, op: &str, protocol: Option<&str>, depth: usize) -> 
     else {
         return true;
     };
-    let steps = manifest.get("steps").and_then(Value::as_sequence);
     let hooks = manifest.get("hooks").and_then(Value::as_mapping);
-    steps
+    yaml_steps(&manifest)
         .into_iter()
-        .flatten()
         .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         .any(|step| {
             let protocol = step
@@ -513,14 +550,21 @@ pub(crate) const SENDS_ROWS: [&str; 1] = ["reconcile"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 8] = [
+const REFUSES_LINKS: [&str; 15] = [
     "run_protocol",
     "ydf",
+    "ydf_apply",
+    "model_store",
     "opendal_list",
     "archive_create",
     "stata_write",
     "statsforecast",
     "surprise",
+    "hmmlearn",
+    "highs",
+    "sklearn_mlp",
+    "rules",
+    "reduce_columns",
     "find_topics",
 ];
 
@@ -894,7 +938,7 @@ pub(crate) fn strip_for_sample_secret_check(
     let mut raw: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
     let has_server = crate::preview_connections::has_server_connection(loaded);
     let has_writable_local = crate::preview_connections::has_writable_local_connection(loaded);
-    let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
+    let has_db_write_op = loaded.leaves().into_iter().any(|s| {
         s.op.as_deref()
             .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
     });
@@ -968,13 +1012,15 @@ pub(crate) fn strip_for_sample_secret_check(
     }
 
     let kept_steps: BTreeSet<&str> = loaded
-        .top_level_steps()
-        .iter()
+        .leaves()
+        .into_iter()
         .filter(|step| {
             let needed = needs.needs(
                 &step.name,
                 crate::node_preview::file_written(dir, step).as_deref(),
-            );
+            ) || loaded
+                .block_of(&step.name)
+                .is_some_and(|block| needs.needs(&block.name, None));
             if !needed {
                 return false;
             }
@@ -990,7 +1036,18 @@ pub(crate) fn strip_for_sample_secret_check(
         .collect();
 
     if let Some(steps) = raw.get_mut("steps").and_then(Value::as_sequence_mut) {
-        steps.retain(|step| kept_steps.contains(name_of(step)));
+        let mut retained = Vec::with_capacity(steps.len());
+        for mut step in std::mem::take(steps) {
+            if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
+                inner.retain(|child| kept_steps.contains(name_of(child)));
+                if !inner.is_empty() {
+                    retained.push(step);
+                }
+            } else if kept_steps.contains(name_of(&step)) {
+                retained.push(step);
+            }
+        }
+        *steps = retained;
     }
     crate::preview_connections::without_servers(&mut raw);
     let yaml = serde_yaml::to_string(&raw).map_err(|e| e.to_string())?;
@@ -1047,7 +1104,7 @@ impl Without {
 
         let has_server = crate::preview_connections::has_server_connection(&loaded);
         let has_writable_local = crate::preview_connections::has_writable_local_connection(&loaded);
-        let has_db_write_op = loaded.top_level_steps().iter().any(|s| {
+        let has_db_write_op = loaded.leaves().into_iter().any(|s| {
             s.op.as_deref()
                 .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
         });
@@ -1091,7 +1148,7 @@ impl Without {
                     }
                 }
             }
-            for step in loaded.top_level_steps() {
+            for step in loaded.in_run_order() {
                 let sql = crate::preview_connections::step_sql_text(dir, step);
                 if crate::preview_connections::server_reached(
                     &loaded,
@@ -1210,28 +1267,69 @@ impl Without {
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let mut kept = Vec::with_capacity(steps.len());
             for mut step in std::mem::take(steps) {
-                let step_name = name_of(&step).to_string();
-                if conn_left_out.contains(&step_name) {
-                    // Best-effort collection of any files this left-out step
-                    // would have written, so readers of those files wait too.
-                    let _ = strip(&mut step);
-                    left_out.insert(step_name);
-                    continue;
-                }
-                let sql = step.get("sql").cloned();
-                if strip(&mut step)? {
-                    if step.get("sql") != sql.as_ref() {
-                        cut.insert(step_name);
-                        let whole = sql.as_ref().and_then(Value::as_str);
-                        let whole =
-                            whole.and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
-                        if !whole.is_some_and(|sql| rebuilds(&sql)) {
-                            cut_once.insert(name_of(&step).to_string());
+                let top_name = name_of(&step).to_string();
+                if let Some(inner) = step.get_mut("steps").and_then(Value::as_sequence_mut) {
+                    if conn_left_out.contains(&top_name) {
+                        for mut child in std::mem::take(inner) {
+                            left_out.insert(name_of(&child).to_string());
+                            let _ = strip(&mut child);
+                        }
+                        left_out.insert(top_name);
+                        continue;
+                    }
+                    let mut kept_inner = Vec::with_capacity(inner.len());
+                    for mut child in std::mem::take(inner) {
+                        let child_name = name_of(&child).to_string();
+                        if conn_left_out.contains(&child_name) {
+                            let _ = strip(&mut child);
+                            left_out.insert(child_name);
+                            continue;
+                        }
+                        let sql = child.get("sql").cloned();
+                        if strip(&mut child)? {
+                            if child.get("sql") != sql.as_ref() {
+                                cut.insert(child_name);
+                                let whole = sql.as_ref().and_then(Value::as_str);
+                                let whole = whole
+                                    .and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
+                                if !whole.is_some_and(|sql| rebuilds(&sql)) {
+                                    cut_once.insert(name_of(&child).to_string());
+                                }
+                            }
+                            kept_inner.push(child);
+                        } else {
+                            left_out.insert(child_name);
                         }
                     }
-                    kept.push(step);
+                    if kept_inner.is_empty() {
+                        left_out.insert(top_name);
+                    } else {
+                        *inner = kept_inner;
+                        kept.push(step);
+                    }
                 } else {
-                    left_out.insert(step_name);
+                    if conn_left_out.contains(&top_name) {
+                        // Best-effort collection of any files this left-out step
+                        // would have written, so readers of those files wait too.
+                        let _ = strip(&mut step);
+                        left_out.insert(top_name);
+                        continue;
+                    }
+                    let sql = step.get("sql").cloned();
+                    if strip(&mut step)? {
+                        if step.get("sql") != sql.as_ref() {
+                            cut.insert(top_name);
+                            let whole = sql.as_ref().and_then(Value::as_str);
+                            let whole =
+                                whole.and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
+                            if !whole.is_some_and(|sql| rebuilds(&sql)) {
+                                cut_once.insert(name_of(&step).to_string());
+                            }
+                        }
+                        kept.push(step);
+                    } else {
+                        left_out.insert(top_name);
+                    }
                 }
             }
             *steps = kept;
@@ -1273,7 +1371,18 @@ impl Without {
         };
         let reads_one_of = |step: &Value, files: &[WrittenTarget]| {
             let mut read = string_literals(&sql_of(step));
-            for key in ["with", "depends_on"] {
+            if let Some(only_if) = step.get("only_if").and_then(Value::as_str) {
+                read.extend(string_literals(only_if));
+            }
+            if let Some(query) = step
+                .get("wait")
+                .and_then(|w| w.get("for"))
+                .and_then(|f| f.get("query"))
+                .and_then(Value::as_str)
+            {
+                read.extend(string_literals(query));
+            }
+            for key in ["with", "depends_on", "for_each", "wait"] {
                 if let Some(value) = step.get(key) {
                     strings(value, &mut read);
                 }
@@ -1328,13 +1437,24 @@ impl Without {
             unmade.extend(conn_unmade);
             cut.retain(|name| !left_out.contains(name));
             if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-                steps.retain(|step| !left_out.contains(name_of(step)));
+                retain_steps_without(steps, &mut left_out);
             }
         }
 
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
+            let all_step_refs: Vec<&Value> = steps
+                .iter()
+                .flat_map(|step| {
+                    let inner = step
+                        .get("steps")
+                        .and_then(Value::as_sequence)
+                        .into_iter()
+                        .flatten();
+                    std::iter::once(step).chain(inner)
+                })
+                .collect();
             let reading = |files: &[WrittenTarget]| -> BTreeSet<String> {
-                steps
+                all_step_refs
                     .iter()
                     .filter(|step| reads_one_of(step, files))
                     .map(|step| name_of(step).to_string())
@@ -1345,7 +1465,7 @@ impl Without {
             missing.extend(left_to_run.iter().cloned());
             // The steps a repeat may harm. A copy has a database of its own, where
             // each step runs this once.
-            let once: BTreeSet<String> = steps
+            let once: BTreeSet<String> = all_step_refs
                 .iter()
                 .filter(|step| !a_copy && step.get("sql").is_some())
                 .filter(|step| {
@@ -1372,7 +1492,7 @@ impl Without {
                 left_out.extend(held);
                 unmade.extend(file_unmade);
             }
-            steps.retain(|step| !left_out.contains(name_of(step)));
+            retain_steps_without(steps, &mut left_out);
         }
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
@@ -1388,11 +1508,9 @@ impl Without {
         }
         // A path that climbs out of the folder would climb out of the stand-in
         // instead, and reach another place.
-        let steps = manifest.get("steps").and_then(Value::as_sequence);
         let hooks = manifest.get("hooks").and_then(Value::as_mapping);
-        for step in steps
+        for step in yaml_steps(&manifest)
             .into_iter()
-            .flatten()
             .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         {
             if refuses_links(step) {
@@ -2170,12 +2288,14 @@ mod tests {
     fn every_operator_arc_stages_as_publish_is_left_out_or_only_checks() {
         // Each reads a file, says whether it is sound, and writes nothing.
         const CHECKS: [&str; 2] = ["finetype_validate", "frictionless_validate"];
+        // Left out of every preview and copy by `preview_connections::written_to`.
+        const DATABASE_WRITERS: [&str; 1] = ["database_write"];
         for name in arc::spec::operator_catalog_names() {
             let publishes = arc::spec::default_stage_for_operator(name) == Some("publish");
             let keys = published_by(&format!("{name}@1"));
             assert_eq!(
                 keys.is_some(),
-                publishes && !CHECKS.contains(&name),
+                publishes && !CHECKS.contains(&name) && !DATABASE_WRITERS.contains(&name),
                 "{name}"
             );
             let writes = arc::spec::operator_roles(name)

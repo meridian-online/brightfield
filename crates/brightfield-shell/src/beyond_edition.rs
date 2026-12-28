@@ -306,11 +306,19 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("frictionless_validate", Some("uv")),
     ("splink", Some("uv")),
     ("ydf", Some("uv")),
+    ("ydf_apply", Some("uv")),
+    ("sklearn_linear", Some("uv")),
+    ("model_store", None),
     ("statsforecast", Some("uv")),
     ("surprise", Some("uv")),
+    ("hmmlearn", Some("uv")),
+    ("highs", Some("uv")),
+    ("sklearn_mlp", Some("uv")),
+    ("rules", Some("uv")),
     ("find_topics", Some("uv")),
     ("dlt", Some("uv")),
     ("umap_project", Some("uv")),
+    ("reduce_columns", None),
     ("uv", Some("uv")),
     ("bun", Some("bun")),
     ("uvr", Some("uvr")),
@@ -320,6 +328,7 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("http_fetch", None),
     ("html_link_discover", None),
     ("ducklake_write", None),
+    ("database_write", None),
     ("lake_descriptor", None),
     ("opendal_fetch", None),
     ("opendal_list", None),
@@ -602,8 +611,8 @@ fn every_step_beyond_within(
     let mut referenced_secrets: BTreeSet<&str> = BTreeSet::new();
     let mut referenced_connections: BTreeSet<&str> = BTreeSet::new();
     let mut beyond: Vec<BeyondEdition> = manifest
-        .top_level_steps()
-        .iter()
+        .in_run_order()
+        .into_iter()
         .chain(hooks.on_init.iter())
         .chain(hooks.on_success.iter())
         .chain(hooks.on_failure.iter())
@@ -618,7 +627,12 @@ fn every_step_beyond_within(
                 if manifest.connections.contains_key(conn) {
                     referenced_connections.insert(conn);
                 }
-            } else if step.sql.is_some() {
+            } else if step.sql.is_some()
+                || step.check.is_some()
+                || step.measure.is_some()
+                || step.only_if.is_some()
+                || step.wait.as_ref().is_some_and(|w| w.r#for.query.is_some())
+            {
                 if let Some(kind) = non_duckdb_engine_connection(&manifest.engine) {
                     if manifest.connections.contains_key(kind.canonical_name()) {
                         referenced_connections.insert(kind.canonical_name());
@@ -915,11 +929,24 @@ fn step_beyond(
         }
     }
     if !edition.allows(Capability::ExtensionInstall) {
-        if let Some(sql) = &step.sql {
-            if let Ok(text) = std::fs::read_to_string(dir.join(sql)) {
+        for file in [&step.sql, &step.check, &step.measure]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(text) = std::fs::read_to_string(dir.join(file)) {
                 if let Some(reason) = sql_extension_beyond(&text) {
                     return Some(reason);
                 }
+            }
+        }
+        if let Some(sql) = &step.only_if {
+            if let Some(reason) = sql_extension_beyond(sql) {
+                return Some(reason);
+            }
+        }
+        if let Some(sql) = step.wait.as_ref().and_then(|w| w.r#for.query.as_deref()) {
+            if let Some(reason) = sql_extension_beyond(sql) {
+                return Some(reason);
             }
         }
         for ext in &step.extensions {
@@ -933,7 +960,12 @@ fn step_beyond(
                     return Some(Reason::Extension(ext.to_string()));
                 }
             }
-        } else if step.sql.is_some() {
+        } else if step.sql.is_some()
+            || step.check.is_some()
+            || step.measure.is_some()
+            || step.only_if.is_some()
+            || step.wait.as_ref().is_some_and(|w| w.r#for.query.is_some())
+        {
             if let Some(kind) = non_duckdb_engine_connection(&manifest.engine) {
                 if let Some(ext) = connection_type_extension_beyond(kind) {
                     return Some(Reason::Extension(ext.to_string()));
