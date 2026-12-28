@@ -29,7 +29,7 @@ A plot that holds one legend or more and no mark is written to show a scale it s
 
 ## Where a plot's legends stand
 
-A legend never sits inside the plot's data area and is never drawn twice. There are three places.
+A legend never sits inside the plot's data area, and a plot draws each of its legends in one place only. There are three places.
 
 | Place | When | How it is laid out |
 |---|---|---|
