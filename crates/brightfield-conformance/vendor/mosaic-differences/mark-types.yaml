@@ -16,8 +16,8 @@
 - layer: 3
   at: plot 4, mark 1 (tickY)
   mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: tickY'
-  cause: common-marks
+  brightfield: 'not drawn: no plot draws it'
+  cause: marks-outside-a-plot
 - layer: 3
   at: plot 5, mark 1 (areaY)
   mosaic: drawn

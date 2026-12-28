@@ -54,7 +54,23 @@ impl Sweep {
             Self::Never
         }
     }
+}
 
+impl From<brightfield_spec::layout::ArrowSweep> for Sweep {
+    fn from(sweep: brightfield_spec::layout::ArrowSweep) -> Self {
+        match sweep {
+            brightfield_spec::layout::ArrowSweep::Bend => Self::Bend,
+            brightfield_spec::layout::ArrowSweep::Against => Self::Against,
+            brightfield_spec::layout::ArrowSweep::Never => Self::Never,
+            brightfield_spec::layout::ArrowSweep::PlusX => Self::PlusX,
+            brightfield_spec::layout::ArrowSweep::MinusX => Self::MinusX,
+            brightfield_spec::layout::ArrowSweep::PlusY => Self::PlusY,
+            brightfield_spec::layout::ArrowSweep::MinusY => Self::MinusY,
+        }
+    }
+}
+
+impl Sweep {
     fn sign(self, from: Point, to: Point) -> f64 {
         let order = |a: f64, b: f64| {
             if a < b {

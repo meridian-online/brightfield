@@ -357,7 +357,7 @@ fn is_frame_backdrop(mark: &Mark) -> bool {
     super::is_countries_backdrop(mark)
         || matches!(
             mark.kind,
-            MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+            MarkKind::Hexgrid | MarkKind::Frame | MarkKind::Sphere | MarkKind::Graticule
         )
         || matches!(mark.data, Some(MarkData::Inline(_)))
 }

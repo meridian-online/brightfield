@@ -2144,14 +2144,16 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
         return None;
     }
     match mark.kind {
-        // A fitted line's rows are its coefficients, and a mesh has none, so
-        // neither holds a row's place for a hover to find.
-        MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid => Some(&[]),
+        // A fitted line's rows are its coefficients, and a mesh or frame has none, so
+        // none of them holds a row's place for a hover to find.
+        MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid | MarkKind::Frame => {
+            Some(&[])
+        }
         kind if kind.draws_a_summary() => Some(&["x", "y"]),
         MarkKind::Rect | MarkKind::RectX | MarkKind::RectY => {
             (binned("x") || binned("y")).then_some(&["x", "y", "fill"])
         }
-        MarkKind::Cell => summed("fill").then_some(&["x", "y"]),
+        MarkKind::Cell | MarkKind::CellX | MarkKind::CellY => summed("fill").then_some(&["x", "y"]),
         kind => kind
             .summary_axes()
             .iter()

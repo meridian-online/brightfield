@@ -238,10 +238,14 @@ impl Session {
             .and_then(|plot| self.nav_extents.get(&plot))?;
         let (mut x_col, mut y_col) = self.positional_column_names(index);
         if let Some(mark) = brightfield_sql::emit::collect_marks(&self.spec).get(index) {
-            // Literal marks (`data: [...]` or `hexgrid`) carry no filtered
-            // table rows, so navigation passes never touch or decline them.
+            // Literal marks (`data: [...]`, `hexgrid`, or `frame`) carry no
+            // filtered table rows, so navigation passes never touch or decline them.
             if matches!(mark.data, Some(brightfield_spec::ast::MarkData::Inline(_)))
-                || mark.kind == brightfield_spec::vocab::MarkKind::Hexgrid
+                || matches!(
+                    mark.kind,
+                    brightfield_spec::vocab::MarkKind::Hexgrid
+                        | brightfield_spec::vocab::MarkKind::Frame
+                )
             {
                 return None;
             }

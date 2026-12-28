@@ -15,19 +15,24 @@ use crate::scale::{Scale, ScaleSet};
 use crate::text::{measure_width, TextAnchor};
 
 use super::area::{area_shapes, AreaAxis};
+use super::arrow_mark::arrow_shapes;
 use super::bar::bar_spans;
+use super::cell::{cell_rects, CellAxis};
 use super::delaunay::{net_shapes, DelaunayKind};
 use super::dot::{dot_position, DotRadius};
 use super::image::picture_shapes;
 use super::line::line_series;
+use super::link::{link_paths, LINK_STROKE_WIDTH};
 use super::series::LinePainter;
 use super::specialist::RowShape;
 use super::text::{placed_labels, TEXT_MARK_SIZE};
+use super::tick::{tick_segments, TickAxis, TICK_STROKE_WIDTH};
 use super::vector::{hexagons, vectors, VectorShape};
 use super::waffle::waffle_shapes;
 use super::{
-    column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
-    RectKind, RectRenderer, RuleAxis, LINE_STROKE_WIDTH,
+    column_as_f64, inset_rect_sides, mark_side_insets, position_keys, rect_radii, resolve_position,
+    rounded_rect_outline, BarAxis, GeoFeatures, LineAxis, RectKind, RectRenderer, RuleAxis,
+    LINE_STROKE_WIDTH,
 };
 
 /// The elements a mark of `kind` drew from `batch`, in drawing order and in the
@@ -65,13 +70,19 @@ pub fn elements(
         MarkKind::Rect => rects(RectKind::Xy, batch, channel_map, scales),
         MarkKind::RectX => rects(RectKind::X, batch, channel_map, scales),
         MarkKind::RectY => rects(RectKind::Y, batch, channel_map, scales),
-        MarkKind::Cell => cells(batch, channel_map, scales),
+        MarkKind::Cell => cells(CellAxis::Both, batch, channel_map, scales),
+        MarkKind::CellX => cells(CellAxis::X, batch, channel_map, scales),
+        MarkKind::CellY => cells(CellAxis::Y, batch, channel_map, scales),
         MarkKind::Line | MarkKind::LineY => lines(LineAxis::Y, batch, channel_map, scales),
         MarkKind::LineX => lines(LineAxis::X, batch, channel_map, scales),
         MarkKind::AreaY => areas(AreaAxis::Y, batch, channel_map, scales),
         MarkKind::AreaX => areas(AreaAxis::X, batch, channel_map, scales),
         MarkKind::RuleX => rules(RuleAxis::X, batch, channel_map, scales),
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
+        MarkKind::TickX => ticks(TickAxis::X, batch, channel_map, scales),
+        MarkKind::TickY => ticks(TickAxis::Y, batch, channel_map, scales),
+        MarkKind::Link => links(batch, channel_map, scales),
+        MarkKind::Arrow => arrows(batch, channel_map, scales),
         MarkKind::Text => labels(batch, channel_map, scales),
         MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
         MarkKind::WaffleX => waffle_shapes(BarAxis::X, batch, channel_map, scales).map(filled),
@@ -335,7 +346,8 @@ fn bars(
     let keys = position_keys(batch, map.get(band)?, band_scale)?;
     let values = column_as_f64(batch, map.get(value)?)?;
     let spans = bar_spans(&keys, &values, map.bar_stack().is_some());
-    let inset = map.inset().unwrap_or(0.0);
+    let insets = mark_side_insets(map);
+    let radii = rect_radii(map);
     Some(
         keys.iter()
             .zip(spans)
@@ -345,10 +357,13 @@ fn bars(
                 let (from, to) = (value_scale.map_f64(span.from), value_scale.map_f64(span.to));
                 let (lo, hi) = (from.min(to), from.max(to));
                 let rect = match axis {
-                    BarAxis::Y => inset_rect(centre - half, lo, centre + half, hi, inset),
-                    BarAxis::X => inset_rect(lo, centre - half, hi, centre + half, inset),
+                    BarAxis::Y => inset_rect_sides(centre - half, lo, centre + half, hi, insets),
+                    BarAxis::X => inset_rect_sides(lo, centre - half, hi, centre + half, insets),
                 }?;
-                Some(boxed(row, rect))
+                Some(Element {
+                    row,
+                    outline: rounded_rect_outline(rect, radii),
+                })
             })
             .collect(),
     )
@@ -362,7 +377,8 @@ fn rects(
 ) -> Option<Vec<Element>> {
     let (xs, ys) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
     let ((xa, xb), (ya, yb)) = RectRenderer { kind }.edges(batch, map)?;
-    let inset = map.inset().unwrap_or(0.0);
+    let insets = mark_side_insets(map);
+    let radii = rect_radii(map);
     Some(
         (0..batch.num_rows())
             .filter_map(|i| {
@@ -375,23 +391,78 @@ fn rects(
                 [left, right, top, bottom]
                     .iter()
                     .all(|edge| edge.is_finite())
-                    .then(|| inset_rect(left, top, right, bottom, inset))?
-                    .map(|rect| boxed(i, rect))
+                    .then(|| inset_rect_sides(left, top, right, bottom, insets))?
+                    .map(|rect| Element {
+                        row: i,
+                        outline: rounded_rect_outline(rect, radii),
+                    })
             })
             .collect(),
     )
 }
 
-fn cells(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    let (half_w, half_h) = (xs.band_width()? / 2.0, ys.band_width()? / 2.0);
-    let inset = map.inset().unwrap_or(0.0);
+fn cells(
+    axis: CellAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let radii = rect_radii(map);
     Some(
-        (0..batch.num_rows())
-            .filter_map(|i| {
-                let (cx, cy) = (xs.map_category(x.key(i)?)?, ys.map_category(y.key(i)?)?);
-                let rect = inset_rect(cx - half_w, cy - half_h, cx + half_w, cy + half_h, inset)?;
-                Some(boxed(i, rect))
+        cell_rects(axis, batch, map, scales)?
+            .into_iter()
+            .map(|(row, rect)| Element {
+                row,
+                outline: rounded_rect_outline(rect, radii),
+            })
+            .collect(),
+    )
+}
+
+fn ticks(
+    axis: TickAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let paint = Paint::of(map, batch, Stroke::new(TICK_STROKE_WIDTH));
+    Some(
+        tick_segments(axis, batch, map, scales)?
+            .into_iter()
+            .map(|seg| Element {
+                row: seg.row,
+                outline: Outline::Stroke {
+                    path: seg.path,
+                    width: paint.width(seg.row),
+                },
+            })
+            .collect(),
+    )
+}
+
+fn links(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
+    let paint = Paint::of(map, batch, Stroke::new(LINK_STROKE_WIDTH));
+    Some(
+        link_paths(batch, map, scales)?
+            .into_iter()
+            .map(|(row, path)| Element {
+                row,
+                outline: Outline::Stroke {
+                    path,
+                    width: paint.width(row),
+                },
+            })
+            .collect(),
+    )
+}
+
+fn arrows(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
+    Some(
+        arrow_shapes(batch, map, scales)?
+            .into_iter()
+            .map(|(row, path, width)| Element {
+                row,
+                outline: Outline::Stroke { path, width },
             })
             .collect(),
     )
@@ -445,6 +516,7 @@ fn areas(
     )
 }
 
+#[allow(clippy::float_equality_without_abs)]
 fn rules(
     axis: RuleAxis,
     batch: &RecordBatch,
@@ -460,7 +532,26 @@ fn rules(
         Some(value) => vec![Some(value)],
         None => column_as_f64(batch, map.get(position)?)?,
     };
-    let (from, to) = (across.range_start(), across.range_end());
+    let (raw0, raw1) = (across.range_start(), across.range_end());
+    let (il, it, ir, ib) = mark_side_insets(map);
+    let (from, to) = match axis {
+        RuleAxis::X if it == 0.0 && ib == 0.0 => (raw0, raw1),
+        RuleAxis::Y if il == 0.0 && ir == 0.0 => (raw0, raw1),
+        RuleAxis::X => {
+            let (lo, hi) = (raw0.min(raw1) + it, raw0.max(raw1) - ib);
+            if (hi - lo) < f64::EPSILON {
+                return Some(Vec::new());
+            }
+            (lo, hi)
+        }
+        RuleAxis::Y => {
+            let (lo, hi) = (raw0.min(raw1) + il, raw0.max(raw1) - ir);
+            if (hi - lo) < f64::EPSILON {
+                return Some(Vec::new());
+            }
+            (lo, hi)
+        }
+    };
     let width = stroke_width(batch, map);
     Some(
         values
@@ -693,6 +784,42 @@ mod tests {
                 vec![("x", names()), ("y", turn())],
                 &xy,
                 &[0, 1, 2, 3],
+            ),
+            (
+                MarkKind::CellX,
+                vec![("x", names())],
+                &[(Channel::X, "x")],
+                &[0, 1, 2, 3],
+            ),
+            (
+                MarkKind::CellY,
+                vec![("y", turn())],
+                &[(Channel::Y, "y")],
+                &[0, 1, 2, 3],
+            ),
+            (
+                MarkKind::TickX,
+                vec![("x", gap()), ("y", names())],
+                &xy,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::TickY,
+                vec![("x", names()), ("y", gap())],
+                &xy,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::Link,
+                vec![("x", gap()), ("x2", ends()), ("y", full()), ("y2", tops())],
+                &edges,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::Arrow,
+                vec![("x", gap()), ("x2", ends()), ("y", full()), ("y2", tops())],
+                &edges,
+                &[0, 2, 3],
             ),
             (
                 MarkKind::Rect,
