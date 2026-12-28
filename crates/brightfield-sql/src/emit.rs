@@ -302,6 +302,9 @@ pub(crate) fn spec_value_to_sql_literal(val: &SpecValue) -> String {
         // same reason — it is a mark option consumed by `BarLowerer`, not a
         // value. Render the ordered column, which is the one identifier in it.
         SpecValue::Sort { by, .. } => quoted_name(by),
+        // A computed channel is lowered by its mark. Reaching here is
+        // degenerate too, and a bin has no SQL without its axis.
+        SpecValue::Transform(t) => t.expr.to_sql().unwrap_or_else(|| "NULL".to_string()),
     }
 }
 
@@ -675,6 +678,16 @@ pub fn plot_of_each_mark(spec: &Spec) -> Vec<Option<&PlotNode>> {
     out
 }
 
+/// Whether the mark's enclosing plot rounds the ends of its axes.
+fn enclosing_plot_axis_ends(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::AxisEnds {
+    plot_of_each_mark(spec)
+        .get(mark_index)
+        .copied()
+        .flatten()
+        .map(|plot| brightfield_spec::layout::resolve_axis_ends_in(plot, &spec.params))
+        .unwrap_or_default()
+}
+
 /// Collect marks paired with their depth-first component paths.
 ///
 /// Path format mirrors `brightfield-engine`'s `build_mark_index_map`:
@@ -913,6 +926,7 @@ fn lower_mark_plan_with_params(
         scales: enclosing_plot_scales(spec, mark_index),
         domains: enclosing_plot_domains(spec, mark_index, param_values, facts),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
+        axis_ends: enclosing_plot_axis_ends(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys: &facts.geometry_keys,
         dates: &facts.dates,
@@ -921,7 +935,17 @@ fn lower_mark_plan_with_params(
 
     let read = reading_its_table(mark, spec, facts);
     let lowerer = find_lowerer(mark.kind, &lowerers);
-    let plan = lowerer.lower(&read, &ctx)?;
+    // A kind nothing draws is refused by name, whatever its channels hold.
+    let drawn = lowerers.iter().any(|(kind, _)| *kind == mark.kind);
+    let computed = if drawn {
+        crate::computed::lower_computed(&read, &ctx, lowerer)?
+    } else {
+        None
+    };
+    let plan = match computed {
+        Some(plan) => plan,
+        None => lowerer.lower(&read, &ctx)?,
+    };
     Ok((plan, (*mark_path).to_string()))
 }
 
@@ -974,6 +998,11 @@ fn plan_ranks_bands(plan: &QueryPlan) -> bool {
 /// semantics the pre-aggregation layer's cube rewrite reproduces, so the
 /// direct query and the cube-served query cannot disagree.
 fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
+    // A window over rows covers the ones the selection keeps, so the selection
+    // goes beneath it and nowhere else in the plan.
+    if holds_window(&plan) {
+        return filter_beneath_window(plan, &predicate);
+    }
     match plan {
         QueryPlan::Order { input, keys } => QueryPlan::Order {
             input: Box::new(apply_selection_filter(*input, predicate)),
@@ -1009,9 +1038,14 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             dir,
             limit,
         },
-        QueryPlan::Sample { input, modulus } if plan_ranks_bands(&input) => QueryPlan::Sample {
+        QueryPlan::Sample {
+            input,
+            modulus,
+            whole,
+        } if plan_ranks_bands(&input) => QueryPlan::Sample {
             input: Box::new(apply_selection_filter(*input, predicate)),
             modulus,
+            whole,
         },
         QueryPlan::Aggregation {
             input,
@@ -1043,6 +1077,13 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
                 predicate: outer,
             }
         }
+        QueryPlan::PixelGrid { input, mut grid } => {
+            let input = match grid.narrow(predicate) {
+                Predicate::True => input,
+                predicate => Box::new(QueryPlan::Filter { input, predicate }),
+            };
+            QueryPlan::PixelGrid { input, grid }
+        }
         // The rows are grouped inside the join, and that is where a selection
         // narrows them: every shape stays in the result and only its value
         // moves. Above the join the rows' own columns are not in scope.
@@ -1068,6 +1109,86 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             predicate,
         },
     }
+}
+
+/// Whether a computed column in `plan` reads the rows around it.
+fn holds_window(plan: &QueryPlan) -> bool {
+    match plan {
+        QueryPlan::Compute {
+            input, windowed, ..
+        } => *windowed || holds_window(input),
+        QueryPlan::Filter { input, .. }
+        | QueryPlan::Projection { input, .. }
+        | QueryPlan::Aggregation { input, .. }
+        | QueryPlan::AggregateScalar { input, .. }
+        | QueryPlan::Bin { input, .. }
+        | QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
+        | QueryPlan::Sample { input, .. }
+        | QueryPlan::PixelGrid { input, .. }
+        | QueryPlan::AttachShapes { input, .. } => holds_window(input),
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {
+            false
+        }
+    }
+}
+
+/// `plan` with `predicate` on the rows its windowed columns are worked out
+/// over.
+fn filter_beneath_window(mut plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
+    match &mut plan {
+        QueryPlan::Compute {
+            input,
+            windowed: true,
+            ..
+        } => {
+            let rows = std::mem::replace(
+                &mut **input,
+                QueryPlan::Singleton {
+                    columns: Vec::new(),
+                },
+            );
+            **input = QueryPlan::Filter {
+                input: Box::new(rows),
+                predicate: predicate.clone(),
+            };
+        }
+        // A range along the grid's own axis moves its ends, window or not.
+        QueryPlan::PixelGrid { input, grid } => {
+            let left = grid.narrow(predicate.clone());
+            if left != Predicate::True {
+                let rows = std::mem::replace(
+                    &mut **input,
+                    QueryPlan::Singleton {
+                        columns: Vec::new(),
+                    },
+                );
+                **input = filter_beneath_window(rows, &left);
+            }
+        }
+        QueryPlan::Compute { input, .. }
+        | QueryPlan::Filter { input, .. }
+        | QueryPlan::Projection { input, .. }
+        | QueryPlan::Aggregation { input, .. }
+        | QueryPlan::AggregateScalar { input, .. }
+        | QueryPlan::Bin { input, .. }
+        | QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
+        | QueryPlan::Sample { input, .. }
+        | QueryPlan::AttachShapes { input, .. } => {
+            let rows = std::mem::replace(
+                &mut **input,
+                QueryPlan::Singleton {
+                    columns: Vec::new(),
+                },
+            );
+            **input = filter_beneath_window(rows, predicate);
+        }
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {}
+    }
+    plan
 }
 
 /// The selection name a mark subscribes to via `data: { filterBy: $name }`,
@@ -1195,7 +1316,7 @@ pub fn emit_query_keyed(
     sample: Option<SampleRate>,
     facts: &SourceFacts,
 ) -> Result<EmittedQuery, EmitError> {
-    let plan = plan_for_mark_with_params(
+    let plan = plan_for_mark_keyed(
         spec,
         mark_index,
         param_values,
@@ -1248,8 +1369,10 @@ pub fn emit_query_keyed(
 /// exactly how the decline came to be computed and thrown away in the first
 /// place.
 ///
-/// `param_values` is deliberately absent: scalar params are interpolated into
-/// the rendered SQL, never into the plan, so the plan does not depend on them.
+/// `param_values` decide two things here: whether an area whose `z` is a param
+/// stacks, and so whether its places are sampled whole, and the ends of a
+/// domain a param gives, which a mark that bins cuts its cells from. A scalar
+/// param in an expression is written into the rendered SQL, not into the plan.
 ///
 /// # Errors
 ///
@@ -1257,12 +1380,14 @@ pub fn emit_query_keyed(
 pub fn plan_for_mark(
     spec: &Spec,
     mark_index: usize,
+    param_values: Option<&ParamValues>,
     selection_predicates: Option<&[SelectionPredicate]>,
     sample: Option<SampleRate>,
 ) -> Result<QueryPlan, EmitError> {
     plan_for_mark_keyed(
         spec,
         mark_index,
+        param_values,
         selection_predicates,
         sample,
         &SourceFacts::default(),
@@ -1276,16 +1401,6 @@ pub fn plan_for_mark(
 ///
 /// As [`plan_for_mark`].
 pub fn plan_for_mark_keyed(
-    spec: &Spec,
-    mark_index: usize,
-    selection_predicates: Option<&[SelectionPredicate]>,
-    sample: Option<SampleRate>,
-    facts: &SourceFacts,
-) -> Result<QueryPlan, EmitError> {
-    plan_for_mark_with_params(spec, mark_index, None, selection_predicates, sample, facts)
-}
-
-fn plan_for_mark_with_params(
     spec: &Spec,
     mark_index: usize,
     param_values: Option<&ParamValues>,
@@ -1309,6 +1424,9 @@ fn plan_for_mark_with_params(
             plan = QueryPlan::Sample {
                 input: Box::new(plan),
                 modulus: rate.modulus(),
+                // A stack missing some of its series' rows would end short.
+                whole: brightfield_spec::analysis::stacked_area(mark, param_values)
+                    .map(|area| area.band),
             };
         }
     }
@@ -1772,68 +1890,100 @@ fn emit_rows_plan(
 /// is absent from `params` is emitted verbatim, mirroring binding.rs's
 /// Interpolated fallthrough.
 ///
-/// Substitution is **string-literal aware**: a `$name` inside a single-quoted
-/// SQL string literal (e.g. within a `data.filter` expression like
-/// `label = 'cost is $k'`) is left untouched — only placeholders in SQL code are
-/// interpolated. Doubled quotes (`''`, the SQL escape for an embedded quote) are
-/// handled so an escaped quote does not prematurely close the literal.
+/// Three forms are read, as [`brightfield_spec::transform`] writes them:
+/// `$name` is the value as a literal, `$$name` the value as a quoted column
+/// name, and `$#name` a pair of values as the bounds of a window frame.
 ///
-/// Values route through [`spec_value_to_sql_literal`], which quotes/escapes
-/// strings, so interpolation is injection-safe for typed `SpecValue`s.
-fn interpolate_params(sql: &str, params: &ParamValues) -> String {
+/// A `$name` inside a quoted string, a quoted identifier or a comment is left
+/// as it is, as the tokeniser that finds a spec's params leaves it: only code
+/// is interpolated. A param with no value, or one whose value cannot take the
+/// form asked for, keeps its placeholder, so the query fails naming it.
+///
+/// Values route through `spec_value_to_sql_literal` or `quoted_name`,
+/// which escape them, so interpolation is injection-safe for typed
+/// `SpecValue`s.
+pub fn interpolate_params(sql: &str, params: &ParamValues) -> String {
+    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.char_indices().peekable();
-    let mut in_string = false;
-    while let Some((idx, c)) = chars.next() {
-        if in_string {
-            out.push(c);
-            if c == '\'' {
-                // A doubled '' is an escaped quote — stay inside the literal;
-                // a lone ' closes it.
-                if let Some(&(_, '\'')) = chars.peek() {
-                    out.push('\'');
-                    chars.next();
-                } else {
-                    in_string = false;
-                }
+    let mut at = 0;
+    while at < bytes.len() {
+        let skipped = match bytes[at] {
+            quote @ (b'\'' | b'"') => Some(quoted_end(bytes, at, quote)),
+            b'-' if bytes.get(at + 1) == Some(&b'-') => {
+                Some(sql[at..].find('\n').map_or(sql.len(), |n| at + n))
             }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                Some(sql[at + 2..].find("*/").map_or(sql.len(), |n| at + n + 4))
+            }
+            _ => None,
+        };
+        if let Some(end) = skipped {
+            out.push_str(&sql[at..end]);
+            at = end;
             continue;
         }
-        if c == '\'' {
-            in_string = true;
-            out.push(c);
+        if bytes[at] != b'$' {
+            let end = sql[at..]
+                .char_indices()
+                .nth(1)
+                .map_or(sql.len(), |(n, _)| at + n);
+            out.push_str(&sql[at..end]);
+            at = end;
             continue;
         }
-        if c != '$' {
-            out.push(c);
-            continue;
+        let form = bytes.get(at + 1).copied();
+        let start = at + 1 + usize::from(matches!(form, Some(b'$' | b'#')));
+        let end = sql[start..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(sql.len(), |n| start + n);
+        let written = params.get(&sql[start..end]).and_then(|value| match form {
+            Some(b'$') => match value {
+                SpecValue::String(name) => Some(quoted_name(name)),
+                _ => None,
+            },
+            Some(b'#') => brightfield_spec::transform::frame_bounds_of(value)
+                .map(|(from, to)| brightfield_spec::transform::frame_bounds_sql(&from, &to)),
+            _ => Some(param_literal(value)),
+        });
+        match written {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(&sql[at..end]),
         }
-        // `$` in SQL code — collect the following identifier run.
-        let name_start = idx + 1;
-        let mut name_end = name_start;
-        while let Some(&(k, nc)) = chars.peek() {
-            if nc.is_ascii_alphanumeric() || nc == '_' {
-                name_end = k + nc.len_utf8();
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if name_end > name_start {
-            let name = &sql[name_start..name_end];
-            if let Some(val) = params.get(name) {
-                out.push_str(&spec_value_to_sql_literal(val));
-                continue;
-            }
-            // Unknown param — leave `$name` intact.
-            out.push('$');
-            out.push_str(name);
-        } else {
-            // Lone `$`.
-            out.push('$');
-        }
+        at = end;
     }
     out
+}
+
+/// A param's value as a literal. A param written `{ date: '2013-05-13' }` holds
+/// an instant, as it does in Mosaic, and not a struct with one field.
+fn param_literal(value: &SpecValue) -> String {
+    if let SpecValue::Object(map) = value {
+        if let (1, Some(SpecValue::String(written))) = (map.len(), map.get("date")) {
+            let kind = if written.len() > "2013-05-13".len() {
+                "TIMESTAMP"
+            } else {
+                "DATE"
+            };
+            return format!("{kind} {}", sql_string_literal(written));
+        }
+    }
+    spec_value_to_sql_literal(value)
+}
+
+/// The end of the quoted text that opens at `start`, one past its closing
+/// quote. A doubled quote is part of the text.
+fn quoted_end(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut at = start + 1;
+    while at < bytes.len() {
+        if bytes[at] == quote {
+            if bytes.get(at + 1) != Some(&quote) {
+                return at + 1;
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    bytes.len()
 }
 
 /// The `by:` selection name of a mark's enclosing plot's `highlight` interactor,
@@ -1933,9 +2083,11 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
     match plan {
         QueryPlan::Aggregation { .. }
         | QueryPlan::AggregateScalar { .. }
+        | QueryPlan::PixelGrid { .. }
         | QueryPlan::AttachShapes { .. } => true,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
+        | QueryPlan::Compute { input, .. }
         | QueryPlan::Bin { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
@@ -1964,10 +2116,12 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
         | QueryPlan::Singleton { .. }
+        | QueryPlan::PixelGrid { .. }
         | QueryPlan::InlineRows { .. }
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
+        | QueryPlan::Compute { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
         | QueryPlan::RankBands { input, .. }
@@ -2066,6 +2220,7 @@ mod query_tests {
             scales: brightfield_spec::layout::PlotScales::default(),
             domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
+            axis_ends: Default::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
             dates: &std::collections::BTreeSet::new(),
@@ -2330,14 +2485,14 @@ mod query_tests {
 
     #[test]
     fn emit_query_unsupported_mark() {
-        // Use a mark kind that has no lowerer (voronoi is the unimplemented
+        // Use a mark kind that has no lowerer (rule is the unimplemented
         // stand-in now that geo is wired — the placeholder swap dance).
-        let src = "plot:\n  - mark: voronoi\n    data: { from: flights }\ndata:\n  flights: { file: flights.parquet }\n";
+        let src = "plot:\n  - mark: rule\n    data: { from: flights }\ndata:\n  flights: { file: flights.parquet }\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let result = emit_query(&spec, 0, None, None);
         assert!(result.is_err());
         match result.unwrap_err() {
-            EmitError::UnsupportedMark { kind } => assert_eq!(kind, "voronoi"),
+            EmitError::UnsupportedMark { kind } => assert_eq!(kind, "rule"),
             other => panic!("expected UnsupportedMark, got {other:?}"),
         }
     }
@@ -2594,6 +2749,34 @@ plot:
         );
     }
 
+    /// A mark that draws no rows has none to be in the selection, and its query
+    /// has no column for the predicate to name.
+    #[test]
+    fn a_highlight_leaves_a_mark_that_reads_no_table_alone() {
+        for mark in ["sphere", "graticule", "hexgrid"] {
+            let text = format!(
+                "params:\n  brush: {{ select: single }}\nplot:\n- {{ mark: {mark} }}\n\
+                 - {{ mark: dot, data: {{ from: t }}, x: a, y: b }}\n\
+                 - {{ select: highlight, by: $brush }}\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("a > 1".to_string()),
+                )],
+            )];
+            let sql = |index| {
+                emit_query(&spec, index, None, Some(&selections))
+                    .expect("emit")
+                    .sql
+            };
+            assert!(!sql(0).contains("a > 1"), "{mark}: {}", sql(0));
+            assert!(sql(1).contains("a > 1"), "the dot is still dimmed");
+        }
+    }
+
     /// with NO live selection a highlight plot's mark emits SQL
     /// byte-identical to the same plot without any highlight interactor — the
     /// at-rest look, so example PNGs don't move.
@@ -2675,13 +2858,14 @@ plot:
         let plan = |marks: &str| {
             let yaml = format!("plot:\n{marks}");
             let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
-            plan_for_mark(&spec, 0, None, None).expect("plan")
+            plan_for_mark(&spec, 0, None, None, None).expect("plan")
         };
         let dot = plan("  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n");
         assert!(plan_returns_rows(&dot), "a dot over columns: {dot:?}");
         let sampled = QueryPlan::Sample {
             input: Box::new(dot.clone()),
             modulus: 4,
+            whole: None,
         };
         assert!(
             plan_returns_rows(&sampled),
@@ -2719,7 +2903,7 @@ plot:
                     "plot:\n  - mark: {kind}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n"
                 );
                 let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
-                plan_for_mark(&spec, 0, None, None).expect("plan")
+                plan_for_mark(&spec, 0, None, None, None).expect("plan")
             };
             let avg = plan("{ avg: wind }");
             assert!(plan_aggregates(&avg), "{kind}: {avg:?}");

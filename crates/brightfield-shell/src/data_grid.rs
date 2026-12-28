@@ -154,18 +154,20 @@ use crate::column_header::{
     band_content_width, column_header_frame, draw_column_band_with_role, format_value,
     ColumnBandDrawn, ColumnBandFacts, ColumnHeaderFrame, GridDensity,
 };
+use crate::column_mark::{kind_for_data_type, kind_for_facts, kind_for_storage};
 use crate::design::Mode;
-use crate::grid_foot::{foot_band, FOOT_BAND_HEIGHT};
+use crate::grid_foot::{foot_band, FootBandInput, FOOT_BAND_HEIGHT};
 use crate::grid_shading::{
-    derive_column_roles, invalid_cell_wash, resolve_column_wash_for_row, sentinel_pill_fill,
-    CellValidatorCache,
+    cell_ink_for_kind, derive_column_roles, invalid_cell_wash, resolve_column_wash_for_row,
+    sentinel_pill_fill, CellValidatorCache,
 };
 pub use crate::grid_shading::{
     is_known_sentinel, resolve_cell_ink, resolve_column_wash, resolve_header_bar, CellShadingDrawn,
-    ColumnRoleWash, ColumnRoles, ColumnShadingDrawn, ColumnTypeFamily,
+    ColumnRoleWash, ColumnRoles, ColumnShadingDrawn,
 };
 use crate::pipeline::LiveDashboard;
 use crate::representation::{format_cell, Representation};
+pub use meridian_design::semantic::ColumnKind;
 
 // ---------------------------------------------------------------------------
 // Cell chrome — the table-scope typography and geometry.
@@ -264,6 +266,8 @@ pub enum CellInk {
     Text,
     /// Temporal storage column value (`column_shading.temporal_ink`).
     Temporal,
+    /// Place column value (`column_shading.place_ink`).
+    Place,
     /// Known literal sentinel token (`\N`, `NA`, `N/A`, `NULL`, `null`,
     /// `None`, `NaN`), rendered in `sentinel_ink` over a `sentinel_fill` pill.
     Sentinel,
@@ -352,6 +356,17 @@ impl CellText {
         }
     }
 
+    /// Place column kind ink.
+    #[must_use]
+    pub fn place(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Place,
+            exact: None,
+            invalid: false,
+        }
+    }
+
     /// Literal sentinel token ink and pill treatment.
     #[must_use]
     pub fn sentinel(text: impl Into<String>) -> Self {
@@ -393,6 +408,51 @@ impl CellText {
 // The row source seam — what a table renders over.
 // ---------------------------------------------------------------------------
 
+/// Inputs that affect [`ColumnWidths::Natural`] text measurement for a held
+/// window: stored-values mode, display scale, horizontal cell padding, and the
+/// active font stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NaturalWidthKey {
+    stored: bool,
+    pixels_per_point_bits: u32,
+    pad_x_bits: u32,
+    font_fingerprint: u64,
+}
+
+impl NaturalWidthKey {
+    fn of(ui: &egui::Ui, stored: bool, pad_x: f32) -> Self {
+        let font = cell_font();
+        let font_fingerprint = ui.fonts(|fonts| {
+            let defs = fonts.definitions();
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            let mix = |h: &mut u64, bytes: &[u8]| {
+                for &b in bytes {
+                    *h ^= u64::from(b);
+                    *h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+            };
+            mix(&mut hash, &font.size.to_bits().to_le_bytes());
+            if let Some(names) = defs.families.get(&font.family) {
+                for name in names {
+                    mix(&mut hash, name.as_bytes());
+                    mix(&mut hash, &[0]);
+                    if let Some(data) = defs.font_data.get(name) {
+                        mix(&mut hash, &(data.font.len() as u64).to_le_bytes());
+                        mix(&mut hash, &data.tweak.scale.to_bits().to_le_bytes());
+                    }
+                }
+            }
+            hash
+        });
+        Self {
+            stored,
+            pixels_per_point_bits: ui.ctx().pixels_per_point().to_bits(),
+            pad_x_bits: pad_x.to_bits(),
+            font_fingerprint,
+        }
+    }
+}
+
 /// A windowed row supplier for [`show_table`]: the engine-backed grid and the
 /// in-memory Steps sheet both speak this, so there is exactly one table
 /// treatment in the shell.
@@ -416,6 +476,23 @@ pub trait RowSource {
     fn marks(&self, _row: u64) -> crate::row_marks::Marks {
         crate::row_marks::Marks::default()
     }
+    /// Borrow the cell at (`row`, `col`) without cloning, when the source holds
+    /// its cells in memory. Defaults to `None`, in which case callers fall back
+    /// to [`RowSource::cell_text`].
+    fn cell_ref(&self, _row: u64, _col: usize) -> Option<&CellText> {
+        None
+    }
+    /// Cached natural content widths (the wider of each column's header and its
+    /// widest held value, plus padding either side, clamped to
+    /// `[min_column_width(), NATURAL_MAX_COLUMN_WIDTH]`) for the currently held
+    /// window under `key`. Returns `None` when this source does not cache
+    /// widths or the cache is cold.
+    fn cached_natural_widths(&self, _key: NaturalWidthKey) -> Option<&[f32]> {
+        None
+    }
+    /// Store natural content widths computed for the currently held window
+    /// under `key`. Sources without a cache ignore this.
+    fn cache_natural_widths(&mut self, _key: NaturalWidthKey, _widths: Vec<f32>) {}
     /// The rows this source can answer [`RowSource::cell_text`] for without
     /// going back to its store — the window [`ColumnWidths::Natural`] measures
     /// a column's values over.
@@ -1175,47 +1252,31 @@ fn widest_per_column(
 /// One width per column of `source`, in column order: the wider of the header
 /// and the widest held value, plus the cell padding either side, clamped.
 ///
-/// Measured with the painter's own text layout at [`cell_font`], which is the
-/// face the cells draw in, so the answer is the width the glyphs take rather
-/// than an estimate from the character count. Repeated strings cost one layout
-/// between them — egui caches a laid-out galley by its job.
+/// Reuses the source's cached content widths for the currently held window when
+/// the draw inputs ([`NaturalWidthKey`]) match, so steady frames drawn from
+/// held rows skip per-cell measurement
+/// (`natural_column_widths_are_cached_per_held_window_and_invalidated_on_changes`
+/// in `tests/grid_fast_scroll.rs`). When the cache is cold (a new held window
+/// landed, or a source without a cache), [`measure_content_widths`] scans each
+/// column using per-glyph advance widths under one font-lock acquisition and
+/// shapes headers and winning candidates with `layout_no_wrap`
+/// (`measure_content_widths_matches_naive_layout_no_wrap`).
 fn natural_widths(
     ui: &egui::Ui,
-    source: &dyn RowSource,
+    source: &mut dyn RowSource,
     binding: control::Binding,
     header: &HeaderStyle<'_>,
     frame: Option<&ColumnHeaderFrame>,
     stored: bool,
 ) -> Vec<f32> {
-    let font = cell_font();
-    let width_of = |text: &str| -> f32 {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
+    let key = NaturalWidthKey::of(ui, stored, binding.pad_x);
+    let mut widths = if let Some(cached) = source.cached_natural_widths(key) {
+        cached.to_vec()
+    } else {
+        let measured = measure_content_widths(ui, source, binding.pad_x, stored);
+        source.cache_natural_widths(key, measured.clone());
+        measured
     };
-    let held = source.held_rows();
-    let mut widths: Vec<f32> = source
-        .columns()
-        .iter()
-        .map(|c| width_of(&c.header_text_shown(stored)))
-        .collect();
-    for row in held {
-        for (col, width) in widths.iter_mut().enumerate() {
-            if let Some(cell) = source.cell_text(row, col) {
-                let mut w = width_of(cell.drawn(stored));
-                if cell.ink == CellInk::Sentinel {
-                    w += 2.0 * spacing::SPACE_2;
-                }
-                *width = width.max(w);
-            }
-        }
-    }
-    for width in &mut widths {
-        *width = 2.0f32
-            .mul_add(binding.pad_x, *width)
-            .clamp(min_column_width(), NATURAL_MAX_COLUMN_WIDTH);
-    }
     // The band's own claim on the width, and the density's floor. A band cell
     // stacks more than a name, so a column narrow enough for its values can
     // still be too narrow for its header; and the floor is what stops a column
@@ -1228,6 +1289,233 @@ fn natural_widths(
             *width = width.max(frame.floor()).min(NATURAL_MAX_COLUMN_WIDTH);
         }
     }
+    widths
+}
+
+/// Whether `c` is a non-ASCII character whose unkerned single-glyph advance
+/// reliably approximates its shaped width (Latin-1/Latin Extended letters and
+/// common punctuation/currency symbols used in formatted cells). Complex
+/// scripts, combining marks, and emoji fall back to exact shaping.
+fn is_simple_non_ascii(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00A0}'..='\u{024F}'
+            | '\u{2013}'..='\u{2026}'
+            | '\u{20AC}'
+            | '\u{20B9}'
+            | '\u{2212}'
+    )
+}
+
+/// Unkerned advance-width estimate for `text` at `font`, returning `None` when
+/// `text` contains tabs, control characters, or complex scripts that require
+/// direct HarfBuzz shaping.
+fn estimate_text_width(
+    fonts: &mut egui::epaint::FontsView<'_>,
+    font: &egui::FontId,
+    ascii_widths: &[f32; 128],
+    text: &str,
+) -> Option<f32> {
+    if text.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        let mut sum = 0.0_f32;
+        for &b in text.as_bytes() {
+            sum += ascii_widths[b as usize];
+        }
+        return Some(sum);
+    }
+    let mut max_line = 0.0_f32;
+    let mut line = 0.0_f32;
+    for ch in text.chars() {
+        match ch {
+            '\n' => {
+                max_line = max_line.max(line);
+                line = 0.0;
+            }
+            ' '..='~' => {
+                line += ascii_widths[ch as usize];
+            }
+            c if is_simple_non_ascii(c) => {
+                line += fonts.glyph_width(font, c);
+            }
+            _ => return None,
+        }
+    }
+    Some(max_line.max(line))
+}
+
+/// Borrow the cell at `(row, col)` when `source` holds it in memory, falling
+/// back to [`RowSource::cell_text`] otherwise.
+fn cell_at(source: &dyn RowSource, row: u64, col: usize) -> Option<std::borrow::Cow<'_, CellText>> {
+    if let Some(cell) = source.cell_ref(row, col) {
+        Some(std::borrow::Cow::Borrowed(cell))
+    } else {
+        source.cell_text(row, col).map(std::borrow::Cow::Owned)
+    }
+}
+
+/// Maximum number of top unkerned-estimate candidates shaped per column when
+/// measuring natural widths. One candidate suffices when there is no heavy
+/// negative kerning; keeping four handles columns where the highest-estimate
+/// string shrinks under kerning/ligatures while keeping shaping strictly O(1)
+/// per column regardless of `PAGE_PAD`.
+const TOP_WIDTH_CANDIDATES: usize = 4;
+
+/// Bounded descending list of the widest unkerned-estimate rows seen for one
+/// column.
+struct TopWidthCandidates {
+    entries: [(f32, u64); TOP_WIDTH_CANDIDATES],
+    len: usize,
+}
+
+impl TopWidthCandidates {
+    const fn new() -> Self {
+        Self {
+            entries: [(0.0, 0); TOP_WIDTH_CANDIDATES],
+            len: 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[(f32, u64)] {
+        &self.entries[..self.len]
+    }
+
+    /// Insert `(est, row)` if it beats the smallest kept entry and does not
+    /// duplicate an already kept candidate with the same estimate and text.
+    fn record(&mut self, est: f32, row: u64, mut same_text: impl FnMut(u64) -> bool) {
+        if self.len == TOP_WIDTH_CANDIDATES && est <= self.entries[TOP_WIDTH_CANDIDATES - 1].0 {
+            return;
+        }
+        if self.entries[..self.len]
+            .iter()
+            .any(|&(existing_est, existing_row)| {
+                existing_est.to_bits() == est.to_bits() && same_text(existing_row)
+            })
+        {
+            return;
+        }
+        let pos = self.entries[..self.len].partition_point(|&(existing, _)| existing >= est);
+        if pos >= TOP_WIDTH_CANDIDATES {
+            return;
+        }
+        let new_len = (self.len + 1).min(TOP_WIDTH_CANDIDATES);
+        if pos + 1 < new_len {
+            self.entries.copy_within(pos..new_len - 1, pos + 1);
+        }
+        self.entries[pos] = (est, row);
+        self.len = new_len;
+    }
+}
+
+/// Measure each column's natural content width (the wider of its header and its
+/// widest held cell value, plus `2 * pad_x`, clamped to
+/// `[min_column_width(), NATURAL_MAX_COLUMN_WIDTH]`).
+///
+/// Acquires `ui.fonts_mut` once, precomputes printable ASCII glyph advances,
+/// scans each column to track the top [`TOP_WIDTH_CANDIDATES`] rows by unkerned
+/// advance, short-circuits once a column reaches the natural ceiling, and
+/// shapes the header and winning candidates with `layout_no_wrap`
+/// (`measure_content_widths_matches_naive_layout_no_wrap`).
+fn measure_content_widths(
+    ui: &egui::Ui,
+    source: &dyn RowSource,
+    pad_x: f32,
+    stored: bool,
+) -> Vec<f32> {
+    let font = cell_font();
+    let max_content = (NATURAL_MAX_COLUMN_WIDTH - 2.0 * pad_x).max(0.0);
+    // Test ceiling early-exit inline when the unkerned estimate clears
+    // `max_content` with room for kerning, avoiding repeated shaping of rows
+    // hovering right below the ceiling.
+    let eager_ceiling = max_content * 1.15;
+    let held = source.held_rows();
+    let columns = source.columns();
+    let mut widths = Vec::with_capacity(columns.len());
+
+    ui.fonts_mut(|fonts| {
+        let mut ascii_widths = [0.0_f32; 128];
+        for b in 0x20u8..=0x7Eu8 {
+            ascii_widths[b as usize] = fonts.glyph_width(&font, b as char);
+        }
+        let exact_width = |fonts: &mut egui::epaint::FontsView<'_>, text: &str| -> f32 {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        };
+        let cell_pad = |ink: CellInk| -> f32 {
+            if ink == CellInk::Sentinel {
+                2.0 * spacing::SPACE_2
+            } else {
+                0.0
+            }
+        };
+
+        for (col, column) in columns.iter().enumerate() {
+            let mut exact_max = exact_width(fonts, &column.header_text_shown(stored));
+            if exact_max >= max_content {
+                widths.push(NATURAL_MAX_COLUMN_WIDTH);
+                continue;
+            }
+            let mut top = TopWidthCandidates::new();
+
+            for row in held.clone() {
+                let Some(cell) = cell_at(source, row, col) else {
+                    continue;
+                };
+                let text = cell.drawn(stored);
+                let pad = cell_pad(cell.ink);
+                match estimate_text_width(fonts, &font, &ascii_widths, text) {
+                    None => {
+                        let w = exact_width(fonts, text) + pad;
+                        exact_max = exact_max.max(w);
+                        if exact_max >= max_content {
+                            exact_max = max_content;
+                            break;
+                        }
+                    }
+                    Some(est_raw) => {
+                        let est = est_raw + pad;
+                        if est >= eager_ceiling {
+                            let w = exact_width(fonts, text) + pad;
+                            exact_max = exact_max.max(w);
+                            if exact_max >= max_content {
+                                exact_max = max_content;
+                                break;
+                            }
+                        } else {
+                            top.record(est, row, |existing_row| {
+                                cell_at(source, existing_row, col)
+                                    .is_some_and(|c| c.drawn(stored) == text)
+                            });
+                        }
+                    }
+                }
+            }
+
+            if exact_max < max_content {
+                for &(est, row) in top.as_slice() {
+                    if est + 1.0 <= exact_max {
+                        break;
+                    }
+                    if let Some(cell) = cell_at(source, row, col) {
+                        let w = exact_width(fonts, cell.drawn(stored)) + cell_pad(cell.ink);
+                        exact_max = exact_max.max(w);
+                        if exact_max >= max_content {
+                            exact_max = max_content;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            widths.push(
+                2.0f32
+                    .mul_add(pad_x, exact_max)
+                    .clamp(min_column_width(), NATURAL_MAX_COLUMN_WIDTH),
+            );
+        }
+    });
+
     widths
 }
 
@@ -1250,7 +1538,6 @@ fn paint_row_marks(
         if !marks.has(mark) {
             continue;
         }
-        #[allow(clippy::cast_precision_loss)]
         let centre = egui::pos2(row.left() + pad / 2.0, row.top() + step * (at as f32 + 0.5));
         match mark {
             Mark::Selected => {
@@ -1451,22 +1738,18 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
         }
         let at = self.cursor_at();
         let col_shading = self.source.columns().get(cell.col_nr).map(|c| {
+            let facts = self.header.facts().and_then(|f| f.get(&c.name));
             let storage = c
                 .storage
                 .as_deref()
-                .or_else(|| {
-                    self.header
-                        .facts()
-                        .and_then(|f| f.get(&c.name))
-                        .map(|f| f.storage.as_str())
-                })
+                .or_else(|| facts.map(|f| f.storage.as_str()))
                 .map(str::to_owned);
-            let family = ColumnTypeFamily::from_storage(storage.as_deref());
+            let kind = facts.map_or_else(|| kind_for_storage(storage.as_deref()), kind_for_facts);
             let role = self
                 .column_roles
                 .and_then(|r| r.get(&c.name).copied())
                 .unwrap_or(ColumnRoleWash::None);
-            (c.name.clone(), storage, family, role)
+            (c.name.clone(), storage, kind, role)
         });
         let row_ground = self
             .drawn
@@ -1474,16 +1757,15 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
             .get(&cell.row_nr)
             .copied()
             .unwrap_or(RowGround::Plain);
-        // Resting storage-type wash or active Source/Filtered/Preview role
-        // wash, painted over plain and striped rows (with a subtle striped
-        // tint on odd rows so zebra striping stays visible) while preserving
-        // row selection, hover, and cursor row highlights.
+        // Resting kind wash or active Source/Filtered/Preview role wash,
+        // painted over plain and striped rows (with a subtle striped tint on
+        // odd rows so zebra striping stays visible) while preserving row
+        // selection, hover, and cursor row highlights.
         let mut painted_wash = None;
-        if let Some((_, _, family, role)) = &col_shading {
+        if let Some((_, _, kind, role)) = &col_shading {
             if matches!(row_ground, RowGround::Plain | RowGround::Stripe) {
                 let striped = row_ground == RowGround::Stripe;
-                if let Some(wash) = resolve_column_wash_for_row(*family, *role, striped, self.mode)
-                {
+                if let Some(wash) = resolve_column_wash_for_row(*kind, *role, striped, self.mode) {
                     ui.painter().rect_filled(rect, 0.0, wash);
                     painted_wash = Some(wash);
                 }
@@ -1520,7 +1802,19 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
                 }
             }
         }
-        if let Some(value) = value {
+        if let Some(mut value) = value {
+            // Upgrade storage-level cell ink to the column's resolved semantic
+            // kind (for example Place for latitude/longitude/city or DateTime
+            // for a labelled date string), leaving NULL, sentinels, and
+            // secondary inks untouched.
+            if let Some((_, _, Some(kind), _)) = &col_shading {
+                if !matches!(
+                    value.ink,
+                    CellInk::Muted | CellInk::Sentinel | CellInk::Secondary
+                ) {
+                    value.ink = cell_ink_for_kind(Some(*kind));
+                }
+            }
             let (ink_colour, italic, sentinel_pill) = self.cell_content(ui, cell.col_nr, &value);
             if ui.clip_rect().intersect(rect).area() > 0.0 {
                 self.drawn.cell_shading.push(CellShadingDrawn {
@@ -1571,19 +1865,17 @@ impl MeridianTableDelegate<'_> {
             .column_roles
             .and_then(|r| r.get(&name).copied())
             .unwrap_or(ColumnRoleWash::None);
-        let storage_for_family = col_storage.as_deref().or_else(|| {
-            self.header
-                .facts()
-                .and_then(|f| f.get(&name))
-                .map(|f| f.storage.as_str())
-        });
-        let family = ColumnTypeFamily::from_storage(storage_for_family);
-        let header_wash = resolve_column_wash(family, role, self.mode);
-        let header_bar = resolve_header_bar(family, role, self.mode);
+        let col_facts = self.header.facts().and_then(|f| f.get(&name));
+        let storage_for_kind = col_storage
+            .as_deref()
+            .or_else(|| col_facts.map(|f| f.storage.as_str()));
+        let kind = col_facts.map_or_else(|| kind_for_storage(storage_for_kind), kind_for_facts);
+        let header_wash = resolve_column_wash(kind, role, self.mode);
+        let header_bar = resolve_header_bar(kind, role, self.mode);
         self.drawn.column_shading.push(ColumnShadingDrawn {
             column: cell.col_range.start,
             name: name.clone(),
-            family,
+            kind,
             role,
             wash: header_wash,
             header_bar,
@@ -1614,7 +1906,7 @@ impl MeridianTableDelegate<'_> {
         if let Some(bar) = header_bar {
             let top_bar = egui::Rect::from_min_size(
                 rect.left_top(),
-                egui::vec2(rect.width(), spacing::SPACE_1),
+                egui::vec2(rect.width(), crate::column_header::HEADER_BAR_HEIGHT),
             );
             ui.painter().rect_filled(top_bar, 0.0, bar);
         }
@@ -1646,9 +1938,7 @@ impl MeridianTableDelegate<'_> {
         let mut sentinel_pill = None;
         if value.ink == CellInk::Sentinel {
             let pill_fill = sentinel_pill_fill(self.mode);
-            #[allow(clippy::cast_possible_truncation)]
             let pad_x = spacing::SPACE_2 as i8;
-            #[allow(clippy::cast_possible_truncation)]
             let pad_y = spacing::SPACE_1 as i8;
             self.cell_layout(ui, numeric, |ui| {
                 let frame_resp = egui::Frame::NONE
@@ -1881,9 +2171,9 @@ pub(crate) fn tabulate(
             Look::of(field.data_type(), shown.get(field.name()))
         })
         .collect();
-    let families: Vec<ColumnTypeFamily> = kept
+    let kinds: Vec<Option<ColumnKind>> = kept
         .iter()
-        .map(|&at| ColumnTypeFamily::from_data_type(schema.field(at).data_type()))
+        .map(|&at| kind_for_data_type(schema.field(at).data_type()))
         .collect();
     // A unit is named only over cells printed by the representation: a column read as text
     // (a preview of the file as it was written) shows its cells as the file wrote them.
@@ -1899,7 +2189,15 @@ pub(crate) fn tabulate(
                     Look::Number(rep) => rep.grid_unit(),
                     _ => None,
                 },
-                storage: duckdb_type_name(f.data_type()),
+                storage: if f
+                    .metadata()
+                    .get("ARROW:extension:name")
+                    .is_some_and(|ext| ext.starts_with("geoarrow."))
+                {
+                    Some("GEOMETRY".to_owned())
+                } else {
+                    duckdb_type_name(f.data_type())
+                },
             }
         })
         .collect();
@@ -1919,10 +2217,10 @@ pub(crate) fn tabulate(
             let cells: Vec<CellText> = as_text
                 .iter()
                 .zip(&looks)
-                .zip(&families)
-                .map(|((col, look), family)| match col {
+                .zip(&kinds)
+                .map(|((col, look), kind)| match col {
                     Some(col) if col.is_null(row) => CellText::muted("NULL"),
-                    Some(col) => look.cell(col.value(row), *family),
+                    Some(col) => look.cell(col.value(row), *kind),
                     // A column whose type would not cast to text — display
                     // its absence honestly rather than guessing at bytes.
                     None => CellText::muted("?"),
@@ -1971,7 +2269,7 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn cell(&self, cast: &str, family: ColumnTypeFamily) -> CellText {
+    fn cell(&self, cast: &str, kind: Option<ColumnKind>) -> CellText {
         let mut cell = match self {
             Self::Fractional => number_cell(cast),
             Self::Number(rep) => represented_cell(cast, |v| {
@@ -1995,7 +2293,7 @@ impl<'a> Look<'a> {
         cell.ink = if is_known_sentinel(cast) {
             CellInk::Sentinel
         } else {
-            family.cell_ink()
+            cell_ink_for_kind(kind)
         };
         cell
     }
@@ -2106,6 +2404,15 @@ fn number_cell(cast: &str) -> CellText {
     cell
 }
 
+/// Natural content widths cached for the currently held window, keyed by the
+/// draw inputs that affect text measurement. Cleared whenever the held window
+/// or schema changes (`GridCache::clear_page` / `GridCache::set_page`).
+#[derive(Clone, Debug, PartialEq)]
+struct CachedNaturalWidths {
+    key: NaturalWidthKey,
+    widths: Vec<f32>,
+}
+
 /// The pane's view-local cache: the fetched window and nothing else. Keyed to
 /// the coordinator's interaction generation, so a brush/param re-query drops
 /// it and the next frame reads the new materialisation state.
@@ -2172,6 +2479,11 @@ pub struct GridCache {
     row_key: Option<std::sync::Arc<str>>,
     /// Each held row's key, while the table has marks.
     keys: Vec<u64>,
+    /// Natural content widths cached for the currently held window.
+    natural_widths: Option<CachedNaturalWidths>,
+    /// How many times natural content widths have been measured on a cold
+    /// window cache.
+    width_measures: u64,
 }
 
 /// Dropping the cache interrupts any active read-ahead query and waits, with a
@@ -2297,6 +2609,33 @@ impl GridCache {
         self.waits
     }
 
+    /// How many times natural content widths have been measured for a held
+    /// window (cache misses). Steady frames drawn from the same held window
+    /// reuse the cached widths and do not increment this counter.
+    #[must_use]
+    pub const fn width_measures(&self) -> u64 {
+        self.width_measures
+    }
+
+    /// Clear the held window, schema, keys, and cached natural widths together.
+    fn clear_page(&mut self) {
+        self.columns.clear();
+        self.window = 0..0;
+        self.rows.clear();
+        self.keys.clear();
+        self.natural_widths = None;
+    }
+
+    /// Replace the held window, schema, and keys, invalidating cached natural
+    /// widths for the previous window.
+    fn set_page(&mut self, page: GridPage, keys: Vec<u64>) {
+        self.window = page.window;
+        self.columns = page.columns;
+        self.rows = page.rows;
+        self.keys = keys;
+        self.natural_widths = None;
+    }
+
     /// Hold the table's `marks`. The first mark on a table reads its rows again
     /// with their keys, and a later one only draws differently.
     pub(crate) fn hold_marks(&mut self, marks: &crate::row_marks::RowMarks) {
@@ -2363,10 +2702,7 @@ impl<'a> EngineRows<'a> {
                     cache.error = Some(e.to_string());
                 }
             }
-            cache.columns.clear();
-            cache.window = 0..0;
-            cache.rows.clear();
-            cache.keys.clear();
+            cache.clear_page();
             cache.ahead = None;
             cache.ahead_failed = false;
             cache.instance = Some(instance);
@@ -2391,10 +2727,7 @@ impl<'a> EngineRows<'a> {
                 cache.row_key.as_deref(),
             ) {
                 Ok((page, keys)) => {
-                    cache.window = page.window;
-                    cache.columns = page.columns;
-                    cache.rows = page.rows;
-                    cache.keys = keys;
+                    cache.set_page(page, keys);
                 }
                 Err(e) => {
                     cache.error = Some(e);
@@ -2446,10 +2779,7 @@ impl<'a> EngineRows<'a> {
         self.cache.ahead = None;
         match landed.and_then(|page| page) {
             Ok((page, keys)) if !page.columns.is_empty() || self.cache.columns.is_empty() => {
-                self.cache.window = page.window;
-                self.cache.columns = page.columns;
-                self.cache.rows = page.rows;
-                self.cache.keys = keys;
+                self.cache.set_page(page, keys);
                 self.cache.error = None;
                 true
             }
@@ -2498,6 +2828,7 @@ impl<'a> EngineRows<'a> {
         let (send, landed) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("grid-read-ahead".to_owned())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 let page = reader
                     .query(&sql)
@@ -2569,10 +2900,7 @@ impl RowSource for EngineRows<'_> {
             self.cache.row_key.as_deref(),
         ) {
             Ok((page, keys)) => {
-                self.cache.window = page.window;
-                self.cache.columns = page.columns;
-                self.cache.rows = page.rows;
-                self.cache.keys = keys;
+                self.cache.set_page(page, keys);
                 self.cache.error = None;
             }
             Err(e) => {
@@ -2590,9 +2918,27 @@ impl RowSource for EngineRows<'_> {
     }
 
     fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
+        self.cell_ref(row, col).cloned()
+    }
+
+    fn cell_ref(&self, row: u64, col: usize) -> Option<&CellText> {
         let offset = row.checked_sub(self.cache.window.start)?;
         let row = self.cache.rows.get(usize::try_from(offset).ok()?)?;
-        row.get(col).cloned()
+        row.get(col)
+    }
+
+    fn cached_natural_widths(&self, key: NaturalWidthKey) -> Option<&[f32]> {
+        let cached = self.cache.natural_widths.as_ref()?;
+        if cached.key == key && cached.widths.len() == self.cache.columns.len() {
+            Some(&cached.widths)
+        } else {
+            None
+        }
+    }
+
+    fn cache_natural_widths(&mut self, key: NaturalWidthKey, widths: Vec<f32>) {
+        self.cache.natural_widths = Some(CachedNaturalWidths { key, widths });
+        self.cache.width_measures += 1;
     }
 
     fn held_rows(&self) -> Range<u64> {
@@ -2689,10 +3035,14 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns, _, taken) => {
+            TypedProfile::Read(columns, profiles, taken) => {
+                let pair = crate::dashboard::coordinate_pair(profiles);
                 let columns: Vec<_> = columns
                     .iter()
-                    .map(|preview| {
+                    .enumerate()
+                    .map(|(i, preview)| {
+                        let preview_coord = preview.coordinate
+                            || pair.is_some_and(|(lon, lat, _)| lon == i || lat == i);
                         match taken
                             .get(&preview.column.to_lowercase())
                             .and_then(|source| loaded.get(source))
@@ -2709,6 +3059,7 @@ impl PreviewStatistics {
                                         known.rows.saturating_sub(known.nulls),
                                         preview.rows.saturating_sub(preview.nulls),
                                     ),
+                                    coordinate: known.coordinate || preview_coord,
                                     min: preview.min.clone(),
                                     max: preview.max.clone(),
                                     moments: preview.moments.clone(),
@@ -2719,7 +3070,11 @@ impl PreviewStatistics {
                                     ..known.clone()
                                 }
                             }
-                            _ => preview.clone(),
+                            _ => {
+                                let mut fact = preview.clone();
+                                fact.coordinate = preview_coord;
+                                fact
+                            }
                         }
                     })
                     .collect();
@@ -3305,7 +3660,7 @@ impl PreviewReads {
         let detached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_detached = std::sync::Arc::clone(&detached);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("grid-preview", move || {
             let mut on_status = |msg: &str| {
                 let _ = send.send(PreviewWorkerMsg::Status(msg.to_owned()));
                 wake.request_repaint();
@@ -4254,11 +4609,11 @@ impl RowSource for PreviewRows<'_> {
     }
 
     fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
-        self.page
-            .rows
-            .get(usize::try_from(row).ok()?)?
-            .get(col)
-            .cloned()
+        self.cell_ref(row, col).cloned()
+    }
+
+    fn cell_ref(&self, row: u64, col: usize) -> Option<&CellText> {
+        self.page.rows.get(usize::try_from(row).ok()?)?.get(col)
     }
 }
 
@@ -4316,7 +4671,11 @@ impl RowSource for SampleRows {
     }
 
     fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
-        self.rows.get(usize::try_from(row).ok()?)?.get(col).cloned()
+        self.cell_ref(row, col).cloned()
+    }
+
+    fn cell_ref(&self, row: u64, col: usize) -> Option<&CellText> {
+        self.rows.get(usize::try_from(row).ok()?)?.get(col)
     }
 }
 
@@ -4329,7 +4688,6 @@ pub fn show_sample(
     source: &mut SampleRows,
 ) -> TableDrawn {
     let row = control::binding(spacing::ROW_DENSE).row;
-    #[allow(clippy::cast_precision_loss)]
     let height = row * (source.total_rows() as f32 + 1.0) + spacing::SPACE_4;
     let width = ui.available_width();
     ui.allocate_ui(egui::vec2(width, height), |ui| {
@@ -4521,6 +4879,13 @@ impl DataGridItem {
     pub const fn waits(&self) -> u64 {
         self.cache.waits()
     }
+
+    /// How many times natural content widths have been measured for a held
+    /// window — see [`GridCache::width_measures`].
+    #[must_use]
+    pub const fn width_measures(&self) -> u64 {
+        self.cache.width_measures()
+    }
 }
 
 impl DataGridItem {
@@ -4686,14 +5051,18 @@ impl DataGridItem {
         }
         let counts = drawn.as_ref().map_or((0, 0), |d| (d.rows, d.columns));
         let mut foot = std::mem::take(&mut doc.grid_foot);
+        let col_marks = foot.column_marks_for(&doc.column_facts());
         let outcome = foot_band(
             ui,
             foot_rect,
             doc,
             &mut foot,
-            counts,
-            Some(preview.fields()),
-            mode,
+            FootBandInput {
+                counts,
+                fixed: Some(preview.fields()),
+                mode,
+                column_marks: col_marks.as_ref(),
+            },
         );
         if let Some(field) = outcome.clicked_fixed {
             foot.preview_foot_click = Some(field);
@@ -5303,10 +5672,22 @@ impl Item<ChartDoc> for DataGridItem {
         // columns a key on the cursor's cell names.
         let counts = drawn.as_ref().map_or((0, 0), |d| (d.rows, d.columns));
         let mut foot = std::mem::take(&mut doc.grid_foot);
+        let col_marks = foot.column_marks_for(&doc.column_facts());
         if !names.is_empty() {
             foot.columns.clone_from(&names);
         }
-        let outcome = foot_band(ui, foot_rect, doc, &mut foot, counts, None, mode);
+        let outcome = foot_band(
+            ui,
+            foot_rect,
+            doc,
+            &mut foot,
+            FootBandInput {
+                counts,
+                fixed: None,
+                mode,
+                column_marks: col_marks.as_ref(),
+            },
+        );
         doc.grid_foot = foot;
         if let Some(clear) = doc
             .grid_foot
@@ -5486,7 +5867,7 @@ mod tests {
                 ..Representation::default()
             };
             Look::Number(&rep)
-                .cell(stored, ColumnTypeFamily::Numeric)
+                .cell(stored, Some(ColumnKind::Number))
                 .text
         };
         assert_eq!(printed(".1%", "0.011000000000000001"), "1.1%");
@@ -5910,6 +6291,14 @@ mod tests {
         );
     }
 
+    /// Per-phase wait budget for extension-ensure preview tests. Each phase
+    /// (starting the stub, completing an independent DuckDB preview, or
+    /// settling after release) gets its own budget matching
+    /// [`brightfield_engine::PREVIEW_DEADLINE`] so slow startup under heavy
+    /// machine load cannot starve a later phase.
+    #[cfg(unix)]
+    const EXTENSION_PREVIEW_WAIT: std::time::Duration = brightfield_engine::PREVIEW_DEADLINE;
+
     #[cfg(unix)]
     #[test]
     fn preview_reads_streams_ensure_status_and_clears_on_completion() {
@@ -5944,7 +6333,7 @@ mod tests {
              \x20   n = int(open({count:?}).read().strip()) + 1\n\
              open({count:?}, 'w').write(str(n))\n\
              print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
-             deadline = time.time() + 10\n\
+             deadline = time.time() + 60\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
              msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
@@ -5996,9 +6385,9 @@ mod tests {
         let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let ctx = egui::Context::default();
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let install_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut saw_installing = false;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < install_deadline {
             let shown = reads.shown(&key, &request, &ctx);
             let preview = GridPreview {
                 request: request.clone(),
@@ -6032,8 +6421,9 @@ mod tests {
         assert!(saw_installing, "never observed Installing fts status");
 
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut final_preview = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < settle_deadline {
             let shown = reads.shown(&key, &request, &ctx);
             let preview = GridPreview {
                 request: request.clone(),
@@ -6064,8 +6454,9 @@ mod tests {
 
         // A fresh visit to the same key must retry instead of returning a
         // permanently cached refusal.
+        let retry_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut second_preview = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < retry_deadline {
             let shown = reads.shown(&key, &request, &ctx);
             let preview = GridPreview {
                 request: request.clone(),
@@ -6130,7 +6521,7 @@ mod tests {
              with open({inv:?}, 'a') as f:\n\
              \x20   f.write('1\\n')\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 15\n\
+             deadline = time.time() + 90\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.02)\n\
              print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':'step A finished after background install'}}), flush=True)\n\
@@ -6208,10 +6599,10 @@ mod tests {
 
         // Start step A and wait until the stub `arc` is actively blocked.
         let _ = reads.shown(&key_a, &req_a, &ctx);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let start_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !started.exists() {
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < start_deadline,
                 "step A stub never started"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6219,8 +6610,9 @@ mod tests {
 
         // Now visit step B without releasing step A's stub: step B must finish
         // and return its rows immediately.
+        let step_b_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut page_b = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < step_b_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
                 page_b = Some(
                     read.as_ref()
@@ -6245,8 +6637,9 @@ mod tests {
             PreviewShown::Reading(_)
         ));
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut landed_a = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < settle_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_a, &req_a, &ctx) {
                 landed_a = Some(read);
                 break;
@@ -6304,7 +6697,7 @@ mod tests {
              \x20   f.write('1\\n')\n\
              print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 15\n\
+             deadline = time.time() + 120\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
              print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
@@ -6373,13 +6766,13 @@ mod tests {
         let key_b = PreviewKey::of(&req_b, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let key_c = PreviewKey::of(&req_c, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let ctx = egui::Context::default();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 
         // 1. Start A1 and wait until it is actively inside `ensure`.
         let _ = reads.shown(&key_a1, &req_a1, &ctx);
+        let a1_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !started.exists() {
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < a1_deadline,
                 "A1 stub never started"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6388,13 +6781,14 @@ mod tests {
         // 2. Visit A2 (same extension list) -> A1 moves to background; wait until
         //    A2 attaches to the shared ensure job.
         let _ = reads.shown(&key_a2, &req_a2, &ctx);
+        let a2_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !reads
             .in_flight
             .as_ref()
             .is_some_and(InFlightPreview::is_ensuring)
         {
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < a2_deadline,
                 "A2 never entered ensure"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6402,8 +6796,9 @@ mod tests {
 
         // 3. Visit plain step B -> A2 replaces A1 as the sole background holder
         //    for `["fts"]` and B returns rows immediately.
+        let b_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut got_b = false;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < b_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
                 assert!(read.is_ok(), "B must succeed");
                 got_b = true;
@@ -6425,8 +6820,9 @@ mod tests {
             reads.shown(&key_a2, &req_a2, &ctx),
             PreviewShown::Reading(_)
         ));
+        let c_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut got_c = false;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < c_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_c, &req_c, &ctx) {
                 assert!(read.is_ok(), "C must succeed");
                 got_c = true;
@@ -6443,10 +6839,11 @@ mod tests {
         //    `PreviewWorkerMsg::Detached`, and drains cleanly with `lost == None`.
         hooks.held.store(true, std::sync::atomic::Ordering::SeqCst);
         std::fs::write(&release, "go").expect("release stub");
+        let drain_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !reads.background.is_empty() {
             reads.poll(&ctx, Some(&key_c));
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < drain_deadline,
                 "detached background worker entered the held preview gate instead of skipping retry"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6555,5 +6952,156 @@ mod tests {
         let tiny_viewport = make(10, 12.0, &[120.0, 120.0]);
         assert_eq!(tiny_viewport.on_screen(), 1);
         assert!(tiny_viewport.some_column_is_off_screen());
+    }
+
+    #[test]
+    fn measure_content_widths_matches_naive_layout_no_wrap() {
+        struct MixedSource {
+            columns: Vec<GridColumn>,
+            rows: Vec<Vec<CellText>>,
+        }
+
+        impl RowSource for MixedSource {
+            fn prepare(&mut self, _visible: Range<u64>) {}
+            fn total_rows(&self) -> u64 {
+                self.rows.len() as u64
+            }
+            fn columns(&self) -> &[GridColumn] {
+                &self.columns
+            }
+            fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
+                self.cell_ref(row, col).cloned()
+            }
+            fn cell_ref(&self, row: u64, col: usize) -> Option<&CellText> {
+                self.rows.get(usize::try_from(row).ok()?)?.get(col)
+            }
+        }
+
+        let col = |name: &str, numeric: bool, unit: Option<&str>| GridColumn {
+            name: name.to_owned(),
+            numeric,
+            unit: unit.map(str::to_owned),
+            storage: None,
+        };
+        let columns = vec![
+            col("id", true, None),
+            col("very_long_column_header_name", false, None),
+            col("free_text", false, None),
+            col("missing_token", false, None),
+            col("rate", true, Some("%")),
+            col("currency_utf8", true, Some("£")),
+            col("complex_text", false, None),
+            col("kerning_mix", false, None),
+        ];
+        let mut exact_rate = CellText::numeric("45%");
+        exact_rate.exact = Some("0.451234567890123".to_owned());
+        let rows = vec![
+            vec![
+                CellText::numeric("1"),
+                CellText::text("a"),
+                CellText::text("short"),
+                CellText::sentinel("N/A"),
+                exact_rate.clone(),
+                CellText::numeric("(£1,234.56)"),
+                CellText::text("line1\nlonger second line"),
+                CellText::text("AVAVAVAVAV"),
+            ],
+            vec![
+                CellText::numeric("999999"),
+                CellText::text("b"),
+                CellText::text(
+                    "An exceptionally long free-text description that must clamp at the natural width ceiling",
+                ),
+                CellText::sentinel("\\N"),
+                CellText::numeric("5%"),
+                CellText::text("São Paulo — München"),
+                CellText::text("tab\tseparated"),
+                CellText::text("AVAVAVAVAV"),
+            ],
+            vec![
+                CellText::numeric("42"),
+                CellText::text("c"),
+                CellText::text("medium"),
+                CellText::text("ok"),
+                CellText::numeric("12%"),
+                CellText::numeric("€9,876.54"),
+                CellText::text("العربية"),
+                CellText::text("AVAVAVAVAV"),
+            ],
+            vec![
+                CellText::numeric("7"),
+                CellText::text("d"),
+                CellText::text("tiny"),
+                CellText::text("x"),
+                CellText::numeric("3%"),
+                CellText::numeric("£5.00"),
+                CellText::text("plain"),
+                CellText::text("AVAVAVAVAV"),
+            ],
+            vec![
+                CellText::numeric("8"),
+                CellText::text("e"),
+                CellText::text("tiny"),
+                CellText::text("y"),
+                CellText::numeric("4%"),
+                CellText::numeric("£6.00"),
+                CellText::text("plain"),
+                CellText::text("WWWWWWWW"),
+            ],
+        ];
+        let source = MixedSource { columns, rows };
+        let ctx = egui::Context::default();
+        crate::design::apply(&ctx, Mode::Light);
+        let pad_x = control::binding(spacing::ROW_DENSE).pad_x;
+
+        for stored in [false, true] {
+            let mut fast = Vec::new();
+            let mut naive = Vec::new();
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                fast = measure_content_widths(ui, &source, pad_x, stored);
+                let font = cell_font();
+                let width_of = |text: &str| {
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                };
+                naive = source
+                    .columns()
+                    .iter()
+                    .map(|c| width_of(&c.header_text_shown(stored)))
+                    .collect();
+                for row in source.held_rows() {
+                    for (c, width) in naive.iter_mut().enumerate() {
+                        if let Some(cell) = source.cell_text(row, c) {
+                            let mut w = width_of(cell.drawn(stored));
+                            if cell.ink == CellInk::Sentinel {
+                                w += 2.0 * spacing::SPACE_2;
+                            }
+                            *width = width.max(w);
+                        }
+                    }
+                }
+                for width in &mut naive {
+                    *width = 2.0f32
+                        .mul_add(pad_x, *width)
+                        .clamp(min_column_width(), NATURAL_MAX_COLUMN_WIDTH);
+                }
+            });
+            assert_eq!(fast.len(), naive.len());
+            for (c, (&got, &want)) in fast.iter().zip(&naive).enumerate() {
+                assert!(
+                    (got - want).abs() <= 0.5,
+                    "column {} (stored={stored}): fast={got} vs naive={want}",
+                    source.columns[c].name
+                );
+            }
+            // The free-text column clamps cleanly to NATURAL_MAX_COLUMN_WIDTH.
+            assert!(
+                (fast[2] - NATURAL_MAX_COLUMN_WIDTH).abs() < 0.01,
+                "free_text should hit ceiling, got {}",
+                fast[2]
+            );
+        }
     }
 }

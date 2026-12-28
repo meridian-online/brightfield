@@ -30,9 +30,9 @@ fn step_names(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
     brightfield_protocol::parse_manifest_str(&text)
         .expect("the manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect()
 }
 
@@ -518,7 +518,6 @@ fn drawn_note(live: LiveDashboard) -> (Option<String>, Option<[egui::Rect; 3]>) 
         .raster_rect
         .expect("a settled frame presented the raster");
     let plot = &doc.composed.plots[MAP];
-    #[allow(clippy::cast_possible_truncation)]
     let placed = |r: brightfield_spec::layout::Rect| {
         egui::Rect::from_min_size(
             raster.min + egui::vec2(r.x as f32, r.y as f32),

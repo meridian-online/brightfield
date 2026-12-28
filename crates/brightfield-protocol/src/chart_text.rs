@@ -86,6 +86,13 @@
 //!   a comment on or above the line stays
 //!   (`a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay`).
 //!
+//! - A [`ChartEdit::TurnSelections`], the edit that goes with bars turned on
+//!   their side. The `select:` value of each interactor that reads one axis is
+//!   rewritten in place, as a retyped mark's is, and so are the channels one
+//!   names under `channels:` and the options a pan or zoom holds for each axis
+//!   (`turning_a_pan_takes_its_axes_options_with_it`)
+//!   (`turning_the_selections_rewrites_each_one_in_place`).
+//!
 //! Add mark is refused by kind until it has a writer of its own.
 //!
 //! The splices are arcform's, so a placement move nests and lifts lines rather
@@ -118,12 +125,14 @@
 use std::fmt;
 
 use arc::spec::{apply_yaml_edits, PathPart, SpecEdit};
+use brightfield_spec::ast::{Interactor, ValueOrParamRef};
 use brightfield_spec::edit::{
     apply_for_fresh_load, colour_legend_item_indices, colour_legends_below, concat_has_title,
     mark_item_index, plan_unnamed_colour_legend_removal, plot_at_path, plot_route,
     unnamed_colour_legends_for, ChartEdit, LegendPlacement, RefuseReason, StandaloneRemovalStep,
 };
 use brightfield_spec::layout::collect_legend_nodes;
+use brightfield_spec::vocab::InteractorKind;
 use brightfield_spec::{
     parse_spec, serialise_spec, serialise_value, Component, Format, Spec, SpecValue,
 };
@@ -249,6 +258,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         | ChartEdit::RemoveMarkOption { plot, key, .. } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
         ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
+        ChartEdit::TurnSelections { plot } => (plot, "select"),
         ChartEdit::AddColourLegend { plot }
         | ChartEdit::RemoveColourLegend { plot }
         | ChartEdit::PlaceColourLegend { plot, .. } => (plot, LEGEND_KEY),
@@ -464,6 +474,46 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
             }
             splices.push(vec![set_key(text, mark, "mark", spelled)]);
             splices
+        }
+        ChartEdit::TurnSelections { .. } => {
+            let items = plot_at_path(&parsed, &plot.0).map_or(&[][..], |p| p.items.as_slice());
+            let (mut in_place, mut rewritten) = (Vec::new(), Vec::new());
+            for (index, item) in items.iter().enumerate() {
+                let Component::Interactor(interactor) = item else {
+                    continue;
+                };
+                let Some(turned) = interactor.turned() else {
+                    continue;
+                };
+                let mut item = route.clone();
+                item.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+                if let Some(ValueOrParamRef::Value(channels)) = turned
+                    .options
+                    .get("channels")
+                    .filter(|named| interactor.options.get("channels") != Some(*named))
+                {
+                    let spelled = one_line("channels", channels)?;
+                    let named = set_key(text, item.clone(), "channels", spelled);
+                    in_place.extend(channels_in_place(&item, interactor, channels));
+                    rewritten.push(named);
+                }
+                if interactor.kind.pans() {
+                    in_place.extend(turned_axis_options(text, &item, interactor));
+                    rewritten.push(turned_whole(text, &item, &turned)?);
+                    if let Some(select) = kind_in_place(&item, interactor.kind, turned.kind) {
+                        in_place.push(select);
+                    }
+                    continue;
+                }
+                if turned.kind == interactor.kind {
+                    continue;
+                }
+                let wire = turned.kind.wire_name().to_string();
+                let spelled = one_line("select", &SpecValue::String(wire))?;
+                in_place.extend(kind_in_place(&item, interactor.kind, turned.kind));
+                rewritten.push(set_key(text, item, "select", spelled));
+            }
+            vec![in_place, rewritten]
         }
         ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
@@ -1221,6 +1271,18 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
             of => format!("{{ {}: {of} }}", func.wire_name()),
         });
     }
+    // A sort is a mapping too, and is written in braces for the same reason.
+    if let SpecValue::Sort {
+        channel,
+        by,
+        descending,
+        limit,
+    } = value
+    {
+        let sign = if *descending { "-" } else { "" };
+        let limit = limit.map_or_else(String::new, |n| format!(", limit: {n}"));
+        return Ok(format!("{{ {channel}: {sign}{by}{limit} }}"));
+    }
     let spelled = serialise_value(value).map_err(|_| not_one_line())?;
     match spelled.strip_suffix('\n') {
         Some(line) if !line.contains('\n') => Ok(line.to_string()),
@@ -1243,6 +1305,134 @@ fn flow_scalar(item: &SpecValue) -> Option<String> {
             (!line.contains('\n')).then(|| line.to_string())
         }
         _ => None,
+    }
+}
+
+/// The rewrite of the kind an interactor is written with, or `None` where it
+/// stays.
+fn kind_in_place(item: &[PathPart], from: InteractorKind, to: InteractorKind) -> Option<SpecEdit> {
+    let mut path = item.to_vec();
+    path.push(PathPart::from("select"));
+    (from != to).then(|| SpecEdit::RewriteFragment {
+        path,
+        from: from.wire_name().to_string(),
+        to: to.wire_name().to_string(),
+    })
+}
+
+/// A pan or zoom written again on one line as `turned`, for one whose keys
+/// cannot be told apart from the text around them. A comment in it is lost.
+fn turned_whole(
+    text: &str,
+    item: &[PathPart],
+    turned: &Interactor,
+) -> Result<SpecEdit, ChartTextRefusal> {
+    let not_written = || ChartTextRefusal::ValueNotOneLine {
+        key: "select".to_string(),
+    };
+    let mut held: serde_yaml::Value = serde_yaml::from_str(text).map_err(|_| not_written())?;
+    for part in item {
+        held = step_yaml(&held, part).ok_or_else(not_written)?.clone();
+    }
+    let mut written = serde_json::Map::new();
+    for (key, value) in held.as_mapping().ok_or_else(not_written)? {
+        let key = key.as_str().ok_or_else(not_written)?;
+        let other = Interactor::AXIS_OPTIONS
+            .iter()
+            .find_map(|(x, y)| (key == *x).then_some(*y).or((key == *y).then_some(*x)));
+        let mut value = serde_json::to_value(value).map_err(|_| not_written())?;
+        if key == "select" {
+            value = turned.kind.wire_name().into();
+        } else if let (true, Some(ValueOrParamRef::Value(channels))) =
+            (key == "channels", turned.options.get(key))
+        {
+            let spelled = serialise_value(channels).map_err(|_| not_written())?;
+            value = serde_yaml::from_str(&spelled).map_err(|_| not_written())?;
+        }
+        written.insert(other.unwrap_or(key).to_string(), value);
+    }
+    Ok(SpecEdit::Replace {
+        path: item.to_vec(),
+        value: serde_json::Value::Object(written).to_string(),
+    })
+}
+
+/// The edits that give a pan or zoom's options on each axis to the other: the
+/// key renamed where it holds one of a pair, and the two values changed over
+/// where it holds both, so a comment beside either stays.
+fn turned_axis_options(text: &str, item: &[PathPart], interactor: &Interactor) -> Vec<SpecEdit> {
+    if !interactor.kind.pans() {
+        return Vec::new();
+    }
+    let route = item.to_vec();
+    let held = |key: &str| {
+        current_value(text, &route, key).map(|value| match value {
+            // A param is written bare, as `$range`.
+            serde_yaml::Value::String(s) if s.starts_with('$') => s,
+            serde_yaml::Value::String(s) => serde_json::Value::String(s).to_string(),
+            other => serde_yaml::to_string(&other)
+                .unwrap_or_default()
+                .trim_end()
+                .to_string(),
+        })
+    };
+    // A selection is sought with its key, since `x:` or `y:` alone also ends
+    // another key such as `empty:`.
+    let rename = |from: &str, to: &str, value: &str| {
+        let value = if value.starts_with('$') {
+            format!(" {value}")
+        } else {
+            String::new()
+        };
+        SpecEdit::RewriteFragment {
+            path: route.clone(),
+            from: format!("{from}:{value}"),
+            to: format!("{to}:{value}"),
+        }
+    };
+    Interactor::AXIS_OPTIONS
+        .iter()
+        .flat_map(|(x, y)| match (held(x), held(y)) {
+            (Some(on_x), Some(on_y)) => vec![
+                set_key(text, route.clone(), x, on_y),
+                set_key(text, route.clone(), y, on_x),
+            ],
+            (Some(on_x), None) => vec![rename(x, y, &on_x)],
+            (None, Some(on_y)) => vec![rename(y, x, &on_y)],
+            (None, None) => Vec::new(),
+        })
+        .collect()
+}
+
+/// The rewrites that change each of `interactor`'s named channels for the one
+/// at its place in `turned`, inside the quotes and list it is written in.
+fn channels_in_place(
+    item: &[PathPart],
+    interactor: &Interactor,
+    turned: &SpecValue,
+) -> Vec<SpecEdit> {
+    let rewrite = |at: Option<usize>, from: &SpecValue, to: &SpecValue| {
+        let (SpecValue::String(from), SpecValue::String(to)) = (from, to) else {
+            return None;
+        };
+        let mut path = item.to_vec();
+        path.push(PathPart::from("channels"));
+        path.extend(at.map(PathPart::from));
+        (from != to).then(|| SpecEdit::RewriteFragment {
+            path,
+            from: from.clone(),
+            to: to.clone(),
+        })
+    };
+    match (interactor.options.get("channels"), turned) {
+        (Some(ValueOrParamRef::Value(SpecValue::Array(from))), SpecValue::Array(to)) => from
+            .iter()
+            .zip(to)
+            .enumerate()
+            .filter_map(|(at, (from, to))| rewrite(Some(at), from, to))
+            .collect(),
+        (Some(ValueOrParamRef::Value(from)), to) => rewrite(None, from, to).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 

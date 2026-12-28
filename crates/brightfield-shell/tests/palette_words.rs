@@ -929,23 +929,29 @@ static TEST_DUCKLAKE_PUBLISH_SLOT: brightfield_shell::operator_ui::OperatorUi =
         binding_specs: &[],
         defaults: empty_op_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: op_step_name,
         follow: None,
+        notes: None,
     };
 
-static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
+static TEST_YDF_SLOT: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
-        op_name: "http_fetch",
-        op_ref: "http_fetch@1",
-        verb: "op-http-fetch",
-        stage: brightfield_keys::ribbon::Stage::Connect,
-        icon: "download",
+        op_name: "ydf",
+        op_ref: "ydf@1",
+        verb: "op-ydf",
+        stage: brightfield_keys::ribbon::Stage::Model,
+        icon: "code",
         start: brightfield_shell::operator_ui::OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_op_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: op_step_name,
         follow: None,
+        notes: None,
     };
 
 #[test]
@@ -957,8 +963,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present; unbuilt slots (ducklake_publish,
-    // http_fetch) stay off until registered.
+    // Built production slots are present; unbuilt slots (ducklake_publish, ydf)
+    // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
@@ -966,6 +972,12 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     assert_eq!(
         baseline,
         vec![
+            "http_fetch",
+            "dlt",
+            "html_link_discover",
+            "opendal_fetch",
+            "opendal_list",
+            "opendal_put",
             "archive_extract",
             "convert_charset",
             "encrypt_column",
@@ -973,11 +985,24 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "statistics_read",
             "pdf_read",
             "evtx_read",
+            "archive_create",
+            "stata_write",
+            "google_sheets_write",
+            "uv",
+            "bun",
+            "uvr",
+            "run_protocol",
+            "statsforecast",
+            "surprise",
+            "standardise_contact",
+            "parse_international_address",
+            "reconcile",
+            "splink",
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_some());
     assert!(operator_ui::by_op_name("ducklake_publish").is_none());
-    assert!(operator_ui::by_op_name("http_fetch").is_none());
+    assert!(operator_ui::by_op_name("ydf").is_none());
 
     // Production Shape operators appear under Shape and match by title, long name, and aliases.
     let mut prod = chart_palette();
@@ -1001,12 +1026,72 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         prod.candidate(0).map(|c| c.longname),
         Some("op-encrypt-column")
     );
+    // The script operators and the one that runs another Protocol sit under
+    // Shape. Each is found by its title, the script operators by another
+    // tool's word for each, and the Protocol one by its long name.
+    for verb in [
+        "op-uv",
+        "op-bun",
+        "op-uvr",
+        "op-run-protocol",
+        "op-standardise-contact",
+        "op-parse-international-address",
+    ] {
+        assert!(
+            shape_rows.contains(&verb),
+            "{verb} should sit under Shape: {shape_rows:?}"
+        );
+    }
+    for (query, verb) in [
+        ("Run a Python script", "op-uv"),
+        ("Run a JavaScript or TypeScript script", "op-bun"),
+        ("Run an R script", "op-uvr"),
+        ("uv run", "op-uv"),
+        ("bun run", "op-bun"),
+        ("Rscript", "op-uvr"),
+        ("Run a reusable Protocol", "op-run-protocol"),
+        ("run_protocol", "op-run-protocol"),
+    ] {
+        prod.update_query(query);
+        assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{query}");
+    }
+    // The forecast and recommend operators sit under Model, and each is the first row for a
+    // word of arc's that no other command holds.
+    prod.update_query("");
+    let model_rows = rows_under_heading(&prod, "Model");
+    for verb in [
+        "op-statsforecast",
+        "op-surprise",
+        "op-reconcile",
+        "op-splink",
+    ] {
+        assert!(
+            model_rows.contains(&verb),
+            "{verb} should sit under Model: {model_rows:?}"
+        );
+    }
+    for (words, verb) in [
+        ("ARIMA", "op-statsforecast"),
+        ("Collaborative filtering", "op-surprise"),
+        ("E.164", "op-standardise-contact"),
+        ("libpostal", "op-parse-international-address"),
+        ("Wikidata", "op-reconcile"),
+        ("Fellegi-Sunter", "op-splink"),
+    ] {
+        prod.update_query(words);
+        assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
+    }
 
-    // The file readers and the archive step sit under Connect, and each is
-    // found by its long name.
+    // The web, API, reader, and archive steps sit under Connect, and each is
+    // found by its long name and title.
     prod.update_query("");
     let connect_rows = rows_under_heading(&prod, "Connect");
     for (long_name, verb) in [
+        ("http_fetch", "op-http-fetch"),
+        ("dlt", "op-dlt"),
+        ("html_link_discover", "op-html-link-discover"),
+        ("opendal_fetch", "op-opendal-fetch"),
+        ("opendal_list", "op-opendal-list"),
         ("archive_extract", "op-archive-extract"),
         ("statistics_read", "op-statistics-read"),
         ("pdf_read", "op-pdf-read"),
@@ -1023,8 +1108,32 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "{long_name}"
         );
     }
+    prod.update_query("");
+    let publish_rows = rows_under_heading(&prod, "Publish");
+    assert!(
+        publish_rows.contains(&"op-opendal-put"),
+        "opendal_put should sit under Publish: {publish_rows:?}"
+    );
+    prod.update_query("opendal_put");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-opendal-put")
+    );
+    // `html_link_discover` (not yet in arc's operations.json) renders its
+    // plain-English title on empty queries and matches "Discover links".
+    prod.update_query("");
+    let discover_idx = (0..prod.match_count())
+        .find(|&i| prod.candidate(i).unwrap().longname == "op-html-link-discover")
+        .expect("html_link_discover row on empty query");
+    assert_eq!(prod.row(discover_idx).label, "Discover links on a web page");
+    prod.update_query("Discover links");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-html-link-discover")
+    );
+    assert_eq!(prod.row(0).label, "Discover links on a web page");
 
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_HTTP_FETCH_SLOT];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_YDF_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
         let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
@@ -1163,7 +1272,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     assert_eq!(after, baseline);
     assert!(operator_ui::by_op_name("parquet_export").is_some());
     assert!(operator_ui::by_op_name("ducklake_publish").is_none());
-    assert!(operator_ui::by_op_name("http_fetch").is_none());
+    assert!(operator_ui::by_op_name("ydf").is_none());
 }
 
 #[test]

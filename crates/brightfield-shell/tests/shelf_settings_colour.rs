@@ -40,7 +40,7 @@ use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::{Harness, SnapshotOptions};
-use meridian_design::{semantic, viz};
+use meridian_design::semantic;
 
 /// The Outline rail's default width.
 const WIDTH: f32 = 240.0;
@@ -51,11 +51,6 @@ const NARROWEST: f32 = 160.0;
 /// Where the list's top left sits in the test's window, off the origin so no
 /// reading assumes the list starts at zero.
 const ORIGIN: egui::Pos2 = egui::pos2(12.0, 9.0);
-
-/// Colour's slot in the design system's categorical order, blue, gold, teal,
-/// red, violet, orange, plum, green counted from zero: orange. Read from the
-/// system's order and not from the function that assigns a channel its hue.
-const ORANGE: usize = 5;
 
 /// The four schemes the strip offers, in the order it draws them.
 const OFFERED: [&str; 4] = ["viridis", "blues", "turbo", "meridian"];
@@ -360,11 +355,7 @@ fn expected_ramp(scheme: SequentialScheme) -> Vec<egui::Color32> {
 }
 
 fn hue(mode: Mode) -> egui::Color32 {
-    chrome::colour(if mode.is_dark() {
-        viz::CATEGORICAL_DARK[ORANGE]
-    } else {
-        viz::CATEGORICAL_LIGHT[ORANGE]
-    })
+    chrome::colour(semantic(mode.is_dark()).borders.focus)
 }
 
 fn drawn_row<'a>(frame: &'a Frame, name: &str) -> &'a SettingRowDrawn {
@@ -1178,7 +1169,7 @@ fn baseline_of(mut list: ColumnList, name: &str, mode: Mode) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 /// The scheme row with the cursor on it: the ramp of blues before the name, and
@@ -2240,27 +2231,27 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
 
 /// **Colours the file gives names warn on a map and not on a dot, a line or a
 /// bar**: those three draw a `colorRange` over names, and a map keeps the
-/// default colours.
+/// default colours (even when layered over literal-ink ghost dots).
 #[test]
 fn own_colours_over_names_warn_only_where_the_mark_does_not_draw_them() {
-    let spec = parse_spec(
-        "data:\n  t:\n    - { a: 1, b: x }\nplot:\n  - mark: dot\n    data: { from: t }\n    \
-         x: a\n    y: a\n    fill: b\ncolorRange: [\"#0083c4\", \"#cca124\"]\n",
-        Format::Yaml,
-    )
-    .expect("the spec parses")
-    .spec;
-    let plot = plot_at_path(&spec, "root").expect("the root is its plot");
     let channels = ShelfChannels {
         colour: Binding::Column("b".to_string()),
         ..channels()
     };
-    for (mark, warns) in [
-        (MarkKind::Dot, false),
-        (MarkKind::Line, false),
-        (MarkKind::BarX, false),
-        (MarkKind::Geo, true),
+    for (mark, wire, warns) in [
+        (MarkKind::Dot, "dot", false),
+        (MarkKind::Line, "line", false),
+        (MarkKind::BarX, "barX", false),
+        (MarkKind::Geo, "geo", true),
     ] {
+        let source = format!(
+            "data:\n  t:\n    - {{ a: 1, b: x }}\nplot:\n  - mark: {wire}\n    data: {{ from: t }}\n    \
+             x: a\n    y: a\n    fill: b\ncolorRange: [\"#0083c4\", \"#cca124\"]\n"
+        );
+        let spec = parse_spec(&source, Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let plot = plot_at_path(&spec, "root").expect("the root is its plot");
         let settings = ChannelSettings::of_plot_profiled(
             &spec,
             plot,
@@ -2274,6 +2265,41 @@ fn own_colours_over_names_warn_only_where_the_mark_does_not_draw_them() {
         assert_eq!((scheme.value.as_str(), scheme.set), ("custom", true));
         assert_eq!(scheme.warns(), warns, "{mark:?}");
     }
+
+    // A categorical choropleth over literal-ink ghost dots ignores `colorRange`
+    // in composition too, so the scheme row warns.
+    let multi = "\
+data:
+  t:
+    - { a: 1, b: x }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: a
+    fill: '#b7b3ae'
+  - mark: geo
+    data: { from: t }
+    fill: b
+colorRange: [\"#0083c4\", \"#cca124\"]
+";
+    let spec = parse_spec(multi, Format::Yaml).expect("parses").spec;
+    let plot = plot_at_path(&spec, "root").expect("root plot");
+    let settings = ChannelSettings::of_plot_profiled(
+        &spec,
+        plot,
+        "root",
+        &channels,
+        &names_scales(),
+        &[MarkKind::Dot, MarkKind::Geo],
+        None,
+    );
+    let scheme = named(settings.rows(ShelfChannel::Colour), SCHEME_ROW);
+    assert_eq!((scheme.value.as_str(), scheme.set), ("custom", true));
+    assert!(
+        scheme.warns(),
+        "categorical geo over literal-ink dot warns on ignored colorRange"
+    );
 }
 
 /// **A `$param` scale that holds diverging still shows its pivot's dot**: the
@@ -2366,72 +2392,161 @@ fn a_quantile_scale_reads_nine_as_auto_and_takes_a_typed_count() {
     assert!(reports.contains(&set(STEPS_ROW, SettingValue::Count(4))));
 }
 
-/// **Quantile and log are offered only where the chart draws them**: a dot or a
-/// choropleth. On a cell or a hexbin, `l` stops at steps and a file that names
-/// one is read as the file's.
+/// **Each colour scale is offered only where the chart's marks draw it**:
+/// dots offer all five (`linear`, `diverging`, `steps`, `quantile`, `log`),
+/// choropleths offer `linear`, `quantile` and `log`, hexbins offer `linear` and
+/// `steps`, and cells, heatmaps and rasters offer `linear` alone.
 #[test]
-fn quantile_and_log_are_offered_only_where_a_mark_draws_them() {
-    for (mark, offered) in [
-        (MarkKind::Dot, true),
-        (MarkKind::Geo, true),
-        (MarkKind::Hexbin, false),
-        (MarkKind::Cell, false),
-    ] {
-        let steps = named(
-            &colour_rows_marked("colorScale: quantize", &[mark]),
-            SCALE_ROW,
+fn colour_scales_are_offered_only_where_a_mark_draws_them() {
+    let cases: &[(MarkKind, &[&str])] = &[
+        (
+            MarkKind::Dot,
+            &["linear", "diverging", "steps", "quantile", "log"],
+        ),
+        (MarkKind::Geo, &["linear", "quantile", "log"]),
+        (MarkKind::Hexbin, &["linear", "steps"]),
+        (MarkKind::Cell, &["linear"]),
+        (MarkKind::Raster, &["linear"]),
+        (MarkKind::Heatmap, &["linear"]),
+    ];
+    for &(mark, expected) in cases {
+        let rows = colour_rows_marked("", &[mark]);
+        let linear = named(&rows, SCALE_ROW);
+        let offered = linear.colour.as_ref().expect("colour facts").offered();
+        assert_eq!(offered, expected, "{mark:?}");
+        assert_eq!(
+            linear.steps(),
+            expected.len() > 1,
+            "{mark:?}: stepping is on iff another scale is offered"
         );
-        assert_eq!(steps.stepped(1).is_some(), offered, "{mark:?}");
-        for word in ["quantile", "log"] {
-            let rows = colour_rows_marked(&format!("colorScale: {word}"), &[mark]);
-            let scale = named(&rows, SCALE_ROW);
-            assert_eq!(scale.value, word);
-            assert_eq!(scale.reason.is_none(), offered, "{mark:?} {word}");
-        }
-    }
-}
-
-/// **A log or quantile scale the chart's marks do not draw warns**: a hexbin or
-/// a cell draws its linear ramp under either name, a `$param` holding one
-/// included, so the row carries the mark and the foot says what is drawn. A dot
-/// or a choropleth draws both and does not warn.
-#[test]
-fn quantile_and_log_warn_where_no_mark_draws_them() {
-    for (mark, drawn) in [
-        (MarkKind::Dot, true),
-        (MarkKind::Geo, true),
-        (MarkKind::Hexbin, false),
-        (MarkKind::Cell, false),
-    ] {
-        for (attrs, word) in [
-            ("colorScale: log", "log"),
-            ("colorScale: quantile", "quantile"),
-            ("params:\n  s: log\ncolorScale: $s", "$s"),
-            ("params:\n  s: quantile\ncolorScale: $s", "$s"),
-        ] {
-            let rows = colour_rows_marked(attrs, &[mark]);
-            let scale = named(&rows, SCALE_ROW);
-            assert_eq!(scale.value, word, "{mark:?} {attrs}");
-            assert_eq!(scale.warns(), !drawn, "{mark:?} {attrs}");
-            assert_eq!(
-                scale.drawn_instead,
-                (!drawn).then_some("linear"),
-                "{mark:?} {attrs}"
-            );
-            if !drawn {
+        if expected.len() == 1 {
+            assert_eq!(linear.stepped(1), None, "{mark:?}");
+            assert_eq!(linear.stepped(-1), None, "{mark:?}");
+        } else {
+            // Stepping forward from linear visits each offered scale in order
+            // and stops at the last.
+            for (i, &word) in expected.iter().enumerate() {
+                let wire = if word == "steps" { "quantize" } else { word };
+                let attrs = if wire == "linear" {
+                    String::new()
+                } else {
+                    format!("colorScale: {wire}")
+                };
+                let row = named(&colour_rows_marked(&attrs, &[mark]), SCALE_ROW);
+                assert_eq!(row.value, word, "{mark:?} {attrs}");
+                assert_eq!(row.reason, None, "{mark:?} {attrs}");
+                assert!(row.steps(), "{mark:?} {attrs}");
                 assert_eq!(
-                    foot_sentence(&scale),
-                    format!(
-                        "The file sets {word}, which this chart cannot draw, so the chart draws \
-                         linear. How values map onto colours: along one ramp, diverging either \
-                         side of a pivot, or cut into steps. Auto is linear."
-                    ),
-                    "{mark:?} {attrs}"
+                    row.stepped(1).is_some(),
+                    i + 1 < expected.len(),
+                    "{mark:?} {attrs} forward"
                 );
+                assert_eq!(row.stepped(-1).is_some(), i > 0, "{mark:?} {attrs} back");
             }
         }
-        let rows = colour_rows_marked("colorScale: diverging", &[mark]);
-        assert!(!named(&rows, SCALE_ROW).warns(), "{mark:?} diverging");
+    }
+    // Check the exact step targets on a choropleth (skips diverging & steps)
+    // and on a hexbin (skips diverging, stops after steps).
+    let geo_linear = named(&colour_rows_marked("", &[MarkKind::Geo]), SCALE_ROW);
+    assert_eq!(
+        geo_linear.stepped(1),
+        Some(SettingValue::ColourScale(ColourScaleWrite::Quantile {
+            count: 9
+        }))
+    );
+    let hex_linear = named(&colour_rows_marked("", &[MarkKind::Hexbin]), SCALE_ROW);
+    assert_eq!(
+        hex_linear.stepped(1),
+        Some(SettingValue::ColourScale(ColourScaleWrite::Steps {
+            count: 5
+        }))
+    );
+}
+
+/// **Any colour scale the chart's marks do not draw warns**: a file setting
+/// `diverging`, `quantize`, `quantile` or `log` (directly or through a
+/// `$param`) on a mark that ignores it carries the warning mark, says this
+/// chart cannot draw it so it draws linear, keeps its parameter rows muted, and
+/// leaves the scheme row sequential.
+#[test]
+fn undrawn_colour_scales_warn_where_no_mark_draws_them() {
+    // A pixel grid's cells are coloured along their density by a dot's rule.
+    let grid = |mark| matches!(mark, MarkKind::DenseLine | MarkKind::RasterTile);
+    let drawn_by = |mark: MarkKind, scale: &str| match scale {
+        "diverging" => mark == MarkKind::Dot || grid(mark),
+        "quantize" => matches!(mark, MarkKind::Dot | MarkKind::Hexbin),
+        "quantile" | "log" => matches!(mark, MarkKind::Dot | MarkKind::Geo) || grid(mark),
+        _ => false,
+    };
+    for mark in [
+        MarkKind::DenseLine,
+        MarkKind::RasterTile,
+        MarkKind::Dot,
+        MarkKind::Geo,
+        MarkKind::Hexbin,
+        MarkKind::Cell,
+        MarkKind::Raster,
+        MarkKind::Heatmap,
+    ] {
+        for wire in ["diverging", "quantize", "quantile", "log"] {
+            let drawn = drawn_by(mark, wire);
+            let literal_word = if drawn && wire == "quantize" {
+                "steps"
+            } else {
+                wire
+            };
+            for (attrs, word) in [
+                (format!("colorScale: {wire}"), literal_word),
+                (format!("params:\n  s: {wire}\ncolorScale: $s"), "$s"),
+            ] {
+                let rows = colour_rows_marked(&attrs, &[mark]);
+                let scale = named(&rows, SCALE_ROW);
+                assert_eq!(scale.value, word, "{mark:?} {attrs}");
+                assert_eq!(scale.warns(), !drawn, "{mark:?} {attrs}");
+                assert_eq!(
+                    scale.drawn_instead,
+                    (!drawn).then_some("linear"),
+                    "{mark:?} {attrs}"
+                );
+                if !drawn {
+                    assert!(scale.reason.is_some(), "{mark:?} {attrs}");
+                    assert!(!scale.steps(), "{mark:?} {attrs}");
+                    assert!(!scale.takes_field(), "{mark:?} {attrs}");
+                    assert_eq!(
+                        foot_sentence(&scale),
+                        format!(
+                            "The file sets {word}, which this chart cannot draw, so the chart \
+                             draws linear. How values map onto colours: along one ramp, diverging \
+                             either side of a pivot, or cut into steps. Auto is linear."
+                        ),
+                        "{mark:?} {attrs}"
+                    );
+                }
+            }
+            // Parameter rows and the scheme row stay on linear when the mark
+            // ignores diverging or quantize.
+            if wire == "diverging" && !drawn {
+                let rows = colour_rows_marked("colorScale: diverging\ncolorPivot: 7", &[mark]);
+                let pivot = named(&rows, PIVOT_ROW);
+                assert!(pivot.reason.is_some(), "{mark:?}: pivot is muted");
+                assert!(!pivot.set, "{mark:?}: ignored pivot is not set");
+                let scheme = named(&rows, SCHEME_ROW);
+                assert_eq!(
+                    scheme.value, "viridis",
+                    "{mark:?}: scheme stays sequential under ignored diverging"
+                );
+                assert!(
+                    !scheme.colour.as_ref().is_some_and(|f| f.diverging),
+                    "{mark:?}: scheme row is not in diverging mode"
+                );
+            }
+            if wire == "quantize" && !drawn {
+                let rows = colour_rows_marked("colorScale: quantize\ncolorN: 7", &[mark]);
+                let steps = named(&rows, STEPS_ROW);
+                assert!(steps.reason.is_some(), "{mark:?}: steps is muted");
+                assert!(!steps.set, "{mark:?}: ignored steps is not set");
+            }
+        }
     }
 
     let rows = colour_rows_marked("colorScale: symlog", &[MarkKind::Hexbin]);
@@ -2441,13 +2556,13 @@ fn quantile_and_log_warn_where_no_mark_draws_them() {
     );
 }
 
-/// **A log or quantile scale over names is not said to draw linear**: a cell
-/// that paints names draws a colour for each, so the row warns with that reason,
-/// as a dot's does.
+/// **An undrawn scale over names is not said to draw linear**: a mark that
+/// paints names draws a colour for each, so the row warns with that reason, as
+/// a dot's does.
 #[test]
-fn quantile_and_log_over_names_warn_that_names_have_no_scale() {
-    for mark in [MarkKind::Dot, MarkKind::Cell] {
-        for word in ["log", "quantile"] {
+fn undrawn_colour_scales_over_names_warn_that_names_have_no_scale() {
+    for mark in [MarkKind::Dot, MarkKind::Geo, MarkKind::Cell] {
+        for word in ["diverging", "quantize", "log", "quantile"] {
             let settings = settings_over(
                 &format!("colorScale: {word}"),
                 &names_scales(),
@@ -2522,12 +2637,12 @@ fn the_scale_row_draws_a_quantile_scales_count() {
     assert_eq!(ink_of_text(&frame, row, "\u{b7} 9"), muted);
 }
 
-/// **A backdrop or ghost layer in a literal ink does not bring quantile and log
-/// with it**: over countries and grey dots, a hexbin filled by count stops at
-/// steps and reads a file's `log` as the file's, while dots filled by a column
-/// over the same countries are offered both.
+/// **A backdrop or ghost layer in a literal ink does not bring its scales with
+/// it**: over countries and grey dots, a hexbin offers only linear and steps, a
+/// raster with no explicit `fill:` offers only linear, a data-filled choropleth
+/// offers linear, quantile and log, and data-filled dots offer all five.
 #[test]
-fn a_literal_filled_dot_or_country_does_not_offer_quantile_and_log() {
+fn a_literal_filled_dot_or_country_does_not_offer_its_colour_scales() {
     let scale = |top: &str, kind: MarkKind, word: &str| {
         let source = format!(
             "data:\n  t:\n    - {{ a: 1 }}\nplot:\n  - mark: geo\n    data: {{ from: t }}\n    fill: '#7f7a7530'\n  - mark: dot\n    data: {{ from: t }}\n    x: a\n    y: a\n    fill: '#b7b3ae'\n  - mark: {top}\n    data: {{ from: t }}\n    x: a\n    y: a\n{word}\n"
@@ -2547,18 +2662,66 @@ fn a_literal_filled_dot_or_country_does_not_offer_quantile_and_log() {
         named(settings.rows(ShelfChannel::Colour), SCALE_ROW)
     };
     let hexbin = "hexbin\n    fill: { count: }";
+    let raster = "raster";
+    let geo = "geo\n    fill: a";
     let dot = "dot\n    fill: a";
+
+    assert_eq!(
+        scale(hexbin, MarkKind::Hexbin, "")
+            .colour
+            .unwrap()
+            .offered(),
+        &["linear", "steps"]
+    );
+    assert!(scale(hexbin, MarkKind::Hexbin, "colorScale: diverging").warns());
+    assert!(scale(hexbin, MarkKind::Hexbin, "colorScale: log").warns());
     assert_eq!(
         scale(hexbin, MarkKind::Hexbin, "colorScale: quantize").stepped(1),
         None
     );
-    assert!(scale(hexbin, MarkKind::Hexbin, "colorScale: log")
-        .reason
-        .is_some());
-    assert!(scale(dot, MarkKind::Dot, "colorScale: quantize")
-        .stepped(1)
-        .is_some());
-    assert!(scale(dot, MarkKind::Dot, "colorScale: log")
-        .reason
-        .is_none());
+
+    let raster_linear = scale(raster, MarkKind::Raster, "");
+    assert_eq!(
+        raster_linear.colour.as_ref().unwrap().offered(),
+        &["linear"]
+    );
+    assert!(!raster_linear.steps());
+    assert!(scale(raster, MarkKind::Raster, "colorScale: diverging").warns());
+    assert!(scale(raster, MarkKind::Raster, "colorScale: quantize").warns());
+
+    assert_eq!(
+        scale(geo, MarkKind::Geo, "").colour.unwrap().offered(),
+        &["linear", "quantile", "log"]
+    );
+    assert!(scale(geo, MarkKind::Geo, "colorScale: diverging").warns());
+    assert!(scale(geo, MarkKind::Geo, "colorScale: quantize").warns());
+    assert!(!scale(geo, MarkKind::Geo, "colorScale: log").warns());
+
+    assert_eq!(
+        scale(dot, MarkKind::Dot, "").colour.unwrap().offered(),
+        &["linear", "diverging", "steps", "quantile", "log"]
+    );
+    assert!(!scale(dot, MarkKind::Dot, "colorScale: diverging").warns());
+    assert!(!scale(dot, MarkKind::Dot, "colorScale: log").warns());
+
+    // When a crossfiltered hexbin returns zero rows while its literal-ink ghost
+    // dots still render (`drawn = [MarkKind::Dot]`), the literal-ink dots do not
+    // leak into the scale picker: the hexbin keeps `["linear", "steps"]`.
+    let emptied = "data:\n  t:\n    - { a: 1 }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: a\n    fill: '#b7b3ae'\n  - mark: hexbin\n    data: { from: t }\n    x: a\n    y: a\n    fill: { count: }\ncolorScale: diverging\n";
+    let spec = parse_spec(emptied, Format::Yaml).expect("parses").spec;
+    let plot = plot_at_path(&spec, "root").expect("root plot");
+    let settings = ChannelSettings::of_plot_marked(
+        &spec,
+        plot,
+        "root",
+        &channels(),
+        &ramp_scales(),
+        &[MarkKind::Dot],
+    );
+    let emptied_scale = named(settings.rows(ShelfChannel::Colour), SCALE_ROW);
+    assert_eq!(
+        emptied_scale.colour.as_ref().unwrap().offered(),
+        &["linear", "steps"]
+    );
+    assert!(emptied_scale.warns());
 }

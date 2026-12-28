@@ -4,19 +4,20 @@
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AggregateFunc, Component, ConcatNode, Config, DataSource, DataSourceKind, Input, Interactor,
-    LegendNode, Mark, MarkData, Meta, ParamNode, ParamRef, PlotDefaults, PlotNode, SelectionNode,
-    SpaceNode, Spec, SpecValue, ValueOrParamRef,
+    selections_holding, AggregateFunc, Component, ConcatNode, Config, DataSource, DataSourceKind,
+    Input, Interactor, LegendNode, Mark, MarkData, Meta, ParamNode, ParamRef, PlotDefaults,
+    PlotNode, SelectionNode, SpaceNode, Spec, SpecValue, ValueOrParamRef,
 };
 use crate::error::{NameSurface, ParseError};
+use crate::transform::{read_channel, takes_aggregate, ChannelMap, ComputedChannel, TransformName};
 use crate::vocab::{
     ImplStatus, InputKind, InteractorKind, LegendChannel, MarkKind, SelectionResolution,
 };
 
 use super::transforms::{
     banded_aggregate, binned_histogram, consumed_option_shape_is_readable, inline_source_columns,
-    mark_sort, shadowed_colour, InlineColumns, AGGREGATE_CHANNEL_FIELDS, CHANNEL_TRANSFORM_KEYS,
-    RENDERED_CHANNEL_FIELDS,
+    is_drawn_unasked, mark_sort, shadowed_colour, InlineColumns, AGGREGATE_CHANNEL_FIELDS,
+    CHANNEL_TRANSFORM_KEYS, NOT_CHANNEL_FIELDS, RENDERED_CHANNEL_FIELDS,
 };
 use super::{
     dollar_ident, is_regions_off, maybe_lift, string_to_spec_value, version_matches,
@@ -173,6 +174,15 @@ impl Walker {
                             attribute: attribute.to_string(),
                             plot: ChartRef::PlotDefaults,
                         });
+                    }
+                    for name in defaults.keys() {
+                        self.note_setting_left_out(name);
+                        if crate::support::is_unread_plot_setting(name) {
+                            self.warnings.push(ParseWarning::UnreadPlotSetting {
+                                attribute: name.clone(),
+                                plot: ChartRef::PlotDefaults,
+                            });
+                        }
                     }
                     self.plot_defaults = inherited;
                     spec.plot_defaults = defaults;
@@ -424,6 +434,7 @@ impl Walker {
                 .to_string();
             out.insert(name.clone(), self.walk_param(&name, val)?);
         }
+        refuse_circular_includes(&out)?;
         Ok(out)
     }
 
@@ -477,7 +488,9 @@ impl Walker {
         };
 
         // Discriminator precedence per Mosaic: plot | vconcat | hconcat |
-        // hspace | vspace | legend | mark | select (interactor) | input.
+        // hspace | vspace | legend | mark | input | select (interactor).
+        // `input` precedes `select` so a slider carrying `select: interval`
+        // or `select: point` parses as an input widget with a page placement.
         let has = |k: &str| -> Option<&serde_yaml::Value> {
             map.get(serde_yaml::Value::String(k.into()))
         };
@@ -507,13 +520,13 @@ impl Walker {
         if let Some(mark_name) = has("mark") {
             return Ok(Component::Mark(self.walk_mark(mark_name, map)?));
         }
+        if let Some(input_name) = has("input") {
+            return Ok(Component::Input(self.walk_input(input_name, map)?));
+        }
         if let Some(select_name) = has("select") {
             return Ok(Component::Interactor(
                 self.walk_interactor(select_name, map)?,
             ));
-        }
-        if let Some(input_name) = has("input") {
-            return Ok(Component::Input(self.walk_input(input_name, map)?));
         }
 
         Err(ParseError::SchemaViolation {
@@ -616,8 +629,9 @@ impl Walker {
             if PLOT_COLOUR_KEYS.contains(&key.as_str()) {
                 self.warn_colour_key(&key, &value);
             }
-            // `log` and `quantile` are drawn by a dot or a geo mark only; a plot
-            // whose marks are others (a raster, a heatmap, a cell, a hexbin) keeps
+            // `log` and `quantile` are drawn by a dot, a geo mark and the
+            // specialist marks that take a dot's colours; a plot whose marks are
+            // others (a raster, a heatmap, a cell, a hexbin) keeps
             // its linear ramp, so name the value there as before it was drawn.
             if key == "colorScale"
                 && matches!(&value, SpecValue::String(name) if name == "log" || name == "quantile")
@@ -637,6 +651,20 @@ impl Walker {
                             | MarkKind::DotY
                             | MarkKind::Circle
                             | MarkKind::Geo
+                            | MarkKind::Hexagon
+                            | MarkKind::WaffleX
+                            | MarkKind::WaffleY
+                            | MarkKind::Vector
+                            | MarkKind::VectorX
+                            | MarkKind::VectorY
+                            | MarkKind::Spike
+                            | MarkKind::Voronoi
+                            | MarkKind::VoronoiMesh
+                            | MarkKind::DelaunayMesh
+                            | MarkKind::DelaunayLink
+                            | MarkKind::Hull
+                            | MarkKind::DenseLine
+                            | MarkKind::RasterTile
                     )
                 });
                 if !marks.is_empty() && !draws {
@@ -700,6 +728,14 @@ impl Walker {
         .into_iter()
         .map(str::to_string)
         .collect();
+        let unread_settings: Vec<String> = attributes
+            .keys()
+            .filter(|key| crate::support::is_unread_plot_setting(key))
+            .cloned()
+            .collect();
+        for key in attributes.keys() {
+            self.note_setting_left_out(key);
+        }
         // `plotDefaults:` fills in whatever this plot left unset — key-agnostic,
         // the whole bag, not a chosen few — so a value already on the plot
         // always wins over the same key's default.
@@ -715,8 +751,16 @@ impl Walker {
         // Named once the walk is done, when the plot's place among the file's
         // plots is known and it can be called by its label. The origin written
         // here is a placeholder `resolve_unread_axis_origins` replaces.
-        if !unread.is_empty() {
+        if !unread.is_empty() || !unread_settings.is_empty() {
             let path = self.component_path.join("/");
+            for attribute in unread_settings {
+                self.pending_unread_axis
+                    .push((self.warnings.len(), path.clone()));
+                self.warnings.push(ParseWarning::UnreadPlotSetting {
+                    attribute,
+                    plot: ChartRef::ThisChart,
+                });
+            }
             for attribute in unread {
                 self.pending_unread_axis
                     .push((self.warnings.len(), path.clone()));
@@ -757,7 +801,7 @@ impl Walker {
             let read = picked.contains(key)
                 && items.iter().any(|item| {
                     matches!(item, Component::Mark(m) if m.kind.wire_name() == mark.as_str()
-                        && crate::analysis::picked_column(m, key).is_some())
+                        && crate::analysis::picked_field(m, key).is_some())
                 });
             !read
         }));
@@ -982,9 +1026,9 @@ impl Walker {
         }
 
         // Resolved BEFORE the per-key loop, because it is a property of the
-        // PAIR: a `bin` is only computable when the opposite positional channel
-        // counts, and vice versa. Deciding it per key would let `x` lift while
-        // `y` warned. The shadow check sits outside [`binned_histogram`]
+        // PAIR: a `bin` is lifted as a histogram's only when the opposite
+        // positional channel counts, and vice versa. A half on its own is read
+        // by [`Self::lift_transform`] as any other transform. The shadow check sits outside [`binned_histogram`]
         // because it only reports and never changes the lift.
         let histogram = binned_histogram(kind, parent);
         if histogram.is_some() {
@@ -1082,12 +1126,24 @@ impl Walker {
                     continue;
                 }
             }
-            if let Some(lifted) = self.maybe_aggregate_channel(&key, val) {
+            if let Some(lifted) = self.maybe_aggregate_channel(kind, &key, val) {
                 options.insert(key.clone(), lifted);
                 continue;
             }
-            self.warn_unconsumed_channel_transform(&key, val);
-            options.insert(key.clone(), self.lift_field(&key, val));
+            let lifted = self.lift_field(&key, val);
+            let said = self.warnings.len();
+            let lifted = self.lift_transform(&key, lifted);
+            let computed = matches!(
+                &lifted,
+                ValueOrParamRef::Value(SpecValue::Transform(t))
+                    if !t.expr.aggregates() || takes_aggregate(kind, &key)
+            );
+            // One line a channel: a transform that could not be read has had
+            // its own.
+            if !computed && self.warnings.len() == said {
+                self.warn_unconsumed_channel_transform(&key, val);
+            }
+            options.insert(key.clone(), lifted);
         }
         let mark = Mark {
             kind,
@@ -1105,44 +1161,18 @@ impl Walker {
         Ok(mark)
     }
 
-    /// Name a transform sitting on a channel the renderer maps but no lowerer
-    /// computes, so an author who wrote `x: {bin: t}` and got a blank frame is
-    /// told which channel and which transform emptied it.
+    /// Name a map on a drawn channel that nothing computes, so an author looking
+    /// at a blank layer is told which channel and which key emptied it.
     ///
-    /// Fires for a map on a [`RENDERED_CHANNEL_FIELDS`] channel whose leading
-    /// key is neither a lift (`{param: …}` / `{selection: …}`) nor a recognised
-    /// channel transform ([`CHANNEL_TRANSFORM_KEYS`]).
+    /// The caller tries the lifts first ([`binned_histogram`],
+    /// [`banded_aggregate`], [`Self::maybe_aggregate_channel`]) and then
+    /// [`Self::lift_transform`], so what reaches here could not be read as a
+    /// transform, or is an aggregate on a mark that cannot take one
+    /// ([`crate::transform::takes_aggregate`]).
     ///
-    /// **Multi-key maps count.** A transform can carry modifiers beside it —
-    /// `x: {bin: plddt_total, steps: 60}`, `y: {avg: cases, orderby: day, rows:
-    /// $frame}` — and the corpus vendored in this crate holds five such maps
-    /// across `protein-design`, `moving-average` and `window-frame`. Skipping
-    /// them was worse than saying nothing: `protein-design` binds `bin` on `x`
-    /// and `count` on `y` of the *same* mark, so a single-key-only check named
-    /// the `count`, stayed silent on the `bin`, and left an author who fixed the
-    /// named half still looking at a blank frame with nothing to explain it. A
-    /// partial diagnostic on a two-part failure is a wrong diagnostic.
-    ///
-    /// The transform is the **leading** key in all five, so that is what gets
-    /// named. If a spec ever put the modifier first the line would name the
-    /// modifier — still pointing at the right channel, and still true that the
-    /// channel is uncomputed, so it degrades honestly rather than silently.
-    ///
-    /// Aggregate-capable channels reach here only when multi-key. The caller
-    /// tries [`Self::maybe_aggregate_channel`] first, and for a **single**-key
-    /// non-lift non-`sql` map on `fill`/`r` that always returns `Some` —
-    /// consuming a recognised aggregate, or warning
-    /// [`ParseWarning::UnknownAggregate`] for an unrecognised one. Those never
-    /// arrive.
-    ///
-    /// A multi-key one does, because `maybe_aggregate_channel` bails on
-    /// `m.len() != 1`. `fill: {avg: c, orderby: t}` is therefore reported here
-    /// as an uncomputed `avg` on `fill`, which is the accurate line: brightfield
-    /// computes no windowed average on any channel. It is still exactly ONE
-    /// line — the aggregate path returned before its own warn — so there is no
-    /// guard for them here and no double report.
+    /// The leading key is the one named: a map's options follow its transform.
     fn warn_unconsumed_channel_transform(&mut self, field: &str, v: &serde_yaml::Value) {
-        if !RENDERED_CHANNEL_FIELDS.contains(&field) {
+        if !RENDERED_CHANNEL_FIELDS.contains(&field) && !AGGREGATE_CHANNEL_FIELDS.contains(&field) {
             return;
         }
         // `{param: name}` / `{selection: name}` is a param lift the lowerer
@@ -1168,6 +1198,38 @@ impl Walker {
                 channel: field.to_string(),
                 transform: key.to_string(),
             });
+    }
+
+    /// Read a lifted value as an expression or a transform, when it is one. A
+    /// map that names a transform and cannot be read as it is kept as written,
+    /// and said.
+    fn lift_transform(
+        &mut self,
+        field: &str,
+        lifted: ValueOrParamRef<SpecValue>,
+    ) -> ValueOrParamRef<SpecValue> {
+        let ValueOrParamRef::Value(written) = lifted else {
+            return lifted;
+        };
+        if NOT_CHANNEL_FIELDS.contains(&field) {
+            return ValueOrParamRef::Value(written);
+        }
+        match read_channel(&written) {
+            ChannelMap::Computed(expr) => {
+                ValueOrParamRef::Value(SpecValue::Transform(Box::new(ComputedChannel {
+                    expr: *expr,
+                    written,
+                })))
+            }
+            ChannelMap::Malformed(transform) => {
+                self.warnings.push(ParseWarning::MalformedTransform {
+                    channel: field.to_string(),
+                    transform: transform.to_string(),
+                });
+                ValueOrParamRef::Value(written)
+            }
+            ChannelMap::Other => ValueOrParamRef::Value(written),
+        }
     }
 
     /// Raise the warning a `xTickFormat` / `yTickFormat` value earns, if any.
@@ -1269,6 +1331,21 @@ impl Walker {
             .push(ParseWarning::UnknownProjection { value: shown });
     }
 
+    /// Say, once in a file for each name, that a setting is left out on purpose
+    /// ([`crate::support::exception_for`]).
+    fn note_setting_left_out(&mut self, name: &str) {
+        let Some(reason) = crate::support::exception_for(name) else {
+            return;
+        };
+        let note = ParseWarning::SettingLeftOut {
+            setting: name.to_string(),
+            reason,
+        };
+        if !self.warnings.contains(&note) {
+            self.warnings.push(note);
+        }
+    }
+
     /// Name every option key on `mark_name`'s node that no lowerer and no
     /// renderer reads — see [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`].
     ///
@@ -1278,6 +1355,11 @@ impl Walker {
     /// reads "`sort` has no effect" still does not know that the `limit: 10`
     /// they wrote is gone too. One level of nesting only — deeper than that
     /// and the path stops being something a person can find by eye.
+    ///
+    /// A calculated opacity or stroke width needs a row to belong to. A mark that
+    /// draws a summary has none, nor has one that cannot group its rows for an
+    /// aggregate, and each is said here in one line. So is an aggregate on any
+    /// other option of such a mark, as `z` on a dense line.
     fn warn_unconsumed_mark_options(
         &mut self,
         mark: &Mark,
@@ -1286,11 +1368,34 @@ impl Walker {
     ) {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
+            let calculated = match mark.options.get(key) {
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => Some(&t.expr),
+                _ => None,
+            };
+            let ungrouped =
+                calculated.is_some_and(|e| e.aggregates() && !takes_aggregate(mark.kind, key));
+            let summarised = calculated.is_some() && mark.kind.draws_a_summary();
+            let paints = matches!(
+                key,
+                "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
+            );
+            // `warn_unconsumed_channel_transform` has named these, unless they
+            // were written as SQL.
+            let named = val.get("sql").is_none()
+                && (RENDERED_CHANNEL_FIELDS.contains(&key)
+                    || AGGREGATE_CHANNEL_FIELDS.contains(&key));
+            if (paints && summarised) || (ungrouped && !named) {
+                self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                    mark: mark_name.to_string(),
+                    key: key.to_string(),
+                });
+                continue;
+            }
             // `mark` is the discriminator and `data` is lifted into MarkData;
             // neither is an option. A consumed option written in a shape the
-            // renderer drops (for example `dot` `r: {sql: ...}`, `fontSize: large`,
+            // renderer drops (for example `dot` `r: {radius: 4}`, `fontSize: large`,
             // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
-            // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
+            // (`dot_r_reads_transforms_and_still_warns_on_a_map_that_names_none`).
             // For `filter:`, ask `resolve_mark_filter` directly so parser warnings
             // and downstream lowering/rendering stay aligned
             // (`aggregating_marks_and_unreadable_filter_shapes_still_warn`).
@@ -1300,7 +1405,15 @@ impl Walker {
                 crate::vocab::mark_option_is_consumed_by(mark_name, key)
                     && consumed_option_shape_is_readable(mark_name, key, val)
             };
-            if key == "mark" || key == "data" || consumed {
+            // `sort` has a diagnostic of its own, `UnconsumedSort`.
+            if matches!(key, "mark" | "data" | "sort")
+                || consumed
+                || is_drawn_unasked(mark_name, key, val)
+            {
+                continue;
+            }
+            if crate::support::exception_for(key).is_some() {
+                self.note_setting_left_out(key);
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {
@@ -1493,8 +1606,13 @@ impl Walker {
     /// aggregate degrades: it warns ([`ParseWarning::UnknownAggregate`]) and is
     /// kept as a plain object (which the renderer's channel extraction ignores),
     /// so it is never silently read as a column named after the key.
+    ///
+    /// Only for the marks whose own lowerer reads one: a cell, and the marks
+    /// that make their own groups. On any other mark the same map is a
+    /// transform, and groups by the mark's other channels.
     fn maybe_aggregate_channel(
         &mut self,
+        kind: MarkKind,
         field: &str,
         v: &serde_yaml::Value,
     ) -> Option<ValueOrParamRef<SpecValue>> {
@@ -1518,6 +1636,24 @@ impl Walker {
         // and not a typo — defer to ordinary lifting (stored as a plain object),
         // no warning.
         if CHANNEL_TRANSFORM_KEYS.contains(&key) {
+            return None;
+        }
+        // What the simple form cannot hold is read as a transform: an aggregate
+        // of an expression, or one of the aggregates outside the simple five.
+        let simple = matches!(
+            inner,
+            serde_yaml::Value::Null | serde_yaml::Value::String(_)
+        ) && maybe_lift(inner).is_none();
+        if TransformName::from_wire(key).is_some()
+            && !(simple && AggregateFunc::from_wire(key).is_some())
+        {
+            return None;
+        }
+        // A heatmap, a contour and a density draw the count of rows, so that is
+        // the one they have.
+        let reads_one = kind == MarkKind::Cell
+            || (!takes_aggregate(kind, "y") && (takes_aggregate(kind, "fill") || key == "count"));
+        if !reads_one && TransformName::from_wire(key).is_some() {
             return None;
         }
         match AggregateFunc::from_wire(key) {
@@ -1661,6 +1797,29 @@ fn is_axis_end_switch_or_deferred(value: &SpecValue) -> bool {
 /// malformed case the warning names.
 fn is_axis_reverse_switch_or_deferred(value: &SpecValue) -> bool {
     matches!(value, SpecValue::Param(_)) || crate::layout::axis_reverse_switch(value).is_some()
+}
+
+/// Refuse selections that include each other. Each would be given the other's
+/// clauses for ever, so the pair has no reading to fall back on.
+fn refuse_circular_includes(params: &IndexMap<String, ParamNode>) -> Result<(), ParseError> {
+    for (name, node) in params {
+        let ParamNode::Selection(node) = node else {
+            continue;
+        };
+        let holding = selections_holding(params, name);
+        if let Some(included) = node
+            .includes()
+            .into_iter()
+            .find(|included| holding.iter().any(|holder| holder == included))
+        {
+            return Err(ParseError::MalformedParamDef {
+                name: name.clone(),
+                span: None,
+                detail: format!("`{name}` and `{included}` each include the other"),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

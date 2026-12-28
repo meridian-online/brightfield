@@ -48,9 +48,9 @@ fn steps(dir: &Path) -> Vec<String> {
     };
     brightfield_protocol::parse_manifest_str(&text)
         .expect("the manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect()
 }
 

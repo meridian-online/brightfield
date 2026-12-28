@@ -274,7 +274,8 @@ pub struct AssetNode {
     pub step: Option<StepId>,
     /// `Some(n)` on a Family tile: the number of collapsed instances.
     pub family_count: Option<usize>,
-    /// `Some(error)` on an Opaque chip: the degrade reason (issue badge).
+    /// `Some(reason)` when this node carries a degrade or issue (partial SQL
+    /// lineage, unmaterialised output, step mark, or opaque chip).
     pub issue: Option<String>,
     /// Resolved analytical stage, populated by folding/classification.
     pub stage: Option<ResolvedStage>,
@@ -347,6 +348,11 @@ pub struct Seam {
     pub group: Option<String>,
     /// Deduplicated short tags attached to the step.
     pub tags: Vec<String>,
+    /// The line of shell a `command:` step runs, as the Protocol file holds
+    /// it, which the inspector draws when the step is picked. `None` for a
+    /// step of another kind, and for a step read from a run record, which
+    /// holds no command line.
+    pub command: Option<String>,
     /// Canonical id of the asset guarded by a `finetype_validate` gate (where
     /// [`Self::gate`] is `true`), or the target table for `check:` and
     /// `measure:` steps, resolved when building the graph or contract view.
@@ -464,7 +470,7 @@ pub fn load_model_sources(
     manifest_dir: &Path,
 ) -> BTreeMap<StepId, Result<String, String>> {
     manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter_map(|step| {
             let model = step
@@ -885,6 +891,7 @@ fn decode_step(
             stage_authored,
             group: step.group.clone(),
             tags: step.tags.clone(),
+            command: step.command.clone(),
             gate_target: None,
         },
     }
@@ -1080,9 +1087,14 @@ fn decode_step_from_reading(
             if let Some(model) = sql_model {
                 let prefix = format!("could not read {model}: ");
                 if let Some(warning) = warnings.iter().find(|w| w.starts_with(&prefix)) {
-                    let tagged = if warning.contains("Permission denied") {
+                    let rest = &warning[prefix.len()..];
+                    let tagged = if tagged(rest).is_some() {
+                        rest.to_string()
+                    } else if rest.contains("Permission denied")
+                        || rest.contains("Operation not permitted")
+                    {
                         format!("unreadable: {warning}")
-                    } else if warning.contains("No such file") {
+                    } else if rest.contains("No such file") {
                         format!("absent: {warning}")
                     } else {
                         warning.clone()
@@ -1184,6 +1196,7 @@ fn decode_step_from_reading(
             stage_authored,
             group,
             tags,
+            command: step.command.clone(),
             gate_target: None,
         },
     }
@@ -1490,7 +1503,7 @@ pub fn build_graph(
 ) -> AssetGraph {
     let proto = manifest.name.clone();
     let irs: Vec<StepIr> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .enumerate()
         .map(|(i, s)| decode_step(s, i, sources))
@@ -1499,7 +1512,8 @@ pub fn build_graph(
 }
 
 /// Build the typed asset graph from a parsed manifest and arc's own reading of
-/// the Protocol ([`arc::spec::read_protocol`]).
+/// the Protocol ([`arc::spec::read_protocol`]), without applying hand-written
+/// [`crate::marks::step_marks`] badges onto node issues.
 ///
 /// Each SQL statement is wired from arc's per-statement reads, creates and
 /// changes rather than re-parsed locally. A statement with `read_by == "nothing"`
@@ -1508,7 +1522,7 @@ pub fn build_graph(
 /// asset and records a change edge through the step on that same asset without
 /// creating a second node.
 #[must_use]
-pub fn build_graph_from_reading(
+pub fn build_graph_from_reading_unmarked(
     manifest: &Manifest,
     reading: &arc::spec::ProtocolReading,
 ) -> AssetGraph {
@@ -1525,7 +1539,7 @@ pub fn build_graph_from_reading(
         .map(|s| (s.name.as_str(), s))
         .collect();
     let irs: Vec<StepIr> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .enumerate()
         .map(|(i, s)| {
@@ -1538,7 +1552,18 @@ pub fn build_graph_from_reading(
             )
         })
         .collect();
-    let mut graph = build_graph_from_irs(proto, irs);
+    build_graph_from_irs(proto, irs)
+}
+
+/// Build the typed asset graph from a parsed manifest and arc's own reading of
+/// the Protocol ([`arc::spec::read_protocol`]), badging each node with the
+/// hand-written standard marks computed by [`crate::marks::step_marks`].
+#[must_use]
+pub fn build_graph_from_reading(
+    manifest: &Manifest,
+    reading: &arc::spec::ProtocolReading,
+) -> AssetGraph {
+    let mut graph = build_graph_from_reading_unmarked(manifest, reading);
     badge_marks(&mut graph, &crate::marks::step_marks(reading));
     graph
 }
@@ -2881,10 +2906,14 @@ steps:
             index,
             line: 1,
             byte_range: None,
+            form: arc::spec::StatementForm::Other,
             reads: reads.iter().map(|s| (*s).to_string()).collect(),
             creates: creates.iter().map(|s| (*s).to_string()).collect(),
             changes: changes.iter().map(|s| (*s).to_string()).collect(),
             internal: Vec::new(),
+            destroys: Vec::new(),
+            file_destination: None,
+            dynamic_table_calls: false,
             read_by: "duckdb".to_string(),
             unread: None,
         }
@@ -2925,6 +2954,7 @@ steps:
     ) -> arc::spec::AssetReading {
         arc::spec::AssetReading {
             name: name.to_string(),
+            as_written: None,
             kind: kind.to_string(),
             created_by: created_by.iter().map(|s| (*s).to_string()).collect(),
             changed_by: changed_by.iter().map(|s| (*s).to_string()).collect(),
@@ -3055,10 +3085,14 @@ steps:
                     index: 1,
                     line: 3,
                     byte_range: Some((10, 42)),
+                    form: arc::spec::StatementForm::Other,
                     reads: Vec::new(),
                     creates: Vec::new(),
                     changes: Vec::new(),
                     internal: Vec::new(),
+                    destroys: Vec::new(),
+                    file_destination: None,
+                    dynamic_table_calls: false,
                     read_by: "nothing".to_string(),
                     unread: Some(warning.to_string()),
                 }],
@@ -3685,7 +3719,7 @@ with:
 "#,
         )
         .unwrap();
-        manifest.steps.insert(0, fetch_step);
+        manifest.top_level_steps_mut().insert(0, fetch_step);
 
         let g = build_graph(&manifest, &BTreeMap::new());
         assert!(
@@ -4078,6 +4112,71 @@ steps:
             classification.step_stages.get("export_mid"),
             Some(&crate::ResolvedStage::Shape),
             "mid-pipeline parquet_export read by uv@1 must resolve to Shape, not Publish"
+        );
+    }
+
+    #[test]
+    fn reading_route_classifies_eperm_as_unreadable_and_ignores_path_substrings() {
+        let yaml = r"
+name: eperm_case
+steps:
+  - name: blocked
+    sql: models/blocked.sql
+  - name: missing
+    sql: models/Permission denied.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let reading = arc::spec::ProtocolReading {
+            name: "eperm_case".to_string(),
+            steps: vec![
+                reading_step(
+                    "blocked",
+                    arc::spec::StepKind::Sql,
+                    Vec::new(),
+                    &[],
+                    &[],
+                    &[],
+                ),
+                reading_step(
+                    "missing",
+                    arc::spec::StepKind::Sql,
+                    Vec::new(),
+                    &[],
+                    &[],
+                    &[],
+                ),
+            ],
+            assets: Vec::new(),
+            warnings: vec![
+                "could not read models/blocked.sql: Operation not permitted (os error 1) — \
+                 treating as opaque step"
+                    .to_string(),
+                "could not read models/Permission denied.sql: No such file or directory (os \
+                 error 2) — treating as opaque step"
+                    .to_string(),
+            ],
+            connections: Vec::new(),
+        };
+
+        let graph = build_graph_from_reading_unmarked(&manifest, &reading);
+        let found = degrades(&graph);
+        let blocked = found
+            .iter()
+            .find(|d| d.step.as_deref() == Some("blocked"))
+            .expect("blocked step degraded");
+        assert_eq!(
+            blocked.class,
+            Degradation::ModelUnreadable,
+            "EPERM must classify as ModelUnreadable: {blocked:?}"
+        );
+        let missing = found
+            .iter()
+            .find(|d| d.step.as_deref() == Some("missing"))
+            .expect("missing step degraded");
+        assert_eq!(
+            missing.class,
+            Degradation::ModelAbsent,
+            "path substring must not override No such file error: {missing:?}"
         );
     }
 }

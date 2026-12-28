@@ -98,7 +98,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 202 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 211 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -208,6 +208,10 @@ Things the audit saw and left alone:
 | `graph_fit_stages_light` | `graph_fit_baseline.rs::a_fitted_graph_too_small_for_names_shows_its_stages` | keep | The same graph and run in a 900x700 window: one tinted shape per stage, every stage name drawn over the shapes it overlaps, and the ring round the selected node's stage. |
 | `graph_picked_step_dark` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | The same picked-step graph in dark, with focus-ink part borders, tinted part planes, highlighted edges, and the unfolded Step section. |
 | `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint, and `s step` in the status band. |
+| `legend_channels_domains_dark` | `legend_channels_baseline.rs::legends_from_domains_alone_dark_baseline` | keep | The same page in dark. |
+| `legend_channels_domains_light` | `legend_channels_baseline.rs::legends_from_domains_alone_light_baseline` | keep | A page of plots that hold no mark, each drawing its legends from the domain it sets: colour swatches, rows of shapes, opacity ramps, colour ramps and colour steps, with a second legend beside each plot and for it. |
+| `legend_channels_right_dark` | `legend_channels_baseline.rs::three_legends_at_a_plots_right_dark_baseline` | keep | The same in dark, where the opacity ramp and the shapes wear the dark page's ink. |
+| `legend_channels_right_light` | `legend_channels_baseline.rs::three_legends_at_a_plots_right_light_baseline` | keep | A plot of dots with a colour legend, an opacity ramp and a row for each shape stacked in the band at its right. |
 | `legend_hero_diverging_dark` | `legend_baseline.rs::the_diverging_hero_legend_dark_baseline` | keep | The same in dark, where the ramp's midpoint ink differs (dark middle rather than white). |
 | `legend_hero_diverging_light` | `legend_baseline.rs::the_diverging_hero_legend_light_baseline` | keep | Red to blue diverging ramp with the pivot label (18) at its middle, and the dots in the diverging inks. |
 | `legend_hero_with_item_dark` | `legend_baseline.rs::the_coloured_hero_with_the_legend_item_dark_baseline` | keep | The same in dark: ramp and dot ink on the dark ground. |
@@ -230,6 +234,8 @@ Things the audit saw and left alone:
 | `legend_hexbin_count_light` | `legend_transform_baseline.rs::the_hexbin_legend_light_baseline` | keep | Hexagon marks with the blues ramp and the word `count` over it. |
 | `mark_options_dark` | `mark_options.rs::mark_options_dark_baseline` | keep | The same three plots in dark. |
 | `mark_options_light` | `mark_options.rs::mark_options_light_baseline` | keep | Whole window at 1392x560 over an inline spec: sqrt-sized translucent bubbles with offset labels, inset bars and inset cells with white value text. |
+| `specialist_marks_dark` | `specialist_marks_baseline.rs::the_specialist_marks_dark_baseline` | keep | The same page in dark. |
+| `specialist_marks_light` | `specialist_marks_baseline.rs::the_specialist_marks_light_baseline` | keep | Whole window over `examples/specialist-marks.yaml`: a waffle, a Voronoi diagram under hulls, wind vectors, a line density, portraits cut to a circle, and a globe with its grid. |
 | `spine_model_first_dark` | `navigator_spine.rs::spine_model_first_dark_surface` | keep | The same in dark. |
 | `spine_model_first_light` | `navigator_spine.rs::spine_model_first_light_surface` | keep | The star's rail in List width: uniform left stage headers, merged outcome rows, and collapsible plumbing drawers with no join curves or unjoined heading, whole and unclipped. |
 | `outline_list_inc_dark` | `outline_list.rs::the_list_with_inc_typed_dark_matches_its_baseline` | keep | The whole column list with `inc` typed: caret and focus underline in the query line, the match above a divider, rugs, the query-mode foot chips. |
@@ -258,13 +264,16 @@ Things the audit saw and left alone:
 | `shelf_band_marked_dark` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_band_marked_light` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_light_matches_its_baseline` | keep | The set-value dot after "x axis · log" and after "y axis": its size, antialiasing and place on the mono line. |
 | `shelf_band_preview_dark` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_dark_matches_its_baseline` | keep | The same in dark. |
-| `shelf_band_preview_light` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_light_matches_its_baseline` | keep | The open x cell: the bar in its hue along the foot, the previewed name muted, the word "preview". |
+| `shelf_band_preview_light` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_light_matches_its_baseline` | keep | The open x cell: the active tab bar along the foot, the previewed name muted, the word "preview". |
 | `shelf_band_rest_dark` | `shelf_band.rs::the_band_at_rest_dark_matches_its_baseline` | keep | The same in dark. |
-| `shelf_band_rest_light` | `shelf_band.rs::the_band_at_rest_light_matches_its_baseline` | keep | The whole shelf band: four cells tinted in their channel hues, key caps, words, chevrons, dividers. |
+| `shelf_band_rest_light` | `shelf_band.rs::the_band_at_rest_light_matches_its_baseline` | keep | The whole shelf band on the neutral header ground: four cells, key caps, words, chevrons, dividers. |
 | `shelf_fallback_card_dark` | `shelf_fallback.rs::the_card_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_fallback_card_light` | `shelf_fallback.rs::the_card_light_matches_its_baseline` | keep | The floating card hung from the cell: one-pixel rule, hard shadow, the column list with its distribution strips. |
 | `shelf_fallback_settings_card_dark` | `shelf_fallback.rs::the_settings_card_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_fallback_settings_card_light` | `shelf_fallback.rs::the_settings_card_light_matches_its_baseline` | keep | The card turned to settings at its 320 width: a row of each state (auto ring, set dot) inside the card's frame, the foot wrapped to the wider card. |
+| `shelf_dots_sized_by_a_column` | `shelf_label_and_size.rs::dots_sized_by_a_third_column_baseline` | keep | The composed scatter plot (`date` against `temp_max`) with dots sized by `wind` on a square-root scale. |
+| `shelf_label_over_bars` | `shelf_label_and_size.rs::a_value_over_each_bar_baseline` | keep | The composed vertical bar chart of each weather's average `wind` with the rounded figure (`3.67`, `4.6`, `2.9`) standing clear above each bar, including the tallest. |
+| `shelf_label_over_bars_across` | `shelf_label_and_size.rs::a_value_past_each_bar_across_baseline` | keep | The composed horizontal bar chart of each weather's average `wind` with the rounded figure (`2.9`, `4.6`, `3.67`) standing past each bar's right end, including the longest. |
 | `shelf_settings_colour_domain_row_dark` | `shelf_settings_colour.rs::colours_domain_row_dark_matches_its_baseline` | replace, kept: the row's drawn text and ink are not asserted yet | The same in dark. |
 | `shelf_settings_colour_domain_row_light` | `shelf_settings_colour.rs::colours_domain_row_light_matches_its_baseline` | replace, kept: the row's drawn text and ink are not asserted yet | One row found by typing "dom": "auto · 0 to 10" muted, the auto word, chips and a ring. |
 | `shelf_settings_colour_scale_diverging_dark` | `shelf_settings_colour.rs::colours_scale_row_diverging_dark_matches_its_baseline` | replaced by assertions, PNG removed | The same in dark. |
@@ -274,7 +283,7 @@ Things the audit saw and left alone:
 | `shelf_settings_colour_scheme_dark` | `shelf_settings_colour.rs::colours_scheme_row_with_its_strip_dark_matches_its_baseline` | keep | The same panel in dark. |
 | `shelf_settings_colour_scheme_diverging_strip_dark` | `shelf_settings_colour.rs::colours_scheme_row_diverging_strip_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_settings_colour_scheme_diverging_strip_light` | `shelf_settings_colour.rs::colours_scheme_row_diverging_strip_light_matches_its_baseline` | keep | Scheme row on a diverging scale: the blue-red pair and rdbu ramps, the pair ringed, the value cut to "blue-..." beside auto and the chips. |
-| `shelf_settings_colour_scheme_light` | `shelf_settings_colour.rs::colours_scheme_row_with_its_strip_light_matches_its_baseline` | keep | Colour's settings panel with the cursor on scheme: the blues ramp, the strip of four gradient ramps and the ring in colour's hue. |
+| `shelf_settings_colour_scheme_light` | `shelf_settings_colour.rs::colours_scheme_row_with_its_strip_light_matches_its_baseline` | keep | Colour's settings panel with the cursor on scheme: the blues ramp, the strip of four gradient ramps and the focus ring. |
 | `shelf_settings_format_custom_file_dark` | `shelf_settings_format.rs::the_format_row_on_a_files_custom_dark_matches_its_baseline` | replaced by assertions, PNG removed | The same in dark. |
 | `shelf_settings_format_custom_file_light` | `shelf_settings_format.rs::the_format_row_on_a_files_custom_light_matches_its_baseline` | replaced by assertions, PNG removed | The format row reading "custom" with the sample "$35,000.00", no chips, and an eight-line foot. |
 | `shelf_settings_format_custom_open_dark` | `shelf_settings_format.rs::the_format_custom_field_open_dark_matches_its_baseline` | replace, kept: the open field's foot sentence is not asserted yet | The same in dark. |

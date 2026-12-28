@@ -1158,15 +1158,15 @@ fn a_second_cmd_s_keeps_the_made_with_and_the_recorded_steps() {
     let manifest = win.manifest();
     let steps: Vec<String> = brightfield_protocol::parse_manifest_str(&manifest)
         .expect("the manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     let first_steps: Vec<String> = brightfield_protocol::parse_manifest_str(&first)
         .expect("the first manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert!(
         first_steps.iter().all(|s| steps.contains(s)),
@@ -2442,7 +2442,7 @@ fn dropping_a_materialised_join_removes_its_unshared_step_from_manifest() {
 
     let manifest = arc::spec::Manifest::load(&win.dir()).expect("manifest loads after drop");
     assert!(
-        !manifest.steps.iter().any(|s| s.name == step_name),
+        !manifest.top_level_steps().iter().any(|s| s.name == step_name),
         "dropping a materialised join and confirming step removal must remove its unshared step {step_name} from arcform.yaml"
     );
 }

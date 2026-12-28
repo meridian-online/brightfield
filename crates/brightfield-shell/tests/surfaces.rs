@@ -149,7 +149,7 @@ fn shell_capture(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) -> image
 
 /// The same, diffed against the committed baseline.
 fn shell_surface(mode: Mode, name: &str) {
-    egui_kittest::image_snapshot(&shell_capture(mode, name, Vec::new()), name);
+    crate::support::gpu_jitter::image_snapshot(&shell_capture(mode, name, Vec::new()), name);
 }
 
 /// One frame that moves the pointer to a logical position.
@@ -370,7 +370,7 @@ fn capture_boot(
 /// was handed before any guard has run.
 fn protocol_surface(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) {
     let img = protocol_capture(mode, name, script);
-    egui_kittest::image_snapshot(&img, name);
+    crate::support::gpu_jitter::image_snapshot(&img, name);
 }
 
 /// One frame of a keypress, the same event pair `capture::parse_script`
@@ -486,7 +486,7 @@ fn shell_palette_open_surface(mode: Mode, name: &str, baseline: &str) {
          palette, so this baseline photographs the closed shell and would pass \
          forever"
     );
-    egui_kittest::image_snapshot(&opened, name);
+    crate::support::gpu_jitter::image_snapshot(&opened, name);
 }
 
 #[test]
@@ -547,7 +547,7 @@ fn protocol_steps_light_surface() {
         "the canvas body in protocol_steps_light is pixel-identical to protocol_light — \
          shift-S did not draw the steps sheet on the canvas"
     );
-    egui_kittest::image_snapshot(&steps, "protocol_steps_light");
+    crate::support::gpu_jitter::image_snapshot(&steps, "protocol_steps_light");
 }
 
 /// Pins the protocol panel in dark mode, chrome **and** DAG raster.
@@ -639,7 +639,7 @@ fn cte_surface(mode: Mode, name: &str) {
          the fold chord did not dispatch, so this baseline photographs the \
          folded canvas and would pass forever"
     );
-    egui_kittest::image_snapshot(&opened, name);
+    crate::support::gpu_jitter::image_snapshot(&opened, name);
 }
 
 #[test]
@@ -1467,13 +1467,11 @@ fn every_modal_backdrop_is_exactly_the_scrim_token_over_the_page() {
             let mut first = None;
             for y in 0..shot.open.height() {
                 for x in 0..shot.open.width() {
-                    #[allow(clippy::cast_precision_loss)]
                     if keep_out.contains(egui::pos2(x as f32, y as f32)) {
                         continue;
                     }
                     let was = shot.closed.get_pixel(x, y);
                     let now = shot.open.get_pixel(x, y);
-                    #[allow(clippy::cast_precision_loss)]
                     if hint.is_some_and(|rect| rect.contains(egui::pos2(x as f32, y as f32))) {
                         if now.0 != was.0 {
                             hint_ink += 1;

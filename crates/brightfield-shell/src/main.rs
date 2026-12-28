@@ -92,9 +92,9 @@ struct Args {
     /// colour scale are drawn as the complete render draws them, from what was
     /// measured over the unsampled rows. A plot is REFUSED before the window
     /// opens when one of those could not be measured, when a sampled mark feeds
-    /// a quantile colour scale, or when it has an opacity column or a radius
-    /// column without both `rDomain` and `rRange`: the sampled render would
-    /// draw a value differently from the complete one.
+    /// a quantile colour scale, or when it has an opacity column without
+    /// `opacityDomain` or a radius column without both `rDomain` and `rRange`:
+    /// the sampled render would draw a value differently from the complete one.
     force_sample: Option<brightfield_sql::ir::SampleRate>,
 }
 
@@ -159,10 +159,10 @@ Options:
                                   in the plot's own ink. Refuses a quantile colour
                                   scale over the sampled rows, an axis or colour
                                   scale that could not be measured over every
-                                  row, an opacity column, a radius column without
-                                  both rDomain and rRange, and a data file, whose
-                                  dashboard has no authored plot to push the
-                                  rate into.
+                                  row, an opacity column without opacityDomain,
+                                  a radius column without both rDomain and
+                                  rRange, and a data file, whose dashboard has
+                                  no authored plot to push the rate into.
   --shot-after <N>                Render N frames, capture the window to
                                   --shot-out, then exit. Exit 0 means the PNG
                                   landed; for unattended smoke tests.
@@ -1591,7 +1591,7 @@ fn main() -> Result<(), String> {
     // is this binary.
     // Likewise for dovetail, the own-files discoverer, under its own variable.
     if std::env::var_os(brightfield_shell::discovery::DOVETAIL_ENV).is_some()
-        || std::env::var_os(brightfield_shell::run::RUNNER_ENV).is_some()
+        || brightfield_shell::run::started_as_runner()
         || std::env::var_os(brightfield_shell::secrets_probe::PROBE_ENV).is_some()
     {
         brightfield_shell::rosetta::refuse_if_translated(false);
@@ -1856,6 +1856,7 @@ fn main() -> Result<(), String> {
                 .with_credentials_vault(credentials_vault)
                 .with_credentials_load_error(credentials_load_error)
                 .with_appearance(appearance)
+                .with_ambient_field(brightfield_shell::preferences::load_ambient_field())
                 .with_initial_system_mode(initial_system_mode)
                 .with_system_mode_reader(brightfield_shell::appearance::system_mode)
                 .persisting_appearance()
@@ -1876,6 +1877,7 @@ fn main() -> Result<(), String> {
                 } else {
                     brightfield_shell::telemetry::Telemetry::inactive()
                 })
+                .with_reference_index_auto_refresh(shot_after.is_none() && !exit_after_first_frame)
                 .restoring_at_launch(spec.as_deref())
                 .running_with(brightfield_shell::run::Runner::this_binary())
                 .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),

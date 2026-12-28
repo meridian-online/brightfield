@@ -707,7 +707,6 @@ pub(super) fn draw_canvas_grid_pane(
     );
     let badge_reserve = quarantine_header_width(ui, quarantine) + header_buttons_width(ui, buttons);
     if badge_reserve > 0.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = badge_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         subject = subject.with_trailing_reserve(reserve_pts);
     }
@@ -871,10 +870,12 @@ pub(super) fn draw_unheld_pane(
         | UnheldGrid::NotRun
         | UnheldGrid::Untrusted
         | UnheldGrid::BeyondEdition
+        | UnheldGrid::HeldBack
         | UnheldGrid::NewerBrightfield
         | UnheldGrid::Running
         | UnheldGrid::Unread(_)
-        | UnheldGrid::UnsavedOperator => empty,
+        | UnheldGrid::UnsavedOperator
+        | UnheldGrid::UnsavedCommand => empty,
         // The preview waits for the explorer's Run, which the pane offers: the window's own run
         // of the folder as it stands, asking for any missing secrets first.
         UnheldGrid::NeedsSecrets | UnheldGrid::ReadsServer(_) => empty.with_next(
@@ -933,6 +934,9 @@ pub(super) enum UnheldGrid {
     /// The Protocol is restricted because it holds a step this edition cannot
     /// run, which trust does not lift.
     BeyondEdition,
+    /// The Protocol is restricted because it holds a step no edition is said to run: one that
+    /// runs a Protocol named in the registry, or in a folder with no Protocol file to read.
+    HeldBack,
     /// The Protocol is restricted because it holds a step whose operator this
     /// Brightfield does not know, which trust does not lift either.
     NewerBrightfield,
@@ -941,6 +945,9 @@ pub(super) enum UnheldGrid {
     /// The node is produced by a kept, unsaved operator step: operators do not
     /// execute in preview, so Save and Run materialise it.
     UnsavedOperator,
+    /// The node is produced by a kept, unsaved command step: a command runs
+    /// when the Protocol does, so Save and Run make what it produces.
+    UnsavedCommand,
 }
 
 /// What the grid of a table says in a trusted Protocol Brightfield did not
@@ -956,6 +963,11 @@ pub const UNHELD_UNTRUSTED: &str = "This Protocol is not trusted, so its tables 
 /// edition cannot run one of its steps.
 pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run this Protocol, so \
      its tables are not opened. Brightfield Studio runs it.";
+
+/// What the grid of a table says in a Protocol restricted because one of its
+/// steps runs a Protocol Brightfield cannot read before the run.
+pub const UNHELD_HELD_BACK: &str = "Brightfield cannot run this Protocol as it is written, so its \
+     tables are not opened. The banner above says why.";
 
 /// What the grid of a table says in a Protocol restricted because one of its
 /// steps uses an operator this Brightfield does not know.
@@ -975,10 +987,12 @@ impl UnheldGrid {
             | Self::NotRun
             | Self::Untrusted
             | Self::BeyondEdition
+            | Self::HeldBack
             | Self::NewerBrightfield
             | Self::Failed(_)
             | Self::Unread(_)
-            | Self::UnsavedOperator => unheld_grid_headline(label),
+            | Self::UnsavedOperator
+            | Self::UnsavedCommand => unheld_grid_headline(label),
         }
     }
 
@@ -998,10 +1012,18 @@ impl UnheldGrid {
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,
+            Self::HeldBack => UNHELD_HELD_BACK,
             Self::NewerBrightfield => UNHELD_NEWER_BRIGHTFIELD,
             Self::UnsavedOperator => {
                 return format!(
                     "This operator step is not saved yet. {}, then click Run to make its table.",
+                    crate::inspector::save_words()
+                )
+                .into();
+            }
+            Self::UnsavedCommand => {
+                return format!(
+                    "This command step is not saved yet. {}, then click Run to make what it produces.",
                     crate::inspector::save_words()
                 )
                 .into();
@@ -1275,7 +1297,7 @@ impl MeridianApp {
     ) {
         if graph_on_canvas
             || self.front_door_is_live()
-            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.keyboard_held
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
@@ -1319,7 +1341,10 @@ impl MeridianApp {
         let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
             model.is_typed(&s.name)
         })?;
-        if matches!(step.effect, StepEffect::Operator { .. }) {
+        if matches!(
+            step.effect,
+            StepEffect::Operator { .. } | StepEffect::Command
+        ) {
             return None;
         }
         // An unsaved edit of this filter's condition is previewed in place of
@@ -1367,7 +1392,8 @@ impl MeridianApp {
             StepEffect::Sql
             | StepEffect::Generated(_)
             | StepEffect::Check { .. }
-            | StepEffect::Operator { .. } => [String::new(), String::new()],
+            | StepEffect::Operator { .. }
+            | StepEffect::Command => [String::new(), String::new()],
         };
         let declared = crate::generated::declared_extensions_for_chain(
             &generated.load_extensions,

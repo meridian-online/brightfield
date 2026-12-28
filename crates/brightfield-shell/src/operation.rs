@@ -1274,11 +1274,37 @@ pub fn update_step_with_history(
     }
 }
 
+/// Format `text` as a double-quoted single-line YAML scalar, escaping control
+/// characters and Unicode line separators so the value round-trips verbatim on
+/// one line.
+fn yaml_double_quoted(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Format `text` as a safe single-line YAML scalar: bare when it starts with
 /// an ASCII letter or underscore, uses plain identifier/path bytes, and is not
-/// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
-/// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
-/// deserialising as numbers.
+/// a YAML boolean or null keyword; double-quoted with escapes when it contains
+/// a control character or line separator; single-quoted otherwise so
+/// numeric-looking strings such as `2024`, `1.5`, `0x10`, or `1e3` stay
+/// strings rather than deserialising as numbers.
 pub(crate) fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
@@ -1296,6 +1322,11 @@ pub(crate) fn yaml_scalar(text: &str) -> String {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
     if plain {
         text.to_string()
+    } else if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        yaml_double_quoted(text)
     } else {
         format!("'{}'", text.replace('\'', "''"))
     }
@@ -1424,7 +1455,7 @@ pub fn record_check(
         &brightfield_protocol::HistoryStore::Arcform,
         dir,
     );
-    let out = if manifest.steps.is_empty() {
+    let out = if manifest.top_level_steps().is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
             runner,
@@ -1508,7 +1539,7 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    let Some(at) = before.steps.iter().position(|s| s.name == name) else {
+    let Some(at) = before.top_level_steps().iter().position(|s| s.name == name) else {
         return Ok(StepRemoval::Gone);
     };
     // The history as it stands, so the entries arc's delete adds are known for its own.
@@ -1524,20 +1555,24 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     }
     let after = read().ok();
     let expected: Vec<&str> = before
-        .steps
+        .top_level_steps()
         .iter()
         .map(|s| s.name.as_str())
         .filter(|n| *n != name)
         .collect();
     if let Some(after) = &after {
-        let left: Vec<&str> = after.steps.iter().map(|s| s.name.as_str()).collect();
+        let left: Vec<&str> = after
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         if left == expected {
-            let model = before.steps[at]
+            let model = before.top_level_steps()[at]
                 .sql
                 .as_deref()
-                .or(before.steps[at].check.as_deref());
+                .or(before.top_level_steps()[at].check.as_deref());
             let still_named = after
-                .steps
+                .top_level_steps()
                 .iter()
                 .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
             let left_behind = delete_model(dir, model.filter(|_| !still_named));
@@ -1550,9 +1585,9 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     }
     let missing = after.map(|after| {
         before
-            .steps
+            .top_level_steps()
             .iter()
-            .filter(|s| !after.steps.iter().any(|a| a.name == s.name))
+            .filter(|s| !after.top_level_steps().iter().any(|a| a.name == s.name))
             .map(|s| s.name.clone())
             .collect::<Vec<_>>()
     });
@@ -2737,6 +2772,19 @@ mod step_values_tests {
             yaml_scalar("don't drop rows: check"),
             "'don''t drop rows: check'"
         );
+        for raw in [
+            "test -f a\ntest -f b",
+            "a\tb\rc\\\"d",
+            "line\u{2028}sep\u{0007}",
+        ] {
+            let encoded = yaml_scalar(raw);
+            assert!(
+                !encoded.contains('\n') && !encoded.contains('\r'),
+                "single-line YAML scalar: {encoded:?}"
+            );
+            let decoded: String = serde_yaml::from_str(&encoded).expect("valid YAML scalar");
+            assert_eq!(decoded, raw, "round-trips {encoded:?}");
+        }
     }
 
     #[test]

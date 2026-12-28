@@ -69,6 +69,18 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
             | MarkKind::RuleX
             | MarkKind::RuleY
             | MarkKind::Text
+            | MarkKind::WaffleX
+            | MarkKind::WaffleY
+            | MarkKind::Hexagon
+            | MarkKind::Vector
+            | MarkKind::VectorX
+            | MarkKind::VectorY
+            | MarkKind::Spike
+            | MarkKind::Voronoi
+            | MarkKind::VoronoiMesh
+            | MarkKind::DelaunayMesh
+            | MarkKind::DelaunayLink
+            | MarkKind::Hull
     )
 }
 
@@ -103,6 +115,9 @@ pub(crate) fn named_mark_facets(mark: &Mark) -> MarkFacets {
     }
     let column = |key: &str| match mark.options.get(key) {
         Some(ValueOrParamRef::Value(SpecValue::String(c))) if !c.is_empty() => Some(c.clone()),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
+            Some(crate::transform::computed_column(key))
+        }
         _ => None,
     };
     MarkFacets {

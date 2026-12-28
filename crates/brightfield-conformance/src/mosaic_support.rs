@@ -83,20 +83,24 @@ fn names(schema: &Value, definition_name: &str, key: &str) -> BTreeSet<String> {
 }
 
 /// Whether a chart whose value or bin is written with `name` parses with every
-/// channel computed.
+/// channel computed, given none, one or two arguments, as `name` takes.
 fn transform_is_computed(name: &str) -> bool {
-    [
-        format!("plot:\n  - {{ mark: barY, data: {{ from: t }}, x: c, y: {{ {name}: a }} }}\n"),
-        format!(
-            "plot:\n  - {{ mark: rectY, data: {{ from: t }}, x: {{ {name}: a }}, y: {{ count: }} }}\n"
-        ),
-    ]
-    .iter()
-    .any(|source| {
-        parse_spec(source, Format::Yaml).is_ok_and(|out| {
-            !out.warnings
-                .iter()
-                .any(|w| matches!(w, ParseWarning::UnconsumedChannelTransform { .. }))
+    ["", "a", "[a, 1]"].iter().any(|args| {
+        [
+            format!("mark: barY, data: {{ from: t }}, x: c, y: {{ {name}: {args} }}"),
+            format!("mark: rectY, data: {{ from: t }}, x: {{ {name}: {args} }}, y: {{ count: }}"),
+        ]
+        .iter()
+        .any(|mark| {
+            parse_spec(&format!("plot:\n  - {{ {mark} }}\n"), Format::Yaml).is_ok_and(|out| {
+                !out.warnings.iter().any(|w| {
+                    matches!(
+                        w,
+                        ParseWarning::UnconsumedChannelTransform { .. }
+                            | ParseWarning::MalformedTransform { .. }
+                    )
+                })
+            })
         })
     })
 }
@@ -286,4 +290,17 @@ pub fn render(
          | --- | ---: | ---: |\n{rows}"
     );
     Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::transform_is_computed;
+
+    #[test]
+    fn a_transform_counts_when_its_own_arguments_compute() {
+        for name in ["median", "argmax", "row_number", "bin", "count"] {
+            assert!(transform_is_computed(name), "{name}");
+        }
+        assert!(!transform_is_computed("no_such_transform"));
+    }
 }

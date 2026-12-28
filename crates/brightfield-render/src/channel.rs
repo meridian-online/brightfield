@@ -6,13 +6,18 @@
 
 use std::collections::HashMap;
 
+use crate::mark::{is_specialist, SpecialistOptions};
 use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
     plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
     resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
-    PlotAxis, PlotScales, ScaleType, StackOffset,
+    MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
+};
+use brightfield_spec::transform::{
+    bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
+    takes_aggregate,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -205,9 +210,11 @@ pub struct ChannelMap {
     /// The non-positional channels bound to a `$param`, which this build does
     /// not draw from yet but which read data all the same.
     param_bound: Vec<Channel>,
+    /// What a computed channel is called where a person reads it. Its column's
+    /// own name is internal.
+    computed_labels: HashMap<Channel, String>,
     label: Option<LabelForm>,
     equal_aspect: bool,
-    stroke_width: Option<f64>,
     dx: Option<f64>,
     dy: Option<f64>,
     font_size: Option<f32>,
@@ -215,7 +222,8 @@ pub struct ChannelMap {
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
-    opacity_range: Option<(f64, f64)>,
+    opacity_ranges: OpacityRanges,
+    opacity_scale: crate::opacity::OpacityScale,
     filter_column: Option<String>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
@@ -225,10 +233,31 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
+    /// The output column of the first channel that splits a binned rect's bars,
+    /// and what a person calls it.
+    stack_group: Option<(String, String)>,
+    /// The column a stacked binned rect's segments are measured by, before the
+    /// stack divides or places them.
+    stack_measure: Option<String>,
     bar_stack: Option<BarStack>,
+    area_stack: Option<BarStack>,
     facets: MarkFacets,
+    specialist: SpecialistOptions,
     grid_bins: Option<i64>,
     grid_cell_size: (Option<f64>, Option<f64>),
+    style: MarkStyle,
+}
+
+/// The range each opacity option's column is held to, clear at the first end and
+/// solid at the second. `None` for one that is not held.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OpacityRanges {
+    /// `opacity:`.
+    pub all: Option<(f64, f64)>,
+    /// `fillOpacity:`.
+    pub fill: Option<(f64, f64)>,
+    /// `strokeOpacity:`.
+    pub stroke: Option<(f64, f64)>,
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -238,6 +267,9 @@ pub struct BarStack {
     pub band: Channel,
     /// The axis the rows are stacked along.
     pub value: Channel,
+    /// Whether the mark is drawn with no categories, its rows then making one
+    /// stack: true of a waffle, where a bar draws nothing.
+    pub whole: bool,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -339,8 +371,9 @@ fn resolve_option_value<'a>(
 
 /// Apply `opacity:` from a resolved `SpecValue`: a finite number or numeric
 /// string sets a constant multiplier in `[0, 1]`; any other string binds a
-/// numeric data column.
-fn apply_opacity_option(cm: &mut ChannelMap, v: &SpecValue) {
+/// numeric data column, but on a mark that draws a summary, which has no row of
+/// the file's to read it from.
+fn apply_opacity_option(cm: &mut ChannelMap, kind: MarkKind, v: &SpecValue) {
     if let Some(op) = spec_number(v) {
         cm.set_opacity(op);
     } else if let SpecValue::String(s) = v {
@@ -350,7 +383,11 @@ fn apply_opacity_option(cm: &mut ChannelMap, v: &SpecValue) {
                 return;
             }
         }
-        cm.set_opacity_column(s.clone());
+        if !kind.draws_a_summary() {
+            cm.set_opacity_column(s.clone());
+        }
+    } else if matches!(v, SpecValue::Transform(_)) && !kind.draws_a_summary() {
+        cm.set_opacity_column(computed_column("opacity"));
     }
 }
 
@@ -555,6 +592,13 @@ impl ChannelMap {
         self.map.get(&channel).map(|s| s.as_str())
     }
 
+    /// What a computed channel (`{ sql: }`, a transform) is called where a
+    /// person reads it, or `None` for a channel that names its column.
+    #[must_use]
+    pub fn computed_label(&self, channel: Channel) -> Option<&str> {
+        self.computed_labels.get(&channel).map(String::as_str)
+    }
+
     /// Look up the constant literal value bound to a channel, if any.
     pub fn literal(&self, channel: Channel) -> Option<f64> {
         self.literals.get(&channel).copied()
@@ -592,15 +636,12 @@ impl ChannelMap {
     /// Set the outline width this mark asked for (the `strokeWidth:` mark
     /// option), in pixels.
     pub fn set_stroke_width(&mut self, width: f64) {
-        self.stroke_width = Some(width);
+        self.style.stroke_width = Some(NumberOrColumn::Number(width));
     }
 
-    /// The outline width this mark wrote, when it wrote a positive number.
-    /// `crate::mark::GeoRenderer` is the one reader: it strokes each shape at
-    /// this width when the mark names a stroke colour.
-    #[must_use]
-    pub fn stroke_width(&self) -> Option<f64> {
-        self.stroke_width
+    /// Hand an `image` mark the pictures read so far.
+    pub fn set_pictures(&mut self, pictures: std::sync::Arc<crate::mark::Pictures>) {
+        self.specialist.set_pictures(pictures);
     }
 
     /// Set the horizontal pixel offset (`dx:` mark option).
@@ -682,6 +723,30 @@ impl ChannelMap {
         self.inset
     }
 
+    /// The options only the specialist marks read, empty for any other mark.
+    #[must_use]
+    pub fn specialist(&self) -> &SpecialistOptions {
+        &self.specialist
+    }
+
+    /// The same options, for a layer drawn a panel at a time to hold a scale
+    /// over all of its rows.
+    pub fn specialist_mut(&mut self) -> &mut SpecialistOptions {
+        &mut self.specialist
+    }
+
+    /// The paint options the mark sets: its opacities, stroke, dashes, blending
+    /// and offsets, drawn by the renderers through one painter.
+    #[must_use]
+    pub fn style(&self) -> &MarkStyle {
+        &self.style
+    }
+
+    /// Set the paint options, for a map built without a mark behind it.
+    pub fn set_style(&mut self, style: MarkStyle) {
+        self.style = style;
+    }
+
     /// Set the constant mark opacity multiplier in `[0, 1]` (`opacity:` mark option).
     pub fn set_opacity(&mut self, opacity: f64) {
         self.opacity = Some(opacity.clamp(0.0, 1.0));
@@ -722,17 +787,25 @@ impl ChannelMap {
         self.filter_column.as_deref()
     }
 
-    /// Hold a column's opacities to `range` (clear at its first end, solid at
-    /// its second) in place of the range of the rows drawn. A layer drawn a
-    /// panel at a time sets it, so a value looks the same in each.
-    pub fn set_opacity_range(&mut self, range: (f64, f64)) {
-        self.opacity_range = Some(range);
+    /// Hold the opacity columns to `ranges` in place of the ranges of the rows
+    /// drawn. A layer drawn a panel at a time sets them, so a value looks the
+    /// same in each.
+    pub fn set_opacity_ranges(&mut self, ranges: OpacityRanges) {
+        self.opacity_ranges = ranges;
     }
 
-    /// The range [`ChannelMap::set_opacity_range`] held, if any.
+    /// The ranges [`ChannelMap::set_opacity_ranges`] held.
     #[must_use]
-    pub fn opacity_range(&self) -> Option<(f64, f64)> {
-        self.opacity_range
+    pub fn opacity_ranges(&self) -> OpacityRanges {
+        self.opacity_ranges
+    }
+
+    /// What the owning plot writes of its opacity scale: the opacities its
+    /// range lists and whether the scale is straight, logarithmic or stepped.
+    /// A mark outside a plot has the plain scale.
+    #[must_use]
+    pub fn opacity_scale(&self) -> &crate::opacity::OpacityScale {
+        &self.opacity_scale
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
@@ -966,7 +1039,15 @@ impl ChannelMap {
                             | AggregateFunc::Avg
                             | AggregateFunc::Min
                             | AggregateFunc::Max => match column {
-                                Some(c) => c.clone(),
+                                Some(c) => {
+                                    let apart = (*ch == Channel::Fill)
+                                        .then(|| brightfield_spec::transform::measured_apart(mark))
+                                        .flatten();
+                                    if apart.is_some() {
+                                        cm.computed_labels.insert(*ch, c.clone());
+                                    }
+                                    apart.unwrap_or_else(|| c.clone())
+                                }
                                 None => continue,
                             },
                         };
@@ -992,6 +1073,30 @@ impl ChannelMap {
                         cm.insert(lo, operand.name().to_string());
                         cm.insert(hi, hi_col.to_string());
                         cm.insert(*ch, operand.name().to_string());
+                    }
+                    // A computed channel is read from the column its lowerer
+                    // returns it under. On a mark that draws a bin from edge
+                    // to edge, a bin binds the two edges as well, as the
+                    // lifted bin above does.
+                    ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+                        let name = ch.wire_name();
+                        if computed.expr.aggregates() && !takes_aggregate(mark.kind, name) {
+                            continue;
+                        }
+                        let column = computed_column(name);
+                        let edges = match ch {
+                            Channel::X => Some((Channel::X1, Channel::X2)),
+                            Channel::Y => Some((Channel::Y1, Channel::Y2)),
+                            _ => None,
+                        };
+                        if let Some((lo, hi)) = edges.filter(|_| {
+                            computed.as_bin().is_some() && draws_bin_span(mark.kind, name)
+                        }) {
+                            cm.insert(lo, column.clone());
+                            cm.insert(hi, bin_high_column(name));
+                        }
+                        cm.insert(*ch, column);
+                        cm.computed_labels.insert(*ch, computed.label());
                     }
                     ValueOrParamRef::Param(param_ref) => {
                         // A positional channel bound to a `$param` is projected
@@ -1050,16 +1155,6 @@ impl ChannelMap {
         if asks_equal_aspect {
             cm.set_equal_aspect(true);
         }
-        // `strokeWidth:` as a plain positive number. Anything else (a column,
-        // a `$param`) is not a width this renderer draws, and is left unbound.
-        let stroke_width = match mark.options.get("strokeWidth") {
-            Some(ValueOrParamRef::Value(SpecValue::Integer(i))) => Some(*i as f64),
-            Some(ValueOrParamRef::Value(SpecValue::Float(f))) => Some(*f),
-            _ => None,
-        };
-        if let Some(width) = stroke_width.filter(|w| w.is_finite() && *w > 0.0) {
-            cm.set_stroke_width(width);
-        }
         // `dx:` / `dy:` pixel offsets (read by TextRenderer).
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("dx") {
             if let Some(dx) = spec_number(v) {
@@ -1093,26 +1188,36 @@ impl ChannelMap {
         // `opacity:` as a constant in `[0, 1]` (number or numeric string) or a
         // numeric data column.
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
-            apply_opacity_option(&mut cm, v);
+            apply_opacity_option(&mut cm, mark.kind, v);
         }
+        if is_specialist(mark.kind) {
+            cm.specialist = SpecialistOptions::of(mark, &IndexMap::new());
+        }
+        cm.style = MarkStyle::of(mark, &IndexMap::new());
         if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
             cm.set_filter_column(filter.column_name().to_string());
         }
         cm.bind_stacked_value_axis(mark, false);
-        // A band channel bound to a plain column. A transform there (a bin, an
-        // aggregate) is the lowerer's to shape, and is left as it was.
+        // A band channel bound to a column or to an expression over one. A
+        // lifted bin or aggregate there is the lowerer's to shape, and is left
+        // as it was.
         for ch in band_channels_of(mark.kind) {
-            if let Some(ValueOrParamRef::Value(SpecValue::String(_))) =
-                mark.options.get(ch.wire_name())
-            {
-                if cm.has(ch) {
-                    cm.bands.push(ch);
-                }
+            let names_categories = match mark.options.get(ch.wire_name()) {
+                Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => !t.expr.aggregates(),
+                _ => false,
+            };
+            if names_categories && cm.has(ch) {
+                cm.bands.push(ch);
             }
         }
         cm.bar_stack = match mark.kind {
-            MarkKind::BarY => Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2])),
-            MarkKind::BarX => Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2])),
+            MarkKind::BarY | MarkKind::WaffleY => {
+                Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2]))
+            }
+            MarkKind::BarX | MarkKind::WaffleX => {
+                Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2]))
+            }
             _ => None,
         }
         .filter(|(_, _, ends)| {
@@ -1120,7 +1225,21 @@ impl ChannelMap {
                 .iter()
                 .any(|end| mark.options.contains_key(end.wire_name()))
         })
-        .map(|(band, value, _)| BarStack { band, value });
+        .map(|(band, value, _)| BarStack {
+            band,
+            value,
+            whole: matches!(mark.kind, MarkKind::WaffleX | MarkKind::WaffleY),
+        });
+        cm.area_stack = match mark.kind {
+            MarkKind::AreaY => Some((Channel::X, Channel::Y)),
+            MarkKind::AreaX => Some((Channel::Y, Channel::X)),
+            _ => None,
+        }
+        .map(|(band, value)| BarStack {
+            band,
+            value,
+            whole: false,
+        });
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1145,6 +1264,14 @@ impl ChannelMap {
     #[must_use]
     pub fn bar_stack(&self) -> Option<BarStack> {
         self.bar_stack
+    }
+
+    /// The axes of an area whose series, when a column splits it into them, are
+    /// stacked one on another: the one it runs along and the one it stacks on.
+    /// `None` for any other mark.
+    #[must_use]
+    pub fn area_stack(&self) -> Option<BarStack> {
+        self.area_stack
     }
 
     /// Whether this mark draws `channel` as bands of categories, so a number
@@ -1188,7 +1315,7 @@ impl ChannelMap {
     }
 
     /// Bind the value axis's INTERVAL channels to the reserved stack-offset
-    /// columns, for a binned rect whose `fill:` splits each bin into groups —
+    /// columns, for a binned rect that [`splitting_channels`] says is split —
     /// and, when `include_ungrouped` is set (under a plot's
     /// `stackOffset: normalize`), for an ungrouped constant-fill binned count
     /// rect too so it shares the normalised `[0, 1]` value axis with its
@@ -1204,7 +1331,8 @@ impl ChannelMap {
     /// emits `[0.0, 1.0]` stack edges for ungrouped binned rects and
     /// [`ChannelMap::from_mark_in_spec`] passes `include_ungrouped = true`.
     fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
-        if !include_ungrouped && self.get(Channel::Fill).is_none() {
+        let splits = splitting_channels(mark);
+        if !include_ungrouped && splits.is_empty() {
             return;
         }
         for (bin_key, count_key, lo, hi, lo_col, hi_col) in [
@@ -1225,18 +1353,25 @@ impl ChannelMap {
                 STACK_HI_X_COL,
             ),
         ] {
-            let bins = matches!(
-                mark.options.get(bin_key),
-                Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
-            );
-            let counts = matches!(
-                mark.options.get(count_key),
-                Some(ValueOrParamRef::Value(SpecValue::Aggregate {
-                    func: AggregateFunc::Count,
-                    ..
-                }))
-            );
-            if bins && counts {
+            let bins = match mark.options.get(bin_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Bin { .. })) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+                    t.as_bin().is_some() && mark.kind.bins_positionally()
+                }
+                _ => false,
+            };
+            let measures = match mark.options.get(count_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+                    t.expr.aggregates() && !t.expr.has_window()
+                }
+                _ => false,
+            };
+            if bins && measures {
+                self.stack_group = splits
+                    .first()
+                    .and_then(|key| channel_output(mark, key))
+                    .map(|split| (split.column, split.label));
                 self.insert(lo, lo_col.to_string());
                 self.insert(hi, hi_col.to_string());
                 // The BARE value channel moves to the stack top too, and this
@@ -1251,6 +1386,9 @@ impl ChannelMap {
                     Channel::Y1 => Channel::Y,
                     _ => Channel::X,
                 };
+                if let Some(measure) = self.get(value).filter(|held| *held != hi_col) {
+                    self.stack_measure = Some(measure.to_string());
+                }
                 self.insert(value, hi_col.to_string());
                 return;
             }
@@ -1315,7 +1453,7 @@ impl ChannelMap {
         }
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("opacity") {
             if let Some(v) = resolve_option_value(opt, params) {
-                apply_opacity_option(&mut cm, v);
+                apply_opacity_option(&mut cm, mark.kind, v);
             }
         }
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("r") {
@@ -1327,6 +1465,28 @@ impl ChannelMap {
                 }
             }
         }
+        if is_specialist(mark.kind) {
+            cm.specialist = SpecialistOptions::of(mark, params);
+            cm.specialist.set_plot_has_scheme(
+                plot.is_some_and(|plot| plot.attributes.contains_key("colorScheme")),
+            );
+            let length_scale = plot
+                .and_then(|plot| plot.attributes.get("lengthScale"))
+                .and_then(|written| match written {
+                    SpecValue::Param(p) => match params.get(&p.0)? {
+                        ParamNode::Value(v) => Some(v),
+                        _ => None,
+                    },
+                    v => Some(v),
+                });
+            cm.specialist.set_length_in_pixels(match length_scale {
+                // Plot turns the scale off for `null`, which reads the same.
+                Some(SpecValue::Null) => true,
+                Some(SpecValue::String(kind)) => kind == "identity",
+                _ => false,
+            });
+        }
+        cm.style = MarkStyle::of(mark, params);
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.facets = plot
             .map(|plot| resolve_mark_facets(mark, plot))
@@ -1392,6 +1552,17 @@ impl ChannelMap {
             {
                 cm.bind_stacked_value_axis(mark, true);
             }
+            // The plot's own opacity scale, which `opacity`, `fillOpacity` and
+            // `strokeOpacity` share. A domain it writes is held as the range of
+            // each of them on every layer, so no layer reads one from its rows.
+            cm.opacity_scale = crate::opacity::OpacityScale::of_plot(plot, params);
+            if let Some(domain) = cm.opacity_scale.domain() {
+                cm.set_opacity_ranges(OpacityRanges {
+                    all: Some(domain),
+                    fill: Some(domain),
+                    stroke: Some(domain),
+                });
+            }
             if let Some(domain) = numeric_pair_attr(plot, "rDomain", params) {
                 cm.set_r_domain(domain);
             }
@@ -1413,21 +1584,30 @@ impl ChannelMap {
     }
 
     /// **The column this mark's bins are split by**, when it is a binned rect
-    /// whose `fill:` named one — the question a surface asks to find out
+    /// that has one — the question a surface asks to find out
     /// whether the picture in front of it is a stack.
     ///
-    /// Answered off the reserved stack columns together with `Channel::Fill`,
-    /// because a `fill` column on a mark that does not bin is a colour and not
-    /// a stack, while an ungrouped constant-fill rect bound to unit `[0, 1]`
-    /// stack edges under `stackOffset: normalize` binds no `Fill` column and
-    /// still returns `None` here
+    /// A channel [`splitting_channels`] names makes a stack, and the first of them
+    /// answers for it (`a_binned_rect_split_by_any_channel_is_drawn_stacked`). A
+    /// `fill` column on a mark that does not bin is a colour and not a stack, and an ungrouped rect bound to `[0, 1]` stack edges under
+    /// `stackOffset: normalize` has no group
     /// (`ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group`).
     #[must_use]
     pub fn stacked_group(&self) -> Option<&str> {
-        let stacked = [(Channel::Y1, STACK_LO_Y_COL), (Channel::X1, STACK_LO_X_COL)]
-            .iter()
-            .any(|(ch, col)| self.get(*ch) == Some(*col));
-        stacked.then(|| self.get(Channel::Fill)).flatten()
+        self.stack_group.as_ref().map(|(column, _)| &**column)
+    }
+
+    /// The column that holds how much each segment of a stacked binned rect is,
+    /// in the measure's own units.
+    #[must_use]
+    pub fn stack_measure(&self) -> Option<&str> {
+        self.stack_measure.as_deref()
+    }
+
+    /// What a person calls [`Self::stacked_group`].
+    #[must_use]
+    pub fn stacked_group_label(&self) -> Option<&str> {
+        self.stack_group.as_ref().map(|(_, label)| &**label)
     }
 
     /// Iterator over all mapped channels.
@@ -1458,6 +1638,32 @@ mod tests {
         assert_eq!(cm.get(Channel::Y), None);
         assert!(cm.has(Channel::X));
         assert!(!cm.has(Channel::Y));
+    }
+
+    /// A mark that draws a summary has no row of the file's to read an opacity or
+    /// a width from, so a column named there is left out, as the parser says it
+    /// is. A plain number is kept.
+    #[test]
+    fn a_summary_mark_reads_no_opacity_or_width_from_a_column() {
+        const OPTIONS: [&str; 4] = ["opacity", "fillOpacity", "strokeOpacity", "strokeWidth"];
+        for kind in MarkKind::all().iter().filter(|kind| kind.draws_a_summary()) {
+            let named = OPTIONS.map(|option| (option, "x"));
+            let cm = ChannelMap::from_mark(&mark_of(*kind, &named));
+            assert_eq!(cm.opacity_column(), None, "{}", kind.wire_name());
+            assert_eq!(cm.style().columns().count(), 0, "{}", kind.wire_name());
+
+            let plain = OPTIONS.map(|option| (option, "0.5"));
+            let cm = ChannelMap::from_mark(&mark_of(*kind, &plain));
+            assert_eq!(cm.opacity(), Some(0.5), "{}", kind.wire_name());
+            let half = Some(NumberOrColumn::Number(0.5));
+            assert_eq!(cm.style().fill_opacity, half, "{}", kind.wire_name());
+            assert_eq!(cm.style().stroke_opacity, half, "{}", kind.wire_name());
+            assert_eq!(cm.style().stroke_width, half, "{}", kind.wire_name());
+        }
+        let dot = mark_of(MarkKind::Dot, &OPTIONS.map(|option| (option, "x")));
+        let cm = ChannelMap::from_mark(&dot);
+        assert_eq!(cm.opacity_column(), Some("x"));
+        assert_eq!(cm.style().columns().count(), 3);
     }
 
     fn mark_of(kind: MarkKind, channels: &[(&str, &str)]) -> Mark {
@@ -1654,6 +1860,44 @@ mod tests {
         assert_eq!(cm.literal(Channel::X), None, "x has no literal");
     }
 
+    /// A raster's fill reads its measure apart from the axis cut over the same
+    /// column, and any other measure by the measured column's own name.
+    #[test]
+    fn a_raster_fill_reads_the_measure_of_its_own_axis_apart() {
+        use brightfield_spec::ast::{AggregateFunc, Mark, SpecValue, ValueOrParamRef};
+        use brightfield_spec::vocab::{ImplStatus, MarkKind};
+
+        let bound = |kind, measured: &str| {
+            let column = |name: &str| ValueOrParamRef::Value(SpecValue::String(name.to_string()));
+            let mut mark = Mark {
+                kind,
+                status: ImplStatus::Implemented,
+                data: None,
+                options: Default::default(),
+            };
+            mark.options.insert("x".to_string(), column("v"));
+            mark.options.insert("y".to_string(), column("w"));
+            mark.options.insert(
+                "fill".to_string(),
+                ValueOrParamRef::Value(SpecValue::Aggregate {
+                    func: AggregateFunc::Avg,
+                    column: Some(measured.to_string()),
+                }),
+            );
+            ChannelMap::from_mark(&mark)
+                .get(Channel::Fill)
+                .map(str::to_string)
+        };
+        for own_axis in ["v", "w"] {
+            assert_eq!(
+                bound(MarkKind::Raster, own_axis).as_deref(),
+                Some("__bf_ch_fill")
+            );
+        }
+        assert_eq!(bound(MarkKind::Raster, "u").as_deref(), Some("u"));
+        assert_eq!(bound(MarkKind::Hexbin, "v").as_deref(), Some("v"));
+    }
+
     /// A positional bin binds THREE channels off one key, and the columns it
     /// names are the ones `RectLowerer` emits.
     ///
@@ -1726,6 +1970,49 @@ mod tests {
             !cm.has(Channel::X1) && !cm.has(Channel::X2),
             "a rectX binds no x interval — its x is the counted value"
         );
+    }
+
+    /// A binned rect split by `stroke` or `z` is drawn from its stack's edges, as
+    /// one split by `fill` is.
+    #[test]
+    fn a_binned_rect_split_by_any_channel_is_drawn_stacked() {
+        for (split, stacks, group) in [
+            ("fill: c", true, Some("c")),
+            ("stroke: c", true, Some("c")),
+            ("z: c", true, Some("c")),
+            ("stroke: v, fill: c", true, Some("c")),
+            ("fill: { avg: v }, stroke: c", true, Some("c")),
+            ("fill: steelblue, stroke: red", false, None),
+            ("fill: { avg: v }", false, None),
+        ] {
+            let yaml = format!(
+                "data:\n  t: [{{ v: 1, c: a }}]\nplot:\n  - {{ mark: rectY, data: {{ from: t }}, x: {{ bin: v }}, y: {{ count: }}, {split} }}\n"
+            );
+            let spec =
+                brightfield_spec::parse::parse_spec(&yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let Some(brightfield_spec::ast::Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let cm = ChannelMap::from_mark(mark);
+            assert_eq!(
+                cm.get(Channel::Y1) == Some(STACK_LO_Y_COL),
+                stacks,
+                "{split}"
+            );
+            assert_eq!(cm.stacked_group(), group, "{split}");
+            // The segment's own count, which a part of it is a fraction of.
+            let measure = if split == "fill: c" {
+                AGGREGATE_COUNT_COL
+            } else {
+                "__bf_ch_y"
+            };
+            assert_eq!(cm.stack_measure(), stacks.then_some(measure), "{split}");
+        }
     }
 
     #[test]

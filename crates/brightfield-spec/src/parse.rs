@@ -59,6 +59,9 @@ pub const LIFT_SURFACE_FIELDS: &[&str] = &[
     "strokeLinecap",
     "strokeLinejoin",
     "strokeMiterlimit",
+    "strokeDashoffset",
+    "mixBlendMode",
+    "paintOrder",
     "symbol",
     "text",
     "title",
@@ -267,7 +270,11 @@ fn resolve_unread_axis_origins(
     warnings: &mut [ParseWarning],
 ) {
     for (index, path) in pending {
-        if let Some(ParseWarning::UnreadAxisAttribute { plot, .. }) = warnings.get_mut(*index) {
+        if let Some(
+            ParseWarning::UnreadAxisAttribute { plot, .. }
+            | ParseWarning::UnreadPlotSetting { plot, .. },
+        ) = warnings.get_mut(*index)
+        {
             *plot = ChartRef::of_chart(crate::layout::chart_label_at(spec, path));
         }
     }
@@ -489,13 +496,13 @@ plot:
 
     #[test]
     fn unimplemented_mark_warns_with_stub() {
-        // `voronoi` is a genuinely-unimplemented mark (no renderer/lowerer), so
+        // `rule` is a genuinely-unimplemented mark (no renderer/lowerer), so
         // it still warns. (cell was this test's stub until the density
         // marks promoted it — the swap keeps exactly one always-unimplemented
         // stand-in exercising the warning path.)
         let src = r#"
 plot:
-  - mark: voronoi
+  - mark: rule
     x: a
     y: b
 "#;
@@ -503,7 +510,7 @@ plot:
         assert!(out
             .warnings
             .iter()
-            .any(|w| matches!(w, ParseWarning::Unimplemented { name, .. } if name == "voronoi")));
+            .any(|w| matches!(w, ParseWarning::Unimplemented { name, .. } if name == "rule")));
     }
 
     #[test]

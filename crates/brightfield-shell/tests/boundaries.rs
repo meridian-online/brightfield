@@ -47,9 +47,9 @@ fn step_names(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
     brightfield_protocol::parse_manifest_str(&text)
         .expect("the manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect()
 }
 
@@ -408,7 +408,7 @@ fn the_timed_join_is_the_statement_a_protocol_records() {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
     let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let model = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == "orders_countries")
         .and_then(|s| s.sql.clone())

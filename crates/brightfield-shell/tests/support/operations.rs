@@ -530,14 +530,18 @@ impl OpWindow {
         if !self.dir().join("arcform.yaml").exists() {
             return Vec::new();
         }
-        self.manifest().steps.into_iter().map(|s| s.name).collect()
+        self.manifest()
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// The text of the model the manifest's step `step` names.
     pub fn model_of(&self, step: &str) -> String {
         let manifest = self.manifest();
         let found = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == step)
             .unwrap_or_else(|| panic!("no step {step} in the manifest"));

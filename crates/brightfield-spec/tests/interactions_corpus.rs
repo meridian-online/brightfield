@@ -14,21 +14,8 @@ use brightfield_spec::{parse_spec_path, NameSurface, ParseWarning};
 /// What is still not answered: the name warned of, and the file it is allowed
 /// in, or `None` for any.
 const ALLOWED: &[(&str, Option<&str>)] = &[
-    // Inputs. The slider is read as the interaction its `select:` names.
-    ("search", None),
-    ("table", None),
-    ("interval", Some("athlete-height.yaml")),
-    // Legends.
-    ("opacity", None),
-    ("symbol", None),
-    (
-        "a legend on a selection that is no crossfilter",
-        Some("legends.yaml"),
-    ),
-    (
-        "a legend on a selection that is no crossfilter",
-        Some("wind-map.yaml"),
-    ),
+    // A legend over a channel worked out in SQL has no column to filter by.
+    ("a color legend with no column", Some("wind-map.yaml")),
     // A plot split into panels takes no brush, a limit that stays.
     ("a brush on a split plot", Some("facet-interval.yaml")),
 ];
@@ -50,12 +37,10 @@ fn unanswered(warning: &ParseWarning) -> Option<String> {
             interactor,
             channel,
         } => Some(format!("{interactor} with no {channel}")),
-        W::LegendBindingMissing { name } | W::LegendBindingNonSelection { name } => {
+        W::LegendBindingNonSelection { name } => {
             Some(format!("a legend on {name}, which is no selection"))
         }
-        W::LegendBindingNonCrossfilter { .. } => {
-            Some("a legend on a selection that is no crossfilter".to_string())
-        }
+        W::LegendChannelMissing { channel } => Some(format!("a {channel} legend with no column")),
         W::BrushOnSplitPlot { .. } => Some("a brush on a split plot".to_string()),
         W::IntervalSliderIncomplete { .. } => Some("a slider with no range".to_string()),
         _ => None,

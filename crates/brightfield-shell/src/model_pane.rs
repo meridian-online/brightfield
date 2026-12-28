@@ -322,6 +322,9 @@ pub struct ModelPane {
     catalogue: Option<SchemaCatalogue>,
     /// What the inspector shows for the selection, read for the model generation beside it.
     inspected: Option<(Selection, u64, Option<Inspected>)>,
+    /// Reference-dataset join suggestions computed by the window for the
+    /// currently inspected table.
+    reference_joins: crate::reference_joins::TableReferenceSuggestions,
     /// The actions the inspector's buttons chose in the last frame, for the window to dispatch.
     actions: Vec<ModelAction>,
     /// The choice the inspector is asking for, while one is open.
@@ -353,6 +356,8 @@ pub struct ModelPane {
     /// the Protocol database for writing (including the runs after an editor pause
     /// and after a discovery pass lands).
     before_run: Option<crate::join_profile_worker::JoinProfileDrainHandle>,
+    /// Optional pre-run drain handle for [`crate::reference_joins::ReferenceMatchWorker`].
+    before_run_reference: Option<crate::reference_joins::ReferenceMatchDrainHandle>,
 }
 
 /// What became of a [`ModelAction`] the pane dispatched.
@@ -368,6 +373,10 @@ pub enum Dispatched {
     OpenInGrid(Selection),
     /// The action materialises a join into a Protocol step (or opens its existing step).
     MaterialiseJoin(String),
+    /// The action accepts a suggested reference-dataset join.
+    AcceptReferenceJoin(Box<crate::reference_joins::ReferenceJoinRequest>),
+    /// The action undoes the most recently accepted reference join.
+    UndoReferenceJoin,
 }
 
 /// Partition `model.relationships` into relationships whose endpoints are both
@@ -434,6 +443,7 @@ impl ModelPane {
                 _ => None,
             },
             inspected: None,
+            reference_joins: crate::reference_joins::TableReferenceSuggestions::default(),
             actions: Vec::new(),
             picker: None,
             suppress_join_inspector: false,
@@ -446,6 +456,7 @@ impl ModelPane {
             landed: None,
             write_retry_due: None,
             before_run: None,
+            before_run_reference: None,
         };
         // A Protocol already run has silver tables to measure the joins over; one not yet run
         // has none, and nothing is measured.
@@ -907,6 +918,15 @@ impl ModelPane {
         &self.drawn
     }
 
+    /// Provide the latest background reference-join suggestions for the
+    /// currently selected table so the Model inspector renders them.
+    pub fn set_reference_joins(
+        &mut self,
+        suggestions: crate::reference_joins::TableReferenceSuggestions,
+    ) {
+        self.reference_joins = suggestions;
+    }
+
     /// What the inspector shows for the selection, read from the model and the Protocol's
     /// database once for each selection and model, and kept until either changes. `None` with
     /// no selection, or a selection the model no longer holds.
@@ -1188,6 +1208,12 @@ impl ModelPane {
                 let picker = model_inspector::role_picker_for(&self.model, &dataset);
                 return self.open_picker(picker);
             }
+            ModelAction::AcceptReferenceJoin(req) => {
+                return Dispatched::AcceptReferenceJoin(req);
+            }
+            ModelAction::UndoReferenceJoin => {
+                return Dispatched::UndoReferenceJoin;
+            }
         };
         if let Err(e) = self.settle_file_edit() {
             return Dispatched::Failed(e);
@@ -1387,7 +1413,10 @@ impl ModelPane {
             Dispatched::Done(said) | Dispatched::Picking(said) | Dispatched::Failed(said) => {
                 self.status = Some(said.clone());
             }
-            Dispatched::OpenInGrid(_) | Dispatched::MaterialiseJoin(_) => {}
+            Dispatched::OpenInGrid(_)
+            | Dispatched::MaterialiseJoin(_)
+            | Dispatched::AcceptReferenceJoin(_)
+            | Dispatched::UndoReferenceJoin => {}
         }
     }
 
@@ -1515,6 +1544,7 @@ impl ModelPane {
     /// not be written.
     pub fn run_whole(&mut self) -> Result<crate::run::Finished, String> {
         self.settle_file_edit()?;
+        self.drain_before_run();
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;
         // The model window's run hands `arc` no secret, so a step that reads one waits for the
@@ -1556,8 +1586,19 @@ impl ModelPane {
         self.before_run = Some(handle);
     }
 
+    /// Register a pre-run drain handle for background reference-join scans.
+    pub fn set_before_run_reference(
+        &mut self,
+        handle: crate::reference_joins::ReferenceMatchDrainHandle,
+    ) {
+        self.before_run_reference = Some(handle);
+    }
+
     fn drain_before_run(&self) {
         if let Some(handle) = &self.before_run {
+            handle.drain_dir(&self.protocol.dir);
+        }
+        if let Some(handle) = &self.before_run_reference {
             handle.drain_dir(&self.protocol.dir);
         }
     }
@@ -1943,7 +1984,10 @@ impl ModelPane {
             ModelView::List => self.list_ui(&mut view_ui, mode, &mut drawn),
             ModelView::File => self.file_ui(&mut view_ui, mode, &mut drawn),
         }
-        if let Some((rect, inspected)) = inspector {
+        if let Some((rect, mut inspected)) = inspector {
+            if let Inspected::Table(table) = &mut inspected {
+                table.reference_joins = self.reference_joins.clone();
+            }
             let sem = semantic(mode.is_dark());
             ui.painter().line_segment(
                 [rect.left_top(), rect.left_bottom()],
@@ -1984,7 +2028,6 @@ impl ModelPane {
             .collect();
         let area = ui.available_rect_before_wrap();
         let note_h = ui.text_style_height(&egui::TextStyle::Body) + spacing::SPACE_1;
-        #[allow(clippy::cast_precision_loss)] // a handful of notes
         let notes_h = note_h * notes.len() as f32;
         let editor_rect = egui::Rect::from_min_max(
             area.min,
@@ -2008,7 +2051,6 @@ impl ModelPane {
         );
         self.file_focused = surface.focused;
         for (i, (note, ink)) in notes.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)] // a handful of notes
             let y = editor_rect.bottom() + note_h * (i as f32 + 0.5);
             ui.painter().text(
                 egui::pos2(area.left(), y),

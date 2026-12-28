@@ -290,6 +290,12 @@ fn capture_window(
     // The shelf band is authoring chrome: a picture of the dashboard derives
     // from the spec alone, so the capture draws none.
     app.set_shelf_band_drawn(false);
+    // Keep captures hermetic against the host machine's Reduce motion setting
+    // and pin the Protocol canvas flow-dot clock to `t = 0.0` so scripted vs
+    // unscripted baseline guards compare identical dot positions; tests
+    // exercising reduced motion or time evolution override these in `prepare`.
+    app.set_reduce_motion_override(Some(false));
+    app.set_canvas_motion_time(Some(0.0));
     prepare(&mut app);
 
     let ctx = egui::Context::default();
@@ -331,8 +337,10 @@ fn capture_window(
         // capture waits for both as it waits on `ready`: otherwise the picture
         // would hold them or not by how fast the workers ran.
         let unready = !ready(&app);
-        waiting_on_regions =
-            !unready && (app.chart_doc().regions_pending() || app.four_square_pending());
+        waiting_on_regions = !unready
+            && (app.chart_doc().regions_pending()
+                || app.chart_doc().pictures_pending()
+                || app.four_square_pending());
         held.set(unready || waiting_on_regions);
     });
     finish_capture(&host, full, app.mode(), target_format, out)
@@ -1174,7 +1182,8 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
 ///
 /// A legend is not part of the scene. The window draws it with egui into the
 /// band beside or under its plot ([`crate::legend::draw_right`] and
-/// [`crate::legend::draw_below`]), so this runs those same two functions in an
+/// [`crate::legend::draw_below`]), or for a plot that holds no mark into the
+/// legend's own box ([`crate::legend::draw_page_legends`]), so this runs those same functions in an
 /// egui pass over the picture rather than drawing a second legend: the
 /// placement, the entries, the names and the colours are the window's. The
 /// picture is as tall as the composition plus the band a legend under the
@@ -1187,9 +1196,7 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
 /// # Errors
 /// Returns a message on GPU failure.
 pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage, String> {
-    if crate::legend::right_blocks(composed).is_empty()
-        && crate::legend::below_blocks(composed).is_empty()
-    {
+    if !crate::legend::any(composed) {
         return render_composed(composed, scale);
     }
     let win_w = composed.width as f32;
@@ -1211,6 +1218,7 @@ pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage
     let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
         crate::legend::draw_right(ui, egui::Pos2::ZERO, composed);
         crate::legend::draw_below(ui, egui::Pos2::ZERO, composed, composed.mode);
+        crate::legend::draw_page_legends(ui, egui::Pos2::ZERO, composed);
     });
     let composed_mode = composed.mode;
     let scene = render_composed(composed, scale)?;

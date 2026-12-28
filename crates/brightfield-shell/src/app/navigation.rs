@@ -238,7 +238,7 @@ impl ChartDoc {
     /// away. The first frame after the gesture ends asks once, for where it
     /// left the plot.
     fn request_regions(&mut self) {
-        if self.nav.is_moving() || self.input_dragging {
+        if self.nav.is_moving() || self.is_input_dragging() {
             return;
         }
         if let Some(live) = self.live.as_mut() {
@@ -262,6 +262,7 @@ impl ChartDoc {
         // whose slider it was is still drawn to say so.
         if wake.is_some_and(|ctx| !ctx.input(|i| i.pointer.any_down())) {
             self.input_dragging = false;
+            self.page_inputs.dragging = false;
         }
         self.request_regions();
         let Some(live) = self.live.as_mut() else {
@@ -289,12 +290,69 @@ impl ChartDoc {
         }
     }
 
+    /// Draw the page again when pictures it asked for have landed since it was
+    /// drawn. True when it was. `wake` is asked for a frame as each one lands,
+    /// and when one still being read is given up on.
+    pub fn tend_pictures(&mut self, wake: Option<&egui::Context>) -> bool {
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if let Some(ctx) = wake {
+            if let Some(left) = live.pictures().pending_for() {
+                if !live.pictures().has_wake() {
+                    let ctx = ctx.clone();
+                    live.pictures().set_wake(move || ctx.request_repaint());
+                }
+                ctx.request_repaint_after(left.min(crate::pictures::REDRAW));
+            }
+        }
+        // A page mid-gesture is about to be drawn again by the gesture's end.
+        if self.nav.is_moving() || self.input_dragging || !live.owes_pictures() {
+            return false;
+        }
+        match live.present() {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: the page was not drawn again with its pictures: {e}");
+                false
+            }
+        }
+    }
+
+    /// Whether a picture the page asked for is still being read, or has landed
+    /// and is not drawn yet.
+    #[must_use]
+    pub fn pictures_pending(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.pictures().pending_for().is_some() || live.owes_pictures())
+    }
+
     /// Whether a region run is under way.
     #[must_use]
     pub fn regions_pending(&self) -> bool {
         self.live
             .as_ref()
             .is_some_and(|live| live.regions().pending())
+    }
+
+    /// Signal every dense-region worker held by this document (live dashboard,
+    /// shelf preview, and version preview) to stop without waiting for their
+    /// threads.
+    pub(crate) fn stop_regions(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.regions_mut().stop_all();
+        }
+        if let Some(preview) = &mut self.shelf_preview {
+            preview.kept.0.regions_mut().stop_all();
+        }
+        if let Some(version) = &mut self.version_shown {
+            version.kept.0.regions_mut().stop_all();
+        }
     }
 
     /// The region job for the plot at `plot` at the extent it is drawn at, for
@@ -490,9 +548,15 @@ impl ChartDoc {
     /// Drive one spec-declared scalar parameter — the controls rail's slider,
     /// bound to the seam instead of to a field nothing reads.
     pub fn set_param(&mut self, name: &str, value: f64) -> bool {
+        self.set_param_value(name, SpecValue::Float(value))
+    }
+
+    /// Drive one spec-declared scalar parameter with any [`SpecValue`] (string,
+    /// number, boolean, null, or array), used by page menus and sliders.
+    pub fn set_param_value(&mut self, name: &str, value: SpecValue) -> bool {
         self.apply_interaction(Interaction::SetParam {
             name: name.to_string(),
-            value: SpecValue::Float(value),
+            value,
         })
     }
 }

@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use brightfield_conformance::AdvisoryKind;
 use meridian_egui::{Notification, NotificationId, Severity};
 
 use super::{plural, Ask, GrantAsk, GrantThen, MeridianApp, ProtocolOpenTelemetry};
@@ -17,8 +18,53 @@ const READING_REFUSED_REMEDY: &str = "Fix arcform.yaml, then open the Protocol a
 /// (raised as the window opens a Protocol, and after its runs).
 pub const REFUSED_BANNER: &str = "refused-access";
 
-/// That banner's title.
+/// The banner over a chart some of whose pictures were not drawn.
+const PICTURES_BANNER: &str = "chart-pictures";
+
+/// The title of [`REFUSED_BANNER`].
 pub const REFUSED_TITLE: &str = "Brightfield cannot access a file";
+
+/// The standing warning banner naming files beside `arcform.yaml` that a run
+/// record flagged under `run.protocol.possible_copies`.
+pub const POSSIBLE_COPIES_BANNER: &str = "protocol-possible-copies";
+
+/// Distinct non-empty file names from `copies`, preserving the order the run
+/// record listed them in.
+fn possible_copy_files(copies: &[brightfield_protocol::PossibleCopy]) -> Vec<String> {
+    let mut files = Vec::new();
+    for copy in copies {
+        let name = copy.file.trim();
+        if !name.is_empty() && !files.iter().any(|existing| existing == name) {
+            files.push(name.to_string());
+        }
+    }
+    files
+}
+
+/// Title and body for the possible-copies warning banner over one or more
+/// distinct file names.
+fn possible_copies_notice(files: &[String]) -> (String, String) {
+    if let [file] = files {
+        (
+            "Possible copy beside this Protocol file".to_string(),
+            format!(
+                "Brightfield ran arcform.yaml and did not read {file}. A synced drive may have \
+                 set it aside after a conflict; check it for steps to keep, then move or remove \
+                 it."
+            ),
+        )
+    } else {
+        (
+            format!("{} possible copies beside this Protocol file", files.len()),
+            format!(
+                "Brightfield ran arcform.yaml and did not read these files: {}. A synced drive \
+                 may have set them aside after a conflict; check them for steps to keep, then \
+                 move or remove them.",
+                files.join(", ")
+            ),
+        )
+    }
+}
 
 impl MeridianApp {
     /// Raise a banner for everything the chart document's load had to say,
@@ -28,7 +74,7 @@ impl MeridianApp {
     /// its plain name where it has one and its Mosaic **wire name**, the
     /// string the reader wrote in their own file and can search for. Its body
     /// says what that costs, and how often the file uses it when that is more
-    /// than once. Nine `voronoi` marks are one problem, so nine occurrences
+    /// than once. Nine `rule` marks are one problem, so nine occurrences
     /// make one banner; two different features are two problems and make two.
     ///
     /// Then one banner carrying every advisory: the parse and analysis
@@ -53,6 +99,9 @@ impl MeridianApp {
         // narrow, since any fault-free frame resets it, but free to close here
         // beside the banners it travels with.
         self.last_chart_fault = None;
+        self.last_pictures_note = None;
+        self.notifications
+            .dismiss(NotificationId::new(PICTURES_BANNER));
         let diagnostics = self.charts.doc.composed.diagnostics.clone();
         let document = diagnostics
             .source
@@ -86,6 +135,10 @@ impl MeridianApp {
 
         let mut lines: Vec<String> = Vec::new();
         for d in diagnostics.advisory() {
+            // Said by a banner of its own (`say_pictures_left_out`).
+            if d.advisory_kind == Some(AdvisoryKind::Pictures) {
+                continue;
+            }
             let line = d.to_string();
             if !lines.contains(&line) {
                 lines.push(line);
@@ -159,6 +212,36 @@ impl MeridianApp {
         }
         self.check_banners = active_ids;
         self.last_check_state = current;
+    }
+
+    /// Raise a banner for pictures an `image` mark could not draw, and take it
+    /// down once there are none. A picture is read after its chart is drawn, so
+    /// this is read each frame and not at the load. A note already said and
+    /// dismissed is not said again until it says something else.
+    pub(super) fn say_pictures_left_out(&mut self) {
+        let id = NotificationId::new(PICTURES_BANNER);
+        let note = self
+            .charts
+            .doc
+            .composed
+            .diagnostics
+            .diagnostics
+            .iter()
+            .find(|d| d.advisory_kind == Some(AdvisoryKind::Pictures))
+            .map(ToString::to_string);
+        if note == self.last_pictures_note {
+            return;
+        }
+        match &note {
+            Some(said) => self.notifications.raise(
+                Notification::new(id, Severity::Warning, "Some pictures were not drawn")
+                    .body(said.clone()),
+            ),
+            None => {
+                self.notifications.dismiss(id);
+            }
+        }
+        self.last_pictures_note = note;
     }
 
     /// Raise a banner for a chart the engine would not fully draw, and take it
@@ -256,6 +339,47 @@ impl MeridianApp {
                 self.notifications.dismiss(banner);
             }
         }
+    }
+
+    /// The `(run_id, files)` for the open Protocol's newest observed run record
+    /// when it lists at least one possible synced-drive copy.
+    pub(super) fn current_possible_copies(&self) -> Option<(String, Vec<String>)> {
+        self.protocol
+            .doc
+            .model
+            .observed_run_copies()
+            .map(|(run_id, copies)| (run_id.to_string(), possible_copy_files(copies)))
+            .or_else(|| {
+                self.model
+                    .as_ref()
+                    .and_then(|model| model.observed_run_copies.as_ref())
+                    .map(|(run_id, copies)| (run_id.clone(), possible_copy_files(copies)))
+            })
+            .filter(|(_, files)| !files.is_empty())
+    }
+
+    /// Raise a warning banner naming every file beside `arcform.yaml` that the
+    /// held run record lists under `run.protocol.possible_copies`, or take it
+    /// down when the run record names none (or no run stands behind the window).
+    ///
+    /// Keyed by `(run_id, files)` in [`Self::last_possible_copies`], so an
+    /// in-place reload or layout refresh over the same run leaves a dismissed
+    /// banner dismissed, while a newer run or a newly opened Protocol raises it
+    /// again.
+    pub(super) fn say_possible_copies(&mut self) {
+        let banner = NotificationId::new(POSSIBLE_COPIES_BANNER);
+        let Some(next) = self.current_possible_copies() else {
+            self.last_possible_copies = None;
+            self.notifications.dismiss(banner);
+            return;
+        };
+        if self.last_possible_copies.as_ref() == Some(&next) {
+            return;
+        }
+        let (title, body) = possible_copies_notice(&next.1);
+        self.notifications
+            .raise(Notification::new(banner, Severity::Warning, title).body(body));
+        self.last_possible_copies = Some(next);
     }
 
     /// **Raise the refused-access banner over the open Protocol's refused model reads**, or take

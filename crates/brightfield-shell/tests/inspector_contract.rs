@@ -1556,7 +1556,7 @@ steps:
         .map(|(_, text)| text.clone())
         .collect();
     assert!(
-        enrich_texts.iter().any(|t| t == "http_fetch@1"),
+        enrich_texts.iter().any(|t| t == "http_fetch@1.0.0"),
         "op step transform must show op@version: {enrich_texts:?}"
     );
 

@@ -10,6 +10,9 @@ use meridian_design::colour::Rgba;
 use meridian_design::{control, spacing};
 
 use crate::column_header::{column_header_frame, thousands, GridDensity};
+use crate::column_mark::{
+    category_label_bar_fill, ColumnInks, ColumnMarkDrawn, MarkPaint, MarkShape,
+};
 use crate::explorer_filter::{
     numeric_range, temporal_range, RangeFilter, CLEAR_COLUMN_FILTER, RUN_TO_BRUSH,
 };
@@ -17,7 +20,7 @@ use crate::grid_scale::GridScale;
 use crate::receipt::{receipt_lines, share_text};
 use crate::text_ink;
 
-use super::row::{display_bins, shape_of, Family, Shape};
+use super::row::{display_bins, shape_of, Shape};
 use super::words::{count_text, plain_dashes, span_words, value_label, NULL_LABEL};
 use super::{
     figure_font, is_known_sentinel, name_font, paint, rebin_scale, resolved_scale,
@@ -226,6 +229,8 @@ pub enum CardParts {
 pub struct CardHeaderDrawn {
     /// The strip.
     pub rect: egui::Rect,
+    /// The shared column mark painted on the header's title row.
+    pub mark: ColumnMarkDrawn,
     /// The column's whole name.
     pub name: String,
     /// Its FineType leaf and storage type.
@@ -254,6 +259,10 @@ pub struct CardDrawn {
     /// `at_the_rail_s_narrowest_nothing_overlaps_or_clips_to_nothing` holds
     /// to never below [`Self::rect`]'s bottom.
     pub content_bottom: f32,
+    /// Reference-join summary lines rendered inside this open card, if any.
+    pub reference_joins: Vec<String>,
+    /// Clickable Join buttons rendered for reference joins inside this open card.
+    pub reference_join_buttons: Vec<(String, egui::Rect)>,
 }
 
 /// What a card's body draws, read off the column's shape.
@@ -276,34 +285,21 @@ fn body_of<'p>(column: &ExplorerColumn<'p>) -> Body<'p> {
         }
         Shape::Numeric(m) => Body::Numeric(m),
         Shape::Temporal(d) => Body::Temporal(Some(d)),
-        Shape::Constant { family } => match (family, &p.moments, &p.temporal) {
-            (Family::Numeric, Some(m), _) => Body::Numeric(m),
-            (Family::Temporal, _, Some(q)) => Body::Temporal(q.distribution.as_ref()),
+        Shape::Constant => match (&p.moments, &p.temporal) {
+            (Some(m), _) => Body::Numeric(m),
+            (_, Some(q)) => Body::Temporal(q.distribution.as_ref()),
             _ => Body::Categorical,
         },
         Shape::TopShare(_) | Shape::Cardinality => Body::Categorical,
     }
 }
 
-/// The hue family a card's header is tinted with.
-fn family_of(column: &ExplorerColumn<'_>) -> Family {
-    if column.profile.moments.is_some() {
-        Family::Numeric
-    } else if column.profile.temporal.is_some() {
-        Family::Temporal
-    } else {
-        Family::Text
-    }
-}
-
 /// How many statistics cells share a row in `content` points.
 fn stat_columns(content: f32, cell_min: f32) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let fit = (content / cell_min).floor().max(1.0) as usize;
     fit.min(3)
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn stat_rows_height(count: usize, columns: usize) -> f32 {
     count.div_ceil(columns.max(1)) as f32 * STAT_HEIGHT
 }
@@ -401,8 +397,29 @@ fn filter_note(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> Opti
     }
 }
 
+/// Maximum number of reference-join offers rendered inside one open column card.
+const MAX_CARD_REF_JOINS: usize = 3;
+
+/// Fixed vertical height of one reference-join item inside an open column card:
+/// title, matched column + share, columns gained + licence/size, and Join button.
+const CARD_REF_ITEM_HEIGHT: f32 = 3.0 * LINE + control::HEIGHT_XS + spacing::SPACE_2;
+
+fn ref_joins_block_height(items: &[crate::reference_joins::ReferenceSuggestionItem]) -> f32 {
+    if items.is_empty() {
+        return 0.0;
+    }
+    let shown = items.len().min(MAX_CARD_REF_JOINS);
+    let overflow = usize::from(items.len() > MAX_CARD_REF_JOINS) as f32 * LINE;
+    BODY_GAP + LINE + spacing::SPACE_1 + shown as f32 * CARD_REF_ITEM_HEIGHT + overflow
+}
+
 /// How tall `column`'s card is at `width`, from arithmetic alone.
-pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerFilter<'_>) -> f32 {
+pub(super) fn height(
+    column: &ExplorerColumn<'_>,
+    width: f32,
+    filter: &ExplorerFilter<'_>,
+    reference_joins: &[crate::reference_joins::ReferenceSuggestionItem],
+) -> f32 {
     let content = (width - 2.0 * INSET_X).max(1.0);
     let body = match body_of(column) {
         Body::Numeric(_) => {
@@ -426,7 +443,6 @@ pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerF
                     stat_columns(content, TEMPORAL_STAT_MIN),
                 )
         }
-        #[allow(clippy::cast_precision_loss)]
         Body::Categorical => category_rows(column, filter).len() as f32 * VALUE_HEIGHT,
         Body::Words(_) => LINE,
     };
@@ -435,7 +451,8 @@ pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerF
     } else {
         0.0
     };
-    HEADER_HEIGHT + BODY_GAP + body + note + BOTTOM
+    let refs_h = ref_joins_block_height(reference_joins);
+    HEADER_HEIGHT + BODY_GAP + body + note + refs_h + BOTTOM
 }
 
 /// Draw `column`'s card into `rect`.
@@ -458,9 +475,14 @@ pub(super) fn draw_card(
     );
     let noted = filter_note(column, &input.filter);
     let note_h = if noted.is_some() { NOTE_HEIGHT } else { 0.0 };
+    let ref_items = input.reference_joins_for(column.name());
+    let refs_h = ref_joins_block_height(ref_items);
     let body = egui::Rect::from_min_max(
         egui::pos2(rect.left() + INSET_X, header_rect.bottom() + BODY_GAP),
-        egui::pos2(rect.right() - INSET_X, rect.bottom() - BOTTOM - note_h),
+        egui::pos2(
+            rect.right() - INSET_X,
+            rect.bottom() - BOTTOM - note_h - refs_h,
+        ),
     );
     let parts = match body_of(column) {
         Body::Numeric(m) => {
@@ -549,13 +571,157 @@ pub(super) fn draw_card(
         );
         said.to_owned()
     });
+    let mut ref_lines = Vec::new();
+    let mut ref_buttons = Vec::new();
+    let mut content_bottom = parts_bottom(&parts, body) + note_h;
+    if !ref_items.is_empty() {
+        let mut y = body.bottom() + note_h + BODY_GAP;
+        let heading = "REFERENCE JOINS";
+        let head_galley = text_ink::fit(
+            &painter,
+            heading,
+            figure_font(),
+            body.width(),
+            paint(palette.secondary),
+        );
+        painter.galley(
+            egui::pos2(body.left(), y),
+            head_galley,
+            paint(palette.secondary),
+        );
+        y += LINE + spacing::SPACE_1;
+
+        let shown = ref_items.len().min(MAX_CARD_REF_JOINS);
+        for (idx, item) in ref_items.iter().take(shown).enumerate() {
+            let s = &item.suggestion;
+            let title_text = format!("{} \u{b7} {}", s.dataset_title, s.grade.label());
+            let line1 = format!(
+                "{} \u{b7} {}",
+                item.matched_column_line(),
+                s.match_share_line()
+            );
+            let line2 = format!(
+                "{} \u{b7} {}",
+                s.columns_gained_line(3),
+                item.licence_and_size_line()
+            );
+            for (text, colour) in [
+                (&title_text, palette.primary),
+                (&line1, palette.secondary),
+                (&line2, palette.secondary),
+            ] {
+                let galley =
+                    text_ink::fit(&painter, text, figure_font(), body.width(), paint(colour));
+                painter.galley(egui::pos2(body.left(), y), galley, paint(colour));
+                y += LINE;
+            }
+            ref_lines.push(title_text);
+            ref_lines.push(line1);
+            ref_lines.push(line2);
+
+            let btn_rect = egui::Rect::from_min_size(
+                egui::pos2(body.left(), y),
+                egui::vec2(body.width().min(130.0), control::HEIGHT_XS),
+            );
+            if item.already_joined {
+                let galley = text_ink::fit(
+                    &painter,
+                    "Already joined",
+                    figure_font(),
+                    btn_rect.width(),
+                    paint(palette.secondary),
+                );
+                painter.galley(btn_rect.min, galley, paint(palette.secondary));
+                ref_lines.push("Already joined".to_string());
+            } else {
+                let btn_label = if crate::reference_joins::needs_download_confirmation(s) {
+                    "Download & join"
+                } else {
+                    "Join"
+                };
+                let hit = btn_rect.intersect(clip);
+                let enabled = item.unavailable.is_none();
+                let ink = if enabled {
+                    palette.primary
+                } else {
+                    palette.secondary
+                };
+                painter.rect_stroke(
+                    btn_rect,
+                    3.0,
+                    egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
+                    egui::StrokeKind::Inside,
+                );
+                let galley = text_ink::fit(
+                    &painter,
+                    btn_label,
+                    figure_font(),
+                    (btn_rect.width() - 8.0).max(1.0),
+                    paint(ink),
+                );
+                painter.galley(
+                    egui::pos2(
+                        btn_rect.left() + 4.0,
+                        btn_rect.center().y - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    paint(ink),
+                );
+                if hit.width() > 0.0 && hit.height() > 0.0 {
+                    let ctrl_name = format!("{btn_label} {}", s.dataset_id);
+                    let resp = ui.interact(
+                        hit,
+                        egui::Id::new(("col-card-ref-join", column.name(), idx)),
+                        egui::Sense::click(),
+                    );
+                    let resp = if let Some(why) = &item.unavailable {
+                        resp.on_hover_text(why.as_str())
+                    } else {
+                        resp.on_hover_text(s.verification.tooltip())
+                    };
+                    if enabled && resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if enabled && resp.clicked() {
+                        drawn.action = Some(ExplorerAction::AcceptReferenceJoin(Box::new(
+                            item.into_request(),
+                        )));
+                    }
+                    drawn
+                        .controls
+                        .push(chrome::NamedControl::labelled(hit, ctrl_name.clone()));
+                    ref_buttons.push((ctrl_name, hit));
+                }
+            }
+            y += control::HEIGHT_XS + spacing::SPACE_2;
+        }
+        if ref_items.len() > MAX_CARD_REF_JOINS {
+            let more = format!(
+                "+{} more in Inspector",
+                ref_items.len() - MAX_CARD_REF_JOINS
+            );
+            let galley = text_ink::fit(
+                &painter,
+                &more,
+                figure_font(),
+                body.width(),
+                paint(palette.secondary),
+            );
+            painter.galley(egui::pos2(body.left(), y), galley, paint(palette.secondary));
+            ref_lines.push(more);
+            y += LINE;
+        }
+        content_bottom = y;
+    }
     CardDrawn {
         column: column.name().to_owned(),
         rect,
         header,
-        content_bottom: parts_bottom(&parts, body) + note_h,
+        content_bottom,
         parts,
         filter_note,
+        reference_joins: ref_lines,
+        reference_join_buttons: ref_buttons,
     }
 }
 
@@ -590,11 +756,8 @@ fn draw_header(
     column: &ExplorerColumn<'_>,
     palette: &Palette,
 ) -> CardHeaderDrawn {
-    let wash = match family_of(column) {
-        Family::Numeric => palette.numeric_wash,
-        Family::Temporal => palette.temporal_wash,
-        Family::Text => palette.text_wash,
-    };
+    let inks = column.mark.inks(palette.mode);
+    let wash = inks.wash.unwrap_or(palette.neutral_header);
     painter.rect_filled(strip, 0.0, paint(wash));
     let p = column.profile;
     let types = match &column.leaf {
@@ -622,17 +785,15 @@ fn draw_header(
         )
     };
     let name = line(0.0);
-    let galley = text_ink::fit(
+    let mark = column.mark.paint(
         painter,
-        &column.heading,
-        name_font(),
-        name.width(),
-        paint(palette.primary),
-    );
-    painter.galley(
-        egui::pos2(name.left(), name.center().y - galley.size().y / 2.0),
-        galley,
-        paint(palette.primary),
+        name,
+        &MarkPaint::new(
+            name_font(),
+            control::ICON_XS,
+            MarkShape::Inline,
+            palette.mode,
+        ),
     );
     text_ink::row_ends(
         painter,
@@ -661,6 +822,7 @@ fn draw_header(
     );
     CardHeaderDrawn {
         rect: strip,
+        mark,
         name: column.heading.clone(),
         types,
         distinct,
@@ -685,7 +847,6 @@ impl Mapper<'_> {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn x(&self, plot: egui::Rect, v: f64) -> Option<f32> {
         self.t(v).map(|t| plot.left() + plot.width() * t as f32)
     }
@@ -738,11 +899,6 @@ fn brush_plot(
     drawn
         .controls
         .push(chrome::NamedControl::labelled(hit, name.clone()));
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     let bin_at = |x: f32| {
         let t = ((x - plot.left()) / plot.width()).clamp(0.0, 1.0);
         ((t * DISPLAY_BINS as f32) as usize).min(DISPLAY_BINS - 1)
@@ -819,7 +975,6 @@ fn paint_brush(
     if hi < 0.0 || lo > 1.0 || lo.is_nan() || hi.is_nan() {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)]
     let x = |t: f64| plot.left() + plot.width() * t.clamp(0.0, 1.0) as f32;
     // At least a point wide, and inside the plot at its right edge.
     let left = x(lo).min(plot.right() - 1.0).max(plot.left());
@@ -890,7 +1045,6 @@ pub(super) fn numeric_bins_range(
             if span.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return None;
             }
-            #[allow(clippy::cast_precision_loss)]
             let edge = |i: usize| moments.min + span * (i as f64 / DISPLAY_BINS as f64);
             (
                 edge(first),
@@ -1057,13 +1211,9 @@ fn draw_numeric(
                 &palette,
             )
         });
-    let bars = step_histogram(
-        &painter,
-        plot,
-        &counts,
-        palette.numeric_fill,
-        palette.numeric_stroke,
-    );
+    let bar_fill = ctx.column.mark.inks(ctx.input.mode).bar;
+    let bar_stroke = ColumnInks::bar_stroke(ctx.column.mark.kind, ctx.input.mode);
+    let bars = step_histogram(&painter, plot, &counts, bar_fill, bar_stroke);
     let spans_zero = moments.min < 0.0 && moments.max > 0.0;
     let zero_line = spans_zero.then(|| mapper.x(plot, 0.0)).flatten();
     if let Some(x) = zero_line {
@@ -1079,12 +1229,20 @@ fn draw_numeric(
         egui::pos2(body.left(), plot.bottom() + STRIP_GAP),
         egui::vec2(body.width(), RUG_HEIGHT),
     );
-    let rug_ticks = draw_rug(&painter, rug, moments, &mapper, ctx.input.mode);
+    let rug_ticks = draw_rug(&painter, rug, moments, &mapper, ctx.input.mode, bar_fill);
     let ladder_row = egui::Rect::from_min_size(
         egui::pos2(body.left(), rug.bottom() + STRIP_GAP),
         egui::vec2(body.width(), LADDER_HEIGHT),
     );
-    let ladder = draw_ladder(&painter, ladder_row, plot, moments, &mapper, &palette);
+    let ladder = draw_ladder(
+        &painter,
+        ladder_row,
+        plot,
+        moments,
+        &mapper,
+        &palette,
+        ctx.column.mark.kind,
+    );
 
     let lines = receipt_lines(ctx.column.profile);
     let stats: Vec<(&'static str, String)> = NUMERIC_STATS
@@ -1256,7 +1414,6 @@ fn step_histogram(
 pub(super) fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
     let peak = counts.iter().copied().max().unwrap_or(0).max(1);
     let n = counts.len().max(1);
-    #[allow(clippy::cast_precision_loss)]
     let edge = |i: usize| {
         if i == n {
             plot.right()
@@ -1268,7 +1425,6 @@ pub(super) fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
         .iter()
         .enumerate()
         .map(|(i, count)| {
-            #[allow(clippy::cast_precision_loss)]
             let h = if *count == 0 {
                 0.0
             } else {
@@ -1321,12 +1477,11 @@ fn draw_rug(
     moments: &ColumnMoments,
     mapper: &Mapper<'_>,
     mode: crate::design::Mode,
+    base_colour: Rgba,
 ) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let columns = rug.width().floor().max(1.0) as usize;
     let fine = moments.rug(BIN_RESOLUTION);
     let mut placed = vec![0u64; columns];
-    #[allow(clippy::cast_precision_loss)]
     for (k, n) in fine.iter().enumerate() {
         if *n == 0 {
             continue;
@@ -1337,26 +1492,29 @@ fn draw_rug(
         let Some(t) = mapper.t(v) else {
             continue;
         };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let at = ((t * columns as f64) as usize).min(columns - 1);
         placed[at] = placed[at].saturating_add(*n);
     }
     let frame = column_header_frame(GridDensity::Compact, mode);
-    #[allow(clippy::cast_precision_loss)]
     let peak = placed.iter().copied().max().unwrap_or(1).max(1) as f32;
     let mut ticks = 0;
     for (k, n) in placed.iter().enumerate() {
         if *n == 0 {
             continue;
         }
-        #[allow(clippy::cast_precision_loss)]
         let share = *n as f32 / peak;
-        #[allow(clippy::cast_precision_loss)]
         let left = rug.left() + k as f32;
+        let alpha = frame.rug_alpha(share);
+        let ink = paint(Rgba::new(
+            base_colour.r,
+            base_colour.g,
+            base_colour.b,
+            alpha,
+        ));
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(left, rug.top()), egui::vec2(1.0, rug.height())),
             0.0,
-            frame.rug_ink(share),
+            ink,
         );
         ticks += 1;
     }
@@ -1372,7 +1530,10 @@ fn draw_ladder(
     moments: &ColumnMoments,
     mapper: &Mapper<'_>,
     palette: &Palette,
+    kind: Option<meridian_design::semantic::ColumnKind>,
 ) -> LadderDrawn {
+    let bar_fill = ColumnInks::of(kind, palette.mode).bar;
+    let bar_stroke = ColumnInks::bar_stroke(kind, palette.mode);
     let x = |v: Option<f64>| v.and_then(|v| mapper.x(plot, v));
     let p5_x = x(moments.p5);
     let p25_x = x(moments.lower_quartile);
@@ -1391,11 +1552,11 @@ fn draw_ladder(
             egui::pos2(a.min(b), row.top() + 2.0),
             egui::pos2(a.max(b).max(a.min(b) + 1.0), row.bottom() - 2.0),
         );
-        painter.rect_filled(box_rect, 0.0, paint(palette.numeric_fill));
+        painter.rect_filled(box_rect, 0.0, paint(bar_fill));
         painter.rect_stroke(
             box_rect,
             0.0,
-            egui::Stroke::new(control::HAIRLINE, paint(palette.numeric_stroke)),
+            egui::Stroke::new(control::HAIRLINE, paint(bar_stroke)),
             egui::StrokeKind::Inside,
         );
     }
@@ -1430,10 +1591,8 @@ fn draw_stats(
 ) {
     let columns = stat_columns(area.width(), cell_min);
     let gap = spacing::SPACE_5;
-    #[allow(clippy::cast_precision_loss)]
     let cell_w = (area.width() - gap * (columns - 1) as f32) / columns as f32;
     for (i, (label, value)) in stats.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
         let cell = egui::Rect::from_min_size(
             egui::pos2(
                 area.left() + (cell_w + gap) * (i % columns) as f32,
@@ -1495,7 +1654,6 @@ fn draw_temporal(
             held.as_ref(),
             |first, last| {
                 let closed = last + 1 >= DISPLAY_BINS;
-                #[allow(clippy::cast_possible_truncation)]
                 let edge = |i: usize| {
                     (i128::from(d.min_us) + span * i as i128 / DISPLAY_BINS as i128) as i64
                 };
@@ -1510,7 +1668,6 @@ fn draw_temporal(
             },
             drawn,
         );
-        #[allow(clippy::cast_precision_loss)]
         let t = |us: f64| (us - d.min_us as f64) / span as f64;
         brush = held
             .as_ref()
@@ -1521,14 +1678,10 @@ fn draw_temporal(
         let brushing = brush_plot(ui, plot, clip, column.name(), filter.refusal, true, drawn);
         take_brush(&brushing, column.name(), held.as_ref(), |_, _| None, drawn);
     }
+    let bar_fill = column.mark.inks(palette.mode).bar;
+    let bar_stroke = ColumnInks::bar_stroke(column.mark.kind, palette.mode);
     let bars = distribution.map_or_else(Vec::new, |d| {
-        step_histogram(
-            painter,
-            plot,
-            &d.bins,
-            palette.temporal_fill,
-            palette.temporal_stroke,
-        )
+        step_histogram(painter, plot, &d.bins, bar_fill, bar_stroke)
     });
     debug_assert!(bars.is_empty() || bars.len() == DISPLAY_BINS);
     let span = distribution.map_or_else(
@@ -1613,12 +1766,10 @@ fn draw_categories(
             sentinel,
         } = listed;
         let count = counted.unwrap_or(0);
-        #[allow(clippy::cast_precision_loss)]
         let rect = egui::Rect::from_min_size(
             egui::pos2(body.left(), body.top() + VALUE_HEIGHT * i as f32),
             egui::vec2(body.width(), VALUE_HEIGHT - 1.0),
         );
-        #[allow(clippy::cast_precision_loss)]
         let fraction = if rows_total == 0 {
             0.0
         } else {
@@ -1721,7 +1872,7 @@ fn draw_categories(
                 let fill = if sentinel {
                     palette.sentinel_fill
                 } else {
-                    palette.categorical_fill
+                    category_label_bar_fill(column.mark.kind, palette.mode)
                 };
                 painter.rect_filled(bar, 0.0, dim(fill));
             }

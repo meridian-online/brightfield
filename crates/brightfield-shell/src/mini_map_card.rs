@@ -170,15 +170,18 @@ pub fn hero_card_title(doc: &ChartDoc) -> String {
     let prefix = if is_map { "Auto-map" } else { "Auto-chart" };
 
     if let Some(plot) = hero {
-        let x = visible_col(plot.x_column.as_deref());
-        let y = visible_col(plot.y_column.as_deref());
+        let named = |column: &'_ Option<String>| {
+            let label = plot.column_label(column.as_deref()?);
+            visible_col(Some(label)).map(str::to_string)
+        };
+        let (x, y) = (named(&plot.x_column), named(&plot.y_column));
         match (x, y) {
             (Some(x), Some(y)) if is_map => return format!("{prefix} \u{b7} {y} \u{d7} {x}"),
             (Some(x), Some(y)) => return format!("{prefix} \u{b7} {x} \u{d7} {y}"),
             (Some(x), None) => return format!("{prefix} \u{b7} {x}"),
             (None, Some(y)) => return format!("{prefix} \u{b7} {y}"),
             (None, None) => {
-                if let Some(fill) = visible_col(plot.fill_column.as_deref()) {
+                if let Some(fill) = named(&plot.fill_column) {
                     return format!("{prefix} \u{b7} {fill}");
                 }
             }

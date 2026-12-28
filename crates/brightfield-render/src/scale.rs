@@ -93,7 +93,7 @@ fn distinct_day_categories(days: Vec<i32>) -> Vec<String> {
 /// it: by day number, so it holds for negative years too
 /// (`a_date_band_sorts_by_day_not_by_spelling`), whatever order the rows arrive
 /// in. A day with no calendar date behind it is skipped.
-fn sorted_day_categories(days: std::collections::BTreeSet<i32>) -> Vec<String> {
+pub(crate) fn sorted_day_categories(days: std::collections::BTreeSet<i32>) -> Vec<String> {
     distinct_day_categories(days.into_iter().collect())
 }
 
@@ -1516,7 +1516,8 @@ impl ScaleSet {
 
     /// The plot's inner frame `(left, right, top, bottom)` in plot-local logical
     /// pixels, set when scales are inferred from a layout. Used by marks anchored
-    /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale.
+    /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale,
+    /// and by a mark with one axis to place itself on the other.
     #[must_use]
     pub fn plot_frame(&self) -> Option<(f64, f64, f64, f64)> {
         self.plot_frame

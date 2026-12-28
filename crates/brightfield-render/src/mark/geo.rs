@@ -3,18 +3,18 @@
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
 use kurbo::{Affine, BezPath};
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::pick::{Element, Outline};
+use crate::paint::Paint;
+use crate::pick::{self, Element};
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::number_ramp_for;
+use super::outline::{augment_stroke_ramp, Outline};
 use super::projection::Projection;
-use super::{
-    column_as_f64, column_as_string, FillColour, HighlightState, MarkOpacity, MarkRenderer,
-};
+use super::{column_as_f64, column_as_string, FillColour, HighlightState, MarkRenderer};
 
 /// The geographic rectangle a projected mark is showing, in DEGREES.
 ///
@@ -222,11 +222,9 @@ fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
 /// included.
 fn samples(lo: f64, hi: f64) -> Vec<f64> {
     let n = GRATICULE_SAMPLES;
-    #[allow(clippy::cast_precision_loss)]
     let last = (n - 1) as f64;
     (0..n)
         .map(|i| {
-            #[allow(clippy::cast_precision_loss)]
             let t = i as f64 / last;
             lo + (hi - lo) * t
         })
@@ -426,6 +424,18 @@ impl PlotGraticule {
         })
     }
 
+    /// This graticule with 10 degrees between its lines: the lines a `graticule` mark
+    /// draws, so the labels at the plot's edges name them.
+    #[must_use]
+    pub fn every_ten(self, projection: Projection) -> Self {
+        let step = 10.0;
+        Self {
+            step,
+            lines: graticule_at(projection, self.extent, step, step),
+            ..self
+        }
+    }
+
     /// Stroke every line through the plot's scales in `ink`, clipped to the
     /// plot area.
     pub fn stroke(&self, scene: &mut Scene, ink: Color) {
@@ -525,7 +535,10 @@ pub fn graticule_label(degrees: f64, step: f64) -> String {
 
 /// Split a pixel polyline into the runs that lie inside `rect`, interpolating a
 /// crossing segment to the boundary. Liang–Barsky per segment.
-fn clip_polyline(points: &[(f64, f64)], rect: (f64, f64, f64, f64)) -> Vec<Vec<(f64, f64)>> {
+pub(super) fn clip_polyline(
+    points: &[(f64, f64)],
+    rect: (f64, f64, f64, f64),
+) -> Vec<Vec<(f64, f64)>> {
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut run: Vec<(f64, f64)> = Vec::new();
     for pair in points.windows(2) {
@@ -684,8 +697,8 @@ pub(crate) fn geo_projected_bbox(
 }
 
 impl MarkRenderer for GeoRenderer {
-    fn ramp_channel(&self) -> Option<Channel> {
-        Some(Channel::Fill)
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
     }
 
     fn render(
@@ -716,7 +729,7 @@ impl MarkRenderer for GeoRenderer {
         // A `stroke:` colour outlines each feature, over its fill when it has
         // one, at the mark's `strokeWidth:`: a countries backdrop stroked in
         // the page's own colour reads its borders as gaps.
-        let outline = channel_map.colour_in(Channel::Stroke, scales.ink());
+        let outline = Outline::of(scales, channel_map, batch);
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
@@ -728,8 +741,7 @@ impl MarkRenderer for GeoRenderer {
             ) => Some(scale),
             _ => None,
         };
-        let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(GEO_STROKE_WIDTH));
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for (row, geom) in geoms.iter().enumerate() {
@@ -748,25 +760,17 @@ impl MarkRenderer for GeoRenderer {
                     (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                     _ => fill_colour.resolve(row),
                 };
-                let colour = opacity.apply(colour, row);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
-                if let Some(outline) = outline {
-                    scene.stroke(
-                        &stroke,
-                        Affine::IDENTITY,
-                        opacity.apply(outline, row),
-                        None,
-                        &path,
-                    );
-                }
+                let outline = outline.as_ref().map(|stroke| stroke.colour(row));
+                paint.draw(scene, row, &path, Some(colour), outline);
             } else {
-                scene.stroke(
-                    &stroke,
-                    Affine::IDENTITY,
-                    opacity.apply(outline.unwrap_or(scales.ink().geo_stroke), row),
-                    None,
-                    &path,
-                );
+                // `stroke: none` is a stroke that paints nothing, and keeps the
+                // basemap's own line off.
+                let colour = outline
+                    .as_ref()
+                    .map(|stroke| stroke.colour(row))
+                    .or_else(|| channel_map.colour_in(Channel::Stroke, scales.ink()))
+                    .unwrap_or(scales.ink().geo_stroke);
+                paint.stroke(scene, row, &path, colour);
             }
         }
     }
@@ -813,6 +817,7 @@ impl MarkRenderer for GeoRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         if !channel_map.draws_in_plot_scales() {
             let projection = channel_map.projection().unwrap_or_default();
             let unprojected = channel_map.mark_projection().on_the_plot().is_none();
@@ -979,6 +984,7 @@ impl GeoFeatures {
             return Self::default();
         };
         let projection = channel_map.projection().unwrap_or_default();
+        let moved = Affine::translate((channel_map.style().dx, channel_map.style().dy));
         let paths = geoms
             .iter()
             .enumerate()
@@ -987,7 +993,10 @@ impl GeoFeatures {
                     return None;
                 }
                 let text = geom.as_deref()?;
-                Some((row, feature_path(text, projection, x_scale, y_scale)?))
+                Some((
+                    row,
+                    moved * feature_path(text, projection, x_scale, y_scale)?,
+                ))
             })
             .collect();
         Self { paths }
@@ -1014,7 +1023,7 @@ impl GeoFeatures {
             .into_iter()
             .map(|(row, path)| Element {
                 row,
-                outline: Outline::Filled(path),
+                outline: pick::Outline::Filled(path),
             })
             .collect()
     }
@@ -1227,6 +1236,16 @@ mod tests {
         assert_eq!(features.geo_feature_at(px(22.0, 5.0)), Some(1));
         assert_eq!(features.geo_feature_at(px(25.0, 5.0)), None, "the hole");
         assert_eq!(features.geo_feature_at(px(15.0, 5.0)), None, "between");
+
+        // `dx` moves the shapes drawn, and what a click lands on with them.
+        let mut moved = cm;
+        moved.set_style(brightfield_spec::layout::MarkStyle {
+            dx: px(10.0, 0.0).x - px(0.0, 0.0).x,
+            ..Default::default()
+        });
+        let features = GeoFeatures::of(&batch, &moved, &scales);
+        assert_eq!(features.geo_feature_at(px(5.0, 5.0)), None);
+        assert_eq!(features.geo_feature_at(px(15.0, 5.0)), Some(0));
     }
 
     #[test]

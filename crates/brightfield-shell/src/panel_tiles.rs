@@ -536,6 +536,7 @@ impl PanelTiles {
         let worker_wake = Arc::clone(&wake);
         let spawned = std::thread::Builder::new()
             .name("panel-tiles".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 // Wake the window however the reload ends (including a panic),
                 // after dropping `send` so the next frame sees the closed channel.
@@ -884,6 +885,7 @@ impl PanelTiles {
                 // ink over the page, not part of the raster.
                 crate::legend::draw_right(&body_ui, page.min, composed);
                 crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
+                crate::legend::draw_page_legends(&body_ui, page.min, composed);
                 let response = ui
                     .interact(
                         rect.intersect(ui.clip_rect()),

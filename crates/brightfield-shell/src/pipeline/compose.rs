@@ -38,7 +38,8 @@ use brightfield_render::scene::{
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
-    build_brushable_bindings, build_pan_zoom_bindings, rows_page, ChannelField, ComponentPath,
+    build_brushable_bindings, build_pan_zoom_bindings, computed_axis_column, rows_page,
+    ChannelField, ComponentPath,
 };
 use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
@@ -60,7 +61,7 @@ use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
 
-use super::handles::{hover_layer, shape_layer, PlotHandle};
+use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
@@ -70,7 +71,7 @@ use crate::design::Mode;
 use crate::pick::{DrawnMark, Pick};
 
 /// How an Arrow column type writes its brushed interval bounds.
-fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
+pub(super) fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
     use arrow::datatypes::DataType;
     match dt {
         DataType::Date32 | DataType::Date64 => AxisBound::Time { zoned: false },
@@ -254,10 +255,12 @@ fn skipped_plot_handle(
         undrawn_splits: Vec::new(),
         navigated_empty: false,
         fill_column: None,
+        column_labels: Vec::new(),
         legend_declared: false,
         legend_label: brightfield_spec::layout::AxisTitle::Derive,
         legend_below: None,
         legend_right: None,
+        legends: crate::legend::PlotLegends::default(),
         axes: PlotAxes::default(),
         title_box: None,
         y_tick_label_boxes: Vec::new(),
@@ -304,6 +307,8 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
     pub(super) mark_query_ms: &'a [f64],
+    /// The pictures read so far, for the `image` marks.
+    pub(super) pictures: std::sync::Arc<brightfield_render::mark::Pictures>,
     /// From [`rows_without_selection`]: what a mark in a plot its selection
     /// emptied draws without that selection. The plot takes its scales, its
     /// margins and its legend from these rows and draws none of them.
@@ -322,11 +327,21 @@ pub(super) struct Unselected {
 /// source rows. A fitted line answers one row whatever it is fitted to, and
 /// over no rows the extents in it are null
 /// (the fitted line in
-/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
+/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`). So does
+/// a mark placed by aggregates alone, whose place is then null.
 fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
     let fitted = matches!(kind, MarkKind::RegressionX | MarkKind::RegressionY);
+    let unplaced = |batch: &RecordBatch| {
+        batch.num_rows() == 1
+            && ["x", "x1", "x2", "y", "y1", "y2"].iter().any(|axis| {
+                batch
+                    .column_by_name(&brightfield_spec::transform::computed_column(axis))
+                    .is_some_and(|at| at.null_count() == 1)
+            })
+    };
     batches.iter().all(|batch| {
         batch.num_rows() == 0
+            || unplaced(batch)
             || fitted
                 && batch
                     .column_by_name("x_min")
@@ -335,12 +350,15 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
 }
 
 /// Whether `mark` is a decorative backdrop or literal annotation (countries
-/// map backdrop, `hexgrid` mesh, or inline-row mark carried on `data: [...]`)
+/// map backdrop, `hexgrid` mesh, a globe's outline and lines, or inline-row mark carried on `data: [...]`)
 /// that keeps returning rows even when every source-backed data mark on the
 /// same plot has been emptied by a selection or navigation viewport.
 fn is_frame_backdrop(mark: &Mark) -> bool {
     super::is_countries_backdrop(mark)
-        || mark.kind == MarkKind::Hexgrid
+        || matches!(
+            mark.kind,
+            MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+        )
         || matches!(mark.data, Some(MarkData::Inline(_)))
 }
 
@@ -349,8 +367,9 @@ fn is_frame_backdrop(mark: &Mark) -> bool {
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// backdrops, `hexgrid`, and inline-row annotation marks carry no filtered
-/// table rows, so none of them keeps a plot from counting as emptied.
+/// backdrops, `hexgrid`, `sphere`, `graticule` and inline-row annotation marks
+/// carry no filtered table rows, so none of them keeps a plot from counting as
+/// emptied (`a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -438,6 +457,7 @@ pub(super) fn compose_from_results(
         session,
         plot_placements,
         mark_query_ms,
+        ref pictures,
         unselected,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
@@ -481,11 +501,15 @@ pub(super) fn compose_from_results(
             }
         };
         batches.push(batch);
-        channel_maps.push(ChannelMap::from_mark_in_spec(
+        let mut channels = ChannelMap::from_mark_in_spec(
             marks[i],
             mark_plots.get(i).copied().flatten(),
             &spec.params,
-        ));
+        );
+        if marks[i].kind == brightfield_spec::vocab::MarkKind::Image {
+            channels.set_pictures(std::sync::Arc::clone(pictures));
+        }
+        channel_maps.push(channels);
         kinds.push(marks[i].kind);
     }
     // Whether ANYTHING in this composition actually drew a row — the gate the
@@ -528,8 +552,13 @@ pub(super) fn compose_from_results(
     };
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
-    let brushable = build_brushable_bindings(spec);
-    let pan_zoom_all = build_pan_zoom_bindings(spec);
+    let standalone_legends = brightfield_spec::layout::collect_legend_nodes(spec);
+    let brushable = session.map_or_else(
+        || build_brushable_bindings(spec),
+        Session::brushable_bindings,
+    );
+    let pan_zoom_all =
+        session.map_or_else(|| build_pan_zoom_bindings(spec), Session::pan_zoom_bindings);
     let mark_paths: Vec<String> = collect_marks_with_paths(spec)
         .into_iter()
         .map(|(_, path)| path)
@@ -544,12 +573,14 @@ pub(super) fn compose_from_results(
     // with nothing on colour draws no legend and gives up no room, and a
     // standalone legend with no `for:` falls to the one plot whose scales call
     // for it. The band is as wide as the legend it holds
-    // ([`crate::legend::right_band_width_of`]): a list of categories takes at
+    // ([`crate::legend::right_legend_bands`]). For a legend that writes no
+    // `width:`, `tickSize:` or side margin, a list of categories takes at
     // least the default block width, a number legend the width of its values,
     // and either widens up to [`crate::legend::MAX_BLOCK_WIDTH`] for a wider
-    // title, which is also known once the scales are, so the first guess from
-    // the file is the default list band and the second pass narrows or widens
-    // it to match. Carving
+    // title. A legend's own `width:` is its block's width, and a `tickSize:`
+    // or a side margin adds to the block. The width is known once the scales
+    // are, so the first guess from the file is the default list band and the
+    // second pass narrows or widens it to match. Carving
     // changes neither a plot's colour scale nor what the file declares, so the
     // second pass draws what the first one found. The first
     // guess is the last composition's answer when there is one, so a plot the
@@ -686,15 +717,16 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
-            // Index for index with `chart_data`: the colour channel a sampled
-            // mark names a number column on, and that column's unsampled ends.
-            let mut ramp_ends: Vec<Option<(Channel, Option<RampExtent>)>> = Vec::new();
+            // Index for index with `chart_data`: each colour channel a sampled
+            // mark names a number column on, with that column's unsampled ends.
+            let mut ramp_ends: Vec<Vec<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
             let mut plot_group_column: Option<String> = None;
             let mut plot_fill_column: Option<String> = None;
             let mut plot_stroke_column: Option<String> = None;
+            let mut plot_column_labels: Vec<(String, String)> = Vec::new();
             // The marks this plot DREW, in draw order — the candidates a hover can
             // read. A mark the engine refused is not on screen, so a pointer
             // cannot be resting on it, and offering it here would hand a reader a
@@ -722,6 +754,26 @@ pub(super) fn compose_from_results(
                 };
                 plot_marks.push(kinds[mi]);
                 drawn.push(mi);
+                // An opacity option is no channel of the map, so the name a
+                // legend over a calculated one prints is read from the file.
+                let opacity_labels = ["opacity", "fillOpacity", "strokeOpacity"]
+                    .into_iter()
+                    .filter_map(|option| {
+                        brightfield_spec::transform::channel_output(marks[mi], option)
+                    })
+                    .filter(|output| output.column != output.label)
+                    .map(|output| (output.column, output.label));
+                for labelled in computed_labels(&channel_maps[mi])
+                    .into_iter()
+                    .chain(opacity_labels)
+                {
+                    if !plot_column_labels
+                        .iter()
+                        .any(|(column, _)| *column == labelled.0)
+                    {
+                        plot_column_labels.push(labelled);
+                    }
+                }
                 if plot_x_column.is_none() {
                     plot_x_column = channel_maps[mi].get(Channel::X).map(str::to_string);
                 }
@@ -749,7 +801,7 @@ pub(super) fn compose_from_results(
                     of: f.rows,
                 });
                 let at = ramp_ends.len();
-                ramp_ends.push(None);
+                ramp_ends.push(Vec::new());
                 if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
@@ -792,12 +844,14 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
-                    // The number column this mark puts on a colour ramp, with
+                    // Each number column this mark puts on a colour ramp, with
                     // its unsampled ends when they were measured. A text or
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
-                        .ramp_channel()
+                        .ramp_channels()
+                        .iter()
+                        .copied()
                         .filter(|&c| {
                             channel_maps[mi].colour(c).is_none()
                                 && channel_maps[mi]
@@ -815,7 +869,8 @@ pub(super) fn compose_from_results(
                                     least_positive: extent.least_positive,
                                 });
                             (channel, ends)
-                        });
+                        })
+                        .collect();
                 }
                 frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
@@ -864,6 +919,8 @@ pub(super) fn compose_from_results(
                                     | MarkKind::Raster
                                     | MarkKind::Heatmap
                                     | MarkKind::Contour
+                                    | MarkKind::DenseLine
+                                    | MarkKind::RasterTile
                             )
                         })
                 });
@@ -1032,7 +1089,8 @@ pub(super) fn compose_from_results(
                 .map(|(&mi, &kind)| {
                     unselected.get(mi).is_none_or(Option::is_none)
                         && mark_counts_rows_past(kind)
-                        && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
+                        && plan_for_mark(spec, mi, None, None, None)
+                            .is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
@@ -1091,6 +1149,7 @@ pub(super) fn compose_from_results(
                     bottom: 4.0,
                     left: 4.0,
                 }
+                .fit_in(rect.width, rect.height, 0.0, 0.0)
             } else {
                 sample_band_margins(
                     {
@@ -1110,8 +1169,8 @@ pub(super) fn compose_from_results(
                     base_bottom_floor,
                 )
             };
-            let base_layout =
-                ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
+            let mut base_layout = ChartLayout::with_margins(rect.width, rect.height, base_margins);
+            base_layout.insets = insets.fit_in(base_layout.plot_width(), base_layout.plot_height());
             for d in &mut chart_data {
                 d.layout = base_layout;
             }
@@ -1156,8 +1215,9 @@ pub(super) fn compose_from_results(
             let layout = if pre_pinned.is_some() || !untitled_fixed {
                 base_layout
             } else {
-                let grown_layout =
-                    ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
+                let mut grown_layout = ChartLayout::with_margins(rect.width, rect.height, margins);
+                grown_layout.insets =
+                    insets.fit_in(grown_layout.plot_width(), grown_layout.plot_height());
                 for d in &mut chart_data {
                     d.layout = grown_layout;
                 }
@@ -1262,8 +1322,9 @@ pub(super) fn compose_from_results(
 
             // Whether this plot's spec asked its colour to run the other way —
             // `colorReverse`, read from the spec this composition draws so a param
-            // that holds it is read as it stands now. The dots are the marks that
-            // turn it: a plot that draws none keeps the ramp it draws today.
+            // that holds it is read as it stands now.
+            // `colour_reverse_applies` says which marks turn it, and a plot of other
+            // marks keeps the ramp it draws today.
             let colour_reverse = plot_node
                 .is_some_and(|node| resolve_colour_reverse(node, &spec.params))
                 && colour_reverse_applies(&plot_marks);
@@ -1272,16 +1333,17 @@ pub(super) fn compose_from_results(
             // `colorDomain` and `colorRange` — and the steps it cuts the ramp into,
             // `colorScale: quantize` with `colorN`, read from the spec this
             // composition draws so a param that holds any of them is read as it
-            // stands now. Dots and hexbins take all of them; a plot with neither
-            // keeps the ramp it draws today
-            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). A line, an area, a
-            // bar, a rectangle, a cell or text takes the categories and colours the
-            // plot writes for a categorical colour scale and leaves a fill ramp
+            // stands now. `colour_override_applies` says which marks take all of them;
+            // a cell, a heatmap or a raster keeps the ramp it draws today
+            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). The marks
+            // `colour_categories_apply` names take the categories and colours the
+            // plot writes for a categorical colour scale and leave a fill ramp
             // alone (`a_line_with_a_written_colour_range_draws_it`); a line split
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
                 .and_then(|node| {
-                    if colour_override_applies(&plot_marks) {
+                    let coloured = crate::shelf::coloured_marks_of(node, Some(&plot_marks));
+                    if colour_override_applies(&coloured) {
                         Some(ColourOverride::of_plot(node, &spec.params))
                     } else if colour_categories_apply(&plot_marks) {
                         Some(ColourOverride::of_plot(node, &spec.params).categorical_only())
@@ -1330,6 +1392,11 @@ pub(super) fn compose_from_results(
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
                 .filter(|&&k| layer_has_rows_to_draw(refs[k]))
+                // A picture still being read, or left out, has a note of its own.
+                .filter(|&&k| {
+                    plot_marks[k] != brightfield_spec::vocab::MarkKind::Image
+                        || !crate::pictures::lacks_one(refs[k].batch, refs[k].channel_map, pictures)
+                })
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
@@ -1453,23 +1520,21 @@ pub(super) fn compose_from_results(
             // in it.
             if plot_sample.is_some() {
                 let unrestorable = unrestorable_under_sampling(&scales, &plot_domains);
-                let has_opacity_column = drawn
-                    .iter()
-                    .any(|&mi| channel_maps[mi].opacity_column().is_some());
-                if !unrestorable.is_empty() || has_opacity_column {
+                let opacity_columns =
+                    opacity_options_from_columns(drawn.iter().map(|&mi| &channel_maps[mi]));
+                if !unrestorable.is_empty() || !opacity_columns.is_empty() {
                     let mut names: Vec<&str> =
                         unrestorable.iter().map(|(c, _)| c.wire_name()).collect();
                     let mut faults: Vec<String> = unrestorable
                         .iter()
                         .map(|(c, why)| format!("{} is {}", c.wire_name(), why.reason()))
                         .collect();
-                    if has_opacity_column {
-                        names.push("opacity");
-                        faults.push(
-                            "opacity is an opacity column anchored to the drawn rows, which a \
-                             sample would rescale"
-                                .to_string(),
-                        );
+                    for option in opacity_columns {
+                        names.push(option);
+                        faults.push(format!(
+                            "{option} is an opacity column anchored to the drawn rows, which a \
+                             sample would rescale unless the plot writes opacityDomain"
+                        ));
                     }
                     let names = names.join(", ");
                     return Err(format!(
@@ -1499,21 +1564,26 @@ pub(super) fn compose_from_results(
                 let Some(field) = field else {
                     return AxisBound::Number;
                 };
-                let col = field.name();
+                // What each mark's rows hold the field under.
+                let column = |mi: usize| {
+                    computed_axis_column(marks[mi], channel.wire_name(), field)
+                        .unwrap_or_else(|| field.name().to_string())
+                };
                 let at = plot_item_index(&plot.path, interactor_path);
                 let mut order: Vec<usize> = (0..drawn.len()).collect();
                 order.sort_by_key(|&k| {
                     interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[drawn[k]]))
                 });
                 for &k in &order {
-                    if channel_maps[drawn[k]].get(channel) == Some(col) {
-                        if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                    let col = column(drawn[k]);
+                    if channel_maps[drawn[k]].get(channel) == Some(col.as_str()) {
+                        if let Ok(f) = drawn_schemas[k].field_with_name(&col) {
                             return axis_bound_from_type(f.data_type());
                         }
                     }
                 }
                 for &k in &order {
-                    if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                    if let Ok(f) = drawn_schemas[k].field_with_name(&column(drawn[k])) {
                         return axis_bound_from_type(f.data_type());
                     }
                 }
@@ -1523,7 +1593,8 @@ pub(super) fn compose_from_results(
                         .iter()
                         .copied()
                         .filter(|mi| {
-                            !drawn.contains(mi) && channel_maps[*mi].get(channel) == Some(col)
+                            !drawn.contains(mi)
+                                && channel_maps[*mi].get(channel) == Some(column(*mi).as_str())
                         })
                         .collect();
                     undrawn.sort_by_key(|&mi| {
@@ -1531,7 +1602,7 @@ pub(super) fn compose_from_results(
                     });
                     for mi in undrawn {
                         if let Ok(schema) = session.mark_schema(mi) {
-                            if let Ok(f) = schema.field_with_name(col) {
+                            if let Ok(f) = schema.field_with_name(&column(mi)) {
                                 return axis_bound_from_type(f.data_type());
                             }
                         }
@@ -1644,6 +1715,49 @@ pub(super) fn compose_from_results(
                     .collect()
                 })
                 .unwrap_or_default();
+            // What the rows drawn say of the opacity and symbol channels, for
+            // a legend over either: the first opacity column and the values it
+            // is clear and solid at, and the values of the symbol column when
+            // a mark's rows hold it. Read only for a plot the file could put
+            // such a legend on, so a page without one reads no rows for it. A
+            // plot its selection emptied is read without that selection, as
+            // its marks are, so its legends stay where they were.
+            let legend_on = |channel| {
+                crate::legend::could_govern(plot_node.copied(), &standalone_legends, channel)
+            };
+            let legend_rows = |mi: usize| {
+                unselected
+                    .get(mi)
+                    .and_then(Option::as_ref)
+                    .map(|unselected| &unselected.rows)
+                    .or_else(|| batches.get(mi).and_then(Option::as_ref))
+            };
+            let opacity_data = legend_on(brightfield_spec::vocab::LegendChannel::Opacity)
+                .then(|| {
+                    drawn.iter().find_map(|&mi| {
+                        let (column, _) =
+                            brightfield_render::mark::opacity_legend_column(&channel_maps[mi])?;
+                        let batch = legend_rows(mi)?;
+                        let ends =
+                            brightfield_render::mark::opacity_extent(&channel_maps[mi], batch)?;
+                        Some((column.to_string(), ends))
+                    })
+                })
+                .flatten();
+            let symbol_data = plot_node
+                .filter(|_| legend_on(brightfield_spec::vocab::LegendChannel::Symbol))
+                .and_then(|node| {
+                    brightfield_spec::analysis::plot_legend_column(
+                        node,
+                        brightfield_spec::vocab::LegendChannel::Symbol,
+                    )
+                })
+                .and_then(|column| {
+                    drawn.iter().find_map(|&mi| {
+                        let batch = legend_rows(mi)?;
+                        brightfield_render::mark::distinct_categories(batch, &column)
+                    })
+                });
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,
@@ -1658,6 +1772,7 @@ pub(super) fn compose_from_results(
                 // The legend scale is the plot's fill scale, or its stroke scale
                 // when no mark fills, so the name follows the same order.
                 fill_column: plot_fill_column.or(plot_stroke_column),
+                column_labels: plot_column_labels,
                 stack_offset: plot_nodes
                     .iter()
                     .find(|(p, _)| *p == plot.path)
@@ -1677,6 +1792,11 @@ pub(super) fn compose_from_results(
                 legend_label: brightfield_spec::layout::AxisTitle::Derive,
                 legend_below: None,
                 legend_right,
+                legends: crate::legend::PlotLegends {
+                    opacity_data,
+                    symbol_data,
+                    ..Default::default()
+                },
                 axes,
                 title_box: titles
                     .plot
@@ -1701,7 +1821,7 @@ pub(super) fn compose_from_results(
         if mini_only {
             break (placements, plots, per_tile);
         }
-        crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);
+        crate::legend::declare_legends(spec, viewport, &concat_title_height, mode, &mut plots);
         let drawn = crate::legend::right_legend_bands(&plots, &carved);
         if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
@@ -1711,7 +1831,17 @@ pub(super) fn compose_from_results(
     };
 
     let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
-    let no_charts = page_has_no_charts(spec);
+    let page_inputs =
+        brightfield_spec::layout::placed_inputs_with(spec, viewport, &concat_title_height);
+    let inputs_only = collect_marks(spec).is_empty() && !page_inputs.is_empty();
+    // The legends of plots that hold no mark, which stand on the page in boxes
+    // of their own. A page that draws one is not a page that drew nothing.
+    let page_legends = if plot_placements.is_none() {
+        crate::legend::page_legends(spec, viewport, &concat_title_height, mode)
+    } else {
+        Vec::new()
+    };
+    let no_charts = page_has_no_charts(spec) || inputs_only || !page_legends.is_empty();
     if placements.is_empty() && any_active && !no_charts {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
@@ -1737,12 +1867,16 @@ pub(super) fn compose_from_results(
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.x + p.rect.width)
+            .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
+            .chain(page_legends.iter().map(|l| l.rect.x + l.rect.width))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         let h = plots
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.y + p.rect.height)
+            .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
+            .chain(page_legends.iter().map(|l| l.rect.y + l.rect.height))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         (w, h)
@@ -1750,12 +1884,16 @@ pub(super) fn compose_from_results(
         let w = placed
             .iter()
             .map(|p| p.rect.x + p.rect.width)
+            .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
+            .chain(page_legends.iter().map(|l| l.rect.x + l.rect.width))
             .chain(concat_titles.iter().map(|ct| ct.rect.x + ct.rect.width))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
         let h = placed
             .iter()
             .map(|p| p.rect.y + p.rect.height)
+            .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
+            .chain(page_legends.iter().map(|l| l.rect.y + l.rect.height))
             .chain(concat_titles.iter().map(|ct| ct.rect.y + ct.rect.height))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1797,8 +1935,9 @@ pub(super) fn compose_from_results(
         height,
         title,
         plots,
-        params: param_controls(spec),
-        intervals: interval_controls(spec),
+        params: param_controls(spec, inputs.session),
+        intervals: interval_controls(spec, inputs.session),
+        page_inputs,
         // Attached by the load path, which is the only place that holds the
         // ParseOutput. `compose_from_results` is also reached on every
         // re-present after an interaction, where re-deriving diagnostics from
@@ -1815,6 +1954,9 @@ pub(super) fn compose_from_results(
         // from the run's contract.
         run_state: None,
         mark_faults,
+        page_legends,
+        // Attached by a live dashboard, which holds the selections.
+        legend_acts: Vec::new(),
         mode,
         // Attached by the caller with `with_row_count`, at the call site
         // that still holds the `Session` a count is read from —
@@ -2088,12 +2230,7 @@ fn format_check_end(v: f64) -> String {
 
 /// Format an RGBA colour as `#rrggbb` when a written colour string is absent.
 fn rgba_hex(c: [f32; 4]) -> String {
-    let ch = |v: f32| -> u8 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            (v.clamp(0.0, 1.0) * 255.0).round() as u8
-        }
-    };
+    let ch = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     format!("#{:02x}{:02x}{:02x}", ch(c[0]), ch(c[1]), ch(c[2]))
 }
 
@@ -2387,6 +2524,38 @@ fn red_green_palette_checks(
     )]
 }
 
+/// The opacity options `maps` read from a column and scale to the range of the
+/// rows drawn, by their names in the file: a sample would move each. A plot
+/// that writes `opacityDomain` holds its options to those two ends and is
+/// left out, as
+/// `sampling_an_opacity_column_is_refused_unless_the_plot_writes_its_ends`
+/// holds.
+fn opacity_options_from_columns<'a>(
+    maps: impl Iterator<Item = &'a ChannelMap> + Clone,
+) -> Vec<&'static str> {
+    let from_column = |option: &Option<brightfield_spec::layout::NumberOrColumn>| {
+        option.as_ref().is_some_and(|o| o.column().is_some())
+    };
+    let maps = maps.filter(|map| map.opacity_scale().domain().is_none());
+    let mut options = Vec::new();
+    if maps.clone().any(|map| map.opacity_column().is_some()) {
+        options.push("opacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().fill_opacity))
+    {
+        options.push("fillOpacity");
+    }
+    if maps
+        .clone()
+        .any(|map| from_column(&map.style().stroke_opacity))
+    {
+        options.push("strokeOpacity");
+    }
+    options
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -2479,6 +2648,7 @@ plot:
             session: None,
             plot_placements: None,
             mark_query_ms: &[],
+            pictures: Default::default(),
             unselected: &[],
         };
         let full = compose_from_results(
@@ -2571,6 +2741,7 @@ plot:
                 session: None,
                 plot_placements: None,
                 mark_query_ms: &[],
+                pictures: Default::default(),
                 unselected: &[],
             },
             &mut PlotPins::new(),

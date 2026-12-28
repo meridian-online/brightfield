@@ -190,7 +190,8 @@ fn seconds(value: f64) -> String {
 }
 
 /// Whether arc runs `step` every time, whatever conditions it holds: a check, a
-/// measure, or an operator whose effect lies outside the Protocol. arc keeps
+/// measure, an operator whose effect lies outside the Protocol, or one that
+/// reads what may have changed outside it, as a store's listing does. arc keeps
 /// the operators' rule to itself, so this repeats it for the pinned arc.
 ///
 /// The step alone does not tell of a child Protocol in a folder that arc finds
@@ -202,7 +203,7 @@ fn runs_every_time(step: &arc::spec::Step) -> bool {
     // A step may name its operator with a version: `ducklake_write@1`.
     let op = step.op.as_deref().and_then(|op| op.split('@').next());
     match op {
-        Some("ducklake_write" | "lake_descriptor") => true,
+        Some("ducklake_write" | "lake_descriptor" | "opendal_list" | "opendal_put") => true,
         Some("run_protocol") => {
             let with = |key: &str| step.with.as_ref().and_then(|with| with.get(key));
             let gives = with("outputs")
@@ -228,7 +229,11 @@ impl StepSettings {
     /// Why the text does not load as a manifest.
     pub fn read(text: &str, step: &str) -> Result<Option<Self>, String> {
         let manifest = brightfield_protocol::parse_manifest_str(text).map_err(|e| e.to_string())?;
-        let Some(at) = manifest.steps.iter().position(|s| s.name == step) else {
+        let Some(at) = manifest
+            .top_level_steps()
+            .iter()
+            .position(|s| s.name == step)
+        else {
             return Ok(None);
         };
         let written: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
@@ -240,7 +245,7 @@ impl StepSettings {
             .iter()
             .filter_map(|key| Some((Value::from(*key), written?.get(*key)?.clone())))
             .collect();
-        let held = &manifest.steps[at];
+        let held = &manifest.top_level_steps()[at];
         let retry = held.retry.as_ref();
         Ok(Some(Self {
             step: step.to_string(),
@@ -559,12 +564,26 @@ impl MakingSettings {
         if let Some(fault) = self.skip.iter().find_map(|row| row.when.fault()) {
             return Err(fault.to_string());
         }
+        let skip = self
+            .skip
+            .iter()
+            .map(|row| {
+                if row
+                    .was
+                    .is_some_and(|at| self.opened.says.skip.get(at) == Some(&row.when))
+                {
+                    row.when.clone()
+                } else {
+                    row.when.trimmed()
+                }
+            })
+            .collect();
         Ok(Says {
             description: one_line(&self.description),
             attempts,
             wait: attempts.map(|_| wait.unwrap_or(DEFAULT_WAIT)),
             limit,
-            skip: self.skip.iter().map(|row| row.when.trimmed()).collect(),
+            skip,
         })
     }
 
@@ -1119,6 +1138,11 @@ steps:
         assert_eq!(lines("run_protocol@1", publishes), every);
         let registry = "{protocol: acme/child@v1.0.0, outputs: {build/x.csv: build/x.csv}}";
         assert_eq!(lines("run_protocol@1", registry), every);
+        // A listing of a store may have changed, and a file sent to one is sent again.
+        let listing = "{from: 's3://bucket/raw/', to: raw/listing.parquet}";
+        assert_eq!(lines("opendal_list@1", listing), every);
+        let sending = "{from: build/a.csv, to: 's3://bucket/a.csv'}";
+        assert_eq!(lines("opendal_put@1", sending), every);
         for (op, with) in [
             (
                 "run_protocol@1",
@@ -1128,6 +1152,11 @@ steps:
                 "http_fetch@1",
                 "{url: 'https://data.example/a.csv', out: raw/a.csv}",
             ),
+            (
+                "opendal_fetch@1",
+                "{from: 's3://bucket/a.csv', to: raw/a.csv}",
+            ),
+            ("stata_write@1", "{input: a, dest: build/a.dta}"),
         ] {
             let said = lines(op, with);
             assert!(said[0].starts_with("Skipped when"), "{op}: {said:?}");
@@ -1272,5 +1301,104 @@ steps:
         let after = saved(&making, &text);
         let read = StepSettings::read(&after, "load").unwrap().unwrap();
         assert_eq!(read.lines(), ["Tried once"]);
+    }
+
+    #[test]
+    fn an_untouched_block_scalar_command_precondition_is_left_byte_for_byte() {
+        let two_line_block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+            "          test -f b\n",
+        );
+        let text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{two_line_block}"),
+        );
+        // Untouched form produces no edits.
+        assert_eq!(form(&text, "load").edits(&text), Ok(Vec::new()));
+
+        // Changing only attempts saves and leaves the two-line block scalar byte for byte.
+        let mut making = form(&text, "load");
+        making.attempts = "3".to_string();
+        let after = saved(&making, &text);
+        assert!(after.contains(two_line_block), "{after}");
+        let read = StepSettings::read(&after, "load").unwrap().unwrap();
+        assert_eq!(read.says.attempts, Some(3), "{after}");
+        assert_eq!(read.says, making.says().unwrap(), "{after}");
+
+        // Adding another condition trims the new row and leaves the block scalar byte for byte.
+        let mut making = form(&text, "load");
+        making.add_skip(SkipWhen::Recent {
+            path: "  data/b.csv  ".to_string(),
+            period: " 7d ".to_string(),
+        });
+        let after_add = saved(&making, &text);
+        assert!(after_add.contains(two_line_block), "{after_add}");
+        let read = StepSettings::read(&after_add, "load").unwrap().unwrap();
+        assert_eq!(read.says.skip.len(), 2, "{after_add}");
+        assert_eq!(read.says.skip[1], recent("data/b.csv"), "{after_add}");
+
+        // Removing the sibling condition leaves the block scalar byte for byte.
+        let mut making = form(&after_add, "load");
+        making.skip.remove(1);
+        let after_rm = saved(&making, &after_add);
+        assert!(after_rm.contains(two_line_block), "{after_rm}");
+        assert_eq!(
+            StepSettings::read(&after_rm, "load")
+                .unwrap()
+                .unwrap()
+                .says
+                .skip
+                .len(),
+            1,
+            "{after_rm}"
+        );
+
+        // One-line `command: |` also keeps its trailing newline untouched.
+        let one_line_block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+        );
+        let one_line_text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{one_line_block}"),
+        );
+        assert_eq!(
+            form(&one_line_text, "load").edits(&one_line_text),
+            Ok(Vec::new())
+        );
+        let mut making = form(&one_line_text, "load");
+        making.attempts = "2".to_string();
+        let after_one = saved(&making, &one_line_text);
+        assert!(after_one.contains(one_line_block), "{after_one}");
+    }
+
+    #[test]
+    fn an_edited_multiline_command_precondition_trims_and_round_trips() {
+        let block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+            "          test -f b\n",
+        );
+        let text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{block}"),
+        );
+        let mut making = form(&text, "load");
+        making.skip[0].when = SkipWhen::Command {
+            command: "  test -f a\ntest -f c  \n".to_string(),
+        };
+        let after = saved(&making, &text);
+        let read = StepSettings::read(&after, "load").unwrap().unwrap();
+        assert_eq!(
+            read.says.skip,
+            [SkipWhen::Command {
+                command: "test -f a\ntest -f c".to_string()
+            }],
+            "{after}"
+        );
     }
 }

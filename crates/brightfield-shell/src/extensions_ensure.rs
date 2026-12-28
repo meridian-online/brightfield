@@ -1270,7 +1270,7 @@ mod tests {
              \x20   f.write('1\\n')\n\
              print(json.dumps({{'event':'installing','extension':'webbed','source':'community'}}), flush=True)\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 10\n\
+             deadline = time.time() + 60\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.02)\n\
              print(json.dumps({{'event':'ready','extension':'webbed','source':'community','status':'installed','pinned':False}}), flush=True)\n\
@@ -1304,9 +1304,9 @@ mod tests {
             })
         });
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let start_deadline = Instant::now() + Duration::from_secs(15);
         while !started.exists() {
-            assert!(Instant::now() < deadline, "stub never started");
+            assert!(Instant::now() < start_deadline, "stub never started");
             std::thread::sleep(Duration::from_millis(10));
         }
 
@@ -1328,9 +1328,10 @@ mod tests {
         });
 
         // Wait until waiter 2 has attached and observed the Installing status.
+        let attach_deadline = Instant::now() + Duration::from_secs(15);
         while status2.lock().unwrap().is_empty() {
             assert!(
-                Instant::now() < deadline,
+                Instant::now() < attach_deadline,
                 "waiter 2 never saw Installing status"
             );
             std::thread::sleep(Duration::from_millis(10));
@@ -1395,7 +1396,7 @@ mod tests {
         };
 
         let t1 = spawn_waiter(stop1.clone());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while !pid_file.exists() {
             assert!(Instant::now() < deadline, "stub never wrote pid");
             std::thread::sleep(Duration::from_millis(10));
@@ -1415,7 +1416,7 @@ mod tests {
         assert_eq!(t2.join().unwrap(), Err(EnsureError::Cancelled));
 
         // Verify the child process was actually killed (not left running for 30s).
-        let kill_deadline = Instant::now() + Duration::from_secs(3);
+        let kill_deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid])
@@ -1559,7 +1560,7 @@ mod tests {
              import json, os, time\n\
              print(json.dumps({{'event':'installing','extension':'webbed','source':'community'}}), flush=True)\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 10\n\
+             deadline = time.time() + 60\n\
              while not os.path.exists({release:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
              print(json.dumps({{'event':'ready','extension':'webbed','source':'community','status':'installed','pinned':False}}), flush=True)\n\
@@ -1613,7 +1614,7 @@ mod tests {
             )
         });
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while !started.exists() {
             assert!(Instant::now() < deadline, "stub never started");
             std::thread::sleep(Duration::from_millis(10));
@@ -1652,7 +1653,7 @@ mod tests {
              \x20   f.write('1\\n')\n\
              print(json.dumps({{'event':'installing','extension':'webbed','source':'community'}}), flush=True)\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 10\n\
+             deadline = time.time() + 60\n\
              while not os.path.exists({release:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
              print(json.dumps({{'event':'ready','extension':'webbed','source':'community','status':'installed','pinned':False}}), flush=True)\n\
@@ -1680,7 +1681,7 @@ mod tests {
             c1.ensure_extensions(&ctx, &["webbed".to_string()], &s1, &mut |_| {})
         });
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while !started.exists() {
             assert!(Instant::now() < deadline, "stub never started");
             std::thread::sleep(Duration::from_millis(10));

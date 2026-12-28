@@ -1,20 +1,18 @@
 //! Raster mark renderer (`raster` binned 2D heatmap).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::Affine;
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
-use super::{column_as_f64, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL};
+use super::outline::outline_stroke;
+use super::{column_as_f64, FillColour, HighlightState, MarkRenderer, DENSITY_COUNT_COL};
 
-/// Minimum ramp position for an OCCUPIED bin (count ≥ 1), so the sparsest cells
-/// stay visibly tinted rather than washing out to the low end of a light-anchored
-/// scheme (blues starts near-white). Replaces the former `RASTER_MIN_ALPHA` — the
-/// same visibility guarantee, expressed as a floor on ramp position `t` (the
-/// domain is zero-anchored, so an occupied cell already sits above `t = 0`).
+/// Minimum alpha for an occupied bin on the legacy single-hue fallback (when
+/// no continuous Fill scale is present), so the sparsest cells stay visible.
 pub(super) const RASTER_MIN_T: f64 = 0.15;
 
 /// Sorted unique values from a nullable column, de-duplicated within a tolerance.
@@ -66,6 +64,41 @@ pub(super) fn bin_step(centres: &[f64]) -> Option<f64> {
         }
     }
     Some(min_gap)
+}
+
+/// Union the ramp of a measured fill, `[lo, hi]`, into [`Channel::Fill`]. A ramp
+/// already there keeps its stops, and a scale of categories is left as it is.
+pub(super) fn merge_measured_ramp(
+    scales: &mut ScaleSet,
+    lo: f64,
+    hi: f64,
+    scheme: SequentialScheme,
+) {
+    let merged = match scales.get(Channel::Fill) {
+        Some(Scale::Sequential {
+            domain_min,
+            domain_max,
+            stops,
+        }) => Scale::Sequential {
+            domain_min: domain_min.min(lo),
+            domain_max: domain_max.max(hi),
+            stops: stops.clone(),
+        },
+        Some(Scale::Colour { .. }) => return,
+        _ => Scale::Sequential {
+            domain_min: lo,
+            domain_max: hi,
+            stops: scheme.stops(),
+        },
+    };
+    scales.insert(Channel::Fill, merged);
+}
+
+/// The column a raster's cells are coloured by when that is not their count.
+fn measured_fill<'a>(channel_map: &'a ChannelMap, batch: &RecordBatch) -> Option<&'a str> {
+    channel_map
+        .get(Channel::Fill)
+        .filter(|col| *col != DENSITY_COUNT_COL && batch.schema().index_of(col).is_ok())
 }
 
 /// Resolve the data-unit cell pitch for one raster axis.
@@ -120,6 +153,10 @@ fn raster_cell_pitch(
 /// The ramp is the Fill [`Scale::Sequential`] this mark's [`Self::augment_scales`]
 /// builds from the count domain; `scheme` selects its colours. If the Fill scale
 /// is somehow absent, `render` falls back to the legacy alpha-on-default-blue path.
+///
+/// A `fill:` that measures each cell (`{ avg: v }`, `{ argmax: [name, n] }`)
+/// colours it by that value instead: a number through the ramp, a category in
+/// its own colour.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RasterRenderer {
     /// The continuous colour scheme (default viridis).
@@ -127,6 +164,10 @@ pub struct RasterRenderer {
 }
 
 impl MarkRenderer for RasterRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -165,16 +206,30 @@ impl MarkRenderer for RasterRenderer {
             return;
         }
 
-        // Prefer the Fill Sequential ramp (built by augment_scales). Its domain is
-        // zero-anchored [0, max_count]; each occupied cell samples the ramp at its
-        // count, floored at RASTER_MIN_T so the sparsest cells stay visible. A
-        // missing / non-Sequential Fill scale falls back to alpha-on-default-blue.
+        // Prefer the Fill Sequential ramp (built by augment_scales). Its domain
+        // spans [min_count, max_count] of the drawn cells, and each cell maps
+        // directly through `map_continuous`, matching `DotRenderer`. A missing
+        // or non-Sequential Fill scale falls back to alpha-on-default-blue.
         let fill_ramp = match scales.get(Channel::Fill) {
             Some(scale @ Scale::Sequential { .. }) => Some(scale),
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let measured = measured_fill(channel_map, batch).map(|col| {
+            (
+                column_as_f64(batch, col),
+                FillColour::of(scales, channel_map, batch),
+            )
+        });
+        let mut paint = Paint::of(channel_map, batch, outline_stroke());
+        let plot = kurbo::Rect::new(
+            x_scale.range_start(),
+            y_scale.range_start(),
+            x_scale.range_end(),
+            y_scale.range_end(),
+        )
+        .abs();
+        let picture = paint.begin_picture(scene, plot);
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(count)) = (x_vals[i], y_vals[i], count_vals[i]) else {
                 continue;
@@ -192,29 +247,24 @@ impl MarkRenderer for RasterRenderer {
             if !(left.is_finite() && right.is_finite() && top.is_finite() && bottom.is_finite()) {
                 continue;
             }
-            let colour = match fill_ramp {
-                Some(ramp) => {
-                    // Sample the ramp in ITS OWN domain — which may be a union of
-                    // several co-rendered rasters' counts, not this batch's local
-                    // max — flooring the position at RASTER_MIN_T so the sparsest
-                    // occupied cell stays visible; the ramp colour carries full
-                    // alpha. Rounding through the local max_count would break both
-                    // the colour and the floor whenever the two domains differ.
-                    let dmax = ramp.domain_max().filter(|d| *d > 0.0).unwrap_or(max_count);
-                    let pos = (count / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
-                    Color::new(ramp.map_continuous(pos * dmax))
-                }
-                None => {
+            let colour = match (&measured, fill_ramp) {
+                (Some((Some(values), categories)), Some(ramp)) => match values[i] {
+                    Some(value) => Color::new(ramp.map_continuous(value)),
+                    None => categories.resolve(i),
+                },
+                (Some((_, categories)), _) => categories.resolve(i),
+                (None, Some(ramp)) => Color::new(ramp.map_continuous(count)),
+                (None, None) => {
                     // Legacy fallback: single-hue with count-proportional alpha,
                     // floored at RASTER_MIN_T so every occupied cell is visible.
                     let t = (count / max_count).clamp(0.0, 1.0).max(RASTER_MIN_T) as f32;
                     Color::new([cr, cg, cb, t])
                 }
             };
-            let colour = opacity.apply(colour, i);
             let cell = kurbo::Rect::new(left, top, right, bottom);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
+            paint.fill(scene, i, &cell, colour);
         }
+        Paint::end_picture(scene, picture);
     }
 
     /// Widen the linear x/y domains by half a bin so the outermost cells (which
@@ -246,36 +296,59 @@ impl MarkRenderer for RasterRenderer {
             }
         }
 
-        // Count → colour ramp under Fill, zero-anchored at [0, max_count] so an
-        // occupied cell (count ≥ 1) maps above the ramp's low end. Generic column
-        // inference can't build this — the count lives in the reserved
-        // `__bf_count` column, not the mark's channel map.
+        if let Some(col) = measured_fill(channel_map, batch) {
+            let values = column_as_f64(batch, col).unwrap_or_default();
+            let (lo, hi) = values
+                .iter()
+                .flatten()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(*v), hi.max(*v))
+                });
+            if lo.is_finite() && hi.is_finite() {
+                merge_measured_ramp(scales, lo, hi, self.scheme);
+            }
+            return;
+        }
+
+        // Count → colour ramp under Fill, spanning [min_count, max_count] of
+        // the drawn positive cells so no ramp colours go to values no cell
+        // holds (matching `DotRenderer`). Generic column inference can't build
+        // this — the count lives in the reserved `__bf_count` column, not the
+        // mark's channel map.
         //
         // Merge rather than clobber: build_multi_mark_scene runs every mark's
         // augment_scales against one shared ScaleSet, so blind-inserting would
         // (a) destroy a sibling mark's categorical Colour Fill (a layered
         // `dot fill:<category>` + raster would lose its swatches), and (b) let a
-        // second raster overwrite the first's domain. A co-rendered raster unions
-        // its zero-anchored domain (keeping the first's stops, per union_scales);
-        // a non-Sequential Fill is left untouched — render falls back to the
-        // legacy path for it, so the layered plot degrades gracefully.
+        // second raster overwrite the first's domain. A co-rendered raster
+        // unions its [min_count, max_count] domain (keeping the first's stops,
+        // per union_scales); a non-Sequential Fill is left untouched — render
+        // falls back to the legacy path for it, so the layered plot degrades
+        // gracefully.
         if let Some(counts) = column_as_f64(batch, DENSITY_COUNT_COL) {
-            let max_count = counts.iter().flatten().cloned().fold(0.0_f64, f64::max);
-            if max_count > 0.0 {
+            let (lo, hi) = counts
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|c| c.is_finite() && *c > 0.0)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+                    (lo.min(c), hi.max(c))
+                });
+            if lo.is_finite() && hi.is_finite() {
                 let merged = match scales.get(Channel::Fill) {
                     Some(Scale::Sequential {
                         domain_min,
                         domain_max,
                         stops,
                     }) => Some(Scale::Sequential {
-                        domain_min: domain_min.min(0.0),
-                        domain_max: domain_max.max(max_count),
+                        domain_min: domain_min.min(lo),
+                        domain_max: domain_max.max(hi),
                         stops: stops.clone(),
                     }),
                     Some(_) => None, // a sibling's categorical Fill scale wins
                     None => Some(Scale::Sequential {
-                        domain_min: 0.0,
-                        domain_max: max_count,
+                        domain_min: lo,
+                        domain_max: hi,
                         stops: self.scheme.stops(),
                     }),
                 };
@@ -303,6 +376,62 @@ mod tests {
     use super::super::tests::packed;
     use super::super::{count_scene_paths, DENSITY_COUNT_COL};
     use super::{bin_step, sorted_unique, MarkRenderer, RasterRenderer, RASTER_MIN_T};
+
+    /// Four cells, each holding two rows, with `fill` as its measured value.
+    fn measured(fill: Arc<dyn arrow::array::Array>) -> (RecordBatch, ChannelMap) {
+        let numbers = |v: [f64; 4]| Arc::new(Float64Array::from(v.to_vec()));
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                numbers([0.0, 0.0, 1.0, 1.0]) as Arc<dyn arrow::array::Array>,
+            ),
+            ("y", numbers([0.0, 1.0, 0.0, 1.0])),
+            (DENSITY_COUNT_COL, numbers([2.0; 4])),
+            ("__bf_ch_fill", fill),
+        ])
+        .expect("a batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".to_string());
+        cm.insert(Channel::Y, "y".to_string());
+        cm.insert(Channel::Fill, "__bf_ch_fill".to_string());
+        (batch, cm)
+    }
+
+    fn painted(batch: &RecordBatch, cm: &ChannelMap) -> (Vec<u32>, ScaleSet) {
+        let (x, y) = ((40.0, 600.0), (450.0, 20.0));
+        let raster = RasterRenderer::default();
+        let mut scales = infer_scales(batch, cm, x, y);
+        raster.augment_scales(&mut scales, batch, cm, x, y);
+        let mut scene = Scene::new();
+        raster.render(&mut scene, batch, cm, &scales, None);
+        (scene.encoding().draw_data.clone(), scales)
+    }
+
+    #[test]
+    fn a_category_measured_for_each_cell_colours_it() {
+        let (batch, cm) = measured(Arc::new(arrow::array::StringArray::from(vec![
+            "a", "b", "b", "a",
+        ])));
+        let (cells, scales) = painted(&batch, &cm);
+        let fill = scales.get(Channel::Fill).expect("a fill scale");
+        let of = |name: &str| packed(fill.map_colour(name).expect(name));
+        assert_ne!(of("a"), of("b"));
+        assert_eq!(cells, [of("a"), of("b"), of("b"), of("a")]);
+    }
+
+    #[test]
+    fn a_number_measured_for_each_cell_reads_the_ramp_and_not_the_count() {
+        let (batch, cm) = measured(Arc::new(Float64Array::from(vec![-1.0, 0.0, 1.0, 3.0])));
+        let (cells, scales) = painted(&batch, &cm);
+        let fill = scales.get(Channel::Fill).expect("a fill scale");
+        assert_eq!(fill.domain_max(), Some(3.0));
+        let want: Vec<u32> = [-1.0, 0.0, 1.0, 3.0]
+            .into_iter()
+            .map(|v| packed(fill.map_continuous(v)))
+            .collect();
+        assert_ne!(want[0], want[3]);
+        assert_eq!(cells, want);
+    }
 
     // bin_step recovers the true pitch as the GCD of the gaps, even when NO two
     // occupied bins are adjacent (the min-gap-only approach would over-estimate).
@@ -398,22 +527,32 @@ mod tests {
             (450.0, 20.0),
         );
 
-        // Expected ramp samples, computed the way render does: floor the position
-        // at RASTER_MIN_T in the ramp's own domain, then map_continuous.
+        // Expected ramp samples, mapped directly through the [min, max] ramp.
         let ramp = scales.get(Channel::Fill).expect("fill ramp built");
-        let dmax = ramp.domain_max().expect("sequential has a domain max");
-        let sample = |count: f64| {
-            let pos = (count / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
-            ramp.map_continuous(pos * dmax)
-        };
-        let expect_low = sample(1.0);
-        let expect_high = sample(100.0);
+        assert_eq!(
+            (ramp.domain_min(), ramp.domain_max()),
+            (Some(1.0), Some(100.0)),
+            "fill ramp spans the drawn counts [min, max]"
+        );
+        let expect_low = ramp.map_continuous(1.0);
+        let expect_high = ramp.map_continuous(100.0);
         // Both ramp samples carry full alpha (byte 255) and DIFFER in RGB.
         assert_eq!(expect_low[3], 1.0, "ramp colours are full-alpha");
         assert_eq!(expect_high[3], 1.0, "ramp colours are full-alpha");
         assert!(
             expect_low != expect_high,
             "ramp maps the two counts to distinct colours"
+        );
+        let stops = SequentialScheme::default().stops();
+        assert_eq!(
+            expect_low,
+            *stops.first().expect("stops"),
+            "the lowest drawn count maps to the ramp's first stop"
+        );
+        assert_eq!(
+            expect_high,
+            *stops.last().expect("stops"),
+            "the highest drawn count maps to the ramp's last stop"
         );
 
         // Probe the colours ACTUALLY encoded into the scene: exactly the two cell
@@ -495,7 +634,7 @@ mod tests {
             other => panic!("categorical Fill must survive a raster augment_scales, got {other:?}"),
         }
 
-        // (b) Two rasters union their zero-anchored domains (maxes 10 and 100).
+        // (b) Two rasters union their [min, max] domains ([3, 10] and [50, 100] → [3, 100]).
         let mut scales = ScaleSet::new();
         RasterRenderer::default().augment_scales(
             &mut scales,
@@ -517,7 +656,10 @@ mod tests {
                 domain_max,
                 ..
             }) => {
-                assert!((domain_min - 0.0).abs() < f64::EPSILON, "zero-anchored");
+                assert!(
+                    (domain_min - 3.0).abs() < f64::EPSILON,
+                    "union keeps the lowest drawn count"
+                );
                 assert!(
                     (domain_max - 100.0).abs() < f64::EPSILON,
                     "union to the larger max"
@@ -527,9 +669,9 @@ mod tests {
         }
     }
 
-    // Regression: render samples the ramp position in the Fill
-    // ramp's OWN domain, not the local batch max — so the RASTER_MIN_T floor and
-    // the colours hold when a smaller raster shares a larger unioned domain.
+    // Regression: render samples the ramp in the Fill ramp's OWN domain, not
+    // the local batch max — so a smaller raster sharing a larger unioned domain
+    // maps each count directly against the shared [min, max] domain.
     #[test]
     fn raster_render_samples_against_shared_ramp_domain() {
         let make = |counts: Vec<f64>| {
@@ -552,10 +694,9 @@ mod tests {
         cm.insert(Channel::X, "x_bin".to_string());
         cm.insert(Channel::Y, "y_bin".to_string());
 
-        // Shared domain [0, 100] from a large raster; render the SMALL raster
-        // (local max 40) against it.
+        // Shared domain [20, 100] from big [50, 100] unioned with small [20, 40].
         let big = make(vec![50.0, 100.0]);
-        let small = make(vec![1.0, 40.0]);
+        let small = make(vec![20.0, 40.0]);
         let mut scales = infer_scales(&small, &cm, (40.0, 600.0), (450.0, 20.0));
         RasterRenderer::default().augment_scales(
             &mut scales,
@@ -572,26 +713,33 @@ mod tests {
             (450.0, 20.0),
         );
         let ramp = scales.get(Channel::Fill).expect("shared ramp");
-        assert_eq!(ramp.domain_max(), Some(100.0), "domain unioned to 100");
+        assert_eq!(
+            (ramp.domain_min(), ramp.domain_max()),
+            (Some(20.0), Some(100.0)),
+            "domain unioned to [20, 100]"
+        );
 
-        // The small raster's count-1 cell floors at RASTER_MIN_T in the SHARED
-        // domain → sample 0.15·100 = 15, NOT the local-max 0.15·40 = 6; its
-        // count-40 cell samples 40 (0.4·100). Both against the shared domain.
+        // Against the shared [20, 100] domain, count 20 is t = 0.0 and count 40
+        // is t = 0.25 (not t = 1.0 as under the local batch [20, 40]).
         let mut scene = Scene::new();
         RasterRenderer::default().render(&mut scene, &small, &cm, &scales, None);
-        let expect_floor = ramp.map_continuous(RASTER_MIN_T * 100.0);
+        let expect_lo = ramp.map_continuous(20.0);
         let expect_hi = ramp.map_continuous(40.0);
-        // Guard against a domain that would collapse the two cells to one colour.
         assert!(
-            expect_floor != expect_hi,
+            expect_lo != expect_hi,
             "the two cells are distinct under the shared domain"
+        );
+        assert_ne!(
+            expect_hi,
+            ramp.map_continuous(100.0),
+            "count 40 maps against the shared [20, 100] domain, not the local max"
         );
         let drawn: std::collections::HashSet<u32> =
             scene.encoding().draw_data.iter().copied().collect();
         assert_eq!(
             drawn,
-            std::collections::HashSet::from([packed(expect_floor), packed(expect_hi)]),
-            "floor + colours sample against the shared domain, not the local max"
+            std::collections::HashSet::from([packed(expect_lo), packed(expect_hi)]),
+            "colours sample directly against the shared domain"
         );
     }
 
@@ -645,8 +793,9 @@ mod tests {
         }
     }
 
-    // augment_scales builds a Fill Sequential zero-anchored at
-    // [0, max_count] with the scheme's stops, alongside the x/y half-bin widening.
+    // augment_scales builds a Fill Sequential spanning [min_count, max_count]
+    // of the drawn positive counts with the scheme's stops (ignoring any
+    // non-positive bin that `render` skips), alongside the x/y half-bin widening.
     #[test]
     fn raster_augment_scales_builds_fill_sequential() {
         let schema = Arc::new(Schema::new(vec![
@@ -654,13 +803,13 @@ mod tests {
             Field::new("y_bin", DataType::Float64, false),
             Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
         ]));
-        // Centres 0,1,2 on both axes; counts up to 7 → domain [0, 7].
+        // Centres 0,1,2 on both axes; drawn counts 3, 7, 11 (plus a skipped 0) → domain [3, 11].
         let batch = RecordBatch::try_new(
             schema,
             vec![
-                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0])),
-                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0])),
-                Arc::new(Float64Array::from(vec![3.0, 7.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0, 2.0])),
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0, 0.0])),
+                Arc::new(Float64Array::from(vec![3.0, 11.0, 7.0, 0.0])),
             ],
         )
         .unwrap();
@@ -680,11 +829,11 @@ mod tests {
                 stops,
             }) => {
                 assert!(
-                    (domain_min - 0.0).abs() < f64::EPSILON,
-                    "domain zero-anchored"
+                    (domain_min - 3.0).abs() < f64::EPSILON,
+                    "domain_min == lowest drawn positive count"
                 );
                 assert!(
-                    (domain_max - 7.0).abs() < f64::EPSILON,
+                    (domain_max - 11.0).abs() < f64::EPSILON,
                     "domain_max == max count"
                 );
                 assert_eq!(

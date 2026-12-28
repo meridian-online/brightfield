@@ -22,7 +22,7 @@ use duckdb::Connection;
 use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
     live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
-    quote, refusal, warm_page_of, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
+    quote, refusal, warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
     PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
 };
 use crate::sql_ast::{
@@ -106,7 +106,16 @@ impl ProtocolDbGate {
         let _ = self.register_stop_scoped(stop);
     }
 
-    /// Record `stop` under a unique token so [`StopRegistration`] removes its
+    /// Register `stop` on this gate until the returned [`StopGuard`] is dropped
+    /// so [`Self::begin_run`] interrupts an in-flight read-only DB probe
+    /// promptly without stalling the caller.
+    #[must_use]
+    pub fn register_stop_guard(&self, stop: &PreviewStop) -> StopGuard<'_> {
+        let id = self.register_stop_scoped(stop);
+        StopGuard { gate: self, id }
+    }
+
+    /// Record `stop` under a unique token so [`StopGuard`] removes its
     /// own entry without disturbing concurrent previews.
     fn register_stop_scoped(&self, stop: &PreviewStop) -> u64 {
         let id = self.next_stop_id.fetch_add(1, Ordering::SeqCst);
@@ -195,13 +204,13 @@ impl Drop for ProtocolRunGuard {
     }
 }
 
-/// Removes this preview's registered stop entry when `open_from_protocol_db` exits.
-struct StopRegistration<'a> {
+/// Removes a registered [`PreviewStop`] entry from [`ProtocolDbGate`] on drop.
+pub struct StopGuard<'a> {
     gate: &'a ProtocolDbGate,
     id: u64,
 }
 
-impl Drop for StopRegistration<'_> {
+impl Drop for StopGuard<'_> {
     fn drop(&mut self) {
         self.gate.unregister_stop(self.id);
     }
@@ -1810,13 +1819,9 @@ impl crate::WarmPreview {
         if open.stop.is_stopped() {
             return Err(PreviewRefusal::Superseded);
         }
-        let _stop_reg = open.db_path.map(|_| {
-            let id = open.db_gate.register_stop_scoped(open.stop);
-            StopRegistration {
-                gate: open.db_gate,
-                id,
-            }
-        });
+        let _stop_reg = open
+            .db_path
+            .map(|_| open.db_gate.register_stop_guard(open.stop));
 
         let mut requests = open.extensions.requests.to_vec();
         if reads_a_workbook(open.step_sql) && !requests.iter().any(|r| r.name == "excel") {
@@ -2132,7 +2137,8 @@ impl crate::WarmPreview {
                     quote(&preview_table)
                 );
                 self.conn.execute_batch(&create_sql).map_err(refused)?;
-                let page = warm_page_of(&self.conn, &preview_table, None, limit as u64, &refused)?;
+                let page =
+                    warm_page_of_in_tx(&self.conn, &preview_table, None, limit as u64, &refused)?;
                 let (total_rows, profiles) =
                     profile_of_table(&self.conn, &preview_table, &refused_in)?;
                 Ok(StepPreviewResult {

@@ -118,6 +118,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::share_menu::SHARE,
     crate::check_form::ADD_CHECK_VERB,
     crate::by_example::DERIVE_BY_EXAMPLE_VERB,
+    crate::command_form::ADD_COMMAND_VERB,
 ];
 
 /// The chart palette verbs that are the window's own and mean the same over a
@@ -458,10 +459,14 @@ impl PickerDelegate for CommandPalette {
             self.matches = eligible
                 .into_iter()
                 .map(|mut c| {
-                    if let Some(words) = catalogue_name_of_verb(c.longname).and_then(arc::words::of)
-                    {
-                        c.title = Some(words.title.clone());
-                        c.detail = Some(words.sentence.clone());
+                    if let Some(cat_name) = catalogue_name_of_verb(c.longname) {
+                        if let Some(words) = arc::words::of(cat_name) {
+                            c.title = Some(words.title.clone());
+                            c.detail = Some(words.sentence.clone());
+                        } else if crate::operator_ui::by_verb(c.longname).is_some() {
+                            c.title = Some(crate::operator_ui::title(cat_name));
+                            c.detail = Some(c.help.to_string());
+                        }
                     }
                     c
                 })
@@ -526,6 +531,35 @@ impl PickerDelegate for CommandPalette {
                         c.score = rank.score;
                         c.title = Some(words.title.clone());
                         c.detail = Some(c.help.to_string());
+                        Some(c)
+                    } else if let Some(op_name) = catalogue_name_of_verb(c.longname)
+                        .filter(|_| crate::operator_ui::by_verb(c.longname).is_some())
+                    {
+                        let title = crate::operator_ui::title(op_name);
+                        let rank = arc::words::rank(
+                            query,
+                            &arc::words::Candidate {
+                                title: Some(&title),
+                                long_name: op_name,
+                                aliases: &[],
+                                sentence: c.help,
+                            },
+                        )
+                        .or_else(|| {
+                            arc::words::rank(
+                                query,
+                                &arc::words::Candidate {
+                                    title: Some(&title),
+                                    long_name: c.longname,
+                                    aliases: &[],
+                                    sentence: c.help,
+                                },
+                            )
+                        })?;
+                        c.tier = rank.tier;
+                        c.score = rank.score;
+                        c.title = Some(title);
+                        c.detail = Some(operation_detail(&rank.matched, op_name, c.help));
                         Some(c)
                     } else {
                         let rank = arc::words::rank(
@@ -1598,9 +1632,10 @@ mod tests {
 
     /// A palette lists the stages its rows have: each draws its own, in the
     /// ribbon's order, once each, and the rows of no stage last. The window's
-    /// draws no Shape, and Publish for Share and Save a copy to share, which
-    /// act on the Protocol; the chart's draws all four, with Connect for Add
-    /// sources, which is how a file is read in.
+    /// draws Shape for the steps that run a script, which start on the
+    /// Protocol and not on a table, and Publish for Share and Save a copy to
+    /// share, which act on the Protocol; the chart's draws all four, with
+    /// Connect for Add sources, which is how a file is read in.
     #[test]
     fn the_empty_palette_reads_in_stage_order_under_each_stages_name() {
         let order: Vec<&str> = Stage::ALL
@@ -1611,7 +1646,7 @@ mod tests {
         for (p, expected) in [
             (
                 palette_at(Altitude::Protocol),
-                vec!["Connect", "Model", "Publish", "Other"],
+                vec!["Connect", "Shape", "Model", "Publish", "Other"],
             ),
             // Add sources reads a file in, under Connect; Append rows, a Model
             // operation, starts from the grid's cursor.

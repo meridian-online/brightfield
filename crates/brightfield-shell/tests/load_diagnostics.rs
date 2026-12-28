@@ -22,7 +22,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 
 /// A chart that renders, with one thing in it that cannot.
 ///
-/// `dot` draws; `voronoi` has no lowerer and no renderer, so it is a blocking
+/// `dot` draws; `rule` has no lowerer and no renderer, so it is a blocking
 /// preflight entry. The `sort` option on the dot is ignored by every lowerer
 /// and renderer, so it is an advisory one. Inline data, so it composes from
 /// anywhere.
@@ -40,7 +40,7 @@ plot:
     x: a
     y: b
     sort: { y: -x, limit: 10 }
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
     x: a
     y: b
@@ -89,7 +89,7 @@ fn an_unrenderable_feature_is_named_in_the_window() {
         .filter(|n| n.severity == meridian_egui::Severity::Error)
         .collect();
     assert_eq!(blocking.len(), 1, "{}", banner_text(&app));
-    assert_eq!(blocking[0].title, "Cannot show Voronoi diagram (`voronoi`)");
+    assert_eq!(blocking[0].title, "Cannot show rule line (`rule`)");
     assert_eq!(
         blocking[0].body.as_deref(),
         Some(
@@ -193,9 +193,9 @@ fn mixed_unused_setting_and_repeated_colours_uses_notes_heading() {
     assert!(!title.contains("were not used") && !title.contains("had no effect"));
 }
 
-/// A positional `bin` this build does not lower leaves its layer blank. The
-/// load says so and says nothing else, and each thing it says is a note that
-/// something did not draw, not a setting that was not used.
+/// A fit is made of the rows themselves, so an average on one leaves its layer
+/// blank over the dots. Each thing the load says is a note that something did
+/// not draw, not a setting that was not used.
 #[test]
 fn a_layer_that_drew_nothing_alone_is_a_note_not_an_unused_setting() {
     let spec = r#"
@@ -206,8 +206,12 @@ data:
 plot:
   - mark: dot
     data: { from: t }
-    x: { bin: a }
+    x: a
     y: b
+  - mark: regressionY
+    data: { from: t }
+    x: { max: a }
+    y: { avg: b }
 "#;
     let app = window_over(spec);
     let diagnostics = app.load_diagnostics();
@@ -328,7 +332,7 @@ fn press_home() -> Vec<egui::Event> {
 /// `opening_a_clean_document_clears_the_previous_ones_diagnostics` exercises
 /// `open_chart`, which was already right; the home route reached past it to
 /// `ChartDoc::open`, so nothing dismissed the outgoing spec's banners and the
-/// front door went on saying `Cannot show voronoi` about a document nobody
+/// front door went on saying `Cannot show rule` about a document nobody
 /// had open. Driven through the live cmd-shift-h keystroke and real frames, so
 /// the route under test is the one a person takes.
 ///
@@ -391,7 +395,7 @@ fn every_spec_load_entry_point_carries_the_diagnostics() {
         composed
             .diagnostics
             .blocking_names()
-            .contains(&"voronoi".to_string()),
+            .contains(&"rule".to_string()),
         "compose_spec drops its diagnostics"
     );
     assert_eq!(
@@ -406,7 +410,7 @@ fn every_spec_load_entry_point_carries_the_diagnostics() {
         from_text
             .diagnostics
             .blocking_names()
-            .contains(&"voronoi".to_string()),
+            .contains(&"rule".to_string()),
         "compose_spec_str drops its diagnostics"
     );
 
@@ -416,7 +420,7 @@ fn every_spec_load_entry_point_carries_the_diagnostics() {
         first
             .diagnostics
             .blocking_names()
-            .contains(&"voronoi".to_string()),
+            .contains(&"rule".to_string()),
         "live_spec drops its diagnostics"
     );
 
@@ -426,7 +430,7 @@ fn every_spec_load_entry_point_carries_the_diagnostics() {
         live_str
             .diagnostics()
             .blocking_names()
-            .contains(&"voronoi".to_string()),
+            .contains(&"rule".to_string()),
         "LiveDashboard::load_str drops its diagnostics"
     );
 
@@ -437,7 +441,7 @@ fn every_spec_load_entry_point_carries_the_diagnostics() {
         again
             .diagnostics
             .blocking_names()
-            .contains(&"voronoi".to_string()),
+            .contains(&"rule".to_string()),
         "a re-present must not silence the load's diagnostics"
     );
 

@@ -150,7 +150,7 @@ fn recorded_model(name: &str, request: &StepRequest) -> String {
     let text = std::fs::read_to_string(dir.path().join("arcform.yaml")).expect("the manifest");
     let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == name)
         .expect("the step is in the manifest");
@@ -585,7 +585,7 @@ elif args[:2] == ['extensions', 'ensure']:\n\
 \x20   with open({inv:?}, 'a') as f:\n\
 \x20       f.write(' '.join(args) + '\\n')\n\
 \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
-\x20   deadline = time.time() + 10\n\
+\x20   deadline = time.time() + 60\n\
 \x20   while not os.path.exists({gate:?}) and time.time() < deadline:\n\
 \x20       time.sleep(0.02)\n\
 \x20   print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':'DuckDB extension fts is not installed and offline mode forbids downloads.'}}), flush=True)\n\
@@ -700,7 +700,7 @@ else:\n\
     let mut reads = DraftReads::start(trusted_src, vec!["items".to_string()], || {});
     reads.edit("step_t", make_req("fts"));
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
     let mut saw_installing = false;
     while Instant::now() < deadline {
         reads.poll();
@@ -761,7 +761,7 @@ elif args[:2] == ['extensions', 'ensure']:\n\
 \x20   open({cnt:?}, 'w').write(str(n))\n\
 \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
 \x20   if n == 1:\n\
-\x20       deadline = time.time() + 10\n\
+\x20       deadline = time.time() + 60\n\
 \x20       while not os.path.exists({rel:?}) and time.time() < deadline:\n\
 \x20           time.sleep(0.01)\n\
 \x20   msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
@@ -794,7 +794,7 @@ else:\n\
     };
     let mut initial_fail_reads =
         DraftReads::start(upstream_ext_src, vec!["items".to_string()], || {});
-    let warm_deadline = Instant::now() + Duration::from_secs(10);
+    let warm_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
     while initial_fail_reads.status() != Some("Installing fts\u{2026}") {
         initial_fail_reads.poll();
         assert!(

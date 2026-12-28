@@ -1069,7 +1069,7 @@ fn read_confined_results(dir: &Path) -> Result<(PathBuf, RunSummary), ReportLoad
 
 fn guard_risk(manifest: &Manifest, name: &str) -> String {
     manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|step| step.name == name && step.check.is_some())
         .and_then(|step| step.risk.as_deref())
@@ -1843,7 +1843,7 @@ steps:
             column: "c".into(),
         }));
         assert!(!blocks_data_export(&PanelProblem::Unsupported(vec![
-            "waffleY".into()
+            "rule".into()
         ])));
         assert!(!blocks_data_export(&PanelProblem::Failed(
             "parse error".into()

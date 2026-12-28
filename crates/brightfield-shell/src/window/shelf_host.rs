@@ -218,12 +218,48 @@ pub(super) fn carve_shelf_band(
     band.set_channels(channels.clone());
     // A cell marks what is set on its channel: the dot, and a scale that is not
     // linear. A hero with no spec to read from has nothing set to mark.
-    let layer_profiles = layers
+    let active_table = layers
         .get(active_layer)
         .and_then(|l| l.table.as_deref())
-        .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
-        .map_or(table, Vec::as_slice);
-    let settings = hero_axis_settings(&charts.doc, active_layer, &channels, layer_profiles)
+        .map(str::to_owned);
+    let is_held_layer = active_table.as_deref().is_none_or(|name| {
+        charts
+            .shelf
+            .held_label
+            .as_deref()
+            .is_some_and(|held| names_held_table(name, held) || name.eq_ignore_ascii_case(held))
+    });
+    // Populate a secondary layer's profiles on demand when it is selected or
+    // restored so the band uses the secondary source immediately (before the
+    // picker opens) and never substitutes held-table profiles when unresolved.
+    let resolved_secondary: Vec<brightfield_engine::ColumnProfile> = if is_held_layer {
+        Vec::new()
+    } else if let Some(name) = active_table.as_deref() {
+        charts
+            .doc
+            .layer_table_profiles(name)
+            .map(<[brightfield_engine::ColumnProfile]>::to_vec)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let layer_profiles: &[brightfield_engine::ColumnProfile] = if is_held_layer {
+        table
+    } else {
+        resolved_secondary.as_slice()
+    };
+    let is_countries_join = !is_held_layer
+        && is_countries_join_table(active_table.as_deref(), charts.shelf.held_label.as_deref());
+    let facts = charts.doc.column_facts();
+    let col_marks = layer_column_marks(
+        layer_profiles,
+        is_held_layer,
+        is_countries_join,
+        facts.as_ref(),
+        charts.doc.catalogue(),
+    );
+    band.set_column_marks(col_marks);
+    let settings = hero_axis_settings(&charts.doc, active_layer, &channels, layer_profiles, None)
         .unwrap_or_default();
     charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
     band.set_settings(settings);
@@ -276,6 +312,144 @@ fn names_held_table(table: &str, held: &str) -> bool {
     table == crate::data_file::SOURCE || crate::chart_kinds::is_derived_source_of(table, held)
 }
 
+/// Compare two filesystem paths after resolving symlinks where possible, falling back to
+/// lexical absolute paths so `/var` and `/private/var` on macOS agree.
+fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| {
+        p.canonicalize()
+            .ok()
+            .or_else(|| std::path::absolute(p).ok())
+    };
+    matches!((norm(a), norm(b)), (Some(left), Some(right)) if left == right)
+}
+
+/// Whether `sql` has a `FROM` clause naming `table` (double-quoted or unquoted, case-insensitive),
+/// skipping single-quoted string literals and `--` line comments.
+fn sql_reads_from(sql: &str, table: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\'' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'\'' {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'f' | b'F'
+                if (i == 0 || !is_ident(bytes[i - 1]))
+                    && i + 4 <= bytes.len()
+                    && bytes[i..i + 4].eq_ignore_ascii_case(b"from")
+                    && (i + 4 == bytes.len() || !is_ident(bytes[i + 4])) =>
+            {
+                let mut j = i + 4;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    let start = j + 1;
+                    j = start;
+                    while j < bytes.len() {
+                        if bytes[j] == b'"' {
+                            if j + 1 < bytes.len() && bytes[j + 1] == b'"' {
+                                j += 2;
+                                continue;
+                            }
+                            let unescaped = sql[start..j].replace("\"\"", "\"");
+                            if unescaped.eq_ignore_ascii_case(table) {
+                                return true;
+                            }
+                            break;
+                        }
+                        j += 1;
+                    }
+                } else {
+                    let start = j;
+                    while j < bytes.len() && is_ident(bytes[j]) {
+                        j += 1;
+                    }
+                    if j > start && sql[start..j].eq_ignore_ascii_case(table) {
+                        return true;
+                    }
+                }
+                i += 4;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Whether the `data:` source named `source_name` in `spec` is actually backed by `held_file`
+/// (either directly as a `file:` entry, through the lone-file cast view `opened` over
+/// `opened_rows`, or through a derived view `<table>_derived` over the held source).
+fn source_backs_held_file(
+    spec: &brightfield_spec::ast::Spec,
+    base_dir: Option<&std::path::Path>,
+    source_name: &str,
+    held_label: Option<&str>,
+    held_file: &std::path::Path,
+) -> bool {
+    use brightfield_spec::ast::DataSourceKind;
+    let Some((_, entry)) = spec
+        .data
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(source_name))
+    else {
+        return true;
+    };
+    match &entry.kind {
+        DataSourceKind::File(path) => {
+            let p = std::path::Path::new(path);
+            let resolved = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                base_dir.map_or_else(|| p.to_path_buf(), |base| base.join(p))
+            };
+            same_file_path(&resolved, held_file)
+        }
+        DataSourceKind::Query(sql) | DataSourceKind::Shorthand(sql) => {
+            if source_name.eq_ignore_ascii_case(crate::data_file::SOURCE)
+                && sql_reads_from(sql, crate::data_file::ROWS)
+                && spec
+                    .data
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(crate::data_file::ROWS))
+            {
+                return source_backs_held_file(
+                    spec,
+                    base_dir,
+                    crate::data_file::ROWS,
+                    held_label,
+                    held_file,
+                );
+            }
+            if let Some(h) = held_label.filter(|h| {
+                crate::chart_kinds::is_derived_source_of(source_name, h) && sql_reads_from(sql, h)
+            }) {
+                return source_backs_held_file(spec, base_dir, h, held_label, held_file);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The editable layers of the hero plot, or empty when the hero has no
 /// editable live plot (e.g. a plot from a named chart or a still chart).
 ///
@@ -309,7 +483,7 @@ pub(super) fn hero_shelf_layers(doc: &ChartDoc) -> Vec<ShelfLayer> {
 
 /// [`hero_shelf_channels_for_layer`], read from the page `live` and `composed`
 /// draw: the page drawn, or the kept page a shelf preview replaced.
-fn page_shelf_channels_for_layer(
+pub(super) fn page_shelf_channels_for_layer(
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
     layer: usize,
@@ -339,6 +513,7 @@ fn hero_axis_settings(
     layer: usize,
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
+    preferences: Option<&std::collections::BTreeMap<String, crate::column_record::Prefer>>,
 ) -> Option<ChannelSettings> {
     page_axis_settings(
         doc,
@@ -347,17 +522,19 @@ fn hero_axis_settings(
         layer,
         channels,
         table,
+        preferences,
     )
 }
 
 /// [`hero_axis_settings`], read from the page `live` and `composed` draw.
-fn page_axis_settings(
+pub(super) fn page_axis_settings(
     doc: &ChartDoc,
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
     layer: usize,
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
+    preferences: Option<&std::collections::BTreeMap<String, crate::column_record::Prefer>>,
 ) -> Option<ChannelSettings> {
     let hero = composed.plots.get(HERO_PLOT)?;
     let (spec, plot_path) = match doc.pending_axis_row_spec(HERO_PLOT) {
@@ -375,7 +552,23 @@ fn page_axis_settings(
     };
     // The format the rule gives each axis's column from its type, which a format row
     // holding exactly it reads as auto.
-    let (x, y) = doc.rule_formats(HERO_PLOT, plot, channels);
+    let (x, y) = doc.rule_formats(HERO_PLOT, layer, plot, channels);
+    let (x_col, y_col) = doc.rule_columns(HERO_PLOT, layer, plot, channels);
+    let facts = doc.column_facts();
+    let x_prefer = x_col.as_deref().and_then(|col| {
+        let prefs = preferences?;
+        let col_facts = facts.get(col)?;
+        let kind = crate::column_format::FormatKind::of_storage(&col_facts.storage)?;
+        let current_prefer = prefs.get(col).and_then(|p| kind.of(p));
+        Some((col, kind, current_prefer))
+    });
+    let y_prefer = y_col.as_deref().and_then(|col| {
+        let prefs = preferences?;
+        let col_facts = facts.get(col)?;
+        let kind = crate::column_format::FormatKind::of_storage(&col_facts.storage)?;
+        let current_prefer = prefs.get(col).and_then(|p| kind.of(p));
+        Some((col, kind, current_prefer))
+    });
     Some(
         ChannelSettings::of_plot_profiled(
             spec,
@@ -389,6 +582,7 @@ fn page_axis_settings(
         .with_mark_layer(plot, layer, &hero.scales)
         .with_columns_counted(plot, layer, table)
         .with_rule_formats(x.as_deref(), y.as_deref())
+        .with_preference_offers(x_prefer, y_prefer)
         .with_rows_past(hero.rows_past),
     )
 }
@@ -550,12 +744,7 @@ impl MeridianApp {
     /// reads the held table, or the join of it to the countries a map draws,
     /// which keeps every column.
     fn holds_held_columns(&self, table: Option<&str>) -> bool {
-        let joined = |held: &str| {
-            table.is_some_and(|t| t.eq_ignore_ascii_case(&crate::boundaries::join_step(held)))
-        };
-        self.reads_held_table(table)
-            || joined(crate::data_file::SOURCE)
-            || self.held_label().is_some_and(joined)
+        self.reads_held_table(table) || is_countries_join_table(table, self.held_label())
     }
 
     /// The name the hero plot's marks read the table `label` by, or `None` where
@@ -573,11 +762,49 @@ impl MeridianApp {
             .find(|t| t.eq_ignore_ascii_case(label) || (held && names_held_table(t, label)))
     }
 
+    /// Whether the shelf's currently active layer reads the held table (or names no explicit
+    /// `from:` table) and its declared source actually resolves to the held table's file. Unlike
+    /// `active_layer_profiles()`, which falls back to `(held, true)` when another layer's source
+    /// cannot be profiled, and unlike a name-only `opened` check, this verifies the source entry
+    /// in `spec.data` against [`Self::column_record_file`]
+    /// (`second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unavailable`,
+    /// `second_layer_declaring_opened_for_another_file_offers_nothing`).
+    pub(super) fn active_layer_reads_held_table(&self) -> bool {
+        let layers = hero_shelf_layers(&self.charts.doc);
+        let active = self
+            .charts
+            .shelf
+            .active_layer
+            .min(layers.len().saturating_sub(1));
+        let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
+        if !self.reads_held_table(layer_table) {
+            return false;
+        }
+        let Some(name) = layer_table else {
+            return true;
+        };
+        let Some(held_file) = self.column_record_file() else {
+            return false;
+        };
+        let Some(live) = self.charts.doc.live_dashboard() else {
+            return false;
+        };
+        source_backs_held_file(
+            live.spec(),
+            live.base_dir(),
+            name,
+            self.held_label(),
+            &held_file,
+        )
+    }
+
     /// The column profiles for the shelf's currently active layer: the held
     /// table's profiles when the active layer reads the held table (or has no
     /// named `from:` table), and the cached/lazily-profiled table profiles when
     /// the active layer reads another table.
-    fn active_layer_profiles(&mut self) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
+    pub(super) fn active_layer_profiles(
+        &mut self,
+    ) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
         let layers = hero_shelf_layers(&self.charts.doc);
         let active = self
             .charts
@@ -630,6 +857,10 @@ impl MeridianApp {
             return;
         }
         let (table_profiles, _) = self.active_layer_profiles();
+        let prefs = self
+            .active_layer_reads_held_table()
+            .then(|| self.cached_column_preferences())
+            .flatten();
         let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
         };
@@ -640,6 +871,7 @@ impl MeridianApp {
             layer,
             &channels,
             &table_profiles,
+            prefs.as_deref(),
         );
         let marks = page_offered_marks_for_layer(live, composed, layer, &table_profiles);
         self.protocol
@@ -671,7 +903,17 @@ impl MeridianApp {
             return;
         }
         let (table_profiles, _) = self.active_layer_profiles();
-        let settings = hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
+        let prefs = self
+            .active_layer_reads_held_table()
+            .then(|| self.cached_column_preferences())
+            .flatten();
+        let settings = hero_axis_settings(
+            &self.charts.doc,
+            layer,
+            &channels,
+            &table_profiles,
+            prefs.as_deref(),
+        );
         let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
         if let Some(settings) = settings {
             self.protocol.doc.model.set_column_list_settings(settings);
@@ -738,12 +980,12 @@ impl MeridianApp {
             self.charts.shelf.holds = true;
             self.shelf_sync_list();
         }
-        // A click on a part of an axis is the same way in again, on that part's
-        // row. It is taken whether or not a band was drawn, so a request made on
-        // a frame the band was not drawn on is not held for a later one.
-        if let Some(hit) = self.charts.doc.take_axis_request() {
+        // A click on a part of the chart opens the Change section on it. It is
+        // taken whether or not a band was drawn, so a request made on a frame
+        // the band was not drawn on is not held for a later one.
+        if let Some(request) = self.charts.doc.take_part_request() {
             if last.is_some() {
-                self.shelf_open_axis(hit);
+                self.open_change(request);
             }
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
@@ -788,7 +1030,7 @@ impl MeridianApp {
         while at < events.len() {
             if self.protocol.doc.model.column_list().is_some() {
                 let reports = self.protocol.doc.model.feed_column_list(&events[at..]);
-                self.shelf_apply(reports);
+                self.shelf_apply(ctx, reports);
                 fed = true;
                 break;
             }
@@ -828,7 +1070,7 @@ impl MeridianApp {
         if !fed && self.protocol.doc.model.column_list().is_some() {
             let reports = self.protocol.doc.model.feed_column_list(&[]);
             if !reports.is_empty() {
-                self.shelf_apply(reports);
+                self.shelf_apply(ctx, reports);
                 ctx.request_repaint();
             }
         }
@@ -850,49 +1092,6 @@ impl MeridianApp {
             }
             ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, typing)));
         }
-    }
-
-    /// **Open the settings of the axis a click landed on, on the row its part
-    /// belongs to**: the title to `title`, the tick labels to `format`, the axis
-    /// line to `range`. It is the way `x` or `y`, `Tab` and the `j`s down to the
-    /// row would go: the pane is focused, the band holds the keys and has the
-    /// channel's cell open, and the list is turned to the settings with its
-    /// cursor on the row. A preview of a column belongs to the columns, so it is
-    /// backed out of, as `Tab` backs it out. The list is the card hung from the
-    /// cell.
-    fn shelf_open_axis(&mut self, hit: crate::pipeline::AxisHit) {
-        use brightfield_render::channel::Channel;
-        let channel = match hit.channel {
-            Channel::X => ShelfChannel::X,
-            Channel::Y => ShelfChannel::Y,
-            _ => return,
-        };
-        let row = match hit.part {
-            crate::pipeline::AxisPart::Title => crate::shelf::TITLE_ROW,
-            crate::pipeline::AxisPart::Labels => crate::shelf::FORMAT_ROW,
-            crate::pipeline::AxisPart::Line => crate::shelf::RANGE_ROW,
-        };
-        if !self.shelf_go_to(channel) {
-            return;
-        }
-        if self.protocol.doc.model.open_column_list_on_row(row) {
-            self.charts.doc.drop_shelf_preview();
-        }
-    }
-
-    /// **Open `channel`'s cell on the shelf**, as its key does from the band:
-    /// the hero pane is focused, the band holds the keys, and the cell's list
-    /// opens. `false` when no band has been drawn to open it on.
-    pub(super) fn shelf_go_to(&mut self, channel: ShelfChannel) -> bool {
-        let Some(band) = self.charts.shelf.band.as_mut() else {
-            return false;
-        };
-        band.activate(channel);
-        self.ws_mut().set_focus(PaneKey::new(CHART));
-        self.charts.shelf.holds = true;
-        self.charts.shelf.opened_this_frame = true;
-        self.shelf_sync_list();
-        true
     }
 
     /// A bare key while the band has the keys and no list is open.
@@ -961,8 +1160,34 @@ impl MeridianApp {
                             list_cols,
                         );
                     }
-                    let settings =
-                        hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
+                    let active_table = hero_shelf_layers(&self.charts.doc)
+                        .get(layer)
+                        .and_then(|l| l.table.clone());
+                    let is_countries_join = !is_held
+                        && is_countries_join_table(active_table.as_deref(), self.held_label());
+                    let facts = self.charts.doc.column_facts();
+                    let col_marks = layer_column_marks(
+                        &table_profiles,
+                        is_held,
+                        is_countries_join,
+                        facts.as_ref(),
+                        self.charts.doc.catalogue(),
+                    );
+                    self.protocol
+                        .doc
+                        .model
+                        .set_column_list_column_marks(col_marks);
+                    let prefs = self
+                        .active_layer_reads_held_table()
+                        .then(|| self.cached_column_preferences())
+                        .flatten();
+                    let settings = hero_axis_settings(
+                        &self.charts.doc,
+                        layer,
+                        &channels,
+                        &table_profiles,
+                        prefs.as_deref(),
+                    );
                     let marks =
                         hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
                     if let Some(settings) = settings {
@@ -1004,7 +1229,7 @@ impl MeridianApp {
     ///   ([`ChartDoc::preview_axis_row`]), and of the previews in one batch the
     ///   last is the one drawn; the field emptied, refused or dropped by `Esc`
     ///   backs the preview out, and `Enter` keeps the value as a step is kept.
-    fn shelf_apply(&mut self, reports: Vec<ListReport>) {
+    fn shelf_apply(&mut self, ctx: &egui::Context, reports: Vec<ListReport>) {
         if self.charts.shelf.band.is_none() {
             return;
         }
@@ -1027,6 +1252,9 @@ impl MeridianApp {
         // The last typed-row preview of the batch: `Some(None)` takes the preview
         // back, `None` leaves the page as it is.
         let mut previewed: Option<Option<RowEdit>> = None;
+        // An accepted offer beneath the format row to keep the axis format as
+        // the column's recorded preference.
+        let mut prefer_format: Option<crate::shelf::FormatPreferenceOffer> = None;
         for report in reports {
             match report {
                 ListReport::Moved(column) => {
@@ -1102,6 +1330,11 @@ impl MeridianApp {
                     moved = None;
                     previewed = Some(None);
                 }
+                ListReport::PreferFormat(offer) => {
+                    moved = None;
+                    previewed = None;
+                    prefer_format = Some(offer);
+                }
             }
         }
         match previewed {
@@ -1134,6 +1367,9 @@ impl MeridianApp {
         if rewrote {
             self.rebind_shelf();
         }
+        if let Some(offer) = prefer_format {
+            self.keep_axis_format_preference(ctx, offer);
+        }
         if close {
             self.protocol.doc.model.close_column_list();
         }
@@ -1141,7 +1377,7 @@ impl MeridianApp {
 
     /// Hand every key back to the pane: the band's cell closes, its list closes,
     /// a column it was previewing is backed out of, and the band lets go.
-    fn shelf_release(&mut self) {
+    pub(super) fn shelf_release(&mut self) {
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.leave();
         }
@@ -1151,7 +1387,9 @@ impl MeridianApp {
         let pinned_by_bench = self.charts.doc.bench_preview_pinned();
         #[cfg(not(feature = "bench-hooks"))]
         let pinned_by_bench = false;
-        if !pinned_by_bench {
+        // This runs each frame the chart is not in focus, so what the Change
+        // section is drawing stays; the shelf's own goes while it has the keys.
+        if !pinned_by_bench && (self.charts.change.is_none() || self.charts.shelf.holds) {
             self.charts.doc.drop_shelf_preview();
         }
         if self.charts.shelf.holds {
@@ -1681,6 +1919,39 @@ impl MeridianApp {
     }
 }
 
+/// Whether `table` names the countries join step (`<held>_countries` or
+/// `opened_countries`), which carries the held table's columns alongside
+/// boundary columns added by the join.
+fn is_countries_join_table(table: Option<&str>, held_label: Option<&str>) -> bool {
+    let joined = |held: &str| {
+        table.is_some_and(|t| t.eq_ignore_ascii_case(&crate::boundaries::join_step(held)))
+    };
+    joined(crate::data_file::SOURCE) || held_label.is_some_and(joined)
+}
+
+/// Build the shared [`crate::column_mark::ColumnMarkIndex`] for a shelf layer's
+/// band and column picker: held layers receive full document facts, countries
+/// join layers enrich matching held columns without injecting absent columns or
+/// altering join-added columns, and unrelated tables resolve from their own
+/// profiles.
+fn layer_column_marks(
+    profiles: &[brightfield_engine::ColumnProfile],
+    is_held_layer: bool,
+    is_countries_join: bool,
+    facts: &crate::column_header::ColumnBandFacts,
+    catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
+) -> crate::column_mark::ColumnMarkIndex {
+    if is_held_layer {
+        crate::column_mark::ColumnMarkIndex::from_profiles(profiles, Some(facts), catalogue)
+    } else if is_countries_join {
+        crate::column_mark::ColumnMarkIndex::from_profiles_matching_facts(
+            profiles, facts, catalogue,
+        )
+    } else {
+        crate::column_mark::ColumnMarkIndex::from_profiles(profiles, None, catalogue)
+    }
+}
+
 /// Draw the Add layer modal body: instructions, a bounded scrollable list of
 /// Protocol tables, and the confirm button. Double-clicking a row or clicking
 /// Add layer confirms immediately.
@@ -1721,4 +1992,122 @@ fn add_layer_body(ui: &mut egui::Ui, sheet: &mut AddLayerSheet) -> bool {
         confirmed = true;
     }
     confirmed
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
+    use meridian_design::semantic::ColumnKind;
+
+    use super::*;
+    use crate::column_header::ColumnBandFacts;
+    use crate::one_step::facts_of_column;
+
+    fn stub_profile(name: &str, ty: &str, semantic: SemanticType) -> ColumnProfile {
+        ColumnProfile {
+            name: name.to_owned(),
+            type_name: ty.to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 4,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic,
+            top: None,
+            moments: None,
+            temporal: None,
+            top_values: Vec::new(),
+            example: None,
+        }
+    }
+
+    #[test]
+    fn countries_join_layer_marks_preserve_held_finetype_labels_and_isolate_join_columns() {
+        assert!(is_countries_join_table(
+            Some("sales_countries"),
+            Some("sales")
+        ));
+        assert!(is_countries_join_table(
+            Some("opened_countries"),
+            Some("sales")
+        ));
+        assert!(!is_countries_join_table(Some("benchmarks"), Some("sales")));
+
+        let facts = ColumnBandFacts::new(&[
+            facts_of_column(&stub_profile(
+                "country",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "geography.location.country".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&stub_profile(
+                "recorded_on",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "datetime.date.iso".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&stub_profile(
+                "held_only_dropped",
+                "DOUBLE",
+                SemanticType::Unlabelled,
+            )),
+        ]);
+
+        // Unlabelled live-session profiles for `<held>_countries` (no FineType labels)
+        // plus a join-added `geom` and `iso_a3` column.
+        let join_profiles = vec![
+            stub_profile("country", "VARCHAR", SemanticType::NotAsked),
+            stub_profile("recorded_on", "VARCHAR", SemanticType::NotAsked),
+            stub_profile("iso_a3", "VARCHAR", SemanticType::NotAsked),
+            stub_profile("geom", "GEOMETRY", SemanticType::NotAsked),
+        ];
+
+        let join_marks = layer_column_marks(&join_profiles, false, true, &facts, None);
+        assert_eq!(
+            join_marks.get("country").expect("country").kind,
+            Some(ColumnKind::Place),
+            "held country column on countries join keeps Place kind"
+        );
+        assert_eq!(
+            join_marks.get("country").expect("country").glyph.name(),
+            "map-pin"
+        );
+        assert_eq!(
+            join_marks.get("recorded_on").expect("recorded_on").kind,
+            Some(ColumnKind::DateTime),
+            "held date VARCHAR column on countries join keeps DateTime kind"
+        );
+        assert_eq!(
+            join_marks.get("iso_a3").expect("iso_a3").kind,
+            Some(ColumnKind::Words),
+            "join-added VARCHAR column resolves from storage without borrowing held facts"
+        );
+        assert_eq!(
+            join_marks.get("geom").expect("geom").kind,
+            None,
+            "join-added unlabelled GEOMETRY column resolves from storage as neutral"
+        );
+        assert!(
+            join_marks.get("held_only_dropped").is_none(),
+            "held columns absent from join profiles are not injected"
+        );
+
+        // Unrelated table with a same-named `country` column must not borrow held facts.
+        let other_marks = layer_column_marks(&join_profiles, false, false, &facts, None);
+        assert_eq!(
+            other_marks.get("country").expect("country").kind,
+            Some(ColumnKind::Words)
+        );
+        assert_eq!(
+            other_marks.get("recorded_on").expect("recorded_on").kind,
+            Some(ColumnKind::Words)
+        );
+    }
 }

@@ -423,6 +423,36 @@ fn run_begin_always_passes_no_download_assets_and_never_downloads_silently() {
     );
 }
 
+/// A preview reads this refusal by its words and by the record it does not leave
+/// (`preview_writes::past_a_missing_pack`), so both are held to what the pinned arc does.
+#[test]
+fn a_run_arc_refuses_for_a_missing_pack_says_so_in_these_words() {
+    let bytes = vec![b'a'; 64];
+    let server = LocalHttpServer::start(vec![("/tiny.bin".to_string(), bytes.clone())]);
+    let catalogue = json!([single_file_pack(
+        server.url("/tiny.bin"),
+        "tiny-pack",
+        "rolling",
+        "2026-01",
+        "tiny.bin",
+        &bytes,
+    )]);
+    let manifest = probe_manifest("tiny-pack", "");
+    let ws = FixtureWorkspace::new(&catalogue, Some(&manifest));
+
+    let finished = Run::begin(&runner(), &ws.proto, || {}).wait();
+
+    assert!(!finished.succeeded, "{}", finished.log);
+    assert!(
+        finished
+            .log
+            .contains(brightfield_shell::preview_writes::ARC_REFUSES_A_DOWNLOAD),
+        "arc's refusal is worded otherwise:\n{}",
+        finished.log
+    );
+    assert_eq!(finished.record, None, "arc refuses before its first step");
+}
+
 #[test]
 fn preflight_job_parses_missing_packs_and_free_bytes() {
     let small = vec![b's'; 512];

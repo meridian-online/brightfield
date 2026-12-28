@@ -144,7 +144,17 @@ fn every_explorer_operator_arc_holds_has_a_keys_entry_and_catalogue_words() {
         .iter()
         .map(|(_, _, entry)| entry.longname.to_string())
         .collect();
-    let expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    // `html_link_discover` is described, checked, recorded, and run by the
+    // pinned arc even though arc keeps `explorer_facing: false` until a later
+    // catalogue bump; verify arc describes it and allow it beside the listing.
+    let mut expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    if declared_verbs.contains("op-html-link-discover")
+        && !expected_verbs.contains("op-html-link-discover")
+    {
+        operation::describe_operator(&runner(), "html_link_discover")
+            .expect("arc describes html_link_discover");
+        expected_verbs.insert("op-html-link-discover".to_string());
+    }
     assert_eq!(
         declared_verbs, expected_verbs,
         "brightfield-keys operator entries must match arc's explorer-facing operators"
@@ -262,8 +272,11 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         binding_specs: &[],
         defaults: empty_registry_test_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: registry_test_step_name,
         follow: None,
+        notes: None,
     };
     static TEST_FETCH: OperatorUi = OperatorUi {
         op_name: "http_fetch",
@@ -275,8 +288,11 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         binding_specs: &[],
         defaults: empty_registry_test_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: registry_test_step_name,
         follow: None,
+        notes: None,
     };
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE, &TEST_FETCH];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
@@ -331,8 +347,8 @@ fn each_built_operation_is_filed_under_its_stage() {
     for ui in operation_ui::built() {
         let stage = match ui.long_name {
             "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
-            | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
-            | "read-html-table" => Stage::Connect,
+            | "read-elements" | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet"
+            | "read-xml" | "read-html-table" => Stage::Connect,
             "join-tables"
             | "append-rows"
             | "join-positional"
@@ -353,7 +369,8 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "classify-neighbours"
             | "resample-series"
             | "tokenise-text" => Stage::Model,
-            "write-file" | "write-delimited" | "write-json" | "write-columnar" => Stage::Publish,
+            "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
+            | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Stage::Publish,
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);
@@ -575,6 +592,10 @@ fn every_place_names_an_operation_by_its_title() {
         let title = expected_title(ui.long_name);
         let start = ui.starts.first().copied().unwrap_or(Start::Cell);
         start_when_described(&mut win, ui, start, Some("house_age"));
+        if win.app.open_overlay() == Some("destination") {
+            win.key(egui::Key::Enter);
+            win.settle();
+        }
         if win.app.spine_pick().is_some() {
             // Wait for the second table's columns, then take it to open the form.
             for _ in 0..200 {

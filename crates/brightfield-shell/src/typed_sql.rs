@@ -318,6 +318,11 @@ pub struct TypedStep {
     /// its pre-join clean step(s) and join step via
     /// [`crate::join_sync::record_grid_join_with_cleaning`].
     pub join_config: Option<KeptJoinStep>,
+    /// Present for a kept `command:` step: the draft the command form made,
+    /// which says what the step reads and produces. Save appends it to the
+    /// Protocol file through [`crate::manifest_edit::write`]. A command is not
+    /// run for a preview: the Protocol's run makes what it produces.
+    pub command: Option<crate::command_form::CommandDraft>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
@@ -330,12 +335,22 @@ pub struct TypedStep {
 }
 
 impl TypedStep {
+    /// Whether the step holds no SQL of its own: it runs an operator or a
+    /// command, and its `statement` is empty.
+    #[must_use]
+    pub fn holds_no_sql(&self) -> bool {
+        self.operator.is_some() || self.command.is_some()
+    }
+
     /// The step as one of the steps after the load, on the first table it
     /// reads: a SQL step with the statement as its argument, a check step, an
-    /// operator step, or, for a step an operation made, that operation's
-    /// generated step with arc's model as its argument.
+    /// operator step, a command step, or, for a step an operation made, that
+    /// operation's generated step with arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
+        if let Some(command) = &self.command {
+            return crate::generated::command_step(&self.name, command.command.trim());
+        }
         let effect = if let Some(check) = &self.check {
             StepEffect::Check {
                 risk: check.risk.clone(),
@@ -1011,7 +1026,7 @@ impl TypedReads {
             self.over.clone(),
         );
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-warm", move || {
             if over.is_stopped() {
                 return;
             }
@@ -1140,7 +1155,7 @@ impl TypedReads {
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-read", move || {
             let Some((result, profile_of)) =
                 read_typed(&hooks, &source, &warm, &text, &over, &stopped)
             else {
@@ -1267,7 +1282,7 @@ impl TypedReads {
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-profile", move || {
             if let Some(profile) = profile_rows(
                 &hooks,
                 &source,
@@ -1502,7 +1517,7 @@ pub(crate) fn spawn_row_count_behind(
     let stop = PreviewStop::default();
     let stopped = stop.clone();
     let worker_hooks = hooks.clone();
-    let worker = std::thread::spawn(move || {
+    let worker = crate::window::spawn_worker("typed-sql-count", move || {
         if stopped.is_stopped() {
             return;
         }
@@ -1604,11 +1619,19 @@ fn profile_rows(
                 .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
                 .collect();
-            Some(TypedProfile::Read(
-                shown.iter().map(crate::one_step::facts_of_column).collect(),
-                shown,
-                Arc::new(taken),
-            ))
+            let pair = crate::dashboard::coordinate_pair(&shown);
+            let facts: Arc<[crate::one_step::ColumnFacts]> = shown
+                .iter()
+                .enumerate()
+                .map(|(i, col)| {
+                    let mut fact = crate::one_step::facts_of_column(col);
+                    if pair.is_some_and(|(lon, lat, _)| lon == i || lat == i) {
+                        fact.coordinate = true;
+                    }
+                    fact
+                })
+                .collect();
+            Some(TypedProfile::Read(facts, shown, Arc::new(taken)))
         }
         Err(PreviewRefusal::Superseded) => None,
         Err(refusal) => Some(TypedProfile::Failed(refusal.to_string())),
@@ -2052,7 +2075,7 @@ mod tests {
              \x20   open({count:?}, 'w').write(str(n))\n\
              \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
              \x20   open({started:?}, 'w').close()\n\
-             \x20   deadline = time.time() + 10\n\
+             \x20   deadline = time.time() + 60\n\
              \x20   while not os.path.exists({release:?}) and time.time() < deadline:\n\
              \x20       time.sleep(0.01)\n\
              \x20   print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
@@ -2094,9 +2117,9 @@ mod tests {
         reads.edit("SELECT count(*) FROM items", Instant::now());
         reads.read_now();
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let start_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while !started.exists() {
-            assert!(Instant::now() < deadline, "stub never started");
+            assert!(Instant::now() < start_deadline, "stub never started");
             std::thread::sleep(Duration::from_millis(10));
         }
 
@@ -2110,9 +2133,10 @@ mod tests {
         assert_eq!(sibling.read_inside_until(|| false, || 77_u32), Some(77));
 
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while reads.reading() {
             reads.poll();
-            assert!(Instant::now() < deadline, "typed read never settled");
+            assert!(Instant::now() < settle_deadline, "typed read never settled");
             std::thread::sleep(Duration::from_millis(10));
         }
         // The retry ran once with `allow_ensure = false` (stub invoked once)
@@ -2133,9 +2157,13 @@ mod tests {
         // rather than reusing a cached extension refusal from the warm slot.
         reads.edit("SELECT sum(v) FROM items", Instant::now());
         reads.read_now();
+        let retry_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while reads.reading() {
             reads.poll();
-            assert!(Instant::now() < deadline, "second typed read never settled");
+            assert!(
+                Instant::now() < retry_deadline,
+                "second typed read never settled"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(

@@ -3,6 +3,7 @@
 //! row, as Observable Plot's `filter` channel works.
 
 use crate::ast::{Mark, SpecValue, ValueOrParamRef};
+use crate::transform::takes_aggregate;
 use crate::vocab::MarkKind;
 
 /// The mark option key for per-row draw-time filtering.
@@ -84,12 +85,24 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
 /// a mark's `filter:` option is honoured.
 #[must_use]
 pub fn mark_is_aggregating(mark: &Mark) -> bool {
-    let has_agg = |key: &str| {
-        matches!(
-            mark.options.get(key),
-            Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
-        )
+    let aggregates = |value: Option<&ValueOrParamRef<SpecValue>>| match value {
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => true,
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => computed.expr.aggregates(),
+        _ => false,
     };
+    let has_agg = |key: &str| aggregates(mark.options.get(key));
+    // A computed channel groups the mark's rows when it is an aggregate, or
+    // stands beside one, on any mark that does not make its own groups.
+    let computed = mark
+        .options
+        .values()
+        .any(|value| matches!(value, ValueOrParamRef::Value(SpecValue::Transform(_))));
+    if computed
+        && takes_aggregate(mark.kind, "y")
+        && mark.options.values().any(|value| aggregates(Some(value)))
+    {
+        return true;
+    }
     let has_plain_col = |key: &str| {
         matches!(
             mark.options.get(key),
@@ -217,6 +230,31 @@ mod tests {
         assert!(
             bare_param_warnings.is_empty(),
             "warnings: {bare_param_warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_filter_beside_computed_channels_is_read_unless_they_group_the_rows() {
+        let dot = |y: &str| {
+            first_mark(&format!(
+                "plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: a\n    y: {y}\n    filter: {{ sql: a > 1 }}\n"
+            ))
+        };
+        let (by_row, warnings) = dot("{ sql: b * 2 }");
+        assert_eq!(
+            resolve_mark_filter(&by_row),
+            Some(MarkFilter::Expression("a > 1".to_string()))
+        );
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+
+        let (grouped, warnings) = dot("{ sql: sum(b) / 2 }");
+        assert_eq!(resolve_mark_filter(&grouped), None);
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::UnconsumedMarkOption { key, .. } if key == "filter"
+            )),
+            "a filter the grouped rows do not carry must be said: {warnings:?}"
         );
     }
 

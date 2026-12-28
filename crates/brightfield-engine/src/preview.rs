@@ -143,6 +143,8 @@ pub enum LocalReader {
     Xml,
     /// `read-log`, over DuckDB's own `read_text`.
     Log,
+    /// `read-elements`, over DuckDB's own `read_text` with `webbed` loaded pre-lock.
+    Elements,
 }
 
 impl LocalReader {
@@ -154,6 +156,7 @@ impl LocalReader {
             Self::Ods => "read-ods",
             Self::Xml => "read-xml",
             Self::Log => "read-log",
+            Self::Elements => "read-elements",
         }
     }
 
@@ -164,7 +167,7 @@ impl LocalReader {
             Self::Yaml => "read_yaml",
             Self::Ods => "read_sheet",
             Self::Xml => "read_xml",
-            Self::Log => "read_text",
+            Self::Log | Self::Elements => "read_text",
         }
     }
 }
@@ -302,6 +305,13 @@ impl PreviewStop {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Clone the underlying atomic flag so crates without a dependency on
+    /// `brightfield-engine` can observe cancellation.
+    #[must_use]
+    pub fn raw_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
     }
 }
 
@@ -688,10 +698,7 @@ fn page_of_table(
         }
         _ => crate::unordered_window_sql(&rows_sql, 0, limit),
     };
-    let mut statement = conn.prepare(&sql).map_err(refused)?;
-    let arrow = statement.query_arrow(duckdb::params![]).map_err(refused)?;
-    let schema = arrow.get_schema();
-    let mut batches: Vec<RecordBatch> = arrow.collect();
+    let (schema, mut batches) = crate::query_arrow_batches(conn, &sql).map_err(refused)?;
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));
     }
@@ -2381,7 +2388,7 @@ impl WarmPreview {
                             Some(e) => refused(e),
                             None => PreviewRefusal::Engine(no_table_of_its_name(target)),
                         })?;
-                        warm_page_of(&self.conn, target, None, limit, &refused).map(Some)
+                        warm_page_of_in_tx(&self.conn, target, None, limit, &refused).map(Some)
                     }
                     None => Ok(None),
                 }
@@ -3239,12 +3246,36 @@ pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>,
 }
 
 /// Read the preview page, total row count, optional input row count, and
-/// per-column missing counts of `table` on `conn`.
+/// per-column missing counts of `table` on an autocommit `conn`.
 pub(crate) fn warm_page_of(
     conn: &Connection,
     table: &str,
     on: Option<&str>,
     limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<WarmPage, PreviewRefusal> {
+    warm_page_of_inner(conn, table, on, limit, false, refused)
+}
+
+/// Same as [`warm_page_of`], for callers that already hold an open DuckDB
+/// transaction (such as [`WarmPreview::read_ddl`] and
+/// [`WarmPreview::preview_step_script`]).
+pub(crate) fn warm_page_of_in_tx(
+    conn: &Connection,
+    table: &str,
+    on: Option<&str>,
+    limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<WarmPage, PreviewRefusal> {
+    warm_page_of_inner(conn, table, on, limit, true, refused)
+}
+
+fn warm_page_of_inner(
+    conn: &Connection,
+    table: &str,
+    on: Option<&str>,
+    limit: u64,
+    in_tx: bool,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<WarmPage, PreviewRefusal> {
     let count = |name: &str| -> Result<u64, PreviewRefusal> {
@@ -3290,12 +3321,13 @@ pub(crate) fn warm_page_of(
             missing.push((column, u64::try_from(nulls).unwrap_or(0)));
         }
     }
-    let mut statement = conn
-        .prepare(&format!("SELECT * FROM {} LIMIT {limit}", quote(table)))
-        .map_err(refused)?;
-    let arrow = statement.query_arrow(duckdb::params![]).map_err(refused)?;
-    let schema = arrow.get_schema();
-    let mut batches: Vec<RecordBatch> = arrow.collect();
+    let page_sql = format!("SELECT * FROM {} LIMIT {limit}", quote(table));
+    let (schema, mut batches) = if in_tx {
+        crate::query_arrow_batches_in_tx(conn, &page_sql)
+    } else {
+        crate::query_arrow_batches(conn, &page_sql)
+    }
+    .map_err(refused)?;
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));
     }
@@ -4389,10 +4421,11 @@ ORDER BY matched.filename, line_number;
                 LocalReader::Ods,
                 LocalReader::Xml,
                 LocalReader::Log,
+                LocalReader::Elements,
             ]
             .into_iter()
-            .filter(|other| *other != reader)
             .map(LocalReader::function)
+            .filter(|f| *f != reader.function())
             .chain(["read_csv", "read_blob", "delta_scan"]);
             for function in others {
                 let swapped = format!(
@@ -4416,6 +4449,79 @@ ORDER BY matched.filename, line_number;
             let why = reader_refusal(&conn, reader, &scalar, path, &loaded);
             assert!(why.contains("disallowed external function"), "{why}");
         }
+    }
+
+    #[test]
+    fn local_reader_preview_admits_read_elements_html_and_xml_models() {
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let path = Path::new("/protocols/p/raw/page.html");
+        let loaded = BTreeSet::from(["webbed".to_owned()]);
+        let html_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, content AS text\n\
+               FROM read_text('{p}')\n\
+             ), found AS (\n\
+               SELECT file, text, unnest(range(1, html_extract_text(text, 'count(//tr)')[1]::BIGINT + 1)) AS position\n\
+               FROM files\n\
+             )\n\
+             SELECT\n\
+               html_extract_text(found.text, '(//tr)[' || found.position || ']/td[1]')[1] AS \"label\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = path.display()
+        );
+        let validated = validate_local_file_model(
+            &conn,
+            "t",
+            &html_model,
+            &[LocalReader::Elements.function()],
+            path,
+            &loaded,
+        )
+        .expect("html read-elements model validates");
+        assert_eq!(validated.reader_arg, path.to_string_lossy());
+
+        let xml_path = Path::new("/protocols/p/raw/items.xml");
+        let xml_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, CASE WHEN xml_valid(content) THEN content ELSE error(filename || ' is not well-formed XML') END AS text\n\
+               FROM (SELECT filename, regexp_replace(content, '^\\x{{FEFF}}?(<\\?xml[^>]*?)\\s+encoding\\s*=\\s*(\"[^\"]*\"|''[^'']*'')', '\\1') AS content FROM read_text('{p}'))\n\
+             ), found AS (\n\
+               SELECT file, generate_subscripts(elements, 1) AS position, unnest(elements) AS element\n\
+               FROM (SELECT file, xml_extract_elements(text, '//item') AS elements FROM files)\n\
+             )\n\
+             SELECT\n\
+               xml_extract_text(found.element, '/*/name')[1] AS \"name\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = xml_path.display()
+        );
+        let validated_xml = validate_local_file_model(
+            &conn,
+            "t",
+            &xml_model,
+            &[LocalReader::Elements.function()],
+            xml_path,
+            &loaded,
+        )
+        .expect("xml read-elements model validates");
+        assert_eq!(validated_xml.reader_arg, xml_path.to_string_lossy());
+
+        // Without webbed loaded, the `LOAD webbed;` line is refused.
+        let why = reader_refusal(
+            &conn,
+            LocalReader::Elements,
+            &html_model,
+            path,
+            &BTreeSet::new(),
+        );
+        assert!(why.contains("must open with"), "{why}");
     }
 
     #[test]

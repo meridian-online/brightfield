@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::{MarkData, SpecValue};
+use brightfield_spec::ast::{selections_holding, MarkData, SpecValue};
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::emit::collect_marks;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
@@ -202,9 +202,31 @@ impl Session {
         predicate: Predicate,
     ) {
         let single = self.is_single(name);
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| !single && p != &contributor);
-        entries.push((contributor, predicate));
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || (!single && path != &contributor));
+        self.contributions
+            .push((name.to_string(), contributor, predicate));
+        self.refresh_holders(name);
+    }
+
+    /// Work out again what `name` and each selection that includes it hold: the
+    /// clauses given to it and to each selection it includes, the newest last.
+    /// One plot may hold a clause in two of them, and each is kept.
+    fn refresh_holders(&mut self, name: &str) {
+        for holder in selections_holding(&self.spec.params, name) {
+            let mut entries: Vec<(ComponentPath, Predicate)> = self
+                .contributions
+                .iter()
+                .filter(|(origin, _, _)| {
+                    selections_holding(&self.spec.params, origin).contains(&holder)
+                })
+                .map(|(_, path, predicate)| (path.clone(), predicate.clone()))
+                .collect();
+            if self.is_single(&holder) {
+                entries.drain(..entries.len().saturating_sub(1));
+            }
+            self.selection_state.insert(holder, entries);
+        }
     }
 
     /// Whether the selection `name` holds one clause at a time, so that one
@@ -235,12 +257,14 @@ impl Session {
     /// interaction published it.
     pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
         let single = self.is_single(name);
-        let Some(entries) = self.selection_state.get_mut(name) else {
-            return false;
-        };
-        let held = entries.len();
-        entries.retain(|(p, _)| !single && p != &contributor);
-        entries.len() < held
+        let before = self.contributions.len();
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || (!single && path != &contributor));
+        let held = self.contributions.len() < before;
+        if held {
+            self.refresh_holders(name);
+        }
+        held
     }
 
     /// Parse a two-number finite `[lo, hi]` parameter value as
@@ -285,13 +309,30 @@ impl Session {
             }
             self.invalidate_derived_state();
         }
+        if self.facts_follow(name) {
+            self.read_source_facts();
+        }
+    }
+
+    /// Whether what the session has read about its tables may change with the
+    /// param `name`: a mark reads the table it names, or a bin or a grid is cut
+    /// over an expression that holds a param, which may now name another column.
+    fn facts_follow(&self, name: &str) -> bool {
         let names_a_table = collect_marks(&self.spec).iter().any(|mark| {
             matches!(&mark.data, Some(MarkData::From { source, .. })
                 if brightfield_spec::ast::table_param(source) == Some(name))
         });
-        if names_a_table {
-            self.read_source_facts();
-        }
+        let cut_by_a_param =
+            |cut: Vec<(String, String)>| cut.iter().any(|(_, value)| value.contains('$'));
+        names_a_table
+            || cut_by_a_param(brightfield_sql::bins::binned_operands(
+                &self.spec,
+                &self.source_facts,
+            ))
+            || cut_by_a_param(brightfield_sql::lower::grid_operands(
+                &self.spec,
+                &self.source_facts,
+            ))
     }
 
     /// Re-execute all marks subscribing to the named parameter.
@@ -1002,8 +1043,8 @@ plot:
     #[test]
     fn partial_failure_mixed_ok_err() {
         // Two marks subscribe to "brush" via filterBy. Dot is supported by
-        // SimpleLowerer (Ok), voronoi is not (Err). Each mark is dispatched
-        // independently — voronoi's failure must not prevent dot from succeeding.
+        // SimpleLowerer (Ok), rule is not (Err). Each mark is dispatched
+        // independently — rule's failure must not prevent dot from succeeding.
         let yaml = r#"
 params:
   brush:
@@ -1017,7 +1058,7 @@ plot:
     data: { from: t, filterBy: $brush }
     x: x
     y: y
-  - mark: voronoi
+  - mark: rule
     data: { from: t, filterBy: $brush }
     x: x
     y: y
@@ -1047,7 +1088,7 @@ plot:
         let ok_count = results.iter().filter(|(_, r)| r.is_ok()).count();
         let err_count = results.iter().filter(|(_, r)| r.is_err()).count();
         assert_eq!(ok_count, 1, "dot should succeed via SimpleLowerer");
-        assert_eq!(err_count, 1, "voronoi should fail (UnsupportedMark)");
+        assert_eq!(err_count, 1, "rule should fail (UnsupportedMark)");
 
         // The successful mark should have returned data (2 rows from inline source).
         let (_, ok_result) = results.iter().find(|(_, r)| r.is_ok()).unwrap();
@@ -1593,7 +1634,7 @@ plot:
     /// partial failure — strengthens the v2 case by naming the
     /// EngineError discriminant, the lowerer registration scheme, and the
     /// param_state assertion. Two marks subscribe to $brush via the same
-    /// edge (data.filterBy): one dot (registered lowerer → Ok) and one voronoi
+    /// edge (data.filterBy): one dot (registered lowerer → Ok) and one rule
     /// (no registered lowerer → Err with EmitFailed { cause: UnsupportedMark }).
     /// The walk continues across mixed Ok/Err and updates param_state.
     #[test]
@@ -1610,7 +1651,7 @@ plot:
     data: { from: t, filterBy: $brush }
     x: x
     y: y
-  - mark: voronoi
+  - mark: rule
     data: { from: t, filterBy: $brush }
     x: x
     y: y
@@ -1628,18 +1669,18 @@ plot:
             "both marks must be dispatched; got {results:?}"
         );
 
-        // (b) dot mark Ok with non-empty batches; (c) voronoi mark Err with the
+        // (b) dot mark Ok with non-empty batches; (c) rule mark Err with the
         // EmitFailed { cause: UnsupportedMark } discriminant.
         let dot_idx = 0usize;
-        let voronoi_idx = 1usize;
+        let rule_idx = 1usize;
         let dot_result = results
             .iter()
             .find(|(i, _)| *i == dot_idx)
             .expect("dot at index 0 in results");
-        let voronoi_result = results
+        let rule_result = results
             .iter()
-            .find(|(i, _)| *i == voronoi_idx)
-            .expect("voronoi at index 1 in results");
+            .find(|(i, _)| *i == rule_idx)
+            .expect("rule at index 1 in results");
 
         let dot_batches = dot_result
             .1
@@ -1651,16 +1692,16 @@ plot:
             "dot must return 2 rows from inline data (no contributor → no filter); got {dot_rows}"
         );
 
-        match &voronoi_result.1 {
+        match &rule_result.1 {
             Err(EngineError::EmitFailed { cause }) => {
                 let msg = format!("{cause:?}");
                 assert!(
                     msg.contains("Unsupported"),
-                    "voronoi Err cause must indicate UnsupportedMark; got {msg}"
+                    "rule Err cause must indicate UnsupportedMark; got {msg}"
                 );
             }
             other => panic!(
-                "voronoi must produce Err(EngineError::EmitFailed {{ cause: UnsupportedMark }}); got {other:?}"
+                "rule must produce Err(EngineError::EmitFailed {{ cause: UnsupportedMark }}); got {other:?}"
             ),
         }
 
@@ -2138,7 +2179,7 @@ plot:
     }
 
     /// partial failure. Two subscribers — one supported (dot)
-    /// and one unsupported (voronoi). One Ok + one Err; selection_state
+    /// and one unsupported (rule). One Ok + one Err; selection_state
     /// updated regardless. Mirrors the v2 partial-failure case.
     #[test]
     fn partial_failure() {
@@ -2155,7 +2196,7 @@ plot:
     data: { from: t, filterBy: $brush }
     x: x
     y: y
-  - mark: voronoi
+  - mark: rule
     data: { from: t, filterBy: $brush }
     x: x
     y: y
@@ -2182,7 +2223,7 @@ plot:
         let ok_count = results.iter().filter(|(_, r)| r.is_ok()).count();
         let err_count = results.iter().filter(|(_, r)| r.is_err()).count();
         assert_eq!(ok_count, 1, "dot succeeds via SimpleLowerer");
-        assert_eq!(err_count, 1, "voronoi fails (UnsupportedMark)");
+        assert_eq!(err_count, 1, "rule fails (UnsupportedMark)");
 
         // selection_state updated regardless of partial failure.
         assert!(session.current_selections().contains_key("brush"));

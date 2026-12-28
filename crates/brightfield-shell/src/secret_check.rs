@@ -13,8 +13,10 @@
 //! [`NEEDS_SECRETS_PREVIEW`] instead, until the analyst presses Run, which asks for them.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -142,6 +144,91 @@ pub fn dotenv_files(dir: &Path) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
+/// What a cached runnable-secrets check over a Protocol watches for disk changes, read once per
+/// manifest revision.
+pub(crate) struct ManifestSecretWatch {
+    /// Whether the manifest declares any secret at all.
+    pub(crate) declares_secrets: bool,
+    /// The Protocol's DuckDB path (whose `_arcform_state` records step freshness), when resolved.
+    pub(crate) db: Option<PathBuf>,
+    /// Files referenced by the manifest (step and hook `sql`/`check`/`measure` files, declared
+    /// inputs, `.env` files, step `produces`/`depends_on` paths, and `modified_after`/`fresh`
+    /// precondition paths) whose changes can alter step freshness or parameters.
+    pub(crate) watched_files: Vec<PathBuf>,
+}
+
+/// Read [`ManifestSecretWatch`] from the Protocol in `dir` in a single manifest load. A manifest
+/// that does not load declares no secrets here, leaving `arc` to report what is wrong on Run.
+#[must_use]
+pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
+    let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+        return ManifestSecretWatch {
+            declares_secrets: false,
+            db: None,
+            watched_files: Vec::new(),
+        };
+    };
+    let declares_secrets = arc::spec::required_secrets(&manifest)
+        .ok()
+        .is_some_and(|declared| !declared.is_empty());
+    if !declares_secrets {
+        return ManifestSecretWatch {
+            declares_secrets: false,
+            db: None,
+            watched_files: Vec::new(),
+        };
+    }
+    let db = arc::spec::protocol_db_path(dir).ok();
+    let mut files = BTreeSet::new();
+    for rel in &manifest.dotenv {
+        files.insert(dir.join(rel));
+    }
+    for input in manifest.inputs.values() {
+        files.insert(dir.join(&input.path));
+    }
+    for step in manifest.top_level_steps() {
+        for rel in step
+            .sql
+            .iter()
+            .chain(&step.check)
+            .chain(&step.measure)
+            .chain(&step.produces)
+            .chain(&step.depends_on)
+        {
+            files.insert(dir.join(rel));
+        }
+        for precondition in &step.preconditions {
+            match precondition {
+                arc::spec::Precondition::ModifiedAfter { modified_after } => {
+                    files.insert(dir.join(&modified_after.path));
+                }
+                arc::spec::Precondition::Fresh { fresh } => {
+                    files.insert(dir.join(&fresh.path));
+                }
+                arc::spec::Precondition::Command { .. } | arc::spec::Precondition::Tool { .. } => {}
+            }
+        }
+    }
+    for hook in [
+        &manifest.hooks.on_init,
+        &manifest.hooks.on_success,
+        &manifest.hooks.on_failure,
+        &manifest.hooks.on_exit,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for rel in hook.sql.iter().chain(&hook.check).chain(&hook.measure) {
+            files.insert(dir.join(rel));
+        }
+    }
+    ManifestSecretWatch {
+        declares_secrets: true,
+        db,
+        watched_files: files.into_iter().collect(),
+    }
+}
+
 /// Ask `arc secrets check --runnable --json` about the Protocol in `dir` and wait for it.
 ///
 /// # Errors
@@ -152,6 +239,25 @@ pub fn check_runnable(runner: &Runner, dir: &Path) -> Result<CheckReport, String
     let mut args = vec!["secrets", "check", "--runnable", "--json"];
     args.extend(params.iter().map(String::as_str));
     let out = crate::run::arc_with_args(runner, dir, &args);
+    parse_check_runnable(&out)
+}
+
+/// [`check_runnable`], returning `None` if `cancelled` is raised before or
+/// while `arc secrets check` runs (killing and reaping the child when
+/// cancelled mid-run).
+pub(crate) fn check_runnable_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<Result<CheckReport, String>> {
+    let params = crate::run_params::args(dir);
+    let mut args = vec!["secrets", "check", "--runnable", "--json"];
+    args.extend(params.iter().map(String::as_str));
+    let out = crate::run::arc_with_args_unless_cancelled(runner, dir, &args, cancelled)?;
+    Some(parse_check_runnable(&out))
+}
+
+fn parse_check_runnable(out: &crate::run::ArcOutput) -> Result<CheckReport, String> {
     // `arc secrets check` exits 1 when a required secret is missing, with its report on stdout
     // all the same.
     match serde_json::from_str::<CheckReport>(&out.stdout) {
@@ -201,6 +307,30 @@ pub fn preview_needs_secrets(runner: &Runner, dir: &Path) -> bool {
     }
 }
 
+/// [`preview_needs_secrets`], returning `None` if `cancelled` is raised while
+/// waiting on the folder's run lock or running `arc secrets check`.
+pub(crate) fn preview_needs_secrets_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<bool> {
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    if !declares_secrets(dir) {
+        return Some(false);
+    }
+    match crate::preview_writes::preview_manifest_needs_secrets_unless_cancelled(
+        runner, dir, cancelled,
+    )? {
+        Some(needs) => Some(needs),
+        None => Some(
+            check_runnable_unless_cancelled(runner, dir, cancelled)?
+                .map_or(true, |report| !report.secrets.is_empty()),
+        ),
+    }
+}
+
 /// **Whether a sample of a node standing on `needs` would run a step that reads a secret**, read
 /// off the manifest left after leaving out server connections, server-reaching steps, database
 /// writes, and remote file writes: a step the node needs, by its name or a file it writes (every
@@ -220,7 +350,7 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
         return true;
     };
     let needed: BTreeSet<&str> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| {
             needs.needs(
@@ -243,35 +373,87 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
         })
 }
 
-/// A [`check_runnable`] under way on a worker.
+/// A [`check_runnable`] under way on a worker. Dropping it cancels any in-flight `arc` child.
 pub struct RunnableCheck {
     outcome: Receiver<Result<CheckReport, String>>,
+    cancelled: Arc<AtomicBool>,
     done: bool,
+}
+
+impl Drop for RunnableCheck {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 impl RunnableCheck {
     /// Start checking the Protocol in `dir`, waking the window with `wake` when it answers.
     #[must_use]
     pub fn begin(runner: &Runner, dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+        Self::spawn("secrets-check", false, runner, dir, wake)
+    }
+
+    /// Start checking the Protocol in `dir` after acquiring its in-process database lock, waking
+    /// the window with `wake` when it answers. Used by background availability checks over the
+    /// model pane so `arc secrets check --runnable` never collides with a concurrent discovery or
+    /// preview run on the same DuckDB file.
+    #[must_use]
+    pub(crate) fn begin_with_db_lock(
+        runner: &Runner,
+        dir: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::spawn("model-secrets-check", true, runner, dir, wake)
+    }
+
+    fn spawn(
+        thread_name: &str,
+        hold_db_lock: bool,
+        runner: &Runner,
+        dir: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let (tx, outcome) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         let runner = runner.clone();
         let dir = dir.to_path_buf();
         let spawned = std::thread::Builder::new()
-            .name("secrets-check".to_string())
+            .name(thread_name.to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
-                tx.send(check_runnable(&runner, &dir)).ok();
-                wake();
+                let _lock = if hold_db_lock {
+                    loop {
+                        if worker_cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(guard) = crate::own_files::try_protocol_database_lock(&dir) {
+                            break Some(guard);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                } else {
+                    None
+                };
+                if let Some(answer) =
+                    check_runnable_unless_cancelled(&runner, &dir, &worker_cancelled)
+                {
+                    tx.send(answer).ok();
+                    wake();
+                }
             });
         if let Err(e) = spawned {
             let (tx, outcome) = mpsc::channel();
             let _ = tx.send(Err(format!("could not start the secrets check: {e}")));
             return Self {
                 outcome,
+                cancelled,
                 done: false,
             };
         }
         Self {
             outcome,
+            cancelled,
             done: false,
         }
     }
@@ -471,5 +653,40 @@ mod tests {
         )
         .unwrap();
         assert!(!sample_needs_secrets(with_parent.path(), &branch));
+    }
+
+    #[test]
+    fn manifest_secret_watch_tracks_sql_check_and_measure_paths_on_steps_and_hooks() {
+        let dir = protocol(
+            "name: watched\nengine: duckdb\ndotenv: [.env]\ninputs:\n  raw:\n    path: data/raw.csv\nsecrets:\n  api:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_WATCH_TOKEN\nhooks:\n  on_init:\n    name: init_hook\n    sql: hooks/init.sql\n  on_exit:\n    name: exit_hook\n    sql: hooks/exit.sql\nsteps:\n  - name: fetch\n    command: echo hi\n    secrets: [api]\n    preconditions:\n      - modified_after:\n          path: raw/modified.csv\n          period: 24h\n      - fresh:\n          path: raw/fresh.csv\n      - command: \"true\"\n  - name: build\n    sql: models/build.sql\n    secrets: [api]\n  - name: verify\n    check: checks/verify.sql\n    risk: Bad rows\n    secrets: [api]\n  - name: metric\n    measure: measures/metric.sql\n    secrets: [api]\n",
+        );
+        arc::spec::Manifest::load(dir.path()).expect("fixture manifest loads");
+        let watch = manifest_secret_watch(dir.path());
+        assert!(watch.declares_secrets);
+        for rel in [
+            ".env",
+            "data/raw.csv",
+            "hooks/init.sql",
+            "hooks/exit.sql",
+            "raw/modified.csv",
+            "raw/fresh.csv",
+            "models/build.sql",
+            "checks/verify.sql",
+            "measures/metric.sql",
+        ] {
+            assert!(
+                watch.watched_files.contains(&dir.path().join(rel)),
+                "expected watched_files to contain {rel}; got {:?}",
+                watch.watched_files
+            );
+        }
+
+        let no_secrets = protocol(
+            "name: plain\nengine: duckdb\nsteps:\n  - name: build\n    sql: models/build.sql\n",
+        );
+        arc::spec::Manifest::load(no_secrets.path()).expect("plain manifest loads");
+        let plain_watch = manifest_secret_watch(no_secrets.path());
+        assert!(!plain_watch.declares_secrets);
+        assert!(plain_watch.watched_files.is_empty());
     }
 }

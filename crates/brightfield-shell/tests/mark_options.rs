@@ -136,7 +136,7 @@ fn mark_options_produce_no_advisory_notes_and_infer_sqrt_radius_scale() {
 }
 
 #[test]
-fn sampling_an_opacity_column_is_refused_while_constant_opacity_is_allowed() {
+fn sampling_an_opacity_column_is_refused_unless_the_plot_writes_its_ends() {
     let dir = std::env::temp_dir().join(format!("bf-mark-opts-sample-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let rate = SampleRate::from_modulus(2).expect("power of two");
@@ -145,34 +145,41 @@ fn sampling_an_opacity_column_is_refused_while_constant_opacity_is_allowed() {
         .map(|i| format!("    - {{ x: {i}, y: {}, w: {} }}\n", i * 2, i * 10))
         .collect();
 
-    let col_spec = dir.join("opacity_column.yaml");
-    std::fs::write(
-        &col_spec,
-        format!(
-            "data:\n  t:\n{rows}\
-             plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    opacity: w\n"
-        ),
-    )
-    .expect("write spec");
-    let err = compose_spec_sampled(col_spec.to_str().unwrap(), Some(rate))
-        .err()
-        .expect("sampling a plot with an opacity column must be refused");
-    assert!(
-        err.contains("refusing to sample") && err.contains("opacity"),
-        "expected opacity sampling refusal, got: {err}"
-    );
-
-    let const_spec = dir.join("opacity_const.yaml");
-    std::fs::write(
-        &const_spec,
-        format!(
-            "data:\n  t:\n{rows}\
-             plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    opacity: 0.5\n"
-        ),
-    )
-    .expect("write spec");
-    compose_spec_sampled(const_spec.to_str().unwrap(), Some(rate))
-        .expect("constant opacity does not depend on the sample and stays allowed");
+    for option in ["opacity", "fillOpacity", "strokeOpacity"] {
+        let compose = |value: &str, keys: &str| {
+            let spec = dir.join(format!("{option}_{value}_{}.yaml", keys.len()));
+            std::fs::write(
+                &spec,
+                format!(
+                    "data:\n  t:\n{rows}\
+                     plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+                     {option}: {value}\n{keys}"
+                ),
+            )
+            .expect("write spec");
+            compose_spec_sampled(spec.to_str().unwrap(), Some(rate))
+        };
+        // The ends are read from the rows drawn, whatever else the plot writes
+        // of its opacity scale.
+        for keys in ["", "opacityRange: [0.2, 1]\n", "opacityScale: log\n"] {
+            let err = compose("w", keys)
+                .err()
+                .expect("sampling a plot with an opacity column must be refused");
+            assert!(
+                err.contains("refusing to sample")
+                    && err.contains(&format!("Drop {option} from"))
+                    && err.contains("unless the plot writes opacityDomain"),
+                "expected the {option} column to be refused under {keys:?}, got: {err}"
+            );
+        }
+        compose("0.5", "").unwrap_or_else(|e| {
+            panic!("a constant {option} does not depend on the sample and stays allowed: {e}")
+        });
+        // The plot writes the two ends, so a sample moves no row's opacity.
+        compose("w", "opacityDomain: [0, 200]\n").unwrap_or_else(|e| {
+            panic!("a {option} column held to the plot's own ends stays allowed: {e}")
+        });
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -189,7 +196,7 @@ fn baseline(name: &str, mode: Mode) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 #[test]
@@ -751,64 +758,68 @@ yDomain: [0, 100]
     );
 }
 
-/// A standalone raster whose rows lie outside its declared `xDomain`/`yDomain`
-/// still composes cleanly, keeps its X/Y scales, and does not claim to be empty
-/// from navigation.
+/// A standalone raster, raster tile or line density whose rows lie outside its
+/// declared `xDomain`/`yDomain` still composes cleanly, keeps its X/Y scales, and
+/// does not claim to be empty from navigation.
 #[test]
 fn standalone_raster_emptied_by_written_domain_keeps_frame_and_scales() {
     use brightfield_shell::pipeline::LiveDashboard;
 
-    let yaml = r#"
+    for mark in ["raster", "rasterTile", "denseLine"] {
+        let yaml = format!(
+            r#"
 data:
   pts:
-    - { px: 500.0, py: 500.0 }
+    - {{ px: 500.0, py: 500.0 }}
 plot:
-  - mark: raster
-    data: { from: pts }
+  - mark: {mark}
+    data: {{ from: pts }}
     x: px
     y: py
 width: 300
 height: 300
 xDomain: [0, 100]
 yDomain: [0, 100]
-"#;
+"#
+        );
 
-    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
-    dash.set_sample(None);
-    let composed = dash
-        .present()
-        .expect("empty written-domain raster composes");
-    assert_eq!(composed.plots.len(), 1);
-    assert!(
-        !composed.plots[0].navigated_empty,
-        "unnavigated empty written-domain raster must not set navigated_empty"
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::X)
-            .and_then(|s| s.domain_min()),
-        Some(0.0)
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::X)
-            .and_then(|s| s.domain_max()),
-        Some(100.0)
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::Y)
-            .and_then(|s| s.domain_min()),
-        Some(0.0)
-    );
-    assert_eq!(
-        composed.plots[0]
-            .scales
-            .get(Channel::Y)
-            .and_then(|s| s.domain_max()),
-        Some(100.0)
-    );
+        let mut dash = LiveDashboard::load_str(&yaml, None).expect("loads");
+        dash.set_sample(None);
+        let composed = dash
+            .present()
+            .expect("empty written-domain raster composes");
+        assert_eq!(composed.plots.len(), 1);
+        assert!(
+            !composed.plots[0].navigated_empty,
+            "unnavigated empty written-domain raster must not set navigated_empty"
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::X)
+                .and_then(|s| s.domain_min()),
+            Some(0.0)
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::X)
+                .and_then(|s| s.domain_max()),
+            Some(100.0)
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::Y)
+                .and_then(|s| s.domain_min()),
+            Some(0.0)
+        );
+        assert_eq!(
+            composed.plots[0]
+                .scales
+                .get(Channel::Y)
+                .and_then(|s| s.domain_max()),
+            Some(100.0)
+        );
+    }
 }

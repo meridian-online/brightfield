@@ -199,6 +199,39 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
 ",
         ),
         (
+            "one dot at the medians",
+            r"
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: { median: temp }
+        y: { median: load }
+",
+        ),
+        (
+            "a box around the rows",
+            r"
+      - mark: rect
+        data: { from: readings, filterBy: $brush }
+        x1: { min: temp }
+        x2: { max: temp }
+        y1: { min: load }
+        y2: { max: load }
+",
+        ),
+        (
+            "dots under their medians",
+            r"
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: { median: temp }
+        y: { median: load }
+",
+        ),
+        (
             "hexagons over their mesh",
             r"
       - mark: hexbin
@@ -207,6 +240,37 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
         y: load
         fill: { count: }
       - mark: hexgrid
+",
+        ),
+        (
+            "dots on a globe",
+            r"
+      - mark: sphere
+      - mark: graticule
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+    projectionType: equirectangular
+",
+        ),
+        (
+            "arrows",
+            r"
+      - mark: vector
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+        rotate: load
+",
+        ),
+        (
+            "waffle",
+            r"
+      - mark: waffleY
+        data: { from: readings, filterBy: $brush }
+        x: site
+        y: load
 ",
         ),
         (

@@ -948,6 +948,6 @@ fn the_count_at_each_of_the_four_ends_light_and_dark_baselines() {
         let (ends, inside) = ends_inked(&composed, 0, mode);
         assert_eq!(ends, [true; 4], "{name}: a count at each end");
         assert_eq!(inside, 0, "{name}: no warning ink inside the data area");
-        egui_kittest::image_snapshot(&raster(&composed), name);
+        crate::support::gpu_jitter::image_snapshot(&raster(&composed), name);
     }
 }

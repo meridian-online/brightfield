@@ -10,16 +10,19 @@ use std::sync::Arc;
 use arrow::array::{Float64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use kurbo::{BezPath, PathEl, Shape};
 use vello::Scene;
 
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::mark::{
-    AreaAxis, AreaRenderer, BarAxis, BarRenderer, CellRenderer, DotRenderer, HighlightState,
-    HighlightStyle, LineAxis, LineRenderer, MarkRenderer, RectKind, RectRenderer, RuleAxis,
-    RuleRenderer, TextRenderer,
+    elements, AreaAxis, AreaRenderer, BarAxis, BarRenderer, CellRenderer, DotRenderer,
+    HighlightState, HighlightStyle, LineAxis, LineRenderer, MarkRenderer, RectKind, RectRenderer,
+    RuleAxis, RuleRenderer, TextRenderer,
 };
+use brightfield_render::pick::Outline;
 use brightfield_render::scale::{infer_scales, Scale};
 use brightfield_render::scene::{unrestorable_under_sampling, Unrestorable, UnsampledDomains};
+use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Component, Format};
 
 const X_RANGE: (f64, f64) = (40.0, 440.0);
@@ -396,6 +399,96 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
     assert!(((by1 - iy1) - 6.0).abs() < 0.05);
 }
 
+/// A plot's `opacityDomain`, `opacityRange` and `opacityScale` are read by
+/// its marks, through each of the three options that set how solid a mark is:
+/// a dot is as solid as the plot's one opacity scale makes its value on
+/// `opacity`, on `fillOpacity` and on `strokeOpacity`, which is also what
+/// [`brightfield_render::mark::opacity_alphas`] reports.
+#[test]
+fn a_plots_opacity_scale_sets_how_solid_its_dots_are() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("w", DataType::Float64, false),
+    ]));
+    let weights = [1.0, 10.0, 25.0, 100.0];
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 40.0])),
+            Arc::new(Float64Array::from(weights.to_vec())),
+        ],
+    )
+    .unwrap();
+    for paint in [
+        "fill: black\n    opacity: w",
+        "fill: black\n    fillOpacity: w",
+        "stroke: black\n    strokeOpacity: w",
+    ] {
+        let drawn = |keys: &str| {
+            let yaml = format!(
+                "plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    {paint}\n{keys}"
+            );
+            let parsed = parse_spec(&yaml, Format::Yaml).expect("spec parses");
+            let Some(Component::Plot(plot)) = &parsed.spec.root else {
+                panic!("expected plot root");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("expected mark item");
+            };
+            let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &parsed.spec.params);
+            let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+            let mut scene = Scene::new();
+            DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+            let alphas = draw_alphas(&scene);
+            let reported: Vec<f32> = brightfield_render::mark::opacity_alphas(&cm, &batch)
+                .unwrap_or_else(|| panic!("{paint}: an opacity column"))
+                .into_iter()
+                .map(|alpha| alpha.expect("a number"))
+                .collect();
+            assert_eq!(alphas.len(), reported.len(), "{paint} {keys}");
+            for (byte, alpha) in alphas.iter().zip(&reported) {
+                assert!(
+                    (f32::from(*byte) - alpha * 255.0).abs() <= 1.5,
+                    "{paint} {keys}: drawn {alphas:?}, reported {reported:?}"
+                );
+            }
+            reported
+        };
+        let close = |got: &[f32], want: [f32; 4]| {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-4, "{got:?} is not {want:?}");
+            }
+        };
+        // No keys: 0 to the largest value, as before.
+        close(&drawn(""), [0.01, 0.1, 0.25, 1.0]);
+        // The domain the plot writes, and a value past it held at the end.
+        close(&drawn("opacityDomain: [0, 25]\n"), [0.04, 0.4, 1.0, 1.0]);
+        // The opacities the plot writes for the two ends.
+        close(
+            &drawn("opacityDomain: [0, 100]\nopacityRange: [0.25, 0.75]\n"),
+            [0.255, 0.3, 0.375, 0.75],
+        );
+        // Along the logarithm.
+        close(
+            &drawn("opacityDomain: [0.1, 100]\nopacityScale: log\n"),
+            [1.0 / 3.0, 2.0 / 3.0, 0.799_31, 1.0],
+        );
+        // Along the logarithm with no domain written: from the smallest value
+        // above zero to the largest.
+        close(
+            &drawn("opacityRange: [0.2, 1]\nopacityScale: log\n"),
+            [0.2, 0.6, 0.759_18, 1.0],
+        );
+        // In five steps between the two opacities written.
+        close(
+            &drawn("opacityDomain: [0, 100]\nopacityRange: [0.2, 1]\nopacityScale: quantize\n"),
+            [0.2, 0.2, 0.4, 1.0],
+        );
+    }
+}
+
 #[test]
 fn opacity_scales_alpha_across_marks_and_composes_with_highlight() {
     let schema = Arc::new(Schema::new(vec![
@@ -750,29 +843,15 @@ fn dot_unresolved_r_falls_back_to_default_radius_and_params_and_units_parse() {
     )
     .unwrap();
 
-    // Text column, missing column, and unaggregated `{count:}` on `dot` must
-    // still draw dots at DOT_RADIUS rather than blanking the layer.
-    for (spec, expects_warning) in [
-        (
-            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
-            false,
-        ),
-        (
-            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
-            false,
-        ),
-        (
-            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
-            true,
-        ),
+    // A text column, a missing column, and a count whose column is not in the
+    // batch must still draw dots at DOT_RADIUS rather than blanking the layer.
+    for spec in [
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
     ] {
         let parsed = parse_spec(spec, Format::Yaml).expect("spec parses");
-        assert_eq!(
-            !parsed.warnings.is_empty(),
-            expects_warning,
-            "unexpected warning state for {spec}: {:?}",
-            parsed.warnings
-        );
+        assert!(parsed.warnings.is_empty(), "{spec}: {:?}", parsed.warnings);
         let Some(Component::Plot(plot)) = &parsed.spec.root else {
             panic!("expected plot root");
         };
@@ -871,4 +950,96 @@ fn sqrt_radius_scale_is_refused_under_sampling() {
         unrestorable_under_sampling(&fixed_scales, &UnsampledDomains::default()).is_empty(),
         "a bubble plot with both rDomain and rRange fixed must stay sampleable"
     );
+}
+
+/// The outline of each row `kind` draws, which is what it paints.
+fn shapes(kind: MarkKind, batch: &RecordBatch, cm: &ChannelMap) -> Vec<BezPath> {
+    let scales = infer_scales(batch, cm, X_RANGE, Y_RANGE);
+    elements(kind, batch, cm, &scales)
+        .into_iter()
+        .map(|element| match element.outline {
+            Outline::Filled(path) | Outline::Stroke { path, .. } => path,
+            _ => panic!("{kind} draws paths"),
+        })
+        .collect()
+}
+
+/// A hexagon turned by a column turns row by row, and a row whose column is
+/// empty is not drawn, as Plot leaves one out.
+#[test]
+fn a_hexagon_is_turned_by_a_column_and_by_a_number() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("turn", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![Some(0.0), Some(90.0), None])),
+        ],
+    )
+    .unwrap();
+    let sines = |rotate: &str| -> Vec<f64> {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: hexagon\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+             rotate: {rotate}\n"
+        ));
+        // Its first corner is straight down from its middle until it is turned.
+        shapes(MarkKind::Hexagon, &batch, &cm)
+            .iter()
+            .map(|path| {
+                let middle = path.bounding_box().center();
+                let Some(PathEl::MoveTo(corner)) = path.elements().first() else {
+                    panic!("a hexagon starts at a corner");
+                };
+                let reach = *corner - middle;
+                -reach.x / reach.hypot()
+            })
+            .collect()
+    };
+    let near = |got: Vec<f64>, want: &[f64]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(
+            got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+            "{got:?}"
+        );
+    };
+    near(sines("turn"), &[0.0, 1.0]);
+    near(sines("90")[..1].to_vec(), &[1.0]);
+}
+
+/// `lengthScale: identity` draws a `length` column's numbers as pixels, where
+/// the default scale makes the middle one twelve.
+#[test]
+fn a_vectors_length_is_in_pixels_when_the_plot_says_so() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("len", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![30.0, 30.0, 30.0])),
+        ],
+    )
+    .unwrap();
+    // The path of an unturned vector is as tall as it is long.
+    let tall = |scale: &str| {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: vector\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+             length: len\n{scale}"
+        ));
+        shapes(MarkKind::Vector, &batch, &cm)[0]
+            .bounding_box()
+            .height()
+    };
+    assert!((tall("") - 12.0).abs() < 0.1, "{}", tall(""));
+    let pixels = tall("lengthScale: identity\n");
+    assert!((pixels - 30.0).abs() < 0.1, "{pixels}");
 }

@@ -183,8 +183,11 @@ static DLT_SLOT: OperatorUi = OperatorUi {
     binding_specs: &[],
     defaults: dlt_defaults,
     field_widget: None,
+    check: None,
+    full_edition: false,
     name_rule: dlt_name,
     follow: None,
+    notes: None,
 };
 
 fn splink_defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -223,7 +226,7 @@ fn splink_name(_: &OperatorDraft) -> String {
 static SPLINK_SLOT: OperatorUi = OperatorUi {
     op_name: "splink",
     op_ref: "splink@1",
-    verb: "op-splink",
+    verb: "op-splink-from-spine",
     stage: Stage::Model,
     icon: "git-merge",
     start: OperatorStart::Spine {
@@ -233,8 +236,11 @@ static SPLINK_SLOT: OperatorUi = OperatorUi {
     binding_specs: &[],
     defaults: splink_defaults,
     field_widget: None,
+    check: None,
+    full_edition: false,
     name_rule: splink_name,
     follow: None,
+    notes: None,
 };
 
 fn write_manifest_protocol(dir: &Path, name: &str) {
@@ -558,7 +564,7 @@ fn spine_scoped_splink_picks_second_table_and_validates_min_items() {
 
         let ctx = win.ctx.clone();
         assert!(
-            win.app.start_operator("op-splink", &ctx),
+            win.app.start_operator("op-splink-from-spine", &ctx),
             "Spine-scoped slot must start: {:?}",
             win.app.operation_said()
         );
@@ -700,7 +706,7 @@ fn starting_same_operator_over_its_kept_step_reopens_for_correction() {
                 .as_ref()
                 .and_then(|o| o.with.get("out"))
                 .and_then(serde_json::Value::as_str),
-            Some("build/items.jsonl")
+            Some(brightfield_shell::operator_ui::dlt::DEFAULT_OUT)
         );
 
         // Starting the same operator while its kept step is selected reopens

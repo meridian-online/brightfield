@@ -213,7 +213,7 @@ the plot.
 
 
 **Brightfield behaviour.** brightfield takes Plot's word and Plot's spelling, and moves it: a
-column-valued `fill` on a binned rect is carried (lifted) into the
+column on `fill`, or on any other channel of a binned rect, goes into the
 GROUP BY over the two bin edges and the category, then stacked by a
 window over the aggregation — `SUM(COUNT(*)) OVER (PARTITION BY <bin
 low edge> ORDER BY <category>)` for a slab's top, the same running
@@ -478,16 +478,16 @@ Marks that count, when the emitter's plan for the mark returns its rows
 one for one, with no aggregate and no bin: `dot`, `dotX`, `dotY`, `circle`.
 This build draws `dot` among them and not yet the other three.
 
-Marks that draw no count: `areaY`, `areaX`, `barY`, `barX`, `cell`,
+Marks that draw no count: `area`, `areaY`, `areaX`, `barY`, `barX`, `cell`,
 `cellX`, `cellY`, `line`, `lineX`, `lineY`, `rect`, `rectX`, `rectY`,
 `rule`, `ruleX`, `ruleY`, `tickX`, `tickY`, `text`, `textX`, `textY`,
 `link`, `vector`, `vectorX`, `vectorY`, `arrow`, `density`, `densityX`,
-`densityY`, `denseLine`, `heatmap`, `contour`, `raster`, `hexbin`,
-`hexgrid`, `waffleX`, `waffleY`, `regressionY`, `regressionX`,
+`densityY`, `denseLine`, `heatmap`, `contour`, `raster`, `rasterTile`,
+`hexbin`, `hexgrid`, `hexagon`, `spike`, `waffleX`, `waffleY`, `regressionY`, `regressionX`,
 `errorbarX`, `errorbarY`, `frame`, `axisX`, `axisY`, `axisFx`, `axisFy`,
 `gridX`, `gridY`, `gridFx`, `gridFy`, `geo`, `sphere`, `graticule`,
 `voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink`, `hull`,
-`image`. A binned, raster or aggregating
+`image`, `hexagon`, `spike`, `rasterTile`. A binned, raster or aggregating
 mark among them (a `rectY` or a `barY` over a bin or a reducer, a
 `hexbin`, a `heatmap`, a `raster`, a `contour`, the densities, the
 regressions) holds bins, cells or summary rows in its batch rather than
@@ -515,29 +515,29 @@ whatever data the marks then hold, and later filtering leaves it where it
 is, whether the colour paints numbers or names.
 
 
-**Brightfield behaviour.** `colorDomain: Fixed` is read as a pin on a colour that paints numbers. The
-pin holds the two ends of a ramp, a diverging scale or a stepped one, and a
-diverging scale's pivot, from the scales the plot's first composition drew
-against, so a plot whose first render is already filtered pins the
-filtered ends, as Mosaic does. The pin keeps the scale's own colours and
-kind, and a fresh scale of another kind (the colour moved from a ramp to
-names, or from a ramp to a diverging scale) stands as inferred.
+**Brightfield behaviour.** `colorDomain: Fixed` pins a colour that paints numbers and one that
+paints names. For numbers the pin holds the two ends of a ramp, a
+diverging scale or a stepped one, and a diverging scale's pivot, for the
+fill and for the stroke, each of which has a scale of its own. For names
+it holds the list of names and their order, on whichever of fill and
+stroke carries the colour scale. Both are taken from the scales the
+plot's first composition drew against, so a plot whose first render is
+already filtered pins the filtered ends or names, as Mosaic does. The pin
+keeps the scale's own colours and kind, and a fresh scale of another kind
+(the colour moved from a ramp to names, or from a ramp to a diverging
+scale) stands as inferred. A name the first composition did not hold is
+listed after the pinned names when rows bring it.
 
-Two cases are NOT pinned, and a spec using one gets a colour inferred from
-the rows it is currently drawing: `Fixed` on a colour that paints
-category names, and a number column on `stroke`, which builds no ramp
-here. Where the shelf's domain row sets `fixed`, the edit rebuilds the
+Where the shelf's domain row sets `fixed`, the edit rebuilds the
 dashboard and the rebuild drops any committed selection, so the pin is
 taken from the unfiltered rows.
 
 
 **Rationale.** A colour is pinned so that a value keeps its colour while another tile
-sweeps the rows, which lets a reader compare the subset with the whole.
-The capture moment is copied from Mosaic for the reason DEV-0005 gives
-for the positional pins. A categorical colour already keeps a name's
-colour by the name's slot in the palette, so the unread case changes
-which names a legend lists under a filter rather than any colour, and it
-is left for a change of its own.
+sweeps the rows, which lets a reader compare the subset with the whole,
+and so that a legend that filters its own plot goes on listing the names
+it has not chosen. The capture moment is copied from Mosaic for the
+reason DEV-0005 gives for the positional pins.
 
 
 **Conformance layers suppressed:** 3
@@ -587,15 +587,15 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 3
 
-## DEV-0022 — nearest interactors — when a hovered row is published
+## DEV-0022 — nearest interactors and table inputs — when a hovered row is published
 
-**Mosaic behaviour.** Mosaic publishes the row nearest the pointer on each pointer move that changes it, so a sweep across a plot updates every linked view at every row it passes.
-
-
-**Brightfield behaviour.** `nearest`, `nearestX` and `nearestY` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot and the value a plain param is set to are Mosaic's.
+**Mosaic behaviour.** Mosaic publishes the row nearest the pointer (or the hovered table row) on each pointer move that changes it, so a sweep across a plot or table updates every linked view at every row it passes.
 
 
-**Rationale.** A pointer on its way across a chart is not a request to query every linked view. It is the rule the hover readout already keeps.
+**Brightfield behaviour.** `nearest`, `nearestX`, `nearestY` and `input: table` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot or table and the value a plain param is set to are Mosaic's.
+
+
+**Rationale.** A pointer on its way across a chart or table is not a request to query every linked view. It is the rule the hover readout already keeps.
 
 
 **Conformance layers suppressed:** 4
@@ -638,4 +638,74 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 
 **Conformance layers suppressed:** 4
+
+## DEV-0026 — settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href, target and crossOrigin
+
+**Mosaic behaviour.** Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link. `crossOrigin`, on an `image`, says how the browser asks another site for a picture.
+
+
+**Brightfield behaviour.** They are kept in the file and change nothing drawn. A note names each one a file sets, once.
+
+
+**Rationale.** Brightfield draws a chart in its own window, where a mark is not an element a browser can label or link. Opening a web address from a chart file somebody else wrote is a question of safety that a drawing option should not settle.
+
+
+## DEV-0027 — settings for a browser's drawing: style, imageFilter, shapeRendering and imageRendering
+
+**Mosaic behaviour.** `style` puts CSS on the whole plot and `imageFilter` a CSS filter on a mark. `shapeRendering` and `imageRendering` are hints to the browser about smoothing edges and enlarged pictures.
+
+
+**Brightfield behaviour.** They are kept in the file and change nothing drawn. A note names each one a file sets, once. `imageRendering` is drawn on the three marks that are pictures read or made a pixel at a time: `image`, `denseLine` and `rasterTile`.
+
+
+**Rationale.** CSS needs a browser's style engine, and the hints are about a browser's rasteriser. Brightfield draws with neither. What charts set through `style` most, a font size, has an option of its own on a text mark.
+
+
+## DEV-0028 — typefaces: fontFamily and fontVariant
+
+**Mosaic behaviour.** `fontFamily` names any typeface the reader's machine has, and `fontVariant`, with an axis's own forms such as `xFontVariant`, picks a variant of it, such as figures of equal width.
+
+
+**Brightfield behaviour.** Text is drawn in the faces Brightfield ships. A note names each of these a file sets, once.
+
+
+**Rationale.** A chart that uses whichever faces a machine has does not look the same on two machines, and its labels do not take the same room.
+
+
+## DEV-0029 — specialist marks — `image`, `vector`, `denseLine`, `sphere` and `graticule`
+
+**Mosaic behaviour.** `image` hands each address to the browser, which reads any site and any size, and `crossOrigin` says how it asks another site. `vector` takes a `shape` that is a word (`arrow`, `spike`) or an object with a drawing function of its own. `denseLine` leaves the order of two points of one line in one column of cells to the database. A plot that holds `graticule` draws those lines and labels none of them.
+
+
+**Brightfield behaviour.** Pictures are read off the window's thread and a chart draws before they land. One picture may be 10 MB, 40 million pixels and 30 seconds, and a chart's together 2,000 addresses, 200 MB, 200 million pixels and 60 seconds. PNG, JPEG, WebP, SVG and the first frame of a GIF are drawn. A path is read from the chart's folder and nowhere above it, and a Protocol nobody has trusted asks nothing of the web. A picture that is not drawn is counted in a note. `crossOrigin` is one of the settings for a web page (DEV-0026).
+
+`vector` draws the two named shapes; another `shape` is named as not used. `denseLine` orders two points of one line in one column by their exact position, so a chart draws the same each time. A `graticule` mark replaces the grid Brightfield draws behind a map by itself, and its lines are labelled at the frame's edges as that grid's are.
+
+
+**Rationale.** A chart's file and the addresses in its data are often somebody else's, and a desktop app has none of a browser's rules between a page and the machine it runs on, so each read is bounded and none is made for work nobody has trusted. A drawing function is JavaScript, which a chart file cannot hold.
+
+
+**Conformance layers suppressed:** 3
+
+## DEV-0030 — transforms — a bin with `interval: number` or `interval: date` written
+
+**Mosaic behaviour.** Mosaic documents `number` as numeric binning, even over dates, and `date` as a unit of time picked from the data's extent. Its code passes either word to DuckDB as the unit of time itself, which DuckDB refuses, so the mark does not draw.
+
+
+**Brightfield behaviour.** Both do what Mosaic documents. `number` over a date column cuts the time in milliseconds, and `date` is the bin a date column has with no interval written.
+
+
+**Rationale.** The documentation says what an author who writes either word wants, and there is no picture of Mosaic's to match.
+
+
+## DEV-0031 — transforms — sketches (`hllSketch`, `cpcSketch`, `kllSketch` and those that read them) in the Mac App Store edition
+
+**Mosaic behaviour.** Mosaic writes the functions of DuckDB's `datasketches` extension, and leaves loading it to the author.
+
+
+**Brightfield behaviour.** The full edition loads the extension for a chart that uses a sketch and installs it the first time. The Mac App Store edition does not run sketches: the mark is refused with the extension's name, and the rest of the page draws.
+
+
+**Rationale.** An app from the Mac App Store may not download code to run.
+
 

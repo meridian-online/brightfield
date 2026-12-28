@@ -152,7 +152,6 @@ pub const STATUS_LEAD_ID: &str = "status-lead";
 /// How long a taught command's key stays in the status band after a pointer
 /// use: matches the design system's default toast lifetime
 /// (`meridian_egui::notify::DEFAULT_TOAST_SECONDS`).
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub const TEACH_FOR: std::time::Duration = std::time::Duration::from_millis(
     (meridian_egui::notify::DEFAULT_TOAST_SECONDS * 1000.0) as u64,
 );
@@ -333,9 +332,11 @@ impl MeridianApp {
         (self.now() < shown.until).then(|| (shown.command.clone(), shown.keystroke.clone()))
     }
 
-    /// Record a teaching message for `longname` when it has a registry binding
-    /// that fires in `dispatch`, replacing any earlier message and holding it
-    /// for [`TEACH_FOR`]. No-op on the front door, where no status band draws.
+    /// Record a teaching message for `longname` when it has a key that fires in
+    /// `dispatch` (via [`Self::keycap_of_in`], so contextual overrides such as
+    /// Add sources on a one-table grid or canvas match the ribbon), replacing
+    /// any earlier message and holding it for [`TEACH_FOR`]. No-op on the front
+    /// door, where no status band draws.
     pub(super) fn teach_for_verb(
         &mut self,
         ctx: &egui::Context,
@@ -349,9 +350,7 @@ impl MeridianApp {
         let Some(verb) = reg.iter().find(|v| v.longname == longname) else {
             return;
         };
-        let Some(keystroke) =
-            crate::ribbon::keycap_of(longname, dispatch, brightfield_keys::KeyPlatform::host())
-        else {
+        let Some(keystroke) = self.keycap_of_in(longname, dispatch) else {
             return;
         };
         let now = self.now();
@@ -384,7 +383,7 @@ impl MeridianApp {
         }
         let graph_on_canvas = self.graph_on_canvas();
         let (node, activity): (String, &'static str) =
-            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            if self.model.as_deref().is_some_and(ModelDoc::shown) {
                 (self.subject_title(), "Model")
             } else if let Some(showing) = self.model_rows_on_canvas() {
                 (showing.to_string(), "Grid")
@@ -453,7 +452,7 @@ impl MeridianApp {
                                 .then(|| "filtered - Esc to clear".to_string())
                         })
                 })
-        } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        } else if self.model.as_deref().is_some_and(ModelDoc::shown) {
             None
         } else if self.model_rows_on_canvas().is_some() {
             self.charts
@@ -518,7 +517,7 @@ impl MeridianApp {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return None;
         }
         if self.model_rows_on_canvas().is_some() {
@@ -577,7 +576,7 @@ impl MeridianApp {
     /// order the frame asks after them.
     pub(super) fn draws_the_rails(&self) -> bool {
         !self.front_door_is_live()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && self.empty_protocol.is_none()
     }
 

@@ -94,6 +94,9 @@ pub enum AdvisoryKind {
     /// A categorical colour scale with more categories than the palette has
     /// colours: the note a tile draws above its chart and a report captions.
     ColoursRepeat,
+    /// Pictures that were not drawn, which is known only once each has been
+    /// looked for, often after the load.
+    Pictures,
 }
 
 impl AdvisoryKind {
@@ -116,6 +119,7 @@ impl AdvisoryKind {
             | ParseWarning::InvalidRegionsSwitch { .. }
             | ParseWarning::RegionsOnPlotDefaults { .. }
             | ParseWarning::UnreadAxisAttribute { .. }
+            | ParseWarning::UnreadPlotSetting { .. }
             | ParseWarning::InvalidTickFormat { .. }
             | ParseWarning::UnreadDateDirective { .. }
             | ParseWarning::TickFormatOnWrongAxis { .. }
@@ -138,10 +142,10 @@ impl AdvisoryKind {
             | ParseWarning::InteractorBindingMissing { .. }
             | ParseWarning::InteractorBindingNonSelection { .. }
             | ParseWarning::InteractorChannelMissing { .. }
-            | ParseWarning::LegendBindingMissing { .. }
             | ParseWarning::LegendBindingNonSelection { .. }
-            | ParseWarning::LegendBindingNonCrossfilter { .. }
+            | ParseWarning::LegendChannelMissing { .. }
             | ParseWarning::UnknownAggregate { .. }
+            | ParseWarning::MalformedTransform { .. }
             | ParseWarning::HighlightBindingMissing { .. }
             | ParseWarning::HighlightBindingNonSelection { .. }
             | ParseWarning::HighlightOnAggregate { .. }
@@ -153,7 +157,10 @@ impl AdvisoryKind {
             | ParseWarning::ColourNameShadowsColumn { .. }
             | ParseWarning::BrushOnSplitPlot { .. }
             | ParseWarning::SmallChartsLeftOut { .. }
-            | ParseWarning::MarkDrewNothing { .. } => Self::DrawingNote,
+            | ParseWarning::MarkDrewNothing { .. }
+            // Left out on purpose, so not a setting that failed to be used.
+            | ParseWarning::SettingLeftOut { .. } => Self::DrawingNote,
+            ParseWarning::PicturesLeftOut { .. } => Self::Pictures,
         }
     }
 }
@@ -163,7 +170,7 @@ impl AdvisoryKind {
 pub struct Diagnostic {
     /// Blocking, advisory, or chart-quality check.
     pub severity: DiagnosticSeverity,
-    /// The Mosaic **wire name** this is about — `voronoi`, `nearest`,
+    /// The Mosaic **wire name** this is about — `rule`, `nearest`,
     /// `symbol`, `barX`. The name as written in the spec, so a reader can
     /// find it by searching their own file. Empty only for diagnostics that
     /// are about the document rather than any one name.
@@ -399,7 +406,7 @@ impl LoadDiagnostics {
     }
 
     /// Every distinct blocking wire name, in first-seen order. What a banner
-    /// headline names: a spec with nine unrenderable `voronoi` marks has one
+    /// headline names: a spec with nine unrenderable `rule` marks has one
     /// problem, not nine.
     #[must_use]
     pub fn blocking_names(&self) -> Vec<String> {
@@ -490,9 +497,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         ParseWarning::DeadParam { name }
         | ParseWarning::InteractorBindingMissing { name }
         | ParseWarning::InteractorBindingNonSelection { name }
-        | ParseWarning::LegendBindingMissing { name }
         | ParseWarning::LegendBindingNonSelection { name }
-        | ParseWarning::LegendBindingNonCrossfilter { name, .. }
         | ParseWarning::HighlightBindingMissing { name }
         | ParseWarning::HighlightBindingNonSelection { name } => name.clone(),
         ParseWarning::ParamTypeMismatch { param, .. } => param.clone(),
@@ -502,6 +507,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
             key.clone()
         }
         ParseWarning::UnknownAggregate { name, .. } => name.clone(),
+        ParseWarning::MalformedTransform { transform, .. } => transform.clone(),
         // The transform, not the channel. A banner headlined `x` names
         // something every spec in the corpus contains; `bin` names the word
         // the author actually wrote and can search their own file for.
@@ -525,7 +531,9 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::UnreadAxisEnds { attribute, .. }
         | ParseWarning::AxisEndsOnFixedAxis { attribute, .. }
         | ParseWarning::AxisEndsThroughZeroOnLog { attribute, .. }
+        | ParseWarning::UnreadPlotSetting { attribute, .. }
         | ParseWarning::UnreadAxisAttribute { attribute, .. } => attribute.clone(),
+        ParseWarning::SettingLeftOut { setting, .. } => setting.clone(),
         ParseWarning::UnknownProjection { value } => value.clone(),
         // The key, which is the word the author can search their file for.
         ParseWarning::InvalidRegionsSwitch { .. } | ParseWarning::RegionsOnPlotDefaults { .. } => {
@@ -534,12 +542,15 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         ParseWarning::AspectRatioWithProjection { mark }
         | ParseWarning::MarkCannotProject { mark, .. }
         | ParseWarning::MarkDrewNothing { mark, .. } => mark.clone(),
+        ParseWarning::PicturesLeftOut { .. } => "image".to_string(),
         ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. }
         | ParseWarning::InteractorChannelMissing { interactor, .. }
         | ParseWarning::BrushOnSplitPlot { interactor } => interactor.clone(),
         // The widget the author asked for by name, so the banner names
         // something they can search their own file for.
         ParseWarning::IntervalSliderIncomplete { .. } => "slider".to_string(),
+        // The legend's channel, which is the word after `legend:` in the file.
+        ParseWarning::LegendChannelMissing { channel } => channel.clone(),
         ParseWarning::VersionMismatch { .. }
         | ParseWarning::ColoursRepeat { .. }
         | ParseWarning::SmallChartsLeftOut { .. } => String::new(),
@@ -555,6 +566,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::AspectRatioWithProjection { .. }
         | ParseWarning::MarkCannotProject { .. }
         | ParseWarning::MarkDrewNothing { .. }
+        | ParseWarning::PicturesLeftOut { .. }
         | ParseWarning::HighlightOnAggregate { .. }
         | ParseWarning::HighlightOnNonAdditiveAggregate { .. } => "mark",
         ParseWarning::InteractorBindingMissing { .. }
@@ -568,9 +580,8 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         // but what is missing is the input widget's, so the surface a reader
         // should look at is the input.
         ParseWarning::IntervalSliderIncomplete { .. } => "input",
-        ParseWarning::LegendBindingMissing { .. }
-        | ParseWarning::LegendBindingNonSelection { .. }
-        | ParseWarning::LegendBindingNonCrossfilter { .. } => "legend",
+        ParseWarning::LegendBindingNonSelection { .. }
+        | ParseWarning::LegendChannelMissing { .. } => "legend",
         ParseWarning::ParamTypeMismatch { .. } | ParseWarning::DeadParam { .. } => "param",
         ParseWarning::NonNumericInset { .. }
         // `projectionType` is a plot attribute in Mosaic and this build reads
@@ -597,8 +608,11 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::UnreadAxisEnds { .. }
         | ParseWarning::AxisEndsOnFixedAxis { .. }
         | ParseWarning::AxisEndsThroughZeroOnLog { .. }
+        | ParseWarning::UnreadPlotSetting { .. }
+        | ParseWarning::SettingLeftOut { .. }
         | ParseWarning::UnreadAxisAttribute { .. } => "plot",
         ParseWarning::UnknownAggregate { .. }
+        | ParseWarning::MalformedTransform { .. }
         | ParseWarning::UnconsumedChannelTransform { .. }
         | ParseWarning::ColourNameShadowsColumn { .. } => "channel",
         ParseWarning::UnusedDataOption { .. } => "data",
@@ -652,17 +666,17 @@ mod tests {
     /// it appeared — the two things a reader needs to find it in their file.
     #[test]
     fn dfconf_blocking_entry_names_the_wire_name_and_surface() {
-        let d = diagnose("plot:\n  - mark: voronoi\n    data: { from: t }\n");
+        let d = diagnose("plot:\n  - mark: rule\n    data: { from: t }\n");
         assert_eq!(
             d.blocking_names(),
-            vec!["voronoi".to_string()],
+            vec!["rule".to_string()],
             "the unrenderable mark is named: {:?}",
             d.lines()
         );
         let blocking = d.blocking();
         assert_eq!(blocking[0].surface, "mark");
         assert!(
-            blocking[0].message.contains("voronoi"),
+            blocking[0].message.contains("rule"),
             "the sentence names it too: {}",
             blocking[0].message
         );
@@ -674,11 +688,11 @@ mod tests {
     #[test]
     fn dfconf_an_unrenderable_feature_is_not_reported_twice() {
         let d = diagnose(
-            "data:\n  t: { file: t.parquet }\nplot:\n  - mark: voronoi\n    data: { from: t }\n",
+            "data:\n  t: { file: t.parquet }\nplot:\n  - mark: rule\n    data: { from: t }\n",
         );
         assert_eq!(d.blocking().len(), 1);
         assert!(
-            !d.advisory().iter().any(|a| a.message.contains("voronoi")),
+            !d.advisory().iter().any(|a| a.message.contains("rule")),
             "the parser's quieter twin of the blocking line must not also show: {:?}",
             d.lines()
         );
@@ -710,13 +724,13 @@ mod tests {
     fn dfconf_repeated_blocker_is_named_once() {
         let mut src = String::from("plot:\n");
         for _ in 0..9 {
-            src.push_str("  - mark: voronoi\n    data: { from: t }\n");
+            src.push_str("  - mark: rule\n    data: { from: t }\n");
         }
         let d = diagnose(&src);
         assert_eq!(d.blocking().len(), 9, "every occurrence is still recorded");
         assert_eq!(
             d.blocking_names(),
-            vec!["voronoi".to_string()],
+            vec!["rule".to_string()],
             "but the headline names it once"
         );
     }
@@ -1002,12 +1016,12 @@ mod tests {
         assert!(hit.message.starts_with("The horizontal axis tick count"));
         assert!(!hit.to_string().starts_with("plot"), "{hit}");
 
-        let blocked = diagnose("plot:\n  - mark: voronoi\n    data: { from: t }\n");
+        let blocked = diagnose("plot:\n  - mark: rule\n    data: { from: t }\n");
         let blocking = blocked.blocking();
-        assert_eq!(blocking[0].wire_name, "voronoi");
+        assert_eq!(blocking[0].wire_name, "rule");
         assert_eq!(
             blocking[0].to_string(),
-            "Brightfield cannot show the Voronoi diagram (`voronoi`) yet, so that part of the \
+            "Brightfield cannot show the rule line (`rule`) yet, so that part of the \
              chart is not shown."
         );
         assert_eq!(blocking[0].advisory_kind, None);
@@ -1074,8 +1088,8 @@ mod tests {
                 mark: "barY".to_string(),
                 projection: "mercator".to_string(),
             },
-            ParseWarning::LegendBindingMissing {
-                name: "sel".to_string(),
+            ParseWarning::LegendChannelMissing {
+                channel: "color".to_string(),
             },
         ];
         for warning in notes {

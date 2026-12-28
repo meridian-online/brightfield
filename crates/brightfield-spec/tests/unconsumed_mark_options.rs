@@ -50,20 +50,16 @@ fn sorted_bars_sort_and_limit_are_no_longer_named() {
 }
 
 /// `seattle-temp.yaml` asks for monotone-interpolated areas at a quarter
-/// opacity. Brightfield draws straight-edged areas at full opacity.
+/// opacity over a dashed rule, and Brightfield draws all three, so none is
+/// named.
 #[test]
-fn seattle_temp_curve_and_fill_opacity_are_named() {
+fn seattle_temp_curve_opacity_and_dashes_are_no_longer_named() {
     let found = unconsumed(include_str!(
         "../vendor/mosaic-specs/yaml/seattle-temp.yaml"
     ));
-    assert!(
-        found.contains("areaY:curve"),
-        "the ignored `curve` option must be named: {found:?}"
-    );
-    assert!(
-        found.contains("areaY:fillOpacity"),
-        "the ignored `fillOpacity` option must be named: {found:?}"
-    );
+    for read in ["areaY:curve", "areaY:fillOpacity", "ruleY:strokeDasharray"] {
+        assert!(!found.contains(read), "{read} is drawn: {found:?}");
+    }
 }
 
 /// The diagnostic names the MARK as well as the key — a dashboard with six
@@ -71,7 +67,8 @@ fn seattle_temp_curve_and_fill_opacity_are_named() {
 #[test]
 fn the_diagnostic_names_the_mark_it_came_from() {
     let out = parse_spec(
-        include_str!("../vendor/mosaic-specs/yaml/seattle-temp.yaml"),
+        "plot:\n  - { mark: dot, data: { from: t }, x: a, y: b }\n  \
+         - { mark: ruleY, data: [0], bend: 4 }\n",
         Format::Yaml,
     )
     .expect("spec parses");
@@ -84,9 +81,9 @@ fn the_diagnostic_names_the_mark_it_came_from() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("ruleY") && line.contains("strokeDasharray")),
-        "the rule mark's dash pattern is ignored and the line must say which \
-         mark asked for it: {rendered:?}"
+            .any(|line| line.contains("ruleY") && line.contains("bend")),
+        "a rule has no `bend`, and the line must say which mark asked for \
+         it: {rendered:?}"
     );
 }
 
@@ -104,12 +101,38 @@ fn rendered_channels_raise_nothing() {
     );
 }
 
+/// `vector` draws two named shapes, and any other is named as not used.
+#[test]
+fn a_shape_a_vector_does_not_draw_is_reported() {
+    for (shape, reported) in [
+        ("arrow", false),
+        ("spike", false),
+        ("$which", false),
+        ("trowel", true),
+        ("{ draw: up }", true),
+    ] {
+        for mark in ["vector", "vectorX", "vectorY", "spike"] {
+            let out = parse_spec(
+                &format!(
+                    "params:\n  which: arrow\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    shape: {shape}\n"
+                ),
+                Format::Yaml,
+            )
+            .expect("spec parses");
+            let named = out.warnings.iter().any(
+                |w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "shape"),
+            );
+            assert_eq!(named, reported, "{mark} with {shape}");
+        }
+    }
+}
+
 /// A mark that does not render at all already says so once. Itemising the
 /// options of something that draws nothing is noise, not honesty.
 #[test]
 fn an_unimplemented_mark_does_not_itemise_its_options() {
     let out = parse_spec(
-        "plot:\n  - mark: voronoi\n    data: { from: t }\n    r: 3\n    curve: monotone-x\n",
+        "plot:\n  - mark: rule\n    data: { from: t }\n    r: 3\n    curve: monotone-x\n",
         Format::Yaml,
     )
     .expect("spec parses");
@@ -130,7 +153,7 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 /// **Absence from the consumed list is the whole cause of the diagnostic**,
 /// which is why omitting a key that IS read produces a *false* one.
 ///
-/// One mark, two options, both real knobs on a density mark. `bandwidth` is
+/// One mark, two options, both real knobs on a density mark. `bins` is
 /// named in `CONSUMED_MARK_OPTION_KEYS` and stays silent; `curve` is not named
 /// and warns. Nothing else about them differs — so a reader who reaches for
 /// "when in doubt, leave it off and let it warn" is choosing to tell an author
@@ -140,12 +163,12 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 #[test]
 fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     let found = unconsumed(
-        "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    bandwidth: 20\n    \
+        "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    bins: 20\n    \
          curve: monotone-x\n",
     );
     assert!(
-        !found.contains("densityY:bandwidth"),
-        "`bandwidth` is a listed reader and must stay silent: {found:?}"
+        !found.contains("densityY:bins"),
+        "`bins` is a listed reader and must stay silent: {found:?}"
     );
     assert!(
         found.contains("densityY:curve"),
@@ -188,18 +211,21 @@ fn no_shipped_example_silently_ignores_an_option() {
     );
 }
 
-/// `dot` draws constant, column, and `$param` radii, so those stay silent; a
-/// map transform such as `{sql: ...}` or `{count:}` on `dot` is not lowered
-/// and must still be reported (verified on `earthquakes-globe.yaml`).
+/// `dot` draws constant, column, `$param` and computed radii, so those stay
+/// silent, while a map that names no transform is still reported.
 #[test]
-fn dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent() {
+fn dot_r_reads_transforms_and_still_warns_on_a_map_that_names_none() {
     let globe = unconsumed(include_str!(
         "../vendor/mosaic-specs/yaml/earthquakes-globe.yaml"
     ));
     assert!(
-        globe.contains("dot:r") && globe.contains("dot:r.sql"),
-        "earthquakes-globe dot r:{{sql:}} transform must still warn: {globe:?}"
+        !globe.iter().any(|key| key.starts_with("dot:r")),
+        "earthquakes-globe's dot r: {{sql:}} is computed: {globe:?}"
     );
+    let unread = unconsumed(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: { radius: 4 }\n",
+    );
+    assert!(unread.contains("dot:r"), "{unread:?}");
     let plain = unconsumed(
         "params:\n  rad: 5\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: 4\n\
          \x20 - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: pop\n\
@@ -255,4 +281,92 @@ fn dot_channels_mapping_stays_silent_while_unreadable_shapes_warn() {
         non_string.contains("dot:channels"),
         "non-string channel value on dot must warn: {non_string:?}"
     );
+}
+
+/// An aggregate on `opacity` is read by a mark that groups its rows. Any other
+/// draws at full opacity, and says the setting was not used.
+#[test]
+fn an_aggregate_on_opacity_is_named_where_no_mark_reads_it() {
+    let said = |mark: &str, opacity: &str| {
+        let yaml = format!(
+            "data:\n  t: [{{ x: 1, y: 2, v: 3 }}]\nplot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: x, y: y, opacity: {opacity} }}\n"
+        );
+        parse_spec(&yaml, Format::Yaml)
+            .expect("parses")
+            .warnings
+            .iter()
+            .filter(|w| w.to_string().contains("opacity"))
+            .count()
+    };
+    for mark in ["hexbin", "raster"] {
+        assert_eq!(said(mark, "{ avg: v }"), 1, "{mark}");
+        assert_eq!(said(mark, "{ sql: v / 10 }"), 1, "{mark}");
+    }
+    assert_eq!(said("dot", "{ avg: v }"), 0);
+    assert_eq!(said("dot", "{ sql: v / 10 }"), 0);
+}
+
+/// An aggregate on an option of a mark that groups no rows is named once, and a
+/// value calculated for each row is read and not named.
+#[test]
+fn an_aggregate_on_a_mark_that_groups_no_rows_is_named() {
+    let said = |mark: &str, option: &str| {
+        let yaml = format!(
+            "data:\n  t: [{{ x: 1, y: 2, v: 3, c: a }}]\nplot:\n  - {{ mark: {mark}, data: {{ from: t }}, y: y, {option} }}\n"
+        );
+        parse_spec(&yaml, Format::Yaml)
+            .expect("parses")
+            .warnings
+            .len()
+    };
+    for (mark, option) in [
+        ("rasterTile", "x: x, weight: { sum: v }"),
+        ("denseLine", "x: x, z: { max: c }"),
+        ("denseLine", "x: x, z: { sql: max(c) }"),
+        ("denseLine", "x: { max: x }"),
+        ("denseLine", "x: { sql: max(x) }"),
+    ] {
+        assert_eq!(said(mark, option), 1, "{mark} {option}");
+    }
+    for (mark, option) in [
+        ("rasterTile", "x: x, weight: { sql: v * 9 }"),
+        ("denseLine", "x: x, z: { sql: upper(c) }"),
+        ("denseLine", "x: { sql: x * 2 }"),
+    ] {
+        assert_eq!(said(mark, option), 0, "{mark} {option}");
+    }
+}
+
+/// An option other marks read is named on the ones that pass over it, and what
+/// a raster draws without being asked is not.
+#[test]
+fn an_option_a_mark_passes_over_is_named_on_that_mark() {
+    let on = |mark: &str, options: &str| {
+        unconsumed(&format!(
+            "plot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, {options} }}\n"
+        ))
+    };
+    assert!(on("areaY", "y1: c, y2: d").is_superset(&BTreeSet::from([
+        "areaY:y1".to_string(),
+        "areaY:y2".to_string()
+    ])));
+    assert!(on("densityX", "fill: red").contains("densityX:y"));
+    assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
+    assert!(on("raster", "fill: red").contains("raster:fill"));
+    assert!(on("contour", "strokeWidth: n").contains("contour:strokeWidth"));
+    assert!(on("contour", "opacity: n").contains("contour:opacity"));
+    assert!(on("regressionY", "opacity: n").contains("regressionY:opacity"));
+    assert!(on("hexbin", "fill: red").contains("hexbin:fill"));
+    for (mark, options) in [
+        ("raster", "fill: density"),
+        ("hexbin", "fill: { count: }"),
+        ("rect", "x1: c, y1: d"),
+        ("contour", "thresholds: 5"),
+        ("contour", "strokeWidth: 2"),
+        ("dot", "strokeWidth: n"),
+        ("contour", "opacity: '0.5'"),
+        ("dot", "opacity: n"),
+    ] {
+        assert_eq!(on(mark, options), BTreeSet::new(), "{mark} {options}");
+    }
 }

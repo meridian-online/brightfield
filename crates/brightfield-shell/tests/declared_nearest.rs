@@ -131,3 +131,20 @@ fn a_nearest_pick_spares_its_own_mark_alone() {
     assert_eq!(stage.rows(0), 1);
     assert_eq!(stage.rows(1), 4);
 }
+
+/// The nearest row is found by the value its axis draws, and the clause compares
+/// the expression that value was worked out by.
+#[test]
+fn a_nearest_pick_over_an_expression_compares_the_expression() {
+    let mut stage = Stage::open(
+        &line_with("", "{ select: nearestX, as: $near }", ", filterBy: $near").replacen(
+            "x: step,",
+            "x: { sql: \"step * 2\" },",
+            1,
+        ),
+    );
+    let by = stage.at(0, On::Number(38.0), On::Number(5.0));
+    stage.rest(by);
+    assert_eq!(stage.held("near"), ["(step * 2) = 40"]);
+    assert_eq!(stage.rows(1), 1);
+}

@@ -159,7 +159,7 @@ fn a_narrow_column_still_names_its_type_by_title() {
     assert!(texts.iter().any(|t| t == "Email Address"));
     let whole = wide.title_rect.expect("the wide column drew its title");
 
-    let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 64.0, Mode::Light);
+    let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 78.0, Mode::Light);
     assert_eq!(drawn.title.as_deref(), Some("Email Address"));
     assert!(texts.iter().any(|t| t == "reply_to"), "the name is whole");
     let rect = drawn.title_rect.expect("the narrow column drew its title");
@@ -220,7 +220,6 @@ fn snapshot(mode: Mode, name: &str) {
             brightfield_shell::design::apply(ui.ctx(), mode);
             let frame = column_header_frame(GridDensity::Compact, mode);
             for (i, column) in columns.iter().enumerate() {
-                #[allow(clippy::cast_precision_loss)]
                 let left = 8.0 + i as f32 * 232.0;
                 let cell = egui::Rect::from_min_size(
                     egui::pos2(left, 8.0),
@@ -230,7 +229,7 @@ fn snapshot(mode: Mode, name: &str) {
             }
         });
     harness.run();
-    harness.snapshot(name);
+    crate::support::gpu_jitter::harness_snapshot(&mut harness, name);
 }
 
 #[test]

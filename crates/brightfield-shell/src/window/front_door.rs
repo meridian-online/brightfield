@@ -7,15 +7,13 @@ use std::path::PathBuf;
 
 use brightfield_workbench::{chrome, PaneKey, Recent, Request, RunState};
 use meridian_design::{radius, semantic, spacing};
-use meridian_egui::{NotificationId, Picker, Severity, Toast};
+use meridian_egui::{NotificationId, Severity, Toast};
 
-use crate::overlays::HelpSheet;
 use crate::protocol::{mono_font, ui_font};
 
 use super::protocol_folder::{Move, DOOR_RENAME_UNDER_A_RUN, MOVE_PROTOCOL_BANNER, OPEN_WRITING};
 use super::{
-    display_name, now_secs, plural, remembered_id, MeridianApp, ModelDoc, Overlay, PlaceEdit,
-    PlaceField,
+    display_name, now_secs, plural, remembered_id, MeridianApp, ModelDoc, PlaceEdit, PlaceField,
 };
 
 // ---------------------------------------------------------------------------
@@ -659,7 +657,7 @@ impl MeridianApp {
         self.charts.doc.is_empty()
             && !self.protocol.doc.model.has_assets()
             && self.tiles.is_none()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && self.empty_protocol.is_none()
             // A restricted Protocol is open even with no steps or panels to draw: its band says
             // what it is and offers Trust.
@@ -1061,7 +1059,7 @@ impl MeridianApp {
             });
 
         if open_help {
-            self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+            self.open_help(ui.ctx());
         }
         if new_protocol {
             self.ask_new_protocol();

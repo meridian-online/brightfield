@@ -111,6 +111,9 @@ pub(super) enum Overlay {
     /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
     AssetConfirm(crate::asset_confirm::AssetConfirmSheet),
+    /// Calm confirmation sheet raised when accepting a reference join for an
+    /// uncached hosted dataset of 100 MB or larger.
+    ReferenceJoinConfirm(super::reference_joins::ReferenceJoinConfirmSheet),
     /// The Downloaded assets sheet: Operator packs, Cached datasets, and Runtime
     /// artefacts ([`crate::downloaded_assets`]).
     DownloadedAssets(Box<crate::downloaded_assets::DownloadedAssetsSheet>),
@@ -421,6 +424,16 @@ pub const KEYS_SHEET_TITLE: &str = "Keys";
 /// is also the name of the area egui keeps its rect in.
 const PALETTE_ID: &str = "bf-overlay-palette";
 
+/// Remove this frame's [`egui::Event::Text`] events when opening a picker (or
+/// statement card) in the same frame it will be drawn, so the keystroke that
+/// opened it (such as Space, `?`, or Space activating a focused button) does
+/// not land in its query line.
+fn drop_frame_text(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    });
+}
+
 impl MeridianApp {
     // -----------------------------------------------------------------------
     // The overlay slot
@@ -429,14 +442,22 @@ impl MeridianApp {
     /// Open the palette of what the canvas holds: the model's over the model
     /// pane, the Protocol's over the graph, the chart's otherwise. The key and
     /// the menu both open it here.
-    pub(super) fn open_palette_for_canvas(&mut self, graph_on_canvas: bool) {
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+    pub(super) fn open_palette_for_canvas(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        drop_frame_text(ctx);
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             self.open_model_palette();
         } else if graph_on_canvas {
             self.open_protocol_palette();
         } else {
             self.open_chart_palette();
         }
+    }
+
+    /// Open the Keys reference sheet, dropping any text events the opening
+    /// keystroke generated in this frame.
+    pub(super) fn open_help(&mut self, ctx: &egui::Context) {
+        drop_frame_text(ctx);
+        self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
     }
 
     /// **What stands over the window, as the menus read it**: a sheet that
@@ -525,7 +546,8 @@ impl MeridianApp {
 
     /// Open quick open over every table and view of the Protocol, in the
     /// outline's order: each by its DuckDB name, with the step that makes it.
-    pub(super) fn open_quick_open(&mut self) {
+    pub(super) fn open_quick_open(&mut self, ctx: &egui::Context) {
+        drop_frame_text(ctx);
         let model = &self.protocol.doc.model;
         let mut targets: Vec<JumpTarget> = model
             .tables()
@@ -557,7 +579,7 @@ impl MeridianApp {
     /// stays up, each with the table selected behind it.
     fn quick_open_to(&mut self, node: AssetId) {
         self.protocol.doc.model.select_id(node.clone());
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return;
         }
         if self.model.is_none() && self.protocol.doc.model.is_report_node(&node) {
@@ -652,6 +674,7 @@ impl MeridianApp {
         let mut organise_inspect = None;
         let mut default_app_answer = None;
         let mut asset_answer = None;
+        let mut reference_join_confirm_answer = None;
         let mut downloaded_assets_action = None;
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
@@ -719,6 +742,13 @@ impl MeridianApp {
             Overlay::Statement(card) => {
                 let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
+                let loaded_facts = self.charts.doc.column_facts();
+                let col_marks = if let Some(typed) = self.typed.as_mut() {
+                    typed.column_marks_for(card.text(), loaded_facts.as_ref())
+                } else {
+                    crate::column_mark::ColumnMarkIndex::from_band_facts(loaded_facts.as_ref())
+                };
+                card.set_column_marks(col_marks);
                 let before = card.text().to_owned();
                 let event = card.show(ctx, place, said.as_ref(), &mut self.typed);
                 if let Some(typed) = self.typed.as_mut() {
@@ -772,7 +802,7 @@ impl MeridianApp {
                     // stands; until then the read is started without waiting
                     // out the pause, and the form stays.
                     Some(CardEvent::Keep) => {
-                        match self.typed.as_ref().and_then(TypedReads::current) {
+                        match self.typed.as_deref().and_then(TypedReads::current) {
                             Some(answer) => {
                                 match self.typed_where(answer) {
                                     Some(condition) => where_kept = Some(condition.to_owned()),
@@ -1042,12 +1072,14 @@ impl MeridianApp {
                 let inputs = crate::preferences::PreferencesInputs {
                     sheet,
                     appearance: self.appearance,
+                    ambient_field: self.ambient_field,
                     folder: folder.as_deref(),
                     overridden,
                     default_app: default_app.as_ref(),
                     trusted: &trusted_folders,
                     telemetry: telemetry_pref,
                     credentials_count: self.credentials_vault.entries().len(),
+                    reference_index: Some(self.reference_index_preference()),
                 };
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
                     crate::preferences::body(ui, &inputs)
@@ -1070,9 +1102,16 @@ impl MeridianApp {
                     .then_some(crate::asset_confirm::AssetConfirmAction::Cancel));
                 close = false;
             }
+            Overlay::ReferenceJoinConfirm(sheet) => {
+                reference_join_confirm_answer =
+                    super::reference_joins::draw_reference_join_confirm_overlay(ctx, sheet);
+                close = false;
+            }
             Overlay::DownloadedAssets(sheet) => {
                 let active_transfers = self.all_active_asset_downloads();
-                let run_in_progress = self.run_outstanding() || self.asset_run_outstanding();
+                let run_in_progress = self.run_outstanding()
+                    || self.asset_run_outstanding()
+                    || self.reference_preview_under_way();
                 let (out, dismissed) = downloaded_assets_state::draw_downloaded_assets_overlay(
                     ctx,
                     sheet,
@@ -1335,6 +1374,9 @@ impl MeridianApp {
         if let Some(answer) = asset_answer {
             self.answer_asset_confirm(ctx, answer);
         }
+        if let Some(answer) = reference_join_confirm_answer {
+            self.answer_reference_join_confirm(ctx, answer);
+        }
         if let Some(answer) = secrets_run_answer {
             self.answer_secrets_for_run(ctx, answer);
         }
@@ -1400,12 +1442,25 @@ impl MeridianApp {
             Overlay::ShareProtocol(_) => "share-protocol",
             Overlay::ShareMenu(_) => "share-menu",
             Overlay::AssetConfirm(_) => "asset-confirm",
+            Overlay::ReferenceJoinConfirm(_) => "reference-join-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
             Overlay::Credentials(_) => "credentials",
             Overlay::Destination(_) => "destination",
             Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
+    }
+
+    /// The query line of the open picker (palette, help sheet or quick open),
+    /// or `None` when no picker is open: a test hook.
+    #[must_use]
+    pub fn open_picker_query(&self) -> Option<&str> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Palette(picker)) => Some(picker.query()),
+            Some(Overlay::Help(picker)) => Some(picker.query()),
+            Some(Overlay::QuickOpen(picker)) => Some(picker.query()),
+            _ => None,
+        }
     }
 
     /// The longnames the **open palette** is listing, in the order it lists

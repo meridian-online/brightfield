@@ -164,7 +164,8 @@ impl CheckSeverity {
 }
 
 /// What a step does to make its table: an operation arc generated, a SQL
-/// statement, a `check:` step returning failing rows, or an `op:` operator step.
+/// statement, a `check:` step returning failing rows, an `op:` operator step,
+/// or a `command:` step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepEffect {
     /// A `filter-rows` or `sort-rows` arc generated, on the one table it reads.
@@ -188,6 +189,9 @@ pub enum StepEffect {
         /// Table name produced by the operator, when it writes a table relation.
         produces_table: Option<String>,
     },
+    /// A `command:` step: a line of shell arc runs when the Protocol does. No
+    /// preview runs it, and it makes no table a later step's preview reads.
+    Command,
 }
 
 /// One step after the load: one arc generated, as its model says, or one made
@@ -750,6 +754,35 @@ pub fn parse_operator_step(step: &brightfield_protocol::Step) -> Result<Generate
     })
 }
 
+/// The step `name` that runs the line of shell `command`. It reads no table
+/// for a preview to load: what a command reads and produces is declared on the
+/// step in the Protocol file, and the graph is drawn from that.
+#[must_use]
+pub fn command_step(name: &str, command: &str) -> GeneratedStep {
+    GeneratedStep {
+        name: name.to_string(),
+        effect: StepEffect::Command,
+        on: String::new(),
+        reads: Vec::new(),
+        argument: command.to_string(),
+        extensions: Vec::new(),
+    }
+}
+
+/// Read a `command:` step from a manifest into a [`GeneratedStep`], so a
+/// data-file Protocol that holds one reads back with its other steps.
+///
+/// # Errors
+///
+/// A message naming the step if it carries no `command:` field.
+pub fn parse_command_step(step: &brightfield_protocol::Step) -> Result<GeneratedStep, String> {
+    let command = step
+        .command
+        .as_deref()
+        .ok_or_else(|| format!("step {:?} is not a command step", step.name))?;
+    Ok(command_step(&step.name, command))
+}
+
 /// Declared `step.extensions` across `load_extensions` and the steps in
 /// `steps` whose name appears in `chain` (matched ASCII case-insensitively),
 /// deduplicated in order.
@@ -868,14 +901,14 @@ pub fn preview_chain_for_display(
     let idx = steps
         .iter()
         .rposition(|s| {
-            !matches!(s.effect, StepEffect::Operator { .. })
+            !matches!(s.effect, StepEffect::Operator { .. } | StepEffect::Command)
                 && step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower)
         })
         .or_else(|| {
             steps.iter().rposition(|s| {
                 !matches!(
                     s.effect,
-                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                    StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
                 ) && s.name.to_lowercase() == lower
             })
         });
@@ -898,7 +931,7 @@ pub fn preview_chain_for_exact_step(
     let Some(idx) = steps.iter().rposition(|s| {
         !matches!(
             s.effect,
-            StepEffect::Check { .. } | StepEffect::Operator { .. }
+            StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
         ) && s.name.to_lowercase() == lower
     }) else {
         return Vec::new();
@@ -980,8 +1013,9 @@ pub fn recorded_request(model: &str) -> Option<crate::operation::StepRequest> {
 }
 
 /// Whether `model` is a step that writes a file, a folder or a remote address
-/// and makes no table: one `COPY ... TO`, after any `LOAD` and `SET VARIABLE`
-/// statements.
+/// and makes no table: one `COPY ... TO`, after any `LOAD`, `SET VARIABLE`,
+/// `SET <option>`, and read-only `SELECT` guard statements (such as `write-xml`'s
+/// working-column guard).
 #[must_use]
 pub fn is_sink_model(model: &str) -> bool {
     use brightfield_engine::extensions::{statement_kinds, StatementKind};
@@ -996,9 +1030,15 @@ pub fn is_sink_model(model: &str) -> bool {
     let kinds = statement_kinds(model);
     kinds.split_last().is_some_and(|(last, before)| {
         matches!(last, StatementKind::CopyTo(_))
-            && before
-                .iter()
-                .all(|kind| matches!(kind, StatementKind::Load | StatementKind::SetVariable))
+            && before.iter().all(|kind| {
+                matches!(
+                    kind,
+                    StatementKind::Load
+                        | StatementKind::SetVariable
+                        | StatementKind::SetOption
+                        | StatementKind::Select
+                )
+            })
     })
 }
 
@@ -1070,6 +1110,7 @@ pub fn recorded_operation(
         group: None,
         tags: &[],
         secrets: &[],
+        connection: None,
     })
     .map_err(|e| e.to_string())?;
     Ok((built.model == model).then_some(built))
@@ -1170,7 +1211,7 @@ pub(crate) fn sink_destination(
 #[must_use]
 pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
-        StepEffect::Check { .. } => None,
+        StepEffect::Check { .. } | StepEffect::Command => None,
         StepEffect::Operator { produces_table, .. } => produces_table.clone(),
         StepEffect::Generated(long) if long == "manage-ddl" => {
             manage_ddl_produced_table(&step.name, &step.argument)
@@ -1189,7 +1230,7 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
 #[must_use]
 pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
-        StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
+        StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command => None,
         StepEffect::Generated(long) if long == "manage-ddl" => {
             match manage_ddl_op(&step.name, &step.argument) {
                 brightfield_engine::PreviewOp::Ddl { inspect, .. } => inspect,
@@ -1217,14 +1258,14 @@ pub fn find_step_for_label<'a>(
         .iter()
         .rfind(|s| {
             !is_typed(s)
-                && !matches!(s.effect, StepEffect::Operator { .. })
+                && !matches!(s.effect, StepEffect::Operator { .. } | StepEffect::Command)
                 && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
         })
         .or_else(|| {
             steps.iter().rfind(|s| {
                 !matches!(
                     s.effect,
-                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                    StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
                 ) && s.name.to_lowercase() == label_lower
             })
         })
@@ -1575,6 +1616,12 @@ pub(crate) fn read_xml_op(model: &str, dir: Option<&Path>) -> brightfield_engine
     local_reader_op(brightfield_engine::LocalReader::Xml, model, dir)
 }
 
+/// How a `read-elements` step previews: a local file or glob runs arc's
+/// `read_text` + `webbed` model ([`local_reader_op`]).
+pub(crate) fn read_elements_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    local_reader_op(brightfield_engine::LocalReader::Elements, model, dir)
+}
+
 /// How a `read-google-sheet` step previews: it does not. The step reads the
 /// sheet's export address, and a preview would ask Google for it at each
 /// keystroke, so the read is left to a Run. `dir` is taken so the six readers
@@ -1615,6 +1662,7 @@ pub(crate) fn is_file_read(long_name: &str) -> bool {
         "read-delimited"
             | "list-files"
             | "read-columnar"
+            | "read-elements"
             | "read-yaml"
             | "read-log"
             | "read-ods"
@@ -1637,6 +1685,7 @@ pub(crate) fn file_read_op(
         "read-delimited" => read_delimited_op(model, dir),
         "list-files" => list_files_op(model, dir),
         "read-columnar" => read_columnar_op(model, dir),
+        "read-elements" => read_elements_op(model, dir),
         "read-yaml" => read_yaml_op(model, dir),
         "read-log" => read_log_op(model, dir),
         "read-ods" => read_ods_op(model, dir),
@@ -1927,7 +1976,7 @@ pub(crate) fn with_file_roots(
 fn step_makes_or_mutates(step: &GeneratedStep, name_lower: &str) -> bool {
     if matches!(
         step.effect,
-        StepEffect::Check { .. } | StepEffect::Operator { .. }
+        StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
     ) {
         return false;
     }
@@ -1971,7 +2020,7 @@ fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
         .rposition(|s| {
             !matches!(
                 s.effect,
-                StepEffect::Check { .. } | StepEffect::Operator { .. }
+                StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
             ) && s.name.to_lowercase() == lower
         })
         .or_else(|| last_writer_before(steps, steps.len(), name))
@@ -2058,7 +2107,9 @@ fn chain_of(
                 continue;
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
-            StepEffect::Check { .. } | StepEffect::Operator { .. } => continue,
+            StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command => {
+                continue
+            }
         };
         chain.push((s.name.clone(), op));
         previous = &s.name;
@@ -2158,7 +2209,7 @@ fn read_generated(
     let Ok(manifest) = brightfield_protocol::parse_manifest_str(manifest_text) else {
         return Ok(None);
     };
-    let Some((load, rest)) = manifest.steps.split_first() else {
+    let Some((load, rest)) = manifest.top_level_steps().split_first() else {
         return Ok(None);
     };
     if rest.is_empty() {
@@ -2188,6 +2239,11 @@ fn read_generated(
                 break;
             }
             continue;
+        }
+        if step.command.is_some() {
+            // A command step is of a known shape whatever its line holds.
+            of_a_shape = true;
+            break;
         }
         let Some(model) = model.as_deref() else {
             continue;
@@ -2277,6 +2333,8 @@ fn read_steps<'a>(
     for ((step, model), sql) in steps {
         let mut parsed = if step.op.is_some() {
             sql.unwrap_or_else(|| parse_operator_step(step))?
+        } else if step.command.is_some() {
+            parse_command_step(step)?
         } else {
             let Some(model) = model else {
                 return Err(format!(
@@ -2361,7 +2419,7 @@ pub fn generated_protocol_of_one_source(
         return Ok(None);
     };
     let (own, recorded): (Vec<_>, Vec<_>) = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .partition(|step| made_with.contains(&step.name));
     let made: BTreeSet<String> = own
@@ -2418,12 +2476,14 @@ pub fn generated_protocol_of_folder_table(
     let mut read = Vec::new();
     let mut listed = Vec::new();
     for step in manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| !made_with.contains(&step.name))
     {
         let parsed = if step.op.is_some() {
             parse_operator_step(step)
+        } else if step.command.is_some() {
+            parse_command_step(step)
         } else {
             let Some(model) = step
                 .sql
@@ -2487,7 +2547,7 @@ pub fn generated_protocol_of_hand_written_table(
     source: &crate::one_step::OneStepProtocol,
 ) -> Option<GeneratedProtocol> {
     let authors: std::collections::HashSet<String> = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|step| {
             !step
@@ -3537,6 +3597,7 @@ steps:
             ("read-ods", LocalReader::Ods, "LOAD rusty_sheet;\n"),
             ("read-xml", LocalReader::Xml, "LOAD webbed;\n"),
             ("read-log", LocalReader::Log, ""),
+            ("read-elements", LocalReader::Elements, "LOAD webbed;\n"),
         ] {
             let model = |path: &str| {
                 format!(
@@ -3603,6 +3664,94 @@ steps:
         );
     }
 
+    #[test]
+    fn read_elements_arc_models_resolve_local_paths_for_html_and_xml() {
+        use brightfield_engine::{LocalReader, PreviewOp};
+        let dir = Path::new("/protocols/p");
+
+        let html_model = arc_model(
+            "read-elements",
+            "table_elements",
+            &serde_json::json!({
+                "path": "raw/prices.html",
+                "format": "html",
+                "rows": "//table//tr",
+                "fields": [
+                    { "name": "item", "path": "td[1]" },
+                    { "name": "price", "path": "td[2]", "type": "DOUBLE" }
+                ]
+            }),
+        );
+        let parsed_html =
+            parse_generated("table_elements", &html_model).expect("html model parses");
+        assert_eq!(
+            parsed_html.effect,
+            StepEffect::Generated("read-elements".to_string())
+        );
+        match file_read_op("read-elements", &html_model, Some(dir)) {
+            PreviewOp::ReadLocal {
+                reader,
+                path,
+                model,
+            } => {
+                assert_eq!(reader, LocalReader::Elements);
+                assert_eq!(path, dir.join("raw/prices.html"));
+                assert!(model.contains("read_text('/protocols/p/raw/prices.html')"));
+            }
+            other => panic!("expected ReadLocal for html, got {other:?}"),
+        }
+
+        let xml_model = arc_model(
+            "read-elements",
+            "table_xml_elements",
+            &serde_json::json!({
+                "path": "raw/catalog.xml",
+                "format": "xml",
+                "rows": "//ns:item",
+                "fields": [
+                    { "name": "sku", "path": "@sku" },
+                    { "name": "title", "path": "ns:title" }
+                ],
+                "namespaces": [
+                    { "prefix": "ns", "uri": "https://example.org/catalog" }
+                ]
+            }),
+        );
+        let parsed_xml =
+            parse_generated("table_xml_elements", &xml_model).expect("xml model parses");
+        assert_eq!(
+            parsed_xml.effect,
+            StepEffect::Generated("read-elements".to_string())
+        );
+        match file_read_op("read-elements", &xml_model, Some(dir)) {
+            PreviewOp::ReadLocal {
+                reader,
+                path,
+                model,
+            } => {
+                assert_eq!(reader, LocalReader::Elements);
+                assert_eq!(path, dir.join("raw/catalog.xml"));
+                assert!(model.contains("read_text('/protocols/p/raw/catalog.xml')"));
+            }
+            other => panic!("expected ReadLocal for xml, got {other:?}"),
+        }
+
+        let remote_model = arc_model(
+            "read-elements",
+            "table_remote",
+            &serde_json::json!({
+                "path": "https://example.org/page.html",
+                "format": "html",
+                "rows": "//tr",
+                "fields": [{ "name": "val", "path": "." }]
+            }),
+        );
+        assert!(matches!(
+            file_read_op("read-elements", &remote_model, Some(dir)),
+            PreviewOp::NotPreviewed(ref why) if why.contains("read-elements")
+        ));
+    }
+
     /// The model the pinned arc writes for the step `name` of `long_name`.
     fn arc_model(long_name: &str, name: &str, arguments: &serde_json::Value) -> String {
         let arguments = arguments.as_object().cloned().unwrap_or_default();
@@ -3617,6 +3766,7 @@ steps:
             group: None,
             tags: &[],
             secrets: &[],
+            connection: None,
         })
         .expect("arc writes the model")
         .model

@@ -655,7 +655,6 @@ pub fn range_key(axis: PlotAxis) -> &'static str {
 /// A number as the file spells it: a whole number as an integer, so `0` is not
 /// written `0.0`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn number_value(n: f64) -> SpecValue {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         SpecValue::Integer(n as i64)
@@ -905,12 +904,26 @@ pub fn put_colour_layer(
     }
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let painted = colour_painted(target, layer_index)?;
     let marks = marks_of(target);
+    if let Some(counts_rows) = painted
+        .iter()
+        .find_map(|&i| summary::colour_splits(marks[i], column))
+    {
+        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
+    }
+    paint_marks(spec, plot, &painted, column, table)
+}
+
+/// The marks a colour put on the layer at `layer_index` of `plot` paints: the
+/// ones that read the selection, or the layer's first in a layer without one.
+fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, ShelfRefusal> {
+    let marks = marks_of(plot);
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
     }
-    let layers = shelf_layers(target);
-    let painted = if layers.len() <= 1 && layer_index == 0 {
+    let layers = shelf_layers(plot);
+    Ok(if layers.len() <= 1 && layer_index == 0 {
         let highlighted: Vec<usize> = (0..marks.len())
             .filter(|&i| reads_selection(marks[i]))
             .collect();
@@ -934,22 +947,25 @@ pub fn put_colour_layer(
         } else {
             highlighted
         }
-    };
+    })
+}
 
-    if let Some(counts_rows) = painted
-        .iter()
-        .find_map(|&i| summary::colour_splits(marks[i], column))
-    {
-        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
-    }
-    paint_marks(spec, plot, &painted, column, table)
+/// Whether [`put_colour_layer`] takes `column` on the layer at `layer_index` of
+/// `plot`, rather than refusing it for splitting the layer's summary.
+pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) -> bool {
+    let marks = marks_of(plot);
+    colour_painted(plot, layer_index).is_ok_and(|painted| {
+        painted
+            .iter()
+            .all(|&i| summary::colour_splits(marks[i], column).is_none())
+    })
 }
 
 /// The edit that takes `key` off the plot at `plot`: its line taken out, or,
 /// where `plotDefaults:` holds the key, a null written on the plot. A default has
 /// no line of the plot's own to take out, and the null, which draws as no key,
 /// stands over it.
-fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
+pub(crate) fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
     if spec.plot_defaults.0.contains_key(key) {
         ChartEdit::SetPlotAttribute {
             plot: plot.clone(),
@@ -965,7 +981,7 @@ fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
 }
 
 /// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
-fn names_key(plot: &PlotNode, key: &str) -> bool {
+pub(crate) fn names_key(plot: &PlotNode, key: &str) -> bool {
     plot.attributes
         .get(key)
         .is_some_and(|value| *value != SpecValue::Null)
@@ -975,16 +991,17 @@ fn names_key(plot: &PlotNode, key: &str) -> bool {
 /// its colour held, as `column` takes its place.
 ///
 /// A domain and a pivot belong to the column they were set against: a new column
-/// takes a set domain out and a diverging scale's pivot is read afresh.
+/// takes a set domain out and a diverging scale's pivot is read afresh when the
+/// chart's data-coloured marks actually draw diverging (`diverging`).
 fn scale_leaves_column(
     spec: &Spec,
     plot: &ComponentPath,
     target: &PlotNode,
     column: &str,
     table: &[ColumnProfile],
+    diverging: bool,
 ) -> Vec<ChartEdit> {
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
     let unset = |key: &str| unset_key(spec, plot, key);
     let mut edits = Vec::new();
     // A domain the domain row writes goes, `Fixed` or two ends, as
@@ -1078,10 +1095,18 @@ fn paint_marks(
         .collect();
 
     let ramp = is_ramp_column(column, table);
-    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let coloured_marks: Vec<MarkKind> = marks
+        .iter()
+        .enumerate()
+        .filter(|&(i, mark)| painted.contains(&i) || crate::shelf::mark_reads_colour_data(mark))
+        .map(|(_, mark)| mark.kind)
+        .collect();
+    let diverging = resolve_colour_scale_diverging(target, &spec.params)
+        && brightfield_render::scene::colour_diverging_applies(&coloured_marks);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
-    // and a written range are drawn without a scheme, so neither is given one.
+    // drawn by these marks and a written range are drawn without a scheme, so
+    // neither is given one.
     let names_scheme = !edits.is_empty()
         && ramp
         && !diverging
@@ -1096,7 +1121,9 @@ fn paint_marks(
     }
 
     if !edits.is_empty() {
-        edits.extend(scale_leaves_column(spec, plot, target, column, table));
+        edits.extend(scale_leaves_column(
+            spec, plot, target, column, table, diverging,
+        ));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
@@ -1364,7 +1391,6 @@ fn own_pair_value() -> SpecValue {
 }
 
 /// `#rrggbb` for a colour, alpha dropped.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn hex(c: [f32; 4]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))
@@ -1511,6 +1537,32 @@ const IMPLEMENTED_MARK_ORDER: [MarkKind; 26] = [
     MarkKind::Hexgrid,
 ];
 
+/// Marks Brightfield draws from a chart's file and the shelf greys out: it has
+/// no way to set what each needs, such as a waffle's `unit`, a vector's
+/// `length` or a hull's `z`.
+const DRAWN_FROM_A_FILE_ALONE: [MarkKind; 17] = [
+    MarkKind::WaffleX,
+    MarkKind::WaffleY,
+    MarkKind::Vector,
+    MarkKind::VectorX,
+    MarkKind::VectorY,
+    MarkKind::Spike,
+    MarkKind::Hexagon,
+    MarkKind::Voronoi,
+    MarkKind::VoronoiMesh,
+    MarkKind::DelaunayMesh,
+    MarkKind::DelaunayLink,
+    MarkKind::Hull,
+    MarkKind::DenseLine,
+    MarkKind::RasterTile,
+    MarkKind::Sphere,
+    MarkKind::Graticule,
+    MarkKind::Image,
+];
+
+/// Reason shown on marks the chart's file can hold and the shelf cannot set up.
+pub const DRAWN_FROM_A_FILE_REASON: &str = "written in the chart's file";
+
 /// Reason shown on Mosaic marks Brightfield does not render yet.
 pub const UNIMPLEMENTED_MARK_REASON: &str = "not yet drawn by Brightfield";
 
@@ -1521,6 +1573,12 @@ pub fn default_marks() -> Vec<ListMark> {
     let mut out = Vec::with_capacity(MarkKind::all().len());
     for kind in IMPLEMENTED_MARK_ORDER {
         out.push(ListMark { kind, reason: None });
+    }
+    for kind in DRAWN_FROM_A_FILE_ALONE {
+        out.push(ListMark {
+            kind,
+            reason: Some(DRAWN_FROM_A_FILE_REASON.to_string()),
+        });
     }
     for &kind in MarkKind::all() {
         if kind.status() != ImplStatus::Implemented {
@@ -2076,6 +2134,9 @@ fn mark_reason_for_layer(
     if kind == primary.kind {
         return None;
     }
+    if DRAWN_FROM_A_FILE_ALONE.contains(&kind) {
+        return Some(DRAWN_FROM_A_FILE_REASON.to_string());
+    }
     if plot.attributes.contains_key(PROJECTION_KEY) && !kind.draws_through_a_projection() {
         return Some("cannot draw on a map projection".to_string());
     }
@@ -2577,6 +2638,30 @@ mod layer_tests {
         assert_eq!(layers[2].table.as_deref(), Some("targets"));
         assert_eq!(layers[2].kind, MarkKind::Dot);
         assert_eq!(column_of(marks_of(p)[2], "x"), None);
+    }
+
+    /// Choosing a column replaces the calculation in its own cell and leaves the
+    /// one on the other axis as it was written.
+    #[test]
+    fn a_column_put_on_one_axis_leaves_the_others_calculation() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: stores }\n    x: { sql: revenue / 2 }\n    \
+             y: { sql: revenue * $k, label: Scaled }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let before = plot_at_path(&spec, "root").expect("plot").clone();
+        let plot = ComponentPath("root".to_string());
+        let table = [col("revenue", "DOUBLE"), col("cost", "DOUBLE")];
+        put_column(&mut spec, &plot, PlotAxis::X, "cost", &table).expect("the column goes on x");
+        let after = plot_at_path(&spec, "root").expect("plot");
+        assert_eq!(column_of(marks_of(after)[0], "x"), Some("cost"));
+        assert!(marks_of(&before)[0].options.contains_key("y"));
+        assert_eq!(
+            marks_of(after)[0].options.get("y"),
+            marks_of(&before)[0].options.get("y")
+        );
     }
 
     #[test]
