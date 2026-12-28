@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
@@ -35,7 +36,7 @@ use arc::spec::{
     Connection, ConnectionType, DatabaseError, DatabaseErrorCode, Limits, QueryIn, Sample,
     TableDescription, TableEntry, TableRef,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -45,6 +46,11 @@ use crate::secrets::SecretBinding;
 
 /// Prefix of per-session sample directories under [`std::env::temp_dir`].
 pub const SAMPLES_DIR_PREFIX: &str = "brightfield-samples-";
+
+/// Per-session lock file inside a sample directory, held for the lifetime of
+/// the [`DatabaseSession`] so [`sweep_orphaned_samples`] can distinguish live
+/// sessions from crashed ones across macOS, Linux, and Windows.
+const SAMPLES_LOCK_FILE: &str = ".session.lock";
 
 /// Monotonic counter keeping sample folders unique within one process.
 static SAMPLES_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -220,6 +226,7 @@ pub struct DatabaseSession {
     wake: Arc<dyn Fn() + Send + Sync + 'static>,
     spawner: Option<Spawner>,
     samples_dir: PathBuf,
+    sample_lock: Option<File>,
     _grant_hold: Option<GrantHold<'static>>,
     transport: Option<ActiveTransport>,
     state: SessionState,
@@ -240,20 +247,22 @@ impl DatabaseSession {
     #[must_use]
     pub fn open(runner: &Runner, opening: Opening, wake: impl Fn() + Send + 'static) -> Self {
         let wake = shared_wake(wake);
-        let grant_hold = hold_local_folders(&opening);
+        let base_dir = base_dir_for_opening(&opening);
+        let grant_hold = hold_local_folders(&opening, base_dir.as_deref());
         let runner_clone = runner.clone();
         let wake_for_spawn = Arc::clone(&wake);
         let spawner: Spawner = Box::new(move |open_cfg, samples_dir| {
             spawn_child_transport(
                 &runner_clone,
                 open_cfg,
+                base_dir.as_deref(),
                 samples_dir,
                 Arc::clone(&wake_for_spawn),
             )
         });
 
-        let samples_dir = match create_samples_dir() {
-            Ok(dir) => dir,
+        let (samples_dir, sample_lock) = match create_samples_dir() {
+            Ok((dir, lock)) => (dir, lock),
             Err(err) => {
                 wake();
                 return Self {
@@ -261,6 +270,7 @@ impl DatabaseSession {
                     wake,
                     spawner: None,
                     samples_dir: PathBuf::new(),
+                    sample_lock: None,
                     _grant_hold: grant_hold,
                     transport: None,
                     state: SessionState::Ended(Some(err)),
@@ -285,6 +295,7 @@ impl DatabaseSession {
             wake,
             spawner: Some(spawner),
             samples_dir,
+            sample_lock,
             _grant_hold: grant_hold,
             transport,
             state,
@@ -306,8 +317,8 @@ impl DatabaseSession {
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let wake = shared_wake(wake);
-        let samples_dir = match create_samples_dir() {
-            Ok(dir) => dir,
+        let (samples_dir, sample_lock) = match create_samples_dir() {
+            Ok((dir, lock)) => (dir, lock),
             Err(err) => {
                 wake();
                 return Self {
@@ -315,6 +326,7 @@ impl DatabaseSession {
                     wake,
                     spawner: None,
                     samples_dir: PathBuf::new(),
+                    sample_lock: None,
                     _grant_hold: None,
                     transport: None,
                     state: SessionState::Ended(Some(err)),
@@ -326,20 +338,27 @@ impl DatabaseSession {
             }
         };
 
-        let (transport, state) =
-            match open_stream_transport(&opening, Box::new(to), from, Arc::clone(&wake)) {
-                Ok(transport) => (Some(transport), SessionState::Opening),
-                Err(err) => {
-                    wake();
-                    (None, SessionState::Ended(Some(err)))
-                }
-            };
+        let base_dir = base_dir_for_opening(&opening);
+        let (transport, state) = match open_stream_transport(
+            &opening,
+            base_dir.as_deref(),
+            Box::new(to),
+            from,
+            Arc::clone(&wake),
+        ) {
+            Ok(transport) => (Some(transport), SessionState::Opening),
+            Err(err) => {
+                wake();
+                (None, SessionState::Ended(Some(err)))
+            }
+        };
 
         Self {
             opening,
             wake,
             spawner: None,
             samples_dir,
+            sample_lock,
             _grant_hold: None,
             transport,
             state,
@@ -715,10 +734,36 @@ impl DatabaseSession {
 impl Drop for DatabaseSession {
     fn drop(&mut self) {
         self.teardown_transport();
+        // Release the lock file before deleting the directory so removal
+        // succeeds on Windows as well as Unix.
+        self.sample_lock = None;
         if !self.samples_dir.as_os_str().is_empty() {
             let _ = std::fs::remove_dir_all(&self.samples_dir);
         }
     }
+}
+
+/// Base directory against which `arc database serve` resolves relative local
+/// database paths: the Protocol folder inferred from `opening.protocol` (the
+/// ancestor holding `arcform.yaml`, else the database file's parent), or this
+/// process's current working directory when no Protocol is involved.
+fn base_dir_for_opening(opening: &Opening) -> Option<PathBuf> {
+    if let Some(proto_db) = opening.protocol.as_deref() {
+        if let Some(parent) = proto_db.parent() {
+            if parent.join(arc::spec::MANIFEST_FILENAME).is_file() {
+                return Some(parent.to_path_buf());
+            }
+            if let Some(grandparent) = parent.parent() {
+                if grandparent.join(arc::spec::MANIFEST_FILENAME).is_file() {
+                    return Some(grandparent.to_path_buf());
+                }
+            }
+            if !parent.as_os_str().is_empty() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    std::env::current_dir().ok()
 }
 
 /// Wrap a caller's `Fn() + Send + 'static` wake closure so multiple worker
@@ -733,20 +778,34 @@ fn shared_wake(wake: impl Fn() + Send + 'static) -> Arc<dyn Fn() + Send + Sync +
 }
 
 /// Hold App Sandbox security-scoped folder grants for any local database files
-/// or Protocol database referenced by `opening`.
-fn hold_local_folders(opening: &Opening) -> Option<GrantHold<'static>> {
+/// or Protocol database referenced by `opening`. Relative connection paths are
+/// resolved against `base_dir` before taking their parent folder.
+fn hold_local_folders(opening: &Opening, base_dir: Option<&Path>) -> Option<GrantHold<'static>> {
     let mut folders = Vec::new();
+    if let Some(base) = base_dir {
+        if opening.protocol.is_some() {
+            folders.push(base.to_path_buf());
+        }
+    }
     if let Some(parent) = opening.protocol.as_deref().and_then(Path::parent) {
-        if !parent.as_os_str().is_empty() {
+        if !parent.as_os_str().is_empty() && !folders.contains(&parent.to_path_buf()) {
             folders.push(parent.to_path_buf());
         }
     }
     for conn in opening.connections.values() {
         if matches!(conn.r#type, ConnectionType::Sqlite | ConnectionType::Duckdb) {
-            if let Some(path) = conn.path.as_deref() {
-                if conn.r#type.is_local_file(Some(path)) {
-                    if let Some(parent) = Path::new(path).parent() {
-                        if !parent.as_os_str().is_empty() {
+            if let Some(raw_path) = conn.path.as_deref() {
+                if conn.r#type.is_local_file(Some(raw_path)) {
+                    let path = Path::new(raw_path);
+                    let resolved = if path.is_relative() {
+                        base_dir.map_or_else(|| path.to_path_buf(), |base| base.join(path))
+                    } else {
+                        path.to_path_buf()
+                    };
+                    if let Some(parent) = resolved.parent() {
+                        if !parent.as_os_str().is_empty()
+                            && !folders.contains(&parent.to_path_buf())
+                        {
                             folders.push(parent.to_path_buf());
                         }
                     }
@@ -765,6 +824,7 @@ fn hold_local_folders(opening: &Opening) -> Option<GrantHold<'static>> {
 fn spawn_child_transport(
     runner: &Runner,
     opening: &Opening,
+    base_dir: Option<&Path>,
     samples_dir: &Path,
     wake: Arc<dyn Fn() + Send + Sync + 'static>,
 ) -> Result<ActiveTransport, DatabaseError> {
@@ -796,10 +856,9 @@ fn spawn_child_transport(
     })?;
     let stderr = child.stderr.take();
 
-    let opening_line = serialise_opening_line(opening)?;
+    let opening_line = serialise_opening_line(opening, base_dir)?;
     let write_res = stdin
-        .write_all(opening_line.as_bytes())
-        .and_then(|()| stdin.write_all(b"\n"))
+        .write_all(opening_line.as_slice())
         .and_then(|()| stdin.flush());
     drop(opening_line);
 
@@ -859,14 +918,14 @@ fn spawn_child_transport(
 /// Wire a [`DatabaseSession`] over arbitrary `to` / `from` streams (tests).
 fn open_stream_transport(
     opening: &Opening,
+    base_dir: Option<&Path>,
     mut to: Box<dyn Write + Send>,
     from: impl Read + Send + 'static,
     wake: Arc<dyn Fn() + Send + Sync + 'static>,
 ) -> Result<ActiveTransport, DatabaseError> {
-    let opening_line = serialise_opening_line(opening)?;
+    let opening_line = serialise_opening_line(opening, base_dir)?;
     let write_res = to
-        .write_all(opening_line.as_bytes())
-        .and_then(|()| to.write_all(b"\n"))
+        .write_all(opening_line.as_slice())
         .and_then(|()| to.flush());
     drop(opening_line);
 
@@ -1130,32 +1189,63 @@ fn parse_wire_error(value: &Value) -> DatabaseError {
     }
 }
 
-fn serialise_opening_line(opening: &Opening) -> Result<Zeroizing<String>, DatabaseError> {
-    let mut map = serde_json::Map::new();
-    let conns = serde_json::to_value(&opening.connections).map_err(|e| DatabaseError {
-        code: DatabaseErrorCode::Refused,
-        message: format!("could not encode database connections: {e}"),
+/// Borrowed wire shape for the opening line, serialised directly into a
+/// preallocated [`Zeroizing`] buffer so no unzeroized owned `String` copies of
+/// secret values are created on the heap.
+#[derive(Serialize)]
+struct WireOpening<'a> {
+    connections: &'a BTreeMap<String, Connection>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    secrets: BTreeMap<&'a str, &'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dir: Option<String>,
+}
+
+fn serialise_opening_line(
+    opening: &Opening,
+    base_dir: Option<&Path>,
+) -> Result<Zeroizing<Vec<u8>>, DatabaseError> {
+    // Non-secret portion sized first so the secret-bearing buffer below is
+    // allocated once and does not reallocate (leaving no unzeroized copy behind).
+    let conns_len = serde_json::to_vec(&opening.connections)
+        .map(|bytes| bytes.len())
+        .map_err(|e| DatabaseError {
+            code: DatabaseErrorCode::Refused,
+            message: format!("could not encode database connections: {e}"),
+        })?;
+    let protocol = opening
+        .protocol
+        .as_deref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let dir = base_dir.map(|d| d.to_string_lossy().into_owned());
+    let secrets: BTreeMap<&str, &str> = opening
+        .secrets
+        .iter()
+        .map(|(k, sent)| (k.as_str(), sent.value.as_str()))
+        .collect();
+    let secrets_room: usize = secrets
+        .iter()
+        .map(|(k, v)| k.len() * 6 + v.len() * 6 + 16)
+        .sum();
+    let paths_room =
+        protocol.as_deref().map_or(0, str::len) * 6 + dir.as_deref().map_or(0, str::len) * 6;
+    let wire = WireOpening {
+        connections: &opening.connections,
+        secrets,
+        protocol,
+        dir,
+    };
+    let mut payload = Zeroizing::new(Vec::with_capacity(
+        conns_len + secrets_room + paths_room + 128,
+    ));
+    serde_json::to_writer(&mut *payload, &wire).map_err(|_| DatabaseError {
+        code: DatabaseErrorCode::Failed,
+        message: "could not prepare database session opening".to_string(),
     })?;
-    map.insert("connections".to_string(), conns);
-    if !opening.secrets.is_empty() {
-        let mut secrets_map = serde_json::Map::new();
-        for (key, sent) in &opening.secrets {
-            secrets_map.insert(key.clone(), Value::String(sent.value.clone()));
-        }
-        map.insert("secrets".to_string(), Value::Object(secrets_map));
-    }
-    if let Some(protocol) = &opening.protocol {
-        map.insert(
-            "protocol".to_string(),
-            Value::String(protocol.to_string_lossy().into_owned()),
-        );
-    }
-    serde_json::to_string(&Value::Object(map))
-        .map(Zeroizing::new)
-        .map_err(|_| DatabaseError {
-            code: DatabaseErrorCode::Failed,
-            message: "could not prepare database session opening".to_string(),
-        })
+    payload.push(b'\n');
+    Ok(payload)
 }
 
 fn encode_request(id: RequestId, on: Option<&str>, request: &Request, samples_dir: &Path) -> Value {
@@ -1265,12 +1355,16 @@ fn write_json_line(out: &mut dyn Write, value: &Value) -> std::io::Result<()> {
 }
 
 fn secret_values_of(opening: &Opening) -> Vec<Zeroizing<String>> {
-    opening
+    let mut values: Vec<Zeroizing<String>> = opening
         .secrets
         .values()
-        .filter(|sent| !sent.value.is_empty())
+        .filter(|sent| !sent.value.trim().is_empty())
         .map(|sent| Zeroizing::new(sent.value.clone()))
-        .collect()
+        .collect();
+    // Longest first so a shorter secret that is a substring of a longer one
+    // cannot leave the remainder of the longer secret unredacted.
+    values.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    values
 }
 
 fn scrub_secrets(text: &str, opening: &Opening) -> String {
@@ -1289,12 +1383,13 @@ fn scrub_with_values(text: &str, values: &[Zeroizing<String>]) -> String {
 }
 
 /// Create one user-private (`0700` on Unix) directory for this session's
-/// sample Parquet files under [`std::env::temp_dir`].
-fn create_samples_dir() -> Result<PathBuf, DatabaseError> {
+/// sample Parquet files under [`std::env::temp_dir`], together with its held
+/// ownership lock file.
+fn create_samples_dir() -> Result<(PathBuf, Option<File>), DatabaseError> {
     create_samples_dir_in(&std::env::temp_dir())
 }
 
-fn create_samples_dir_in(root: &Path) -> Result<PathBuf, DatabaseError> {
+fn create_samples_dir_in(root: &Path) -> Result<(PathBuf, Option<File>), DatabaseError> {
     let pid = std::process::id();
     for _ in 0..32 {
         let seq = SAMPLES_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1308,7 +1403,11 @@ fn create_samples_dir_in(root: &Path) -> Result<PathBuf, DatabaseError> {
             builder.mode(0o700);
         }
         match builder.create(&path) {
-            Ok(()) => return Ok(std::fs::canonicalize(&path).unwrap_or(path)),
+            Ok(()) => {
+                let canon = std::fs::canonicalize(&path).unwrap_or(path);
+                let lock = acquire_samples_lock(&canon);
+                return Ok((canon, lock));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(DatabaseError {
@@ -1322,6 +1421,55 @@ fn create_samples_dir_in(root: &Path) -> Result<PathBuf, DatabaseError> {
         code: DatabaseErrorCode::Failed,
         message: "could not pick a unique sample folder name".to_string(),
     })
+}
+
+/// Open and take a non-blocking exclusive OS lock on `dir/.session.lock`.
+/// The OS releases this lock automatically when the owning process exits or
+/// crashes, across macOS, Linux, and Windows.
+fn acquire_samples_lock(dir: &Path) -> Option<File> {
+    let path = dir.join(SAMPLES_LOCK_FILE);
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path).ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
+    }
+}
+
+/// Parse a directory name generated by [`create_samples_dir_in`]:
+/// `brightfield-samples-<pid>-<seq>-<32-hex-uuid>`, returning `<pid>`.
+///
+/// Rejects any similarly prefixed name that does not match the full generated
+/// shape (such as `brightfield-samples-2026-backup`).
+fn parse_samples_dir_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(SAMPLES_DIR_PREFIX)?;
+    let mut parts = rest.split('-');
+    let pid_str = parts.next()?;
+    let seq_str = parts.next()?;
+    let uuid_str = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if pid_str.is_empty()
+        || !pid_str.bytes().all(|b| b.is_ascii_digit())
+        || seq_str.is_empty()
+        || !seq_str.bytes().all(|b| b.is_ascii_digit())
+        || uuid_str.len() != 32
+        || !uuid_str
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let pid: u32 = pid_str.parse().ok()?;
+    let seq: u64 = seq_str.parse().ok()?;
+    (pid != 0 && seq != 0).then_some(pid)
 }
 
 /// **Remove sample folders left behind by an earlier Brightfield process that
@@ -1343,13 +1491,7 @@ pub fn sweep_orphaned_samples_in(root: &Path) -> usize {
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|s| s.strip_prefix(SAMPLES_DIR_PREFIX))
-            .and_then(|rest| rest.split_once('-'))
-            .and_then(|(pid_str, _)| pid_str.parse::<u32>().ok())
-            .filter(|&pid| pid != 0)
-        else {
+        let Some(pid) = name.to_str().and_then(parse_samples_dir_pid) else {
             continue;
         };
         if pid == own_pid {
@@ -1360,11 +1502,35 @@ pub fn sweep_orphaned_samples_in(root: &Path) -> usize {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        if !pid_is_alive(pid) && std::fs::remove_dir_all(entry.path()).is_ok() {
+        let dir = entry.path();
+        if sample_dir_is_orphaned(&dir, pid) && std::fs::remove_dir_all(&dir).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+/// Whether the sample directory `dir` (owned by `pid`) belongs to a process
+/// that is no longer running.
+///
+/// When `.session.lock` is present, probes its OS lock first: this works
+/// identically on macOS, Linux, and Windows and is immune to PID reuse. If no
+/// lock file was created before a crash, falls back to checking `pid`.
+fn sample_dir_is_orphaned(dir: &Path, pid: u32) -> bool {
+    let lock_path = dir.join(SAMPLES_LOCK_FILE);
+    match OpenOptions::new().read(true).write(true).open(&lock_path) {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => {
+                // No live process holds the lock; drop before removal.
+                drop(file);
+                true
+            }
+            Err(TryLockError::WouldBlock) => false,
+            Err(TryLockError::Error(_)) => !pid_is_alive(pid),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => !pid_is_alive(pid),
+        Err(_) => false,
+    }
 }
 
 /// Whether a process with id `pid` is still alive. On Unix this uses signal 0
@@ -1419,18 +1585,96 @@ mod tests {
     #[test]
     fn samples_dir_is_user_private() {
         let root = tempfile::tempdir().expect("tempdir");
-        let dir = create_samples_dir_in(root.path()).expect("samples dir");
+        let (dir, _lock) = create_samples_dir_in(root.path()).expect("samples dir");
         assert!(dir.is_dir());
         let name = dir.file_name().unwrap().to_string_lossy();
-        assert!(
-            name.starts_with(&format!("{SAMPLES_DIR_PREFIX}{}-", std::process::id())),
-            "{name}"
-        );
+        assert_eq!(parse_samples_dir_pid(&name), Some(std::process::id()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "samples dir mode should be 0700, got {mode:o}");
         }
+    }
+
+    #[test]
+    fn scrub_redacts_overlapping_secrets_longest_first() {
+        let opening = Opening {
+            connections: BTreeMap::new(),
+            secrets: BTreeMap::from([
+                (
+                    "A_SHORT".to_string(),
+                    Sent {
+                        value: "abc".to_string(),
+                        from: SecretBinding {
+                            entry_id: "e1".to_string(),
+                            slot: None,
+                        },
+                    },
+                ),
+                (
+                    "B_LONG".to_string(),
+                    Sent {
+                        value: "abc-private-token".to_string(),
+                        from: SecretBinding {
+                            entry_id: "e2".to_string(),
+                            slot: None,
+                        },
+                    },
+                ),
+            ]),
+            protocol: None,
+        };
+        let scrubbed = scrub_secrets("failed with abc-private-token and also abc", &opening);
+        assert_eq!(scrubbed, "failed with [redacted] and also [redacted]");
+        assert!(!scrubbed.contains("private-token"), "{scrubbed}");
+    }
+
+    #[test]
+    fn sample_dir_name_parser_rejects_unrelated_names() {
+        assert_eq!(
+            parse_samples_dir_pid("brightfield-samples-2026-1-0123456789abcdef0123456789abcdef"),
+            Some(2026)
+        );
+        for bad in [
+            "brightfield-samples-2026-backup",
+            "brightfield-samples-2026-1-short",
+            "brightfield-samples-2026-1-0123456789ABCDEF0123456789ABCDEF",
+            "brightfield-samples-0-1-0123456789abcdef0123456789abcdef",
+            "brightfield-samples-2026-0-0123456789abcdef0123456789abcdef",
+            "brightfield-samples-2026-1-0123456789abcdef0123456789abcdef-extra",
+        ] {
+            assert_eq!(parse_samples_dir_pid(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn sweep_uses_lock_file_to_preserve_held_session_and_remove_unlocked_orphan() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let uuid_held = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let uuid_dead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let other_pid = std::process::id().wrapping_add(100_000).max(1);
+
+        let held_dir = root
+            .path()
+            .join(format!("{SAMPLES_DIR_PREFIX}{other_pid}-1-{uuid_held}"));
+        std::fs::create_dir_all(&held_dir).unwrap();
+        let held_lock = acquire_samples_lock(&held_dir).expect("acquire held lock");
+
+        let orphan_dir = root
+            .path()
+            .join(format!("{SAMPLES_DIR_PREFIX}{other_pid}-2-{uuid_dead}"));
+        std::fs::create_dir_all(&orphan_dir).unwrap();
+        let unlocked = acquire_samples_lock(&orphan_dir).expect("acquire then drop lock");
+        drop(unlocked);
+
+        let removed = sweep_orphaned_samples_in(root.path());
+        assert_eq!(removed, 1);
+        assert!(held_dir.is_dir(), "locked sample folder must stay");
+        assert!(
+            !orphan_dir.exists(),
+            "unlocked sample folder must be removed"
+        );
+        drop(held_lock);
     }
 }

@@ -353,19 +353,26 @@ fn samples_left_by_a_crash_are_deleted_at_the_next_launch() {
     );
 
     let root = tempfile::tempdir().expect("tempdir");
-    let orphaned = root
-        .path()
-        .join(format!("{SAMPLES_DIR_PREFIX}{dead_pid}-1-abcdef"));
+    let orphaned = root.path().join(format!(
+        "{SAMPLES_DIR_PREFIX}{dead_pid}-1-0123456789abcdef0123456789abcdef"
+    ));
     std::fs::create_dir_all(orphaned.join("req-1")).expect("create orphan folder");
     std::fs::write(orphaned.join("req-1/orders.parquet"), b"stale-sample-rows")
         .expect("write orphan sample");
 
     let live = root.path().join(format!(
-        "{SAMPLES_DIR_PREFIX}{}-2-keepme",
+        "{SAMPLES_DIR_PREFIX}{}-2-fedcba9876543210fedcba9876543210",
         std::process::id()
     ));
     std::fs::create_dir_all(&live).expect("create live folder");
     std::fs::write(live.join("keep.parquet"), b"live-rows").expect("write live sample");
+
+    let similar_unrelated = root
+        .path()
+        .join(format!("{SAMPLES_DIR_PREFIX}{dead_pid}-backup"));
+    std::fs::create_dir_all(&similar_unrelated).expect("create similarly prefixed folder");
+    std::fs::write(similar_unrelated.join("keep.txt"), b"do not delete")
+        .expect("write backup file");
 
     let unrelated = root.path().join("other-temp-folder");
     std::fs::create_dir_all(&unrelated).expect("create unrelated folder");
@@ -377,6 +384,10 @@ fn samples_left_by_a_crash_are_deleted_at_the_next_launch() {
         "crashed process sample folder should be removed"
     );
     assert!(live.is_dir(), "live process sample folder should stay");
+    assert!(
+        similar_unrelated.is_dir(),
+        "similarly prefixed non-session folder must not be deleted"
+    );
     assert!(unrelated.is_dir(), "unrelated folder should stay");
 }
 
@@ -692,4 +703,123 @@ fn an_opening_error_fails_queued_requests_once_with_its_code() {
 
     std::thread::sleep(Duration::from_millis(40));
     assert!(session.poll().is_empty(), "opening failure reported once");
+}
+
+#[test]
+fn relative_sqlite_path_resolves_against_the_protocol_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proto_dir = dir.path().join("shop_proto");
+    std::fs::create_dir_all(proto_dir.join("build")).expect("proto build dir");
+    std::fs::write(
+        proto_dir.join("arcform.yaml"),
+        "name: shop_proto\nengine: duckdb\nsteps: []\n",
+    )
+    .expect("manifest");
+    let proto_db = proto_dir.join("build/shop_proto.duckdb");
+    duckdb::Connection::open(&proto_db).expect("create protocol db");
+
+    make_sqlite_db(
+        &proto_dir.join("crm.sqlite"),
+        "CREATE TABLE sq.accounts (id INTEGER, name VARCHAR); \
+         INSERT INTO sq.accounts VALUES (1, 'Acme'), (2, 'North');",
+    );
+
+    let mut connections = BTreeMap::new();
+    connections.insert(
+        "crm".to_string(),
+        sqlite_connection(Path::new("crm.sqlite")),
+    );
+    let opening = Opening {
+        connections,
+        secrets: BTreeMap::new(),
+        protocol: Some(proto_db),
+    };
+
+    let mut session = DatabaseSession::open(&real_runner(), opening, || {});
+    let tables_id = session.ask(Request::Tables);
+    let answers = poll_until_answers(&mut session, 1);
+    assert_eq!(answers[0].0, tables_id);
+    let entries = match &answers[0].1 {
+        Ok(Answer::Tables(entries)) => entries,
+        other => panic!("expected relative SQLite database to list tables, got {other:?}"),
+    };
+    let accounts = entries
+        .iter()
+        .find(|e| e.name == "accounts")
+        .unwrap_or_else(|| panic!("accounts missing from {entries:?}"));
+    assert_eq!(accounts.estimated_rows, Some(2));
+}
+
+#[test]
+fn ask_on_routes_requests_to_the_named_connection() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sales_path = dir.path().join("sales.sqlite");
+    let hr_path = dir.path().join("hr.sqlite");
+    make_sqlite_db(
+        &sales_path,
+        "CREATE TABLE sq.invoices (id INTEGER, total DOUBLE); \
+         INSERT INTO sq.invoices VALUES (1, 99.5);",
+    );
+    make_sqlite_db(
+        &hr_path,
+        "CREATE TABLE sq.employees (id INTEGER, role VARCHAR); \
+         INSERT INTO sq.employees VALUES (1, 'analyst'), (2, 'lead');",
+    );
+
+    let mut connections = BTreeMap::new();
+    connections.insert("sales".to_string(), sqlite_connection(&sales_path));
+    connections.insert("hr".to_string(), sqlite_connection(&hr_path));
+    let opening = Opening {
+        connections,
+        secrets: BTreeMap::new(),
+        protocol: None,
+    };
+
+    let mut session = DatabaseSession::open(&real_runner(), opening, || {});
+    // Queue both targets while still Opening to verify target preservation.
+    let sales_tables_id = session.ask_on("sales", Request::Tables);
+    let hr_tables_id = session.ask_on("hr", Request::Tables);
+    let first_pair = poll_until_answers(&mut session, 2);
+    assert_eq!(session.state(), &SessionState::Ready);
+
+    let by_id: BTreeMap<RequestId, Result<Answer, DatabaseError>> =
+        first_pair.into_iter().collect();
+    match by_id.get(&sales_tables_id).expect("sales tables") {
+        Ok(Answer::Tables(entries)) => {
+            assert!(
+                entries.iter().any(|e| e.name == "invoices"),
+                "expected invoices from sales: {entries:?}"
+            );
+            assert!(
+                !entries.iter().any(|e| e.name == "employees"),
+                "hr table leaked into sales: {entries:?}"
+            );
+        }
+        other => panic!("unexpected sales answer: {other:?}"),
+    }
+    match by_id.get(&hr_tables_id).expect("hr tables") {
+        Ok(Answer::Tables(entries)) => {
+            assert!(
+                entries.iter().any(|e| e.name == "employees"),
+                "expected employees from hr: {entries:?}"
+            );
+            assert!(
+                !entries.iter().any(|e| e.name == "invoices"),
+                "sales table leaked into hr: {entries:?}"
+            );
+        }
+        other => panic!("unexpected hr answer: {other:?}"),
+    }
+
+    // Also route a follow-up request once Ready.
+    let describe_id = session.ask_on(
+        "sales",
+        Request::Describe(TableRef::new(Some("main"), "invoices")),
+    );
+    let third = poll_until_answers(&mut session, 1);
+    assert_eq!(third[0].0, describe_id);
+    match &third[0].1 {
+        Ok(Answer::Described(desc)) => assert_eq!(desc.name, "invoices"),
+        other => panic!("unexpected sales describe answer: {other:?}"),
+    }
 }
