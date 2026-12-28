@@ -692,20 +692,35 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
         "the file stands above the merged table it feeds"
     );
     assert_eq!(rows[table].step.as_deref(), Some("load"));
-    assert_eq!(rows[file].lanes.to_below, [0], "the file feeds the table");
-    assert_eq!(rows[table].lanes.from_above, [0]);
     assert!(
-        rows.iter()
-            .filter(|r| matches!(
-                r.role,
-                SpineRole::StageHeader | SpineRole::GroupHeader | SpineRole::PlumbingDrawer
-            ))
-            .all(|r| r.lanes.node.is_none()),
-        "stage/group headers and drawers do not claim gutter nodes"
+        rows[file].lanes.to_below.is_empty(),
+        "vertical lanes close cleanly above the Shape StageHeader rather than dangling across it"
     );
     assert!(
-        rows[table].lanes.node.is_some(),
-        "the table Asset row occupies a graph lane"
+        rows[table].lanes.from_above.is_empty(),
+        "vertical lanes do not open an orphan stub below the Shape StageHeader"
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader))
+            .all(|r| r.lanes.node.is_none() && r.lanes.through.is_empty()),
+        "stage and group headers do not claim gutter nodes or carry vertical lanes through them"
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| r.role == SpineRole::PlumbingDrawer)
+            .all(|r| r.lanes.node.is_none()),
+        "plumbing drawers do not claim gutter nodes"
+    );
+    assert_eq!(
+        rows[file].lanes.node,
+        Some(0),
+        "the file Asset row occupies lane 0"
+    );
+    assert_eq!(
+        rows[table].lanes.node,
+        Some(0),
+        "the table Asset row occupies lane 0"
     );
 }
 
