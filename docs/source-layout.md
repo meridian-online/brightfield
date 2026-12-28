@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which parameter structs replace long argument lists. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `legend/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which parameter structs replace long argument lists. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -161,6 +161,8 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/facet.rs` draws a plot split into small multiples, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `FacetGrid`).
 
+`crates/brightfield-render/src/opacity.rs` holds `OpacityScale`, `OpacityForm` and `OPACITY_STEPS`: the one opacity scale a plot's marks and its opacity legend are drawn through. `crates/brightfield-render/src/symbol.rs` holds `symbol_path`, the outline of each shape a symbol legend draws (`docs/legends.md`).
+
 `crates/brightfield-render/src/pick.rs` answers what a point is on, what a rectangle touches and which row is nearest, over shapes alone. `crates/brightfield-shell/src/pick.rs` reads the values off the row it answers with and makes the clause (`docs/chart-interactions.md`).
 
 ## The engine crate's modules
@@ -190,7 +192,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 
 ## The spec crate's layout and parse modules
 
-`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its eight child modules under `crates/brightfield-spec/src/layout/` hold:
+`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its nine child modules under `crates/brightfield-spec/src/layout/` hold:
 
 | Module | Holds |
 | --- | --- |
@@ -199,8 +201,9 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `facet.rs` | `FACET_OPTION_KEYS`, `MarkFacets`, `mark_kind_splits`, `plot_can_split`, `plot_is_split`, and `resolve_mark_facets`: which columns a mark is split into small multiples by. |
 | `filter.rs` | `MARK_FILTER_KEY`, `MARK_FILTER_COLUMN`, `MarkFilter`, `mark_kind_filters`, `mark_is_aggregating`, and `resolve_mark_filter`: a mark's own `filter:` column or SQL expression option. |
 | `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `chart_label`, `chart_label_at`, `chart_prefix`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
-| `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, and `below_legends*`. |
+| `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, `below_legends*`, `PageLegend`, and `page_legends_with`. |
 | `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
+| `shape_words.rs` | `Curve`, `Marker`, and `Symbol`: the words a file names a line's curve, a line's markers and a dot's shape by. |
 | `scale.rs` | `PlotAxis`, `ScaleType`, `PlotScales`, `StackOffset`, `STACK_OFFSET_KEY`, `resolve_plot_stack_offset`, `plot_scale_key`, `ScaleReading`, `PlotScaleReadings`, `read_plot_scales_in`, and `resolve_plot_scales*`. |
 
 `crates/brightfield-spec/src/parse.rs` holds `LIFT_SURFACE_FIELDS`, `Format`, `ParseOutput`, `parse_spec`, `parse_spec_path`, `refuse_unframed_plots`, `REGIONS_KEY`, `REGIONS_OFF`, `is_regions_off`, `written_value_text`, value-lifting and version/JSON conversion helpers, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::parse`, and entry-point and lifting tests. Its four child modules under `crates/brightfield-spec/src/parse/` hold:
@@ -275,6 +278,13 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 | `list.rs` | `ListColumn`, `ColumnListRequest`, `ListReport`, `ListTab`, `RowField`, `End`, `EndFields`, `ColumnList`, and its state, filtering, field-editing, and keyboard-handling methods. |
 | `list_ui.rs` | Drawn list/tab/setting/scheme records, colour ramp strip layout and painting, hint constants, warning/past-ends painters, and `ColumnList`'s egui rendering (`show`, `show_marks`, `show_tabs`, `show_settings_or_set`, `show_foot`, `foot_sentence`). |
 | `settings.rs` | `Ends`, `Number`, `ColourScaleWrite`, `RangeFacts`, `SettingKind`, `SettingValue`, `RowEdit`, `RowStep`, `SettingRow`, `ColourScaleFacts`, `FormatFacts`, `ChannelSettings`, format presets and parsers, and axis/colour row builders. |
+
+`crates/brightfield-shell/src/legend.rs` holds `LegendSpec`, `LegendEntry`, which legend of a file governs a plot (`declare_legends`), the band at a plot's right and its width (`carve_right`, `right_legend_bands`, `RightBand`), the legend's name (`legend_name`), and the drawing of a legend at a plot's right, under it and in a box of its own (`draw_right_legends`, `draw_below_legends`, `draw_page_legends`). `docs/legends.md` says what they do. Its two child modules under `crates/brightfield-shell/src/legend/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `act.rs` | `LegendAct`, `LegendHeld`, `UNCHOSEN_OPACITY`, `CLICK_SLOP`, `dimmed`, `entry_click`, `RampScale`, `RampDrawn`, `ramp_fraction`, `ramp_span`, `ramp_brush`, and `ramp_click`: what a legend that names a selection publishes and reads back. |
+| `channels.rs` | `SymbolEntry`, `LegendOptions`, `PlotLegend`, `PlotLegends`, `PageLegend`, `LegendPart`, `DrawnLegend`, `legend_ink`, `opacity_legend`, `symbol_legend`, `could_govern`, `declared_colour_legend`, `page_legends`, and `paint_symbol`: the opacity and symbol legends, a legend's own options, the legends of a plot with no marks, and what a drawn legend reports of where it stands. |
 
 ## Other parameter structs
 
