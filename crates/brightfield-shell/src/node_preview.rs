@@ -95,9 +95,12 @@ pub enum PreviewPlan {
     /// The Protocol runs in a scratch copy with these URLs read as samples.
     Sample { fetches: Vec<String> },
     /// The node needs no source read over the network, but the Protocol has
-    /// steps that would read one in full, or steps arc generated that write a
-    /// file. It runs in a scratch copy without them, so its rows are whole,
-    /// nothing is fetched and no file is written for the analyst.
+    /// steps that would read one in full, steps arc generated that write a
+    /// file, or a block or `wait:` step the node does not need (which the
+    /// pinned arc reads but does not execute yet). It runs in a scratch copy
+    /// without them, so its rows are whole, no network fetch runs, and no file
+    /// is written for the analyst
+    /// (`preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition`).
     Isolated,
     /// A source the node needs is read over the network in a way a sample
     /// cannot read, so only a full run shows the node. `source` is its URL,
@@ -337,7 +340,9 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// sampled; any other such step can only be run in full. A Protocol with such
 /// steps the node does not need runs without them, in a copy, and so does one
 /// with a step arc generated that writes a file: only the analyst's Run writes
-/// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`).
+/// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`),
+/// or one holding a block or `wait:` step the node does not need
+/// (`preview_plan_for_an_inner_step_checks_its_enclosing_blocks_server_condition`).
 #[must_use]
 pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> PreviewPlan {
     let has_server = crate::preview_connections::has_server_connection(manifest);
