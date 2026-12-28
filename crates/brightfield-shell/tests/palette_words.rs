@@ -933,13 +933,14 @@ static TEST_DUCKLAKE_PUBLISH_SLOT: brightfield_shell::operator_ui::OperatorUi =
         full_edition: false,
         name_rule: op_step_name,
         follow: None,
+        notes: None,
     };
 
-static TEST_SPLINK_SLOT: brightfield_shell::operator_ui::OperatorUi =
+static TEST_YDF_SLOT: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
-        op_name: "splink",
-        op_ref: "splink@1",
-        verb: "op-splink",
+        op_name: "ydf",
+        op_ref: "ydf@1",
+        verb: "op-ydf",
         stage: brightfield_keys::ribbon::Stage::Model,
         icon: "code",
         start: brightfield_shell::operator_ui::OperatorStart::Protocol,
@@ -950,6 +951,7 @@ static TEST_SPLINK_SLOT: brightfield_shell::operator_ui::OperatorUi =
         full_edition: false,
         name_rule: op_step_name,
         follow: None,
+        notes: None,
     };
 
 #[test]
@@ -961,7 +963,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present; unbuilt slots (ducklake_publish, splink)
+    // Built production slots are present; unbuilt slots (ducklake_publish, ydf)
     // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
@@ -992,11 +994,15 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "run_protocol",
             "statsforecast",
             "surprise",
+            "standardise_contact",
+            "parse_international_address",
+            "reconcile",
+            "splink",
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_some());
     assert!(operator_ui::by_op_name("ducklake_publish").is_none());
-    assert!(operator_ui::by_op_name("splink").is_none());
+    assert!(operator_ui::by_op_name("ydf").is_none());
 
     // Production Shape operators appear under Shape and match by title, long name, and aliases.
     let mut prod = chart_palette();
@@ -1023,7 +1029,14 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     // The script operators and the one that runs another Protocol sit under
     // Shape. Each is found by its title, the script operators by another
     // tool's word for each, and the Protocol one by its long name.
-    for verb in ["op-uv", "op-bun", "op-uvr", "op-run-protocol"] {
+    for verb in [
+        "op-uv",
+        "op-bun",
+        "op-uvr",
+        "op-run-protocol",
+        "op-standardise-contact",
+        "op-parse-international-address",
+    ] {
         assert!(
             shape_rows.contains(&verb),
             "{verb} should sit under Shape: {shape_rows:?}"
@@ -1046,7 +1059,12 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     // word of arc's that no other command holds.
     prod.update_query("");
     let model_rows = rows_under_heading(&prod, "Model");
-    for verb in ["op-statsforecast", "op-surprise"] {
+    for verb in [
+        "op-statsforecast",
+        "op-surprise",
+        "op-reconcile",
+        "op-splink",
+    ] {
         assert!(
             model_rows.contains(&verb),
             "{verb} should sit under Model: {model_rows:?}"
@@ -1055,6 +1073,10 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     for (words, verb) in [
         ("ARIMA", "op-statsforecast"),
         ("Collaborative filtering", "op-surprise"),
+        ("E.164", "op-standardise-contact"),
+        ("libpostal", "op-parse-international-address"),
+        ("Wikidata", "op-reconcile"),
+        ("Fellegi-Sunter", "op-splink"),
     ] {
         prod.update_query(words);
         assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
@@ -1111,7 +1133,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     );
     assert_eq!(prod.row(0).label, "Discover links on a web page");
 
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_SPLINK_SLOT];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_YDF_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
         let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
@@ -1250,7 +1272,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     assert_eq!(after, baseline);
     assert!(operator_ui::by_op_name("parquet_export").is_some());
     assert!(operator_ui::by_op_name("ducklake_publish").is_none());
-    assert!(operator_ui::by_op_name("splink").is_none());
+    assert!(operator_ui::by_op_name("ydf").is_none());
 }
 
 #[test]

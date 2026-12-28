@@ -1013,6 +1013,17 @@ fn tokenise_text() -> VerbEntry {
     )
 }
 
+// ---- parse-address ----
+const PARSE_ADDRESS_BUILT: bool = true;
+fn parse_address() -> VerbEntry {
+    unbound_entry(
+        "parse-address",
+        "Split US addresses",
+        NEEDS_COLUMN,
+        "Split United States addresses into street number, street name, unit, city, state and ZIP code, one column each",
+    )
+}
+
 // ---- write-file ----
 const WRITE_FILE_BUILT: bool = true;
 fn write_file() -> VerbEntry {
@@ -1258,6 +1269,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_ELEMENTS_BUILT, read_elements()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
+        (PARSE_ADDRESS_BUILT, parse_address()),
         (WRITE_FILE_BUILT, write_file()),
         (WRITE_DELIMITED_BUILT, write_delimited()),
         (WRITE_JSON_BUILT, write_json()),
@@ -1364,7 +1376,7 @@ const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
 const OP_RUN_PROTOCOL_BUILT: bool = true;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
-const OP_SPLINK_BUILT: bool = false;
+const OP_SPLINK_BUILT: bool = true;
 const OP_YDF_BUILT: bool = false;
 const OP_STATSFORECAST_BUILT: bool = true;
 const OP_SURPRISE_BUILT: bool = true;
@@ -1382,9 +1394,9 @@ const OP_PDF_READ_BUILT: bool = true;
 const OP_EVTX_READ_BUILT: bool = true;
 const OP_BUN_BUILT: bool = true;
 const OP_UVR_BUILT: bool = true;
-const OP_STANDARDISE_CONTACT_BUILT: bool = false;
-const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
-const OP_RECONCILE_BUILT: bool = false;
+const OP_STANDARDISE_CONTACT_BUILT: bool = true;
+const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = true;
+const OP_RECONCILE_BUILT: bool = true;
 const OP_OPENDAL_PUT_BUILT: bool = true;
 const OP_ARCHIVE_CREATE_BUILT: bool = true;
 const OP_STATA_WRITE_BUILT: bool = true;
@@ -1496,7 +1508,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_SPLINK_BUILT,
             Stage::Model,
-            protocol_operator(
+            script_operator(
                 "op-splink",
                 "Score record pairs with Splink",
                 "Score record pairs across one or more Parquet files with a pre-trained Splink Fellegi-Sunter model",
@@ -1658,7 +1670,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_STANDARDISE_CONTACT_BUILT,
             Stage::Shape,
-            protocol_operator(
+            table_operator(
                 "op-standardise-contact",
                 "Standardise names and phone numbers",
                 "Split people's names into given name, family name and other parts, and write phone numbers in one form with a valid flag",
@@ -1667,7 +1679,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
             Stage::Shape,
-            protocol_operator(
+            table_operator(
                 "op-parse-international-address",
                 "Split international addresses",
                 "Split addresses from any country into house number, road, city, postcode and other parts, one column each",
@@ -1676,7 +1688,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_RECONCILE_BUILT,
             Stage::Model,
-            protocol_operator(
+            table_operator(
                 "op-reconcile",
                 "Match names to a reference service",
                 "Look up each value of a column in a reference service and keep the best match, its score and whether it needs review",
@@ -1920,6 +1932,7 @@ mod tests {
             "read-elements",
             "parse-xml",
             "tokenise-text",
+            "parse-address",
             "write-file",
             "write-delimited",
             "write-json",

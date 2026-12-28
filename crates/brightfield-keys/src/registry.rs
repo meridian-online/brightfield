@@ -4165,8 +4165,8 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, JSON, Parquet, PDF, XML,
-            // HTML, RSS, Atom, YAML, a Google Sheet / Google Sheets, OpenDocument,
+            // (Protocol, Brightfield, Ossie, Excel, Splink, CSV, JSON, Parquet, PDF, XML,
+            // HTML, RSS, Atom, YAML, US, a Google Sheet / Google Sheets, OpenDocument,
             // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R, Surprise) and no
             // other word.
             for word in v.label.split(' ').skip(1) {
@@ -4183,6 +4183,8 @@ mod tests {
                             "Parquet",
                             "PDF",
                             "XML",
+                            "US",
+                            "Splink",
                             "HTML",
                             "RSS",
                             "Atom",

@@ -1093,6 +1093,16 @@ impl MakingOperator {
         None
     }
 
+    /// The lines the slot says under the form's notice for the draft as it stands
+    /// ([`OperatorUi::notes`]), empty for an operator with no slot or a slot with no notes.
+    #[must_use]
+    pub fn notes(&self) -> Vec<String> {
+        self.slot
+            .and_then(|slot| slot.notes)
+            .map(|notes| notes(&self.draft))
+            .unwrap_or_default()
+    }
+
     /// Whether the form currently passes client-side parse checks,
     /// step-name/description checks, and [`arc::spec::check_operator_with`].
     #[must_use]
@@ -1580,6 +1590,16 @@ pub fn draw_operator_form(
             .font(style.font.clone())
             .color(style.muted),
     );
+    for note in making.notes() {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(note)
+                    .font(style.font.clone())
+                    .color(style.muted),
+            )
+            .wrap(),
+        );
+    }
 
     if !making.initial_focus_done {
         making.initial_focus_done = true;
@@ -3383,6 +3403,7 @@ mod tests {
             check: None,
             full_edition: false,
             name_rule: export_name,
+            notes: None,
             follow: None,
         };
 
@@ -3468,6 +3489,7 @@ mod tests {
             check: None,
             full_edition: false,
             name_rule: export_name,
+            notes: None,
             follow: None,
         };
 
@@ -3499,6 +3521,144 @@ mod tests {
             making.draft.step_name, "export_orders_2",
             "auto-recomputed step name must stay slugged and deduplicated against existing_step_names"
         );
+    }
+
+    /// Every text the shapes of one frame hold.
+    fn drawn_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+            egui::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    drawn_texts(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn form_texts(making: &mut MakingOperator) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = draw_operator_form(making, ui, Mode::Light);
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            drawn_texts(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn a_slots_notes_follow_the_draft_and_no_notes_draw_nothing() {
+        fn empty_defaults(
+            _: &operator_ui::OperatorBegin<'_>,
+        ) -> BTreeMap<String, serde_json::Value> {
+            BTreeMap::new()
+        }
+        fn export_name(_: &OperatorDraft) -> String {
+            "export_orders".to_string()
+        }
+        fn says_where(draft: &OperatorDraft) -> Vec<String> {
+            match draft.with.get("dest").and_then(serde_json::Value::as_str) {
+                Some(dest) if !dest.is_empty() => vec![format!("NOTE writes {dest}")],
+                _ => Vec::new(),
+            }
+        }
+        static NOTED: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export-noted-test",
+            stage: operator_ui::Stage::Publish,
+            icon: "download",
+            start: operator_ui::OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: None,
+            check: None,
+            full_edition: false,
+            name_rule: export_name,
+            follow: None,
+            notes: Some(says_where),
+        };
+        static PLAIN: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export-plain-test",
+            stage: operator_ui::Stage::Publish,
+            icon: "download",
+            start: operator_ui::OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: None,
+            check: None,
+            full_edition: false,
+            name_rule: export_name,
+            follow: None,
+            notes: None,
+        };
+        let making_over = |slot: &'static OperatorUi, dest: &str| {
+            let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
+            draft.step_name = "export_orders".to_string();
+            draft.with.insert(
+                "input".to_string(),
+                serde_json::Value::String("orders".to_string()),
+            );
+            draft.with.insert(
+                "dest".to_string(),
+                serde_json::Value::String(dest.to_string()),
+            );
+            MakingOperator::new(OperatorFormInit {
+                mode: OperatorFormMode::Create,
+                slot: Some(slot),
+                description: parquet_export_description(),
+                draft,
+                corrects: None,
+                original_description: None,
+                protocol_dir: None,
+                tables: vec!["orders".to_string()],
+                columns: Vec::new(),
+                assets: Vec::new(),
+                existing_step_names: Vec::new(),
+            })
+        };
+        let noted = |texts: &[String]| -> Vec<String> {
+            texts
+                .iter()
+                .filter(|text| text.starts_with("NOTE "))
+                .cloned()
+                .collect()
+        };
+
+        let mut making = making_over(&NOTED, "build/a.parquet");
+        assert_eq!(making.notes(), ["NOTE writes build/a.parquet"]);
+        assert_eq!(
+            noted(&form_texts(&mut making)),
+            ["NOTE writes build/a.parquet"],
+            "the note is drawn once, with the draft's value"
+        );
+
+        making.draft.with.insert(
+            "dest".to_string(),
+            serde_json::Value::String("build/b.parquet".to_string()),
+        );
+        assert_eq!(
+            noted(&form_texts(&mut making)),
+            ["NOTE writes build/b.parquet"],
+            "the note is read from the draft at each draw"
+        );
+
+        making
+            .draft
+            .with
+            .insert("dest".to_string(), serde_json::Value::String(String::new()));
+        assert!(
+            noted(&form_texts(&mut making)).is_empty(),
+            "a slot that says nothing for this draft draws no line"
+        );
+
+        let mut plain = making_over(&PLAIN, "build/a.parquet");
+        assert!(plain.notes().is_empty());
+        assert!(noted(&form_texts(&mut plain)).is_empty());
     }
 
     #[test]
@@ -3754,6 +3914,44 @@ mod tests {
 
         set_with(&mut making, "path", "raw/other.pdf");
         assert_eq!(with_str(&making, "output"), Some("report"));
+    }
+
+    #[test]
+    fn a_second_step_over_one_table_writes_a_table_of_its_own() {
+        // The description is another operator's: a table's name is chosen without it.
+        let making = |tables: &[&str]| {
+            let mut draft = OperatorDraft::empty("reconcile", "reconcile@1");
+            draft.step_name = "banks_matched_city".to_string();
+            for (key, value) in [("input", "banks"), ("output", "banks_matched")] {
+                draft.with.insert(key.to_string(), value.into());
+            }
+            MakingOperator::new(OperatorFormInit {
+                mode: OperatorFormMode::Create,
+                slot: Some(&operator_ui::reconcile::UI),
+                description: pdf_read_description(),
+                draft,
+                corrects: None,
+                original_description: None,
+                protocol_dir: None,
+                tables: tables.iter().map(|table| (*table).to_string()).collect(),
+                columns: Vec::new(),
+                assets: Vec::new(),
+                existing_step_names: Vec::new(),
+            })
+        };
+        assert_eq!(
+            with_str(&making(&["banks"]), "output"),
+            Some("banks_matched")
+        );
+        let second = making(&["banks", "banks_matched"]);
+        assert_eq!(with_str(&second, "output"), Some("banks_matched_2"));
+        for (slot, suffix) in [
+            (&operator_ui::standardise_contact::UI, "_contacts"),
+            (&operator_ui::parse_international_address::UI, "_addressed"),
+        ] {
+            let derived = slot.follow.and_then(|hook| hook(&second.draft));
+            assert_eq!(derived, Some(("output", format!("banks{suffix}"))));
+        }
     }
 
     #[test]
@@ -4061,6 +4259,7 @@ mod tests {
             full_edition: false,
             name_rule: export_name,
             follow: None,
+            notes: None,
         };
 
         let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");

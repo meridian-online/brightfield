@@ -276,6 +276,7 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         full_edition: false,
         name_rule: registry_test_step_name,
         follow: None,
+        notes: None,
     };
     static TEST_FETCH: OperatorUi = OperatorUi {
         op_name: "http_fetch",
@@ -291,6 +292,7 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         full_edition: false,
         name_rule: registry_test_step_name,
         follow: None,
+        notes: None,
     };
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE, &TEST_FETCH];
     operator_ui::with_test_slots(&TEST_SLOTS, || {

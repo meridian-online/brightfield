@@ -1912,6 +1912,7 @@ static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
         full_edition: false,
         name_rule: test_op_name,
         follow: None,
+        notes: None,
     };
 
 #[test]

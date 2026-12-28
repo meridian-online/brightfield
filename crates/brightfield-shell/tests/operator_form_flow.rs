@@ -187,6 +187,7 @@ static DLT_SLOT: OperatorUi = OperatorUi {
     full_edition: false,
     name_rule: dlt_name,
     follow: None,
+    notes: None,
 };
 
 fn splink_defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -225,7 +226,7 @@ fn splink_name(_: &OperatorDraft) -> String {
 static SPLINK_SLOT: OperatorUi = OperatorUi {
     op_name: "splink",
     op_ref: "splink@1",
-    verb: "op-splink",
+    verb: "op-splink-from-spine",
     stage: Stage::Model,
     icon: "git-merge",
     start: OperatorStart::Spine {
@@ -239,6 +240,7 @@ static SPLINK_SLOT: OperatorUi = OperatorUi {
     full_edition: false,
     name_rule: splink_name,
     follow: None,
+    notes: None,
 };
 
 fn write_manifest_protocol(dir: &Path, name: &str) {
@@ -562,7 +564,7 @@ fn spine_scoped_splink_picks_second_table_and_validates_min_items() {
 
         let ctx = win.ctx.clone();
         assert!(
-            win.app.start_operator("op-splink", &ctx),
+            win.app.start_operator("op-splink-from-spine", &ctx),
             "Spine-scoped slot must start: {:?}",
             win.app.operation_said()
         );

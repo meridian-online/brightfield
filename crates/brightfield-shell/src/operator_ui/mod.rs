@@ -21,10 +21,14 @@ pub mod opendal_fetch;
 pub mod opendal_list;
 pub mod opendal_put;
 pub mod parquet_export;
+pub mod parse_international_address;
 pub mod pdf_read;
+pub mod reconcile;
 pub mod run_protocol;
 pub mod script;
 pub mod secret_env;
+pub mod splink;
+pub mod standardise_contact;
 pub mod stata_write;
 pub mod statistics_read;
 pub mod statsforecast;
@@ -242,6 +246,9 @@ pub struct OperatorUi {
     pub full_edition: bool,
     /// Default slugged lower-case step name derived from the draft.
     pub name_rule: fn(&OperatorDraft) -> String,
+    /// Optional lines the form says under its notice, read from the draft at each draw: what
+    /// leaves the machine, or what a Run will ask to download. An empty list draws nothing.
+    pub notes: Option<fn(&OperatorDraft) -> Vec<String>>,
     /// Optional hook the shared form runs after each change to a step being
     /// made: it names one `with:` key and the value that key should hold for
     /// the draft as it stands. The form writes the value only while the key
@@ -253,6 +260,21 @@ pub struct OperatorUi {
     /// and following is off while a kept step is corrected or a saved one
     /// edited.
     pub follow: Option<Follow>,
+}
+
+/// What a [`OperatorUi::follow`] hook gives for a slot that writes a table beside the one
+/// it reads: `output` is the `input` table's name with `suffix`. With it a second step over
+/// one table takes a free name and does not replace the first one's table
+/// (`a_second_step_over_one_table_writes_a_table_of_its_own`).
+pub(crate) fn output_beside_input(
+    draft: &OperatorDraft,
+    suffix: &str,
+) -> Option<(&'static str, String)> {
+    let input = draft
+        .with
+        .get("input")
+        .and_then(serde_json::Value::as_str)?;
+    Some(("output", slug_step_name(&format!("{input}{suffix}"))))
 }
 
 /// An [`OperatorUi::follow`] hook: the `with:` key that follows the rest of the
@@ -299,6 +321,13 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("run_protocol", run_protocol::slot),
     ("statsforecast", statsforecast::slot),
     ("surprise", surprise::slot),
+    ("standardise_contact", standardise_contact::slot),
+    (
+        "parse_international_address",
+        parse_international_address::slot,
+    ),
+    ("reconcile", reconcile::slot),
+    ("splink", splink::slot),
 ];
 
 thread_local! {
@@ -553,6 +582,7 @@ mod tests {
         full_edition: false,
         name_rule: publish_name,
         follow: None,
+        notes: None,
     };
 
     #[test]
@@ -583,6 +613,10 @@ mod tests {
                 "run_protocol",
                 "statsforecast",
                 "surprise",
+                "standardise_contact",
+                "parse_international_address",
+                "reconcile",
+                "splink",
             ]
         );
         for (name, _) in OPERATORS {
@@ -652,6 +686,7 @@ mod tests {
             full_edition: true,
             name_rule: publish_name,
             follow: None,
+            notes: None,
         };
         let needs = verb_entry(&FULL).needs;
         assert!(needs.iter().any(|r| r.need == grant));

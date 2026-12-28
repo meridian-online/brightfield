@@ -120,6 +120,7 @@ static UI: OperatorUi = OperatorUi {
     full_edition: false,
     name_rule: step_name,
     follow: None,
+    notes: None,
 };
 
 /// `opendal_fetch@1`'s slot.

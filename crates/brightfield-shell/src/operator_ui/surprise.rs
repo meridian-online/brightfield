@@ -37,6 +37,7 @@ pub static UI: OperatorUi = OperatorUi {
     field_widget: None,
     name_rule: step_name,
     follow: None,
+    notes: None,
     check: None,
     full_edition: true,
 };
