@@ -801,18 +801,21 @@ impl ChartItem {
         }
         // The span a drag along a ramp covers so far, in the ink of a brush.
         if let Some(press) = &self.legend_press {
-            let ramp = press
-                .drawn(&doc.legends_drawn)
+            let drawn = press.drawn(&doc.legends_drawn);
+            let ramp = drawn
                 .and_then(legend::DrawnLegend::ramp)
                 .filter(|ramp| press.target == LegendTarget::Ramp && press.swept(ramp));
-            if let (Some(ramp), true) = (ramp, textured) {
+            if let (Some(drawn), Some(ramp), true) = (drawn, ramp, textured) {
                 let span = legend::ramp_span(
                     ramp.rect,
                     ramp.horizontal,
                     legend::ramp_fraction(ramp.rect, ramp.horizontal, press.start),
                     legend::ramp_fraction(ramp.rect, ramp.horizontal, press.current),
                 );
-                legend::paint_span(&ui.painter().with_clip_rect(shown), span, mode);
+                // Held to the legend's own room, as the span is once the drag
+                // is let go.
+                let room = shown.intersect(drawn.rect);
+                legend::paint_span(&ui.painter().with_clip_rect(room), span, mode);
             }
             repaint = true;
         }

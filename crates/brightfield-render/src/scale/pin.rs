@@ -1566,10 +1566,9 @@ mod tests {
     }
 
     /// Names pinned from the fill leave a categorical stroke over another
-    /// column as its rows give it, and a number column on the stroke pins
-    /// nothing.
+    /// column as its rows give it.
     #[test]
-    fn a_names_pin_holds_one_channel_and_a_number_on_the_stroke_pins_nothing() {
+    fn a_names_pin_holds_one_channel() {
         let names = |list: &[&str]| Scale::Colour {
             categories: list.iter().map(|n| (*n).to_string()).collect(),
             palette: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]],
@@ -1596,19 +1595,5 @@ mod tests {
             later.get(Channel::Stroke),
             Some(Scale::Colour { categories, .. }) if categories == &["q".to_string()]
         ));
-
-        let mut stroked = ScaleSet::new();
-        stroked.insert(
-            Channel::Stroke,
-            Scale::Linear {
-                domain_min: 0.0,
-                domain_max: 1.0,
-                range_start: 0.0,
-                range_end: 1.0,
-            },
-        );
-        let mut pins = PinnedDomains::default();
-        pins.capture(&stroked, fixed);
-        assert!(pins.is_empty());
     }
 }

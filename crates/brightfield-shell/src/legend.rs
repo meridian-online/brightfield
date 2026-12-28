@@ -426,7 +426,8 @@ fn governing_legend<'a>(
 /// put a legend there: [`opacity_legend`] over the plot's own keys and the
 /// rows its first opacity column drew, or [`symbol_legend`] over its keys and
 /// the values of its symbol column. A symbol column that is also the plot's
-/// colour column takes its names and their colours from the colour scale.
+/// colour column takes each name's colour from the colour scale, and its
+/// names too when no drawn rows hold the column.
 fn channel_legend(
     spec: &Spec,
     plot: &PlotHandle,
