@@ -184,6 +184,7 @@ mod tests {
             table: Some("customers"),
             column: Some("email"),
             columns: &columns,
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,

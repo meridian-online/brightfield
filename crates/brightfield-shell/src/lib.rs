@@ -216,6 +216,7 @@ pub mod mini_map_card;
 pub mod model_file;
 pub mod model_inspector;
 pub mod model_pane;
+pub mod model_summary;
 pub mod navigation;
 pub mod node_activity;
 pub mod node_preview;

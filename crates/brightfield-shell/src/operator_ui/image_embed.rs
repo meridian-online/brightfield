@@ -139,6 +139,7 @@ mod tests {
             table: Some("photos"),
             column: cursor,
             columns: &columns,
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,

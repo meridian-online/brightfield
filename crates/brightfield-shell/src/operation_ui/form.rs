@@ -152,7 +152,7 @@ pub(super) fn remove_from_list(list: &str, column: &str) -> String {
 /// Whether a DuckDB storage type string represents a numeric type that accepts
 /// arithmetic aggregates (`sum`, `avg`, `corr`, `covar_*`).
 #[must_use]
-pub(super) fn is_numeric_storage(storage: &str) -> bool {
+pub(crate) fn is_numeric_storage(storage: &str) -> bool {
     let upper = storage.trim().to_ascii_uppercase();
     let base = upper.split('(').next().unwrap_or_default().trim();
     matches!(
@@ -738,7 +738,7 @@ pub(super) fn empty_description(long_name: &str) -> crate::operation::OperationD
 }
 
 #[cfg(test)]
-pub(super) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnFacts {
+pub(crate) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnFacts {
     crate::one_step::ColumnFacts {
         column: column.to_string(),
         label: None,

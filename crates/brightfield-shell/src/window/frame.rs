@@ -1787,6 +1787,15 @@ impl MeridianApp {
                 self.typed_in_grid = None;
                 self.charts.doc.show_preview(preview, ui.ctx());
             }
+            self.protocol.doc.model_summary = if step_section_open {
+                self.resolve_inspected_model_summary(
+                    ui.ctx(),
+                    inspected_is_source,
+                    sink_dir.as_deref(),
+                )
+            } else {
+                None
+            };
             // **A grid of a node the engine does not hold**: the label of the
             // node whose grid the canvas holds, when that node is not the table
             // the session read. The one grid lists the session's rows, so drawn
@@ -3762,5 +3771,88 @@ impl MeridianApp {
             self.report_view_revision,
             running,
         );
+    }
+
+    /// Resolve the read-only [`crate::model_summary::ModelSummary`] for the
+    /// currently inspected table (from its own step preview when viewing an
+    /// unrun kept step, or read-only from the Protocol's DuckDB database via
+    /// [`Self::model_summary_cache`] on a background worker when no run is
+    /// writing it).
+    fn resolve_inspected_model_summary(
+        &mut self,
+        ctx: &egui::Context,
+        inspected_is_source: bool,
+        dir: Option<&std::path::Path>,
+    ) -> Option<crate::model_summary::ModelSummary> {
+        if inspected_is_source {
+            return None;
+        }
+        let table = match self.protocol.doc.model.pick() {
+            Some(crate::protocol::Pick::Step(step)) => {
+                let facts = self.protocol.doc.model.step_facts(step)?;
+                facts
+                    .writes
+                    .into_iter()
+                    .find(|(id, _)| {
+                        self.protocol.doc.model.kind_of(id)
+                            == Some(brightfield_protocol::graph::AssetKind::Table)
+                    })
+                    .map(|(_, label)| label)?
+            }
+            Some(crate::protocol::Pick::Asset(id)) => {
+                let facts = self.protocol.doc.model.inspector(Some(id));
+                if !facts.present || facts.kind != brightfield_protocol::graph::AssetKind::Table {
+                    return None;
+                }
+                facts.label
+            }
+            None => {
+                let facts = self.protocol.doc.model.inspector(self.canvas_holds.node());
+                if !facts.present || facts.kind != brightfield_protocol::graph::AssetKind::Table {
+                    return None;
+                }
+                facts.label
+            }
+        };
+        if let Some(preview) = self.charts.doc.grid_preview.as_ref() {
+            if !preview.is_typed() && preview.step().eq_ignore_ascii_case(&table) {
+                return preview
+                    .page()
+                    .and_then(crate::model_summary::ModelSummary::from_grid_page);
+            }
+            if preview.is_typed()
+                && self
+                    .preview_request()
+                    .is_some_and(|req| req.step.eq_ignore_ascii_case(&table))
+            {
+                return None;
+            }
+        }
+        if self.protocol.doc.model.is_typed(&table)
+            || self
+                .protocol
+                .doc
+                .model
+                .inspected_step(self.canvas_holds.node())
+                .is_some_and(|step| self.protocol.doc.model.is_typed(step))
+        {
+            return None;
+        }
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            self.model_summary_cache.clear();
+            return None;
+        }
+        let dir = dir?;
+        if self.running.iter().any(|pending| pending.run.dir() == dir) || self.adding_to(dir) {
+            return None;
+        }
+        self.model_summary_cache.poll_or_start_in(dir, &table, ctx)
+    }
+
+    /// The trained linear model summary currently drawn in the Inspector's Step
+    /// section, when the inspected table holds one.
+    #[must_use]
+    pub fn inspected_model_summary(&self) -> Option<&crate::model_summary::ModelSummary> {
+        self.protocol.doc.model_summary.as_ref()
     }
 }

@@ -123,6 +123,7 @@ mod tests {
             table: None,
             column: None,
             columns: &[],
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,

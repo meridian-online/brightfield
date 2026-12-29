@@ -609,6 +609,9 @@ pub struct MeridianApp {
     /// directory sink's post-Run Inspector summary so `draw` never walks a
     /// directory tree on every frame.
     sink_output_dir_cache: Option<crate::protocol::SinkDirCache>,
+    /// One-entry cache of `(db_path, mtime, len, table) -> Option<ModelSummary>`
+    /// for trained linear model tables inspected in the Step section.
+    model_summary_cache: crate::model_summary::ModelSummaryCache,
     /// Last local output path requested via the Step section's **Reveal in
     /// Finder** button (test hook and per-document state).
     last_revealed_path: Option<PathBuf>,
@@ -1880,6 +1883,7 @@ impl MeridianApp {
             graph_reached_from: None,
             last_picked_step: None,
             sink_output_dir_cache: None,
+            model_summary_cache: crate::model_summary::ModelSummaryCache::default(),
             last_revealed_path: None,
             last_copied_uri: None,
             step_output_pick: None,
@@ -2541,6 +2545,8 @@ impl MeridianApp {
         self.step_sql_read = None;
         self.cte_measure.reset();
         self.sink_output_dir_cache = None;
+        self.model_summary_cache.clear();
+        self.operation.clear_kept_schemas();
         self.last_revealed_path = None;
         self.last_copied_uri = None;
         self.versions_hold = false;

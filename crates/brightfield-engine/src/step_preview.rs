@@ -21,11 +21,11 @@ use duckdb::Connection;
 
 use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
-    live_relations, load_preview_extensions, lock_preview_connection, make_step,
-    model_needs_geometry_always_xy, op_needs_geometry_always_xy, profile_of_table, quote, refusal,
-    warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal,
-    PreviewStop, WarmPage, Watchdog, GEOMETRY_ALWAYS_XY_LINE, PREVIEW_DEADLINE,
-    PREVIEW_MEMORY_LIMIT,
+    inline_preloaded_extension_versions, live_relations, load_preview_extensions,
+    lock_preview_connection, make_step, model_needs_geometry_always_xy,
+    op_needs_geometry_always_xy, profile_of_table, quote, refusal, warm_page_of_in_tx,
+    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop, WarmPage,
+    Watchdog, GEOMETRY_ALWAYS_XY_LINE, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
 };
 use crate::sql_ast::{
     is_code, is_ident_like, is_punct, is_word, lex_sql, matching_rparen, unquote_ident, SqlToken,
@@ -1914,6 +1914,7 @@ impl crate::WarmPreview {
                     name,
                     op,
                     &loaded.query_farm,
+                    &loaded.versions,
                     geometry_always_xy,
                     &refused,
                 )?;
@@ -1965,6 +1966,7 @@ impl crate::WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            loaded_versions: loaded.versions,
             geometry_always_xy,
             protocol: Some(ProtocolPreviewState {
                 snapshot_revision: open.snapshot_revision,
@@ -2019,7 +2021,10 @@ impl crate::WarmPreview {
         let mut substituted_prefix_sqls = Vec::with_capacity(prefix_statements.len());
         let mut validated_stmts: Vec<(ValidatedPrefixStmt, Option<String>)> = Vec::new();
         for stmt in prefix_statements {
-            let sub_sql = substitute_sql(&stmt.sql, &state.preloaded_files, &state.params);
+            let sub_sql = inline_preloaded_extension_versions(
+                &substitute_sql(&stmt.sql, &state.preloaded_files, &state.params),
+                &self.loaded_versions,
+            );
             let chunks = split_and_validate_prefix(
                 &sub_sql,
                 &self.loaded_extensions,
@@ -2033,7 +2038,10 @@ impl crate::WarmPreview {
             }
             substituted_prefix_sqls.push(sub_sql);
         }
-        let substituted_query = substitute_sql(query_sql, &state.preloaded_files, &state.params);
+        let substituted_query = inline_preloaded_extension_versions(
+            &substitute_sql(query_sql, &state.preloaded_files, &state.params),
+            &self.loaded_versions,
+        );
         refuse_sqlite_read(&substituted_query)?;
         if crate::sql_gate::probe_statement_count(&substituted_query, "query") != Ok(1) {
             return Err(PreviewRefusal::Engine(

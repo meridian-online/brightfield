@@ -146,6 +146,7 @@ mod tests {
             table: Some("banks"),
             column: Some("bank_name"),
             columns: &columns,
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,

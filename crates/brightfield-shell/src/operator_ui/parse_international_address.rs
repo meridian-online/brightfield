@@ -120,6 +120,7 @@ mod tests {
             table: Some("suppliers"),
             column: cursor,
             columns: &columns,
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,
