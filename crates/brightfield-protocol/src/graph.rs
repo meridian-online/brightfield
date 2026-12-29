@@ -1102,6 +1102,10 @@ fn decode_step_from_reading(
                     sql_error = Some(tagged);
                 }
             }
+            // A step whose SQL model could not be read degrades to one opaque
+            // chip (`stmt.<proto>.<step>#0`), so declared `produces:` entries
+            // must not emit an extra unbadged file or table node beside it
+            // (`unreadable_sql_model_with_produces_degrades_to_single_chip`).
             if sql_error.is_none() {
                 for created in &sr.creates {
                     let lower = created.to_lowercase();
@@ -1635,7 +1639,7 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
     // Pre-register every produced file + source so consumers can resolve them
     // regardless of manifest ordering.
     for ir in &irs {
-        if ir.seam.gate {
+        if ir.seam.gate || ir.sql_error.is_some() {
             continue;
         }
         for path in &ir.out_files {
@@ -3595,6 +3599,53 @@ steps:
                 && e.to == "stmt.missing.broken#0"
                 && e.via.as_deref() == Some("broken")
         }));
+    }
+
+    #[test]
+    fn unreadable_sql_model_with_produces_degrades_to_single_chip() {
+        let yaml = "\
+name: blocked
+steps:
+  - name: silver_orders
+    sql: models/02_silver_orders.sql
+    produces: [orders]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let warning = "could not read models/02_silver_orders.sql: unreadable: \
+                       models/02_silver_orders.sql: Permission denied (os error 13)";
+        let reading = arc::spec::ProtocolReading {
+            name: "blocked".to_string(),
+            steps: vec![reading_step(
+                "silver_orders",
+                arc::spec::StepKind::Sql,
+                Vec::new(),
+                &[],
+                &["orders"],
+                &[],
+            )],
+            // Without SQL to inspect, arc defaults a bare declared `produces:`
+            // entry to `file`.
+            assets: vec![reading_asset("orders", "file", &["silver_orders"], &[])],
+            warnings: vec![warning.to_string()],
+            connections: Vec::new(),
+        };
+
+        let g = build_graph_from_reading_unmarked(&manifest, &reading);
+        assert_eq!(
+            g.nodes.keys().collect::<Vec<_>>(),
+            vec!["stmt.blocked.silver_orders#0"],
+            "degraded SQL step must not pre-register a stray node for declared produces: {:?}",
+            g.nodes
+        );
+        let chip = &g.nodes["stmt.blocked.silver_orders#0"];
+        assert_eq!(chip.kind, AssetKind::Opaque);
+        assert_eq!(chip.label, "unreadable: models/02_silver_orders.sql");
+        assert!(chip
+            .issue
+            .as_deref()
+            .is_some_and(|i| i.starts_with("unreadable:")));
+        assert_eq!(degrades(&g).len(), 1);
+        assert_eq!(degrades(&g)[0].class, Degradation::ModelUnreadable);
     }
 
     #[test]
