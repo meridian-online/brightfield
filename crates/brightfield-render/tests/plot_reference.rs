@@ -898,7 +898,7 @@ fn dot_and_text_anchors_match_plot() {
             ),
         }
         // Without explicit `lineAnchor`, frameAnchor preserves existing baseline
-        // offset (`RISE = 0.75`, `FALL = 0.25`) so existing baselines never move.
+        // offset (`RISE = 0.75`, `FALL = 0.25`) so existing baselines stay unchanged.
         let want_base = match anchor {
             "top" | "top-left" | "top-right" => ty + 11.0 * 0.75,
             "bottom" | "bottom-left" | "bottom-right" => ty - 11.0 * 0.25,

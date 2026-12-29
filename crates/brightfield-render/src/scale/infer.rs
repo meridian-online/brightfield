@@ -393,7 +393,7 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
     })
 }
 
-/// Infer the categorical symbol scale for `Channel::Symbol` across all layers
+/// Infer the categorical symbol scale for `Channel::Symbol` across the layers
 /// on a plot, matching `symbol_legend` in the shell crate: explicit
 /// `symbolDomain` wins over inferred distinct categories, explicit
 /// `symbolRange` wins over `Symbol::FILLED` / `Symbol::OUTLINED`, and `filled`
