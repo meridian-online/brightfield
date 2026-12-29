@@ -698,6 +698,29 @@ pub fn run_asset_action(
     }
 }
 
+/// Inspect one pack from the pinned `arc` binary's catalogue synchronously
+/// (`arc assets inspect <pack_id> --json`). Reads no network; honours
+/// `$ARCFORM_ASSETS_CATALOGUE`.
+///
+/// # Errors
+///
+/// Returns arc's refusal if `pack_id` is unknown or the JSON cannot be parsed.
+pub fn inspect_pack(runner: &Runner, pack_id: &str) -> Result<PackInspectReport, String> {
+    let out = arc_with_args(
+        runner,
+        &neutral_dir(),
+        &["assets", "inspect", pack_id, "--json"],
+    );
+    if !out.succeeded {
+        return Err(refusal_from_output(
+            &out,
+            "arc assets inspect exited without reporting a reason",
+        ));
+    }
+    serde_json::from_str(&out.stdout)
+        .map_err(|e| format!("could not read arc's pack details for {pack_id}: {e}"))
+}
+
 /// Clear the unchanged earlier versions of the examples on a worker, keeping
 /// the Protocol in `open` ([`crate::earlier_examples::clear`]). arc is not
 /// asked: the examples' folders are Brightfield's own.

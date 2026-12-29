@@ -1111,8 +1111,9 @@ impl Browser {
         if let Some(glob) = self.active_glob().map(str::to_string) {
             if self.glob_stopped {
                 self.note = Some(format!(
-                    "{glob} stopped after reading {} folders, so it may not have found each file \
-                     it matches. Type a narrower glob, such as */*.csv, to add what it matches.",
+                    "{glob} stopped after reading {} folders, so it may not have found every \
+                     matching file. Type a narrower filter, such as */*.csv, to add what it \
+                     matches.",
                     self.glob_limit
                 ));
                 return Effect::None;
@@ -1178,8 +1179,8 @@ impl Browser {
                 |n| n.to_string_lossy().into_owned(),
             );
             self.note = Some(format!(
-                "{name} holds no data files at its top. Press l or Enter to go in, or / to type a \
-                 glob such as */*.csv."
+                "{name} holds no data files at its top. Press l or Enter to go in, or / to filter \
+                 files (such as */*.csv)."
             ));
             return Effect::None;
         }

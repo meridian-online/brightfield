@@ -118,15 +118,12 @@ pub const fn file_label(longname: &str) -> Option<&'static str> {
 pub struct ShareMenu {
     /// The row the keys act on, counted across the sections.
     pub cursor: usize,
-    /// Whether the keys have moved the cursor since the menu opened.
-    pub walked: bool,
 }
 
 impl ShareMenu {
     /// Move the cursor one row down, or up when `up`, wrapping round `count`
     /// rows.
     pub fn step(&mut self, up: bool, count: usize) {
-        self.walked = true;
         if count == 0 {
             self.cursor = 0;
             return;

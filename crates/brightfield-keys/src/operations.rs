@@ -1032,6 +1032,50 @@ fn parse_address() -> VerbEntry {
     )
 }
 
+// ---- embed-text ----
+const EMBED_TEXT_BUILT: bool = true;
+fn embed_text() -> VerbEntry {
+    unbound_entry(
+        "embed-text",
+        "Turn text into vectors",
+        NEEDS_COLUMN,
+        "Turn a text column into vectors that place each text by its meaning, on this machine and with no model to download",
+    )
+}
+
+// ---- train-text-classifier ----
+const TRAIN_TEXT_CLASSIFIER_BUILT: bool = true;
+fn train_text_classifier() -> VerbEntry {
+    unbound_entry(
+        "train-text-classifier",
+        "Train a text classifier",
+        NEEDS_TABLE,
+        "Learn what each label sounds like from labelled example texts, as a model table that classifies new text",
+    )
+}
+
+// ---- classify-text ----
+const CLASSIFY_TEXT_BUILT: bool = true;
+fn classify_text() -> VerbEntry {
+    unbound_entry(
+        "classify-text",
+        "Classify text",
+        NEEDS_COLUMN,
+        "Label each text with the closest class of a trained model, or the closest of the category names you type",
+    )
+}
+
+// ---- search-text ----
+const SEARCH_TEXT_BUILT: bool = true;
+fn search_text() -> VerbEntry {
+    unbound_entry(
+        "search-text",
+        "Search text",
+        NEEDS_TABLE,
+        "Keep the rows whose text matches a query, ranked best match first",
+    )
+}
+
 // ---- write-file ----
 const WRITE_FILE_BUILT: bool = true;
 fn write_file() -> VerbEntry {
@@ -1418,6 +1462,10 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
         (PARSE_ADDRESS_BUILT, parse_address()),
+        (EMBED_TEXT_BUILT, embed_text()),
+        (TRAIN_TEXT_CLASSIFIER_BUILT, train_text_classifier()),
+        (CLASSIFY_TEXT_BUILT, classify_text()),
+        (SEARCH_TEXT_BUILT, search_text()),
         (WRITE_FILE_BUILT, write_file()),
         (WRITE_DELIMITED_BUILT, write_delimited()),
         (WRITE_JSON_BUILT, write_json()),
@@ -1485,6 +1533,10 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         | "classify-neighbours"
         | "resample-series"
         | "tokenise-text"
+        | "embed-text"
+        | "train-text-classifier"
+        | "classify-text"
+        | "search-text"
         | "make-geometry"
         | "measure-geometry"
         | "buffer-geometry"
@@ -1549,7 +1601,7 @@ const OP_YDF_BUILT: bool = false;
 const OP_STATSFORECAST_BUILT: bool = true;
 const OP_SURPRISE_BUILT: bool = true;
 const OP_UMAP_PROJECT_BUILT: bool = false;
-const OP_IMAGE_EMBED_BUILT: bool = false;
+const OP_IMAGE_EMBED_BUILT: bool = true;
 const OP_ANALYSE_TEXT_BUILT: bool = false;
 const OP_FIND_TOPICS_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = true;
@@ -1730,7 +1782,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_IMAGE_EMBED_BUILT,
             Stage::Model,
-            protocol_operator(
+            table_operator(
                 "op-image-embed",
                 "Turn images into vectors",
                 "Turn the image files a column names into vectors that place each by what it shows, with a model downloaded once",
@@ -2210,6 +2262,10 @@ mod tests {
             "parse-xml",
             "tokenise-text",
             "parse-address",
+            "embed-text",
+            "train-text-classifier",
+            "classify-text",
+            "search-text",
             "write-file",
             "write-delimited",
             "write-json",
