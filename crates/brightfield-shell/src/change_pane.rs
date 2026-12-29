@@ -24,7 +24,7 @@ use meridian_design::{semantic, spacing};
 
 use crate::canvas::EguiCanvasHost;
 use crate::design::Mode;
-use crate::four_square::{CellJob, FourSquareWorker, InFlight, Picture, PictureOf};
+use crate::four_square::{CellJob, FourSquareWorker, InFlight, Picture, PictureOf, StepThumbnail};
 use crate::outcomes::{Outcome, Part};
 use crate::pictures::PictureStore;
 use crate::pipeline::{AxisPart, PlotPlacement};
@@ -133,6 +133,10 @@ pub struct ChangePane {
     read_from: Option<ReadFrom>,
     /// The profile of the table the outcomes were read against.
     table: Vec<ColumnProfile>,
+    /// Why outcomes that add a Protocol step cannot act on this Protocol (for
+    /// example untrusted, restricted, read-only, or no Protocol), or `None`
+    /// when steps can be added.
+    step_refusal: Option<String>,
     pictures: BTreeMap<String, Held>,
     pictured_in: Mode,
     pictures_revision: u64,
@@ -163,6 +167,13 @@ pub fn field_id() -> egui::Id {
     egui::Id::new("change-section-field")
 }
 
+/// Thumbnail inputs for one outcome row in [`ChangePane::make_pictures`].
+pub(crate) struct OutcomePictureInput {
+    pub(crate) id: String,
+    pub(crate) spec: Option<Spec>,
+    pub(crate) waiting_step: Option<Box<StepThumbnail>>,
+}
+
 impl ChangePane {
     /// The section opened on `part`. `take_focus` gives the search box the
     /// keys, which a press the chart also used for a selection does not.
@@ -178,6 +189,7 @@ impl ChangePane {
             everything: Vec::new(),
             read_from: None,
             table: Vec::new(),
+            step_refusal: None,
             pictures: BTreeMap::new(),
             pictured_in: Mode::Light,
             pictures_revision: 0,
@@ -495,13 +507,45 @@ impl ChangePane {
         self.shown().next().map(|o| o.id.clone())
     }
 
+    /// Update why outcomes that add a Protocol step are greyed out, or `None`
+    /// when the current Protocol accepts new steps.
+    pub fn set_step_refusal(&mut self, refusal: Option<String>) {
+        if self.step_refusal != refusal {
+            self.step_refusal = refusal;
+            if self.step_refusal.is_none() {
+                // Step outcomes previously skipped may now compose pictures.
+                let listed = &self.listed;
+                let everything = &self.everything;
+                self.pictures.retain(|id, _| {
+                    !listed
+                        .iter()
+                        .chain(everything)
+                        .find(|o| o.id == *id)
+                        .is_some_and(Outcome::adds_step)
+                });
+            }
+        }
+    }
+
+    /// Why `outcome` is greyed out and cannot act, or `None` when it is live.
+    #[must_use]
+    pub fn outcome_refused(&self, outcome: &Outcome) -> Option<&str> {
+        if outcome.adds_step() {
+            self.step_refusal.as_deref()
+        } else {
+            None
+        }
+    }
+
     /// Put the cursor on `id` and draw it on the chart, or put the chart back
-    /// for one that needs a value first.
+    /// for one that needs a value first or is refused.
     fn go_on(&mut self, id: String) {
         if self.cursor.as_ref() == Some(&id) {
             return;
         }
-        let writes = self.outcome(&id).is_some_and(|o| o.change().is_some());
+        let writes = self
+            .outcome(&id)
+            .is_some_and(|o| o.change().is_some() && self.outcome_refused(o).is_none());
         self.asked.push(if writes {
             Asked::Preview(id.clone())
         } else {
@@ -511,8 +555,14 @@ impl ChangePane {
     }
 
     /// Keep `id`, or open its field. A field already open closes, and what was
-    /// typed in it comes off the chart.
+    /// typed in it comes off the chart. Refused outcomes do nothing.
     fn pick(&mut self, id: &str) {
+        if self
+            .outcome(id)
+            .is_some_and(|o| self.outcome_refused(o).is_some())
+        {
+            return;
+        }
         if self.asking.take().is_some() {
             self.asked.push(Asked::PutBack);
         }
@@ -651,9 +701,9 @@ impl ChangePane {
     /// Ask `worker` for the picture of each of `charts`, in order: of the plots
     /// `placements` names, or the whole page without it, with relative files
     /// under `dir` and landed pictures from `pictures` at `pictures_rev`.
-    pub fn make_pictures(
+    pub(crate) fn make_pictures(
         &mut self,
-        charts: Vec<(String, Option<Spec>)>,
+        charts: Vec<OutcomePictureInput>,
         (dir, placements, pictures, pictures_rev): (
             Option<PathBuf>,
             Option<Vec<PlotPlacement>>,
@@ -668,7 +718,12 @@ impl ChangePane {
         let mut ids = Vec::new();
         let mut jobs = Vec::new();
         let size = PICTURE * COMPOSED;
-        for (id, spec) in charts {
+        for OutcomePictureInput {
+            id,
+            spec,
+            waiting_step,
+        } in charts
+        {
             let Some(spec) = spec else {
                 // Nothing to draw: say so once, and do not ask again.
                 self.pictures.insert(
@@ -688,6 +743,7 @@ impl ChangePane {
                     dir: dir.clone(),
                     placements: placements.clone(),
                     pictures: pictures.clone(),
+                    waiting_step,
                 },
                 viewport: brightfield_spec::layout::Rect::new(
                     0.0,
@@ -843,18 +899,40 @@ impl ChangePane {
     ) -> Option<egui::Response> {
         let sem = semantic(mode.is_dark());
         let asking = self.asking.as_ref().is_some_and(|a| a.id == outcome.id);
-        let pictured = outcome.change().is_some();
+        let refused = self.outcome_refused(outcome).map(str::to_string);
+        let subline = refused
+            .as_deref()
+            .or_else(|| outcome.step_note())
+            .map(str::to_string);
+        let pictured = outcome.change().is_some() && refused.is_none();
         let words_left = if pictured {
             PICTURE.x + spacing::SPACE_4
         } else {
             0.0
         };
         let width = ui.available_width();
-        let mut job = egui::text::LayoutJob::single_section(
-            outcome.label.clone(),
-            egui::TextFormat::simple(ui_font(), chrome::colour(sem.text.primary)),
-        );
+        let label_colour = if refused.is_some() {
+            chrome::colour(sem.text.muted)
+        } else {
+            chrome::colour(sem.text.primary)
+        };
+        let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = (width - words_left - spacing::SPACE_4).max(1.0);
+        job.append(
+            &outcome.label,
+            0.0,
+            egui::TextFormat::simple(ui_font(), label_colour),
+        );
+        if let Some(note) = &subline {
+            job.append(
+                &format!("\n{note}"),
+                0.0,
+                egui::TextFormat::simple(
+                    egui::FontId::proportional(11.0),
+                    chrome::colour(sem.text.muted),
+                ),
+            );
+        }
         let galley = ui.painter().layout_job(job);
         let words = galley.size().y + 2.0 * spacing::SPACE_3;
         let height = if pictured {
@@ -865,7 +943,11 @@ impl ChangePane {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, outcome.label.clone())
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                refused.is_none(),
+                outcome.label.clone(),
+            )
         });
         let on = self.cursor.as_ref() == Some(&outcome.id);
         if (on || asking) && self.bring_cursor {
@@ -897,12 +979,16 @@ impl ChangePane {
                 rect.center().y - galley.size().y / 2.0,
             ),
             galley,
-            chrome::colour(sem.text.primary),
+            label_colour,
         );
         if asking {
             self.field(ui, outcome, mode);
         }
-        Some(response.on_hover_cursor(egui::CursorIcon::PointingHand))
+        if refused.is_some() {
+            Some(response)
+        } else {
+            Some(response.on_hover_cursor(egui::CursorIcon::PointingHand))
+        }
     }
 
     /// The field under a row that needs a value.

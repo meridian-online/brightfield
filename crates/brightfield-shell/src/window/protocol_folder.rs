@@ -280,6 +280,7 @@ impl MeridianApp {
                     from_dirs.push(canonical);
                 }
                 self.repoint_protocol_secret_bindings(&from_dirs, &new);
+                self.repoint_recorded_step_parquets(&from_dirs, &new);
                 self.reopen_moved(ctx, &new);
                 let said = match to {
                     Move::Rename(_) => format!("Renamed to {}", display_name(&new)),
@@ -303,7 +304,16 @@ impl MeridianApp {
     /// analyst's own files runs through arc on this open, which on a larger file held the window.
     pub(super) fn reopen_moved(&mut self, ctx: &egui::Context, new: &std::path::Path) {
         if self.opens_on_a_worker {
+            // Preserve freshly repointed step preview snapshots for `new`
+            // across `empty_documents`, which otherwise clears the cache for
+            // unrelated door transitions.
+            let kept_parquets: Vec<_> = self
+                .recorded_step_parquets
+                .drain(..)
+                .filter(|entry| super::node_move::same_protocol_dir(&entry.dir, new))
+                .collect();
             self.empty_documents();
+            self.recorded_step_parquets = kept_parquets;
             self.forget_door_listing();
             self.retitle(ctx);
         }

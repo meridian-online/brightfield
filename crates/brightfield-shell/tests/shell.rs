@@ -45,6 +45,7 @@ mod calculated_channels;
 mod calm_screen1;
 mod canvas_pane_group;
 mod change_part;
+mod change_part_step;
 mod chart_checks;
 mod chart_contract;
 mod chart_module;

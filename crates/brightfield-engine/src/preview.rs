@@ -4207,9 +4207,184 @@ pub fn write_patch_parquet(
     Ok(())
 }
 
+/// Run a chart outcome's generated SQL model (`model_sql`) over `spec`'s data
+/// sources on an isolated in-memory DuckDB connection, export the resulting
+/// `step_name` table to `output_parquet` (a temporary file outside the Protocol
+/// folder), and return the profiled columns of `step_name`.
+///
+/// `source_alias`, when `Some((from_name, as_name))`, aliases the loaded table
+/// `from_name` under `as_name` when `spec.data` does not already define
+/// `as_name` (used for a generated dashboard whose spec reads `opened` while
+/// the Protocol table is named after the data file).
+///
+/// Sources in `spec.data` are materialised into memory before locking
+/// external access to `output_parquet`'s parent directory, so `model_sql`
+/// cannot reach outside that temp folder and multi-pass models (such as top-N
+/// subqueries) scan memory rather than re-reading files.
+///
+/// # Errors
+///
+/// Returns an error message if a source cannot be loaded, `model_sql` fails or
+/// does not create `step_name`, profiling fails, or `output_parquet` cannot be
+/// written.
+pub fn preview_chart_step_to_parquet(
+    spec: &brightfield_spec::ast::Spec,
+    base_dir: Option<&Path>,
+    source_alias: Option<(&str, &str)>,
+    step_name: &str,
+    model_sql: &str,
+    output_parquet: &Path,
+) -> Result<Vec<crate::ColumnProfile>, String> {
+    let conn = Connection::open_in_memory().map_err(|e| format!("could not open DuckDB: {e}"))?;
+    conn.execute_batch(&format!(
+        "SET memory_limit = '{PREVIEW_MEMORY_LIMIT}'; SET temp_directory = '';"
+    ))
+    .map_err(|e| format!("could not configure preview connection: {e}"))?;
+
+    let emitted = brightfield_sql::emit::emit_sources(spec, base_dir)
+        .map_err(|e| format!("could not emit chart sources: {e}"))?;
+    let mut loaded_names: Vec<String> = Vec::with_capacity(emitted.statements.len());
+    for ddl in &emitted.statements {
+        conn.execute_batch(&ddl.sql)
+            .map_err(|e| format!("could not load source {}: {e}", ddl.view_name))?;
+        loaded_names.push(ddl.view_name.clone());
+    }
+    // Materialise each view into an in-memory table before locking external
+    // access so `model_sql` cannot read external files and repeated scans hit
+    // memory.
+    for (idx, name) in loaded_names.iter().enumerate() {
+        let tmp_table = format!("__bf_chart_step_src_{idx}");
+        let sql = format!(
+            "CREATE OR REPLACE TABLE {} AS SELECT * FROM {}; \
+             DROP VIEW IF EXISTS {}; \
+             DROP TABLE IF EXISTS {}; \
+             ALTER TABLE {} RENAME TO {};",
+            quote(&tmp_table),
+            quote(name),
+            quote(name),
+            quote(name),
+            quote(&tmp_table),
+            quote(name),
+        );
+        conn.execute_batch(&sql)
+            .map_err(|e| format!("could not materialise source {name}: {e}"))?;
+    }
+    if let Some((from_name, as_name)) = source_alias {
+        let already = loaded_names.iter().any(|n| n.eq_ignore_ascii_case(as_name));
+        let has_from = loaded_names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(from_name));
+        if !already && has_from {
+            conn.execute_batch(&format!(
+                "CREATE OR REPLACE VIEW {} AS SELECT * FROM {};",
+                quote(as_name),
+                quote(from_name),
+            ))
+            .map_err(|e| format!("could not alias {from_name} as {as_name}: {e}"))?;
+        }
+    }
+
+    let parent = output_parquet.parent().ok_or_else(|| {
+        format!(
+            "step preview output path {} has no parent directory",
+            output_parquet.display()
+        )
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    let mut folder = parent.to_string_lossy().into_owned();
+    if !folder.ends_with(std::path::MAIN_SEPARATOR) {
+        folder.push(std::path::MAIN_SEPARATOR);
+    }
+    let escaped_folder = folder.replace('\'', "''");
+    conn.execute_batch(&format!(
+        "SET autoinstall_known_extensions = false; \
+         SET custom_extension_repository = '/dev/null/brightfield-no-network'; \
+         SET allowed_directories = ['{escaped_folder}']; \
+         SET enable_external_access = false; \
+         SET lock_configuration = true;"
+    ))
+    .map_err(|e| format!("could not lock preview connection: {e}"))?;
+
+    conn.execute_batch(model_sql)
+        .map_err(|e| format!("could not preview step {step_name}: {e}"))?;
+    match made_its_table(&conn, step_name) {
+        Ok(()) => {}
+        Err(None) => return Err(format!("step {step_name} did not create its table")),
+        Err(Some(e)) => return Err(format!("could not verify step {step_name}: {e}")),
+    }
+
+    let profiles = match crate::Profiler::plain(&conn).profile_table(step_name) {
+        crate::ProfileOutcome::Profiled { columns, .. } => columns,
+        crate::ProfileOutcome::Failed(reason) => {
+            return Err(format!("could not profile {step_name}: {reason}"))
+        }
+        crate::ProfileOutcome::Unsupported => {
+            return Err(format!("{step_name} cannot be profiled"))
+        }
+    };
+
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = parent.join(format!(
+        ".step-{}-{seq}-{nanos}.tmp.parquet",
+        std::process::id()
+    ));
+    let escaped = tmp.to_string_lossy().replace('\'', "''");
+    let copy_sql = format!("COPY {} TO '{escaped}' (FORMAT PARQUET);", quote(step_name));
+    if let Err(e) = conn.execute_batch(&copy_sql) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "could not write step preview {}: {e}",
+            output_parquet.display()
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp, output_parquet) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "could not move step preview to {}: {e}",
+            output_parquet.display()
+        ));
+    }
+    Ok(profiles)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_chart_step_to_parquet_runs_model_over_source_and_profiles_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv = dir.path().join("sales.csv");
+        std::fs::write(&csv, "day,a,b\n2026-01-01,10,0\n2026-01-02,0,20\n").expect("csv");
+        let spec_yaml = format!(
+            "data:\n  opened: {{ file: '{}' }}\nplot:\n  - mark: lineY\n    data: {{ from: opened }}\n    x: day\n    y: a\n",
+            csv.display()
+        );
+        let spec = brightfield_spec::parse_spec(&spec_yaml, brightfield_spec::Format::Yaml)
+            .expect("spec")
+            .spec;
+        let out = dir.path().join("out").join("sales_no_zeros.parquet");
+        let model =
+            "CREATE OR REPLACE TABLE \"sales_no_zeros\" AS SELECT * FROM sales WHERE \"a\" != 0;";
+        let profiles = preview_chart_step_to_parquet(
+            &spec,
+            None,
+            Some(("opened", "sales")),
+            "sales_no_zeros",
+            model,
+            &out,
+        )
+        .expect("preview succeeds");
+        assert!(out.is_file(), "parquet written");
+        let a_profile = profiles.iter().find(|p| p.name == "a").expect("a column");
+        assert_eq!(a_profile.non_null, 1);
+        assert_eq!(a_profile.min.as_deref(), Some("10"));
+    }
 
     /// A sink read stopped once its rows are kept leaves none of them on the
     /// connection, though the drop inside the read did not take. An interrupt

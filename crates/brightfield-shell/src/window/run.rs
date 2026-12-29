@@ -655,8 +655,7 @@ impl MeridianApp {
         }
         // Work no file holds yet refuses Run in full; the edit is left open
         // rather than written by a press that then runs nothing.
-        if self.protocol.doc.model.source().is_some()
-            && !self.charts.doc.pending_in_order().is_empty()
+        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_pending_protocol_work()
         {
             return self.run_as_it_stands(ctx);
         }
@@ -736,7 +735,7 @@ impl MeridianApp {
                 .run_after_it(&source.dir, preview_run::DeferredRun::AsItStands);
             return true;
         }
-        if !self.charts.doc.pending_in_order().is_empty() {
+        if self.charts.doc.has_pending_protocol_work() {
             self.toasts
                 .push(Toast::new(Severity::Warning, RUN_IN_FULL_REFUSED));
             self.note_run_not_started();
@@ -1067,7 +1066,48 @@ impl MeridianApp {
                 Some(finished) => {
                     let mut pending = self.running.remove(at);
                     follow_stream(&mut pending);
+                    let run_dir = pending.run.dir().to_path_buf();
+                    let run_succeeded = finished.succeeded && finished.record.is_some();
                     self.land_run(ctx, pending, finished);
+                    if run_succeeded {
+                        let mut pruned_steps = Vec::new();
+                        self.recorded_step_parquets.retain(|e| {
+                            if super::node_move::same_protocol_dir(&e.dir, &run_dir)
+                                && self.table_sessions.has_run_table(
+                                    &run_dir,
+                                    &e.step_name,
+                                    false,
+                                    false,
+                                    None,
+                                )
+                            {
+                                pruned_steps.push(e.step_name.clone());
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        // Refresh an unedited open saved chart whose rows came
+                        // from a freshly materialised step so it reads the
+                        // run's database rows and drops its temporary snapshot
+                        // handle. An edited chart keeps its edits on screen and
+                        // keeps its `kept_step_dirs` handle alive.
+                        if !pruned_steps.is_empty()
+                            && !self.has_unsaved_work()
+                            && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
+                                d.rows.iter().any(|(name, _)| {
+                                    pruned_steps.iter().any(|p| p.eq_ignore_ascii_case(name))
+                                })
+                            })
+                        {
+                            if let (Some(chart), Some(table)) = (
+                                self.protocol.doc.model.held_chart().cloned(),
+                                self.protocol.doc.model.table().cloned(),
+                            ) {
+                                let _ = self.open_chart_file(&chart, &table);
+                            }
+                        }
+                    }
                 }
                 None => at += 1,
             }

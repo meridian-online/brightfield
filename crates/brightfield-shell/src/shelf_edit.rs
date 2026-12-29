@@ -57,6 +57,7 @@
 //! reload-from-disk gate's refusal and not this path's.
 
 mod own;
+pub(crate) use own::leave_behind;
 mod summary;
 
 use std::fmt;

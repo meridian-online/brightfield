@@ -1381,6 +1381,8 @@ impl MeridianApp {
             }
             return;
         }
+        self.charts.doc.protocol_confined =
+            self.restricted.is_some() || self.held_untrusted().is_some();
         if clicked && self.charts.doc.step_back_to_cursor() {
             self.rebind_shelf();
             ctx.request_repaint();

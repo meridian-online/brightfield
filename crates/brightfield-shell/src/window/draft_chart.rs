@@ -741,6 +741,7 @@ impl MeridianApp {
         source == crate::data_file::SOURCE
             || source.eq_ignore_ascii_case(label)
             || crate::chart_kinds::is_derived_source_of(&source, label)
+            || self.charts.doc.waiting_step_reads_table(&source, label)
     }
 
     /// **Keep the draft in line with the canvas**, at the head of each frame,

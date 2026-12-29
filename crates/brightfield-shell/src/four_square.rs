@@ -288,6 +288,15 @@ pub(crate) struct CellPicture {
     pub(crate) picture: Picture,
 }
 
+/// Waiting-step preview inputs attached to a thumbnail composition so
+/// [`FourSquareWorker`] builds the step's preview table into a throwaway temp
+/// folder off the UI thread without touching the Protocol folder.
+pub(crate) struct StepThumbnail {
+    pub(crate) step: crate::outcomes::PendingOperation,
+    pub(crate) edits: Vec<brightfield_spec::edit::ChartEdit>,
+    pub(crate) source_alias: Option<(String, String)>,
+}
+
 /// The chart a picture is of.
 pub(crate) enum PictureOf {
     /// A spec's text, its tables given as whole paths.
@@ -302,6 +311,9 @@ pub(crate) enum PictureOf {
         /// Read-only snapshot of the live chart's landed pictures, so thumbnails
         /// reuse them without starting new reads.
         pictures: Option<crate::pictures::PictureStore>,
+        /// Optional waiting Protocol step to materialise in a throwaway temp
+        /// folder before applying its chart edits and composing the thumbnail.
+        waiting_step: Option<Box<StepThumbnail>>,
     },
 }
 
@@ -501,17 +513,64 @@ fn compose_preview_cell(
     mode: Mode,
 ) -> Picture {
     use crate::pipeline::LiveDashboard;
+    let _temp_step_dir;
     let mut loaded = match source {
-        PictureOf::Text(text) => LiveDashboard::load_str_unsampled(text, None)?,
-        PictureOf::Spec { spec, dir, .. } => LiveDashboard::load_parsed_unsampled(
-            brightfield_spec::parse::ParseOutput {
-                spec: (**spec).clone(),
-                warnings: Vec::new(),
-                base_dir: dir.clone(),
-            },
-            None,
-            dir.as_deref(),
-        )?,
+        PictureOf::Text(text) => {
+            _temp_step_dir = None;
+            LiveDashboard::load_str_unsampled(text, None)?
+        }
+        PictureOf::Spec {
+            spec,
+            dir,
+            waiting_step,
+            ..
+        } => {
+            let mut spec = (**spec).clone();
+            if let Some(step_thumb) = waiting_step {
+                let tmp = tempfile::Builder::new()
+                    .prefix("brightfield-thumb-step-")
+                    .tempdir()
+                    .map_err(|e| format!("Could not create temp folder for preview: {e}"))?;
+                let parquet = tmp.path().join("step.parquet");
+                let built = step_thumb.step.operation_model()?;
+                let alias = step_thumb
+                    .source_alias
+                    .as_ref()
+                    .map(|(from, to)| (from.as_str(), to.as_str()));
+                brightfield_engine::preview_chart_step_to_parquet(
+                    &spec,
+                    dir.as_deref(),
+                    alias,
+                    &step_thumb.step.step_name,
+                    &built.model,
+                    &parquet,
+                )?;
+                spec.data.insert(
+                    step_thumb.step.step_name.clone(),
+                    brightfield_spec::ast::DataSource {
+                        kind: brightfield_spec::ast::DataSourceKind::File(
+                            parquet.to_string_lossy().into_owned(),
+                        ),
+                        extras: Default::default(),
+                    },
+                );
+                spec = crate::outcomes::apply_edits(&spec, &step_thumb.edits)
+                    .map_err(|e| format!("Could not apply step edits: {e}"))?
+                    .ok_or_else(|| "Step outcome edits produced no change".to_string())?;
+                _temp_step_dir = Some(tmp);
+            } else {
+                _temp_step_dir = None;
+            }
+            LiveDashboard::load_parsed_unsampled(
+                brightfield_spec::parse::ParseOutput {
+                    spec,
+                    warnings: Vec::new(),
+                    base_dir: dir.clone(),
+                },
+                None,
+                dir.as_deref(),
+            )?
+        }
     };
     loaded.materialise_small_files();
     let mut live = loaded.sampled();

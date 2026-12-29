@@ -1019,8 +1019,11 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        let names = conjunctive_selection_names(live.spec());
-        let condition = self.grid_condition();
+        let spec = live.spec();
+        let names = conjunctive_selection_names(spec);
+        let condition = self
+            .grid_condition()
+            .filter(|c| self.grid_condition_applies_to_spec(spec, c, &[]));
         for name in names {
             let contributor = ComponentPath(GRID_CONTRIBUTOR.to_string());
             // What the session holds is the record of what was published, so
@@ -1058,7 +1061,21 @@ impl ChartDoc {
         &self,
         spec: &brightfield_spec::ast::Spec,
     ) -> Vec<(String, ComponentPath, brightfield_engine::SqlPredicate)> {
-        let Some(condition) = self.grid_condition() else {
+        self.grid_clauses_for_with_dropped(spec, &[])
+    }
+
+    /// [`Self::grid_clauses_for`], also skipping the grid clause when it
+    /// mentions a column in `extra_dropped` (used while previewing an
+    /// `unpivot-table` waiting step before it joins `waiting_steps`).
+    pub(super) fn grid_clauses_for_with_dropped(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+        extra_dropped: &[String],
+    ) -> Vec<(String, ComponentPath, brightfield_engine::SqlPredicate)> {
+        let Some(condition) = self
+            .grid_condition()
+            .filter(|c| self.grid_condition_applies_to_spec(spec, c, extra_dropped))
+        else {
             return Vec::new();
         };
         conjunctive_selection_names(spec)
@@ -1071,6 +1088,124 @@ impl ChartDoc {
                 )
             })
             .collect()
+    }
+
+    /// Whether the grid's `WHERE` expression `condition` can be evaluated
+    /// against filtered marks in `spec` without referencing a column absent
+    /// from any filtered mark's source schema or dropped by an unpivoted
+    /// ancestor (`unpivot_under_grid_filter_skips_dropped_column_clause`,
+    /// `chained_and_saved_unpivot_skip_dropped_column_grid_filters`).
+    fn grid_condition_applies_to_spec(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+        condition: &str,
+        extra_dropped: &[String],
+    ) -> bool {
+        let mut dropped: Vec<String> = extra_dropped.to_vec();
+        let mut filtered_schemas: Vec<Vec<String>> = Vec::new();
+        let grid_cols: Vec<&str> = self
+            .grid_condition_held
+            .as_deref()
+            .and_then(|t| self.layer_profiles.get(&t.to_lowercase()))
+            .and_then(Option::as_ref)
+            .map(|cols| cols.iter().map(|c| c.name.as_str()).collect())
+            .unwrap_or_default();
+        let step_for = |name: &str| {
+            self.waiting_steps
+                .iter()
+                .chain(
+                    self.shelf_preview
+                        .as_ref()
+                        .and_then(|p| p.waiting_step.as_ref()),
+                )
+                .find(|s| s.name.eq_ignore_ascii_case(name))
+        };
+        let max_hops = self.waiting_steps.len() + usize::from(self.shelf_preview.is_some());
+        for mark in brightfield_sql::emit::collect_marks(spec) {
+            let Some(brightfield_spec::ast::MarkData::From {
+                source,
+                filter_by: Some(_),
+                ..
+            }) = &mark.data
+            else {
+                continue;
+            };
+            // Walk waiting and currently-previewed ancestors to collect
+            // dropped measure columns from any upstream `unpivot-table` step.
+            let mut cur = source.as_str();
+            for _ in 0..=max_hops {
+                let Some(step) = step_for(cur) else {
+                    break;
+                };
+                if step.request.long_name == "unpivot-table" {
+                    if let Some(raw) = step
+                        .request
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "columns")
+                        .map(|(_, v)| v.as_str())
+                    {
+                        if let Ok(cols) = serde_json::from_str::<Vec<String>>(raw) {
+                            dropped.extend(cols);
+                        }
+                    }
+                }
+                cur = step.parent_table.as_str();
+            }
+            // Collect known column names for this filtered mark's source so
+            // unrecorded grid filters on columns absent from a saved or
+            // chained unpivoted table are skipped too.
+            let known_cols: Option<Vec<String>> = step_for(source)
+                .map(|s| s.profiles.iter().map(|c| c.name.to_lowercase()).collect())
+                .or_else(|| {
+                    self.layer_profiles
+                        .get(&source.to_lowercase())
+                        .and_then(Option::as_ref)
+                        .map(|cols| cols.iter().map(|c| c.name.to_lowercase()).collect())
+                });
+            if let Some(cols) = known_cols {
+                if !cols.is_empty() {
+                    if !grid_cols.is_empty() {
+                        for gcol in &grid_cols {
+                            let lower = gcol.to_lowercase();
+                            if !cols.contains(&lower) {
+                                dropped.push((*gcol).to_string());
+                            }
+                        }
+                    }
+                    filtered_schemas.push(cols);
+                }
+            }
+        }
+        if dropped.is_empty() && filtered_schemas.is_empty() {
+            return true;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return true;
+        };
+        // Ask DuckDB's own SQL parser (`Session::condition_columns`) which
+        // columns `condition` references so non-ASCII column names match
+        // accurately and SQL function names (such as `year(day)`) are not
+        // mistaken for a dropped column of the same name
+        // (`unpivot_under_grid_filter_skips_dropped_column_clause`). An
+        // unparseable condition is skipped when columns were dropped.
+        let Ok(referenced) = live.session().condition_columns(condition) else {
+            return dropped.is_empty();
+        };
+        let dropped_lower: Vec<String> = dropped.iter().map(|c| c.to_lowercase()).collect();
+        for col in &referenced {
+            let lower = col.to_lowercase();
+            if dropped_lower.contains(&lower) {
+                return false;
+            }
+            if filtered_schemas
+                .iter()
+                .any(|schema| !schema.contains(&lower))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// The condition the grid shows, trimmed; nothing when it is blank.

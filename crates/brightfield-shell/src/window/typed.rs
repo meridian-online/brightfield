@@ -505,13 +505,7 @@ impl MeridianApp {
         {
             return name.to_owned();
         }
-        let model = &self.protocol.doc.model;
-        let mut taken: BTreeSet<String> = model
-            .generated()
-            .map(|g| g.steps.iter().map(|s| s.name.clone()).collect())
-            .unwrap_or_default();
-        taken.extend(model.source().map(|s| s.name.clone()));
-        taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
+        let taken = self.taken_step_names();
         typed_step_name(&answer.reading, &taken)
     }
 

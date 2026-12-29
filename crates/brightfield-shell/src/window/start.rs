@@ -160,6 +160,7 @@ impl MeridianApp {
         // The door holds no Protocol, so a rename of a door row or a move of the Protocols
         // folder's Protocols does not open the last one again from the door.
         self.own_protocol = None;
+        self.recorded_step_parquets.clear();
         self.browser_requested = false;
         self.reset_grid_view();
         self.open_chart(Composed::empty());

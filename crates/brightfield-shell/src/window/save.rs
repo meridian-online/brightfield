@@ -426,6 +426,7 @@ impl MeridianApp {
             None => Ok(crate::one_step::OneStepProtocol::manifest_path_in(&dir)),
         }
         .and_then(|path| {
+            let had_waiting_steps = !self.charts.doc.active_waiting_steps().is_empty();
             let recorded = self.record_pending();
             // The Protocol was written whether or not a view was recorded:
             // remember it (once persistent), and write the chart (when holding
@@ -448,10 +449,14 @@ impl MeridianApp {
                         opened_at: now_secs(),
                     });
             }
-            if let Some(source) = &source {
-                self.save_chart_beside_protocol(source);
-            } else {
-                let _ = self.save_the_saved_chart();
+            // Do not write a chart file pointing at a waiting step that failed
+            // to record into the Protocol manifest.
+            if recorded.is_ok() || !had_waiting_steps {
+                if let Some(source) = &source {
+                    self.save_chart_beside_protocol(source);
+                } else {
+                    let _ = self.save_the_saved_chart();
+                }
             }
             recorded.map(|_| path).map_err(Refused::Recording)
         });
@@ -480,6 +485,8 @@ impl MeridianApp {
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.command.is_some())
         );
+        let refused_waiting_step =
+            refused_first.is_none() && !self.charts.doc.active_waiting_steps().is_empty();
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
             self.casual_file_drop = false;
@@ -547,6 +554,7 @@ impl MeridianApp {
                         Some(crate::app::PendingWork::Typed(_)) if refused_operation => {
                             ("Could not record the step", why)
                         }
+                        None if refused_waiting_step => ("Could not record the step", why),
                         _ => ("Could not record the SQL step", why),
                     },
                 };
@@ -622,6 +630,7 @@ impl MeridianApp {
                     from_dirs.push(canonical);
                 }
                 self.repoint_protocol_secret_bindings(&from_dirs, &new);
+                self.repoint_recorded_step_parquets(&from_dirs, &new);
                 self.remember_own_protocol(&new, false);
                 self.casual_file_drop = false;
                 self.forget_door_listing();
@@ -711,7 +720,14 @@ impl MeridianApp {
     pub fn record_pending(&mut self) -> Result<Vec<String>, String> {
         use crate::app::PendingWork;
         let pending = self.charts.doc.pending_in_order();
-        if pending.is_empty() {
+        let waiting_steps: Vec<crate::app::WaitingChartStep> = self
+            .charts
+            .doc
+            .active_waiting_steps()
+            .into_iter()
+            .cloned()
+            .collect();
+        if pending.is_empty() && waiting_steps.is_empty() {
             return Ok(Vec::new());
         }
         let source = self.protocol.doc.model.source().cloned();
@@ -1045,7 +1061,60 @@ impl MeridianApp {
                 }
             }
         }
+        let mut recorded_waiting = Vec::new();
+        for step in waiting_steps {
+            if let Err(why) =
+                crate::operation::record_step(&runner, &dir, &step.name, &step.request)
+            {
+                if !recorded_waiting.is_empty() {
+                    let recorded_steps = self
+                        .charts
+                        .doc
+                        .mark_waiting_steps_recorded(&recorded_waiting);
+                    self.remember_recorded_step_parquets(&dir, recorded_steps);
+                }
+                return Err(why);
+            }
+            recorded_waiting.push(step.name.clone());
+            recorded.push(step.name);
+        }
+        if !recorded_waiting.is_empty() {
+            let recorded_steps = self
+                .charts
+                .doc
+                .mark_waiting_steps_recorded(&recorded_waiting);
+            self.remember_recorded_step_parquets(&dir, recorded_steps);
+        }
         Ok(recorded)
+    }
+
+    /// Keep the temporary preview Parquet snapshots of freshly saved waiting
+    /// steps alive in memory so opening the saved chart immediately after Save
+    /// displays its rows before the next Run creates those tables in DuckDB.
+    fn remember_recorded_step_parquets(
+        &mut self,
+        dir: &std::path::Path,
+        recorded: crate::app::RecordedWaitingSteps,
+    ) {
+        for crate::app::RecordedWaitingParquet {
+            step_name,
+            parquet,
+            profiles,
+        } in recorded.parquets
+        {
+            self.recorded_step_parquets.retain(|entry| {
+                !(super::node_move::same_protocol_dir(&entry.dir, dir)
+                    && entry.step_name.eq_ignore_ascii_case(&step_name))
+            });
+            self.recorded_step_parquets
+                .push(super::RecordedStepParquet {
+                    dir: dir.to_path_buf(),
+                    step_name,
+                    parquet,
+                    profiles,
+                    _temp_dir: recorded.temp_dir.clone(),
+                });
+        }
     }
 
     /// **The entry of the Protocol file's `secrets:` the kept step `step` names** when
@@ -1428,6 +1497,54 @@ impl MeridianApp {
             // edits alone are already in Versions.
             if !self.charts.doc.text_saved_behind_draft() {
                 return;
+            }
+            let Some(stash) = self.charts.draft_stash.as_mut() else {
+                return;
+            };
+            let stashed_waiting: Vec<crate::app::WaitingChartStep> =
+                self.charts.doc.with_stashed(stash, |doc| {
+                    doc.active_waiting_steps().into_iter().cloned().collect()
+                });
+            if !stashed_waiting.is_empty() {
+                let Some(runner) = self.runner.clone() else {
+                    let _ = self.say_chart_saved(Err(crate::app::ChartSaveError::Write {
+                        path: chart_file.clone(),
+                        error: std::io::Error::other(
+                            "Brightfield cannot save steps in this window.",
+                        ),
+                    }));
+                    return;
+                };
+                let mut recorded_waiting = Vec::new();
+                for step in stashed_waiting {
+                    if let Err(why) = crate::operation::record_step(
+                        &runner,
+                        &source.dir,
+                        &step.name,
+                        &step.request,
+                    ) {
+                        if !recorded_waiting.is_empty() {
+                            if let Some(stash) = self.charts.draft_stash.as_mut() {
+                                let recorded_steps = self.charts.doc.with_stashed(stash, |doc| {
+                                    doc.mark_waiting_steps_recorded(&recorded_waiting)
+                                });
+                                self.remember_recorded_step_parquets(&source.dir, recorded_steps);
+                            }
+                        }
+                        let _ = self.say_chart_saved(Err(crate::app::ChartSaveError::Write {
+                            path: chart_file.clone(),
+                            error: std::io::Error::other(why),
+                        }));
+                        return;
+                    }
+                    recorded_waiting.push(step.name);
+                }
+                if let Some(stash) = self.charts.draft_stash.as_mut() {
+                    let recorded_steps = self.charts.doc.with_stashed(stash, |doc| {
+                        doc.mark_waiting_steps_recorded(&recorded_waiting)
+                    });
+                    self.remember_recorded_step_parquets(&source.dir, recorded_steps);
+                }
             }
             let Some(stash) = self.charts.draft_stash.as_mut() else {
                 return;

@@ -388,6 +388,16 @@ struct ProtocolView {
     items: ItemMap<ProtocolDoc>,
 }
 
+/// Preview Parquet snapshot kept alive in memory for a waiting chart step
+/// recorded by Save before a full Run writes the table to `build/db.duckdb`.
+pub(super) struct RecordedStepParquet {
+    pub(super) dir: PathBuf,
+    pub(super) step_name: String,
+    pub(super) parquet: PathBuf,
+    pub(super) profiles: Vec<brightfield_engine::ColumnProfile>,
+    pub(super) _temp_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+}
+
 /// The window.
 pub struct MeridianApp {
     /// The live layout — the arrangement, the window geometry, and what is
@@ -914,6 +924,10 @@ pub struct MeridianApp {
     /// runs and open workers that may write into those folders finish: a draft
     /// that went while one did leaves the folder alone until then.
     choropleth_take_backs: Vec<(PathBuf, crate::boundaries::Written)>,
+    /// Preview Parquet snapshots (and their temp folder handles) kept alive for
+    /// waiting chart steps freshly recorded at Save so the saved chart can be
+    /// displayed immediately before the next Run materialises those tables.
+    recorded_step_parquets: Vec<RecordedStepParquet>,
     /// Whether the close question for a quit was answered Close without saving after it said the
     /// work could not be kept: the analyst chose to lose it, so a close during that quit's run
     /// wait that cannot keep the work either closes rather than ask again. Any other way out
@@ -1947,6 +1961,7 @@ impl MeridianApp {
             open_readers: Vec::new(),
             sources_preview_workers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             choropleth_take_backs: Vec::new(),
+            recorded_step_parquets: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),
             installed_extensions: None,

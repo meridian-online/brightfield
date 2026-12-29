@@ -531,9 +531,30 @@ impl MeridianApp {
             DASHBOARDS_DIR => brightfield_protocol::chart_file::saved_dashboard_id(proto, stem),
             _ => return,
         };
-        let reads_held = model
-            .table()
-            .is_some_and(|table| model.tables_read_by(&node).contains(&table));
+        let reads_held = model.table().is_some_and(|table| {
+            let read = model.tables_read_by(&node);
+            if read.contains(&table) {
+                return true;
+            }
+            // Also keep holding the chart when a table it reads descends from
+            // `table` through recorded steps (such as after Save recorded a
+            // waiting chart step and a subsequent Run reloads the Protocol).
+            let graph = model.full_graph();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut frontier: Vec<AssetId> = read.into_iter().cloned().collect();
+            while let Some(at) = frontier.pop() {
+                if !seen.insert(at.clone()) {
+                    continue;
+                }
+                for edge in graph.edges.iter().filter(|e| e.to == at) {
+                    if edge.from == *table {
+                        return true;
+                    }
+                    frontier.push(edge.from.clone());
+                }
+            }
+            false
+        });
         if model.held_chart() != Some(&node) && reads_held {
             self.protocol.doc.model.set_held_chart(Some(node));
         }
@@ -632,6 +653,7 @@ impl MeridianApp {
         self.park_moved_session();
         self.open_chart(built.composed);
         self.charts.doc.attach_live(built.live);
+        self.attach_recorded_step_parquets(&dir);
         self.charts.doc.spec_path = Some(built.spec_path);
         self.charts.doc.drawn_over = Some(built.drawn_over);
         self.charts.doc.wire_watch();
@@ -675,10 +697,43 @@ impl MeridianApp {
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
         match crate::node_rows::rows_from_run_verbatim(dir, tables, &into, confined)? {
             crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
-            crate::node_rows::NodeRows::NotReached { tables, reasons } => {
-                Err(reasons.into_values().next().unwrap_or_else(|| {
-                    format!("run the Protocol first to create {}", tables.join(" or "))
-                }))
+            crate::node_rows::NodeRows::NotReached {
+                tables: missing,
+                reasons,
+            } => {
+                // Freshly saved waiting chart steps have not run in `build/db.duckdb`
+                // yet; reuse their in-memory preview Parquet snapshots when available.
+                let mut resolved = Vec::with_capacity(tables.len());
+                let mut still_missing = Vec::new();
+                for name in tables {
+                    if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                        let path =
+                            into.join(crate::protocol_panels::parquet_name(&name.to_lowercase()));
+                        if path.is_file() {
+                            resolved.push((name.clone(), path));
+                            continue;
+                        }
+                    }
+                    if let Some(cached) = self.recorded_step_parquets.iter().find(|entry| {
+                        super::node_move::same_protocol_dir(&entry.dir, dir)
+                            && entry.step_name.eq_ignore_ascii_case(name)
+                            && entry.parquet.is_file()
+                    }) {
+                        resolved.push((name.clone(), cached.parquet.clone()));
+                    } else {
+                        still_missing.push(name.clone());
+                    }
+                }
+                if still_missing.is_empty() {
+                    Ok(resolved)
+                } else {
+                    Err(reasons.into_values().next().unwrap_or_else(|| {
+                        format!(
+                            "run the Protocol first to create {}",
+                            still_missing.join(" or ")
+                        )
+                    }))
+                }
             }
         }
     }

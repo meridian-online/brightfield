@@ -1597,6 +1597,8 @@ impl MeridianApp {
                 grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
             self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
+            self.charts.doc.protocol_confined =
+                self.restricted.is_some() || self.held_untrusted().is_some();
             self.sync_change(ui.ctx(), mode);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
@@ -3591,7 +3593,7 @@ impl MeridianApp {
         let last_sort = moves
             .iter()
             .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridSort { .. }));
-        moves
+        let mut pending: Vec<crate::spine::PendingSpineStep> = moves
             .iter()
             .enumerate()
             .filter_map(|(idx, mv)| match mv {
@@ -3622,9 +3624,41 @@ impl MeridianApp {
                         parent_table: parent_table.clone(),
                     })
                 }
+                crate::app::ExploratoryMove::ChartWithStep {
+                    step_name,
+                    summary,
+                    parent_table: step_parent,
+                } => self.charts.doc.is_waiting_step_used(step_name).then(|| {
+                    crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::Step,
+                        summary: summary.clone(),
+                        parent_table: self.charts.doc.waiting_step_root_table(step_parent),
+                    }
+                }),
                 crate::app::ExploratoryMove::KeptStep { .. } => None,
             })
-            .collect()
+            .collect();
+        // The country map's steps stay off the Protocol graph until Save, so
+        // draw each unsaved step dashed on the spine beside its draft until
+        // Save adopts it.
+        if let Some((_, written_list)) = self.charts.draft.as_ref().and_then(|d| d.wrote.as_ref()) {
+            let shown_tables = self.protocol.doc.model.tables();
+            for written in written_list {
+                for step in &written.steps {
+                    let already_shown = shown_tables
+                        .iter()
+                        .any(|(_, label, _)| label.eq_ignore_ascii_case(step));
+                    if !already_shown {
+                        pending.push(crate::spine::PendingSpineStep {
+                            kind: crate::spine::PendingStepKind::Step,
+                            summary: step.clone(),
+                            parent_table: parent_table.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        pending
     }
 
     /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
