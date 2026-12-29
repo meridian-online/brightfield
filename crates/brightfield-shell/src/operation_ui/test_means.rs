@@ -5,7 +5,7 @@
 //! It starts from the palette, the Model ribbon tab, the Data menu, or a column
 //! header's menu. It opens on `two_sample` when a second column exists (picking
 //! a two-group column first) or `one_sample` on a single-column table, clears
-//! mode-forbidden parameters on every switch across `two_sample`, `paired`, and
+//! mode-forbidden parameters when switching across `two_sample`, `paired`, and
 //! `one_sample`, and keeps on Enter (`<table>_ttest_<value_column>`).
 
 use meridian_design::spacing;

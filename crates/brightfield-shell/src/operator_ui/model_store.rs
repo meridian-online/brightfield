@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use super::{slug_step_name, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage};
 
-/// The nine columns every model table written by `train-linear-model` or
-/// `sklearn_linear` carries.
+/// The nine columns carried by a model table written by `train-linear-model`
+/// or `sklearn_linear`.
 pub const MODEL_TABLE_COLUMNS: &[&str] = &[
     "algorithm",
     "target",

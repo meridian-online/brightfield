@@ -2,7 +2,7 @@
 //! `sklearn_linear`, or loaded via `model_store`) for the Inspector's Step
 //! section.
 //!
-//! Every linear model table in arc carries the same nine columns (`algorithm`,
+//! Trained linear model tables in arc carry nine columns (`algorithm`,
 //! `target`, `target_type`, `class`, `feature`, `parameter`, `value`,
 //! `library`, `library_version`). When the inspected table holds those columns,
 //! this module reads the model's header facts and parameters (bounded to
@@ -312,7 +312,7 @@ fn quote_table_ref(table: &str) -> String {
 }
 
 /// Cache key for [`ModelSummaryCache`]: database path, main + WAL file
-/// metadata stamps, and table name, so steady frames never re-open DuckDB.
+/// metadata stamps, and table name, avoiding repeated DuckDB reads on steady frames.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
     db_path: PathBuf,
@@ -335,8 +335,8 @@ struct DbPathCache {
 }
 
 /// One-entry cache mapping `(protocol_dir, manifest_stamp) -> db_path` and
-/// `(db_path, mtime, len, table) -> Option<ModelSummary>` so steady frames
-/// never re-parse YAML or re-open DuckDB.
+/// `(db_path, mtime, len, table) -> Option<ModelSummary>` to avoid repeated
+/// YAML parsing or DuckDB reads on steady frames.
 #[derive(Clone, Debug, Default)]
 pub struct ModelSummaryCache {
     db_cache: Option<DbPathCache>,
@@ -372,8 +372,8 @@ impl ModelSummaryCache {
     }
 
     /// Look up or read [`ModelSummary`] for `table` in the Protocol folder
-    /// `dir`, acquiring the in-process Protocol database lock only on a cache
-    /// miss so steady frames do no YAML parsing or DuckDB I/O.
+    /// `dir`, acquiring the in-process Protocol database lock on a cache miss
+    /// to avoid repeated YAML parsing or DuckDB I/O on steady frames.
     pub fn get_or_read_in(&mut self, dir: &Path, table: &str) -> Option<ModelSummary> {
         let db_path = self.resolve_db_path(dir)?;
         if !db_path.is_file() {
