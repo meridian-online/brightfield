@@ -1776,7 +1776,7 @@ mod tests {
                 class: Some("c0000".to_string()),
                 feature: Some("f00".to_string()),
                 parameter: "mean".to_string(),
-                value: 3.14,
+                value: 2.75,
             }],
             total_parameters: Some(505000),
             partial_preview: false,
@@ -1798,11 +1798,11 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) if t.galley.text() == "3.14" => Some(t.pos.y),
+                egui::epaint::Shape::Text(t) if t.galley.text() == "2.75" => Some(t.pos.y),
                 _ => None,
             })
             .next()
-            .expect("parameter row value 3.14 is painted");
+            .expect("parameter row value 2.75 is painted");
         assert!(
             param_top < 360.0,
             "bounded class and feature lines must keep parameter list above 360 pt (got {param_top})"
