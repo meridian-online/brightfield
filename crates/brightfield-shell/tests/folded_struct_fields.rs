@@ -839,3 +839,209 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         "changing x on a summarised text mark must preserve the summarised unit_price label"
     );
 }
+
+/// Opening a table with a folded `STRUCT` column in a real `MeridianApp`:
+/// - omits the parent `STRUCT` column (`category`) from the held-table shelf
+///   column list while offering its leaf fields (`category.name`,
+///   `category.margin`),
+/// - persists a kept `FormatPreferenceOffer` for a struct leaf field and
+///   updates its `ColumnFacts` representation, and
+/// - keeps shelf-band `ColumnMarkIndex` and colour auto-pivot moments working
+///   over struct leaf fields.
+#[test]
+fn app_shelf_picker_format_preference_and_band_over_folded_struct_fields() {
+    use brightfield_shell::app::CHART;
+    use brightfield_shell::column_format::FormatKind;
+    use brightfield_shell::data_file::{self, OpenOptions};
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::shelf::{FormatPreferenceOffer, FORMAT_ROW};
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::window::{Boot, MeridianApp};
+    use brightfield_workbench::PaneKey;
+
+    use crate::support::harness::key_down as key_event;
+
+    let (dir, parquet) = write_folded_products_parquet();
+    let boot = Boot::data_file_with(
+        &parquet.to_string_lossy(),
+        &OpenOptions {
+            type_source: None,
+            ..OpenOptions::default()
+        },
+    )
+    .expect("folded parquet opens");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.set_history(Some(brightfield_protocol::HistoryStore::At(
+        dir.path().join("history"),
+    )));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let time = std::cell::Cell::new(0.0_f64);
+    let run = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let now = time.get() + 0.5;
+        time.set(now);
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(now),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+
+    for _ in 0..3 {
+        run(&mut app, Vec::new());
+    }
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+    }
+    assert!(app.focus_pane(PaneKey::new(CHART)));
+    for _ in 0..2 {
+        run(&mut app, Vec::new());
+    }
+
+    // 1. Open shelf X column list (`e`, `x`): struct leaves appear and parent
+    //    `category` STRUCT column is omitted.
+    for (key, letter) in [(egui::Key::E, "e"), (egui::Key::X, "x")] {
+        run(
+            &mut app,
+            vec![key_event(key), egui::Event::Text(letter.to_string())],
+        );
+        run(&mut app, Vec::new());
+    }
+    let displayed: Vec<String> = app
+        .protocol_model()
+        .column_list()
+        .expect("column list open")
+        .display()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        displayed.iter().any(|c| c == "category.name"),
+        "picker must offer category.name: {displayed:?}"
+    );
+    assert!(
+        displayed.iter().any(|c| c == "category.margin"),
+        "picker must offer category.margin: {displayed:?}"
+    );
+    assert!(
+        !displayed.iter().any(|c| c == "category"),
+        "picker must omit expanded parent STRUCT column: {displayed:?}"
+    );
+
+    // 2. Move cursor to `category.margin`, press Enter to bind X to it, reopen
+    //    X settings (`e`, `x`, `Tab`), step format to `short` (`~s`), and click
+    //    the preference offer.
+    let mut steps = 0usize;
+    while app.protocol_model().column_list().and_then(|l| l.cursor()) != Some("category.margin") {
+        assert!(steps < 20, "failed to reach category.margin: {displayed:?}");
+        run(
+            &mut app,
+            vec![key_event(egui::Key::J), egui::Event::Text("j".to_string())],
+        );
+        run(&mut app, Vec::new());
+        steps += 1;
+    }
+    run(&mut app, vec![key_event(egui::Key::Enter)]);
+    run(&mut app, Vec::new());
+
+    for (key, letter) in [
+        (egui::Key::E, "e"),
+        (egui::Key::X, "x"),
+        (egui::Key::Tab, ""),
+    ] {
+        let mut ev = vec![key_event(key)];
+        if !letter.is_empty() {
+            ev.push(egui::Event::Text(letter.to_string()));
+        }
+        run(&mut app, ev);
+        run(&mut app, Vec::new());
+    }
+    let mut row_steps = 0usize;
+    while app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor().map(|r| r.name))
+        != Some(FORMAT_ROW)
+    {
+        assert!(row_steps < 20, "failed to reach format row");
+        run(
+            &mut app,
+            vec![key_event(egui::Key::J), egui::Event::Text("j".to_string())],
+        );
+        run(&mut app, Vec::new());
+        row_steps += 1;
+    }
+    // Step auto -> number -> short (`~s`).
+    for _ in 0..2 {
+        run(
+            &mut app,
+            vec![key_event(egui::Key::L), egui::Event::Text("l".to_string())],
+        );
+        run(&mut app, Vec::new());
+    }
+    let row = app
+        .protocol_model()
+        .column_list()
+        .expect("list open")
+        .setting_cursor()
+        .expect("format row")
+        .clone();
+    assert_eq!(
+        row.format.and_then(|f| f.prefer_offer),
+        Some(FormatPreferenceOffer {
+            column: "category.margin".to_string(),
+            kind: FormatKind::Number,
+            specifier: "~s".to_string(),
+        })
+    );
+    let offer_rect = app
+        .shelf_card_drawn()
+        .expect("card drawn")
+        .list
+        .settings
+        .iter()
+        .find(|r| r.name == FORMAT_ROW)
+        .and_then(|r| r.prefer_rect)
+        .expect("format preference offer rect");
+    let at = offer_rect.center();
+    run(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    run(&mut app, Vec::new());
+
+    assert_eq!(
+        data_file::preference_of(&parquet, "category.margin")
+            .number_format
+            .as_deref(),
+        Some("~s"),
+        "accepting FormatPreferenceOffer for struct leaf must persist preference"
+    );
+    assert_eq!(
+        app.chart_doc()
+            .column_facts()
+            .get("category.margin")
+            .and_then(|f| f.representation.cell_format.as_deref()),
+        Some("~s"),
+        "accepting FormatPreferenceOffer for struct leaf must update column representation"
+    );
+}

@@ -232,22 +232,21 @@ pub(super) fn carve_shelf_band(
     // Populate a secondary layer's profiles on demand when it is selected or
     // restored so the band uses the secondary source immediately (before the
     // picker opens) and never substitutes held-table profiles when unresolved.
-    let resolved_secondary: Vec<brightfield_engine::ColumnProfile> = if is_held_layer {
-        Vec::new()
+    // Expand profiled `STRUCT` columns into their leaf fields on both held and
+    // secondary layers so shelf chips, coordinate-pair detection, and colour
+    // auto-pivot moments match `active_layer_profiles`.
+    let expanded_layer: Vec<brightfield_engine::ColumnProfile> = if is_held_layer {
+        brightfield_engine::ColumnProfile::expand_struct_fields(table)
     } else if let Some(name) = active_table.as_deref() {
         charts
             .doc
             .layer_table_profiles(name)
-            .map(<[brightfield_engine::ColumnProfile]>::to_vec)
+            .map(brightfield_engine::ColumnProfile::expand_struct_fields)
             .unwrap_or_default()
     } else {
         Vec::new()
     };
-    let layer_profiles: &[brightfield_engine::ColumnProfile] = if is_held_layer {
-        table
-    } else {
-        resolved_secondary.as_slice()
-    };
+    let layer_profiles: &[brightfield_engine::ColumnProfile] = expanded_layer.as_slice();
     let is_countries_join = !is_held_layer
         && is_countries_join_table(active_table.as_deref(), charts.shelf.held_label.as_deref());
     let facts = charts.doc.column_facts();
@@ -544,10 +543,9 @@ pub(super) fn page_axis_settings(
     let plot = brightfield_spec::edit::plot_at_path(spec, plot_path)?;
     // Colour's auto pivot is read from the whole table's profile of its column.
     let moments = match &channels.colour {
-        Binding::Column(name) => table
-            .iter()
-            .find(|p| &p.name == name)
-            .and_then(|p| p.moments.as_ref()),
+        Binding::Column(name) => {
+            crate::shelf_edit::find_column(table, name).and_then(|p| p.moments.as_ref())
+        }
         _ => None,
     };
     // The format the rule gives each axis's column from its type, which a format row
@@ -1954,6 +1952,8 @@ fn layer_column_marks(
     facts: &crate::column_header::ColumnBandFacts,
     catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
 ) -> crate::column_mark::ColumnMarkIndex {
+    let expanded = brightfield_engine::ColumnProfile::expand_struct_fields(profiles);
+    let profiles = expanded.as_slice();
     if is_held_layer {
         crate::column_mark::ColumnMarkIndex::from_profiles(profiles, Some(facts), catalogue)
     } else if is_countries_join {

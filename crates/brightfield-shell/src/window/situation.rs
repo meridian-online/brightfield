@@ -838,12 +838,8 @@ impl MeridianApp {
         if !self.active_layer_reads_held_table() {
             return;
         }
-        let Some(profile) =
-            super::node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model)
-                .iter()
-                .find(|p| p.name == offer.column)
-                .cloned()
-        else {
+        let held = super::node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+        let Some(profile) = crate::shelf_edit::find_column(held, &offer.column).cloned() else {
             return;
         };
         let now = crate::data_file::preference_of(&file, &offer.column);
