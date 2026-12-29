@@ -13,6 +13,7 @@ arc owns the pack catalogue, the store, the downloads and the checks. Brightfiel
 - `arc run --preflight-assets --json` (`PreflightJob`) says which packs the steps that would run need, and sorts them into installed, small enough to download without asking, large enough to ask about, and damaged. It downloads nothing.
 - `arc assets pull <pack> --json` (`AssetTransfer`) downloads one pack at a time and streams its progress, one JSON event a line. Cancel kills the child, and arc clears what it left half downloaded on its next call.
 - Every run is started with `--no-download-assets` (`Run::begin`), so a pack the machine lacks fails the run in arc's words rather than downloading unseen. Opening, reloading and the previews never download.
+- Because `arc test` has no `--no-download-assets` flag, `protocol_tests::run_to_completion` runs the same `PreflightJob` check before spawning `arc test` for any Protocol with an operator step and refuses with a plain message naming any missing or damaged packs (directing the explorer to run the Protocol or open Downloaded assets first) rather than letting `arc test` download unseen. Protocols with no operator step or with all required packs installed run `arc test` immediately.
 
 The threshold between asking and not asking is arc's: 100 MB of download by default, `ARCFORM_AUTO_DOWNLOAD_MAX_BYTES` to change it.
 

@@ -847,8 +847,12 @@ impl MeridianApp {
             Some(draft) => vec![format!("{} \u{b7} new, not saved yet", draft.name)],
             None => crate::versions::change_lines(&changes, &tile_of),
         };
+        let editor_name = self.editor_unsaved_name();
+        let editor_is_tests = self.editor_unsaved_is_tests();
         edits.extend(
-            self.editor_unsaved_name()
+            editor_name
+                .clone()
+                .filter(|_| !editor_is_tests)
                 .or_else(|| {
                     // Saved from the editor, but only into the generated file. A step back since
                     // is what a Save writes in place of that text, so it is not listed
@@ -870,6 +874,11 @@ impl MeridianApp {
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
         );
         let chart_edits = edits.len();
+        if editor_is_tests {
+            if let Some(name) = editor_name {
+                edits.push(format!("YAML editor \u{b7} {name} edited"));
+            }
+        }
         edits.extend(self.charts.doc.grid_view_line());
         edits.extend(self.charts.doc.typed_lines());
         edits.extend(self.charts.doc.removal_lines());
@@ -1128,10 +1137,17 @@ impl MeridianApp {
     /// Why it could not be kept: a window with no Protocol to keep the
     /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
     pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
-        // Versions lists chart, panel, and manifest files rather than tests.yaml,
-        // so skip writing unreachable tests.yaml versions into the store.
-        let include_editor = !self.editor_unsaved_is_tests();
-        self.keep_unsaved_inner(true, include_editor)
+        // Versions lists chart, panel, and manifest files rather than tests.yaml.
+        // Keep any chart/model edits first, then report explicitly that unsaved
+        // tests.yaml edits cannot be kept in Versions so Close without saving and
+        // a quit waiting on a run never discard them without a second confirmation.
+        let tests_unsaved = self.editor_unsaved_is_tests();
+        let kept = self.keep_unsaved_inner(true, !tests_unsaved);
+        if tests_unsaved {
+            kept?;
+            return Err("Unsaved edits to tests.yaml are not kept in Versions.".to_string());
+        }
+        kept
     }
 
     /// Keep uncommitted chart and YAML-editor edits in Versions without

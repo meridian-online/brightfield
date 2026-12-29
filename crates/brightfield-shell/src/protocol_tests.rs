@@ -409,11 +409,12 @@ fn protocol_stat_changed(watched: &[(PathBuf, Option<SystemTime>, u64)]) -> bool
 }
 
 /// Collect relative input file paths that affect `arc test`: `arcform.yaml`,
-/// step SQL/check/measure/script input files named under `steps:` (excluding
-/// `db:`, output keys such as `out:`/`dictionary:`/`schema:`/`lineage:`, and
-/// anything under `build/`), and `fixtures:` / `measure_history:` paths named
-/// in `tests.yaml`, plus files under `models/` and `fixtures/`. `tests.yaml`
-/// itself is excluded because each test carries its own per-entry fingerprint.
+/// step SQL/check/measure/script/input files named under `steps:` (excluding
+/// `db:`, output keys such as `out:`/`dest:`/`dictionary:`/`schema:`/`lineage:`,
+/// and anything under `build/`), local source files (`own_files::source_files`
+/// and `data/`), `tests.yaml` `fixtures:` / `measure_history:`, and files under
+/// `models/` and `fixtures/`. `tests.yaml` itself is excluded because each test
+/// carries its own per-entry fingerprint.
 fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
     let mut set = std::collections::BTreeSet::new();
     let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
@@ -422,6 +423,21 @@ fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
         if let Ok(text) = std::fs::read_to_string(&manifest_path) {
             if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
                 collect_manifest_input_files(dir, &val, &mut set);
+            }
+        }
+    }
+    if let Some(sources) = crate::own_files::source_files(dir) {
+        for src in sources {
+            let rel = src
+                .strip_prefix(dir)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| {
+                    src.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+            if src.is_file() && !is_generated_or_db_path(&rel) {
+                set.insert(src);
             }
         }
     }
@@ -439,11 +455,34 @@ fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    for subdir in ["models", "fixtures"] {
+    for subdir in ["models", "fixtures", "data"] {
         collect_dir_files(&dir.join(subdir), 3, &mut set);
     }
     set.remove(&tests_path);
     set.into_iter().collect()
+}
+
+/// Whether `key` inside an operator `with:` mapping names an output destination
+/// rather than an input file read by the step.
+fn is_operator_output_key(key: &str) -> bool {
+    matches!(
+        key,
+        "out"
+            | "output"
+            | "dest"
+            | "destination"
+            | "dictionary"
+            | "schema"
+            | "lineage"
+            | "descriptor_out"
+            | "db"
+            | "database"
+            | "to"
+            | "target"
+            | "report"
+            | "html"
+            | "pdf"
+    )
 }
 
 /// Whether `rel` names a generated build artefact or working database file that
@@ -460,8 +499,9 @@ fn is_generated_or_db_path(rel: &str) -> bool {
 
 /// Walk `arcform.yaml`'s `steps:` tree (recursing into nested `steps:` blocks)
 /// and collect only local input files (`sql`, `check`, `measure`, `script`,
-/// `code`, `overrides`, `template`), leaving out `db:`, target `db:`, `build/`,
-/// and output keys written by operators (`out`, `dest`, `dictionary`, `schema`,
+/// `code`, and non-output `with:` file paths such as `parquet`, `path`,
+/// `overrides`, `template`), leaving out `db:`, target `db:`, `build/`, and
+/// output keys written by operators (`out`, `dest`, `dictionary`, `schema`,
 /// `lineage`, etc.).
 fn collect_manifest_input_files(
     dir: &Path,
@@ -490,8 +530,11 @@ fn collect_manifest_input_files(
             .get(serde_yaml::Value::String("with".to_string()))
             .and_then(serde_yaml::Value::as_mapping)
         {
-            for key in ["script", "overrides", "template"] {
-                if let Some(v) = with_map.get(serde_yaml::Value::String(key.to_string())) {
+            for (k, v) in with_map {
+                let Some(key_str) = k.as_str() else {
+                    continue;
+                };
+                if !is_operator_output_key(key_str) {
                     collect_yaml_local_files(dir, v, out);
                 }
             }
@@ -718,9 +761,87 @@ impl TestsRun {
     }
 }
 
+/// Whether `arcform.yaml` in `dir` declares any operator step (`op:`), recursively
+/// across nested `steps:` blocks and `hooks:`. Only operator steps can need a
+/// downloaded asset pack, so SQL/check/command Protocols skip asset preflight.
+fn manifest_names_an_operator(dir: &Path) -> bool {
+    fn has_op_in_steps(value: &serde_yaml::Value) -> bool {
+        let Some(steps) = value.get("steps").and_then(serde_yaml::Value::as_sequence) else {
+            return false;
+        };
+        steps.iter().any(|step| {
+            step.get("op").is_some() || (step.get("steps").is_some() && has_op_in_steps(step))
+        })
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)) else {
+        return false;
+    };
+    let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return false;
+    };
+    if has_op_in_steps(&val) {
+        return true;
+    }
+    val.get("hooks")
+        .and_then(serde_yaml::Value::as_mapping)
+        .is_some_and(|hooks| hooks.values().any(|hook| hook.get("op").is_some()))
+}
+
+/// Format a refusal sentence when `arc run --preflight-assets --json` reports
+/// any missing, corrupt, or unknown-pin asset packs, so `arc test` (which has
+/// no `--no-download-assets` flag) never downloads packs unseen.
+fn missing_packs_refusal(program: &Path, dir: &Path) -> Option<String> {
+    if !manifest_names_an_operator(dir) || arc::spec::Manifest::load(dir).is_err() {
+        return None;
+    }
+    let runner = Runner::at(program);
+    let report = crate::assets::PreflightJob::begin(&runner, dir, || {})
+        .wait()
+        .ok()?;
+    let mut names: Vec<String> = report
+        .confirm_required
+        .iter()
+        .chain(&report.auto_download)
+        .chain(&report.corrupt)
+        .map(|pack| {
+            if pack.name.is_empty() {
+                pack.pack_id.clone()
+            } else {
+                pack.name.clone()
+            }
+        })
+        .collect();
+    for pin in &report.unknown_pins {
+        names.push(pin.pack_id.clone());
+    }
+    if names.is_empty() {
+        return None;
+    }
+    names.sort();
+    names.dedup();
+    let list = names.join(", ");
+    Some(format!(
+        "Tests need downloaded asset packs that are not installed yet ({list}). Run this Protocol \
+         or open Downloaded assets to install them before running tests."
+    ))
+}
+
 /// Run `arc test` synchronously to completion and parse its JUnit XML report.
 fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsRunFinished {
     if let Some(reason) = refusal_for_run(dir) {
+        return TestsRunFinished {
+            dir: dir.to_path_buf(),
+            only,
+            results: Vec::new(),
+            tested_fingerprints: BTreeMap::new(),
+            tested_protocol_fingerprint: 0,
+            error: Some(reason.clone()),
+            log: reason,
+            succeeded: false,
+        };
+    }
+
+    if let Some(reason) = missing_packs_refusal(program, dir) {
         return TestsRunFinished {
             dir: dir.to_path_buf(),
             only,
@@ -1301,6 +1422,56 @@ mod tests {
             "rewriting db: or operator outputs must not invalidate cached test results"
         );
         assert_eq!(state.rows()[0].outcome, TestOutcome::Passed);
+    }
+
+    #[test]
+    fn editing_source_data_file_invalidates_cached_test_results() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(tmp.path().join("models")).expect("models");
+        std::fs::create_dir_all(tmp.path().join("data")).expect("data");
+        std::fs::write(tmp.path().join("data/orders.csv"), "id,amount\n1,10\n").expect("csv");
+        std::fs::write(
+            tmp.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: p\nengine: duckdb\nsteps:\n  - name: s\n    sql: models/s.sql\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            tmp.path().join("models/s.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv_auto('data/orders.csv');\n",
+        )
+        .expect("sql");
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 FROM orders WHERE amount < 0\n",
+        )
+        .expect("tests");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(tmp.path()));
+        let tested_fingerprints = fingerprints_of(&state);
+        let tested_protocol_fingerprint = state.protocol_fingerprint;
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: None,
+            results: vec![TestCaseResult {
+                name: "a".to_string(),
+                risk: "risk a".to_string(),
+                outcome: TestOutcome::Passed,
+                seconds: Some(0.1),
+            }],
+            tested_fingerprints,
+            tested_protocol_fingerprint,
+            error: None,
+            log: String::new(),
+            succeeded: true,
+        });
+        assert_eq!(state.counts(), (1, 0, 0));
+
+        // Rewrite `data/orders.csv`: cached pass must return to NotRun.
+        std::fs::write(tmp.path().join("data/orders.csv"), "id,amount\n1,-5\n").expect("rewrite");
+        state.sync_dir(Some(tmp.path()));
+        assert_eq!(state.counts(), (0, 0, 1));
+        assert_eq!(state.rows()[0].outcome, TestOutcome::NotRun);
     }
 
     #[test]

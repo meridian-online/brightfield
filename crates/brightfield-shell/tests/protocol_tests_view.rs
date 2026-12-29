@@ -741,6 +741,45 @@ fn dirty_tests_yaml_survives_model_to_grid_table_switches() {
         text.contains("# dirty tests across model-grid switch"),
         "dirty tests.yaml text was lost across model-grid switch: {text}"
     );
+
+    // Leaving the Protocol with unsaved tests.yaml must warn that tests.yaml is not
+    // kept in Versions and require a second confirmation before discarding it.
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::Home);
+    win.settle();
+    let question = win
+        .app
+        .close_question()
+        .expect("leaving with dirty tests.yaml must open the close question");
+    assert!(
+        question.keeps().contains("not kept in Versions"),
+        "close question must honestly say tests.yaml is not kept in Versions: {}",
+        question.keeps()
+    );
+    win.app.answer_close_question(
+        &ctx,
+        brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+    );
+    win.settle();
+    assert!(
+        win.app
+            .close_question()
+            .is_some_and(|q| q.not_kept.is_some()),
+        "first Close without saving over dirty tests.yaml must stay open with not_kept warning"
+    );
+    assert!(
+        win.app.chart_doc().editor_buffer().is_some(),
+        "dirty tests.yaml buffer must not be dropped on the first Close without saving"
+    );
+    win.app.answer_close_question(
+        &ctx,
+        brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+    );
+    win.settle();
+    assert!(
+        win.app.close_question().is_none(),
+        "second Close without saving confirms discarding dirty tests.yaml"
+    );
 }
 
 #[test]
