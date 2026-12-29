@@ -1134,7 +1134,7 @@ height: 300
 }
 
 /// Top five with `y: { count: col }` ranks by `count("col")` (non-null count)
-/// rather than `count(*)`, so a category whose rows all hold NULL in `col` is
+/// rather than `count(*)`, so a category whose rows hold NULL in `col` is
 /// folded into `Other`.
 #[test]
 fn top_five_count_column_ranks_by_non_null_values() {
