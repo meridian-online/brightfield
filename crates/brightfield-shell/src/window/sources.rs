@@ -807,6 +807,11 @@ impl MeridianApp {
             if let Some(canonical) = canonical.as_ref().filter(|c| **c != was) {
                 layout.repoint(canonical, &protocol.dir);
             }
+            let mut from_dirs: Vec<&std::path::Path> = vec![was.as_path()];
+            if let Some(canonical) = canonical.as_ref().filter(|c| **c != was) {
+                from_dirs.push(canonical.as_path());
+            }
+            self.repoint_protocol_secret_bindings(&from_dirs, &protocol.dir);
             self.forget_door_listing();
         }
         // The window holds the Protocol as it now is before opening its canvas, so an open that

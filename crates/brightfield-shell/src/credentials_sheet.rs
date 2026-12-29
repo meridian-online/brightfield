@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brightfield_workbench::chrome;
 use meridian_design::semantic;
@@ -164,6 +164,9 @@ pub struct ProtocolSecretsContext {
     pub protocol_name: String,
     pub rows: Vec<ProtocolSecretRow>,
     pub manifest_error: Option<String>,
+    /// Whether the held Protocol is trusted and writable (matching
+    /// `MeridianApp::editable_protocol_dir`).
+    pub editable: bool,
 }
 
 /// Inline confirmation state when deleting a credential bound by one or more Protocols.
@@ -360,6 +363,16 @@ pub enum CredentialsAction {
         protocol_dir: PathBuf,
         env_var: String,
     },
+    /// Open the Add database form modal.
+    OpenAddDatabase,
+    /// Open the Edit database form modal for saved database `id`.
+    EditDatabase { id: String },
+    /// Remove saved database `id` from `databases.json`.
+    DeleteDatabase { id: String },
+    /// Toggle `allow_writing` on saved database `id`.
+    SetDatabaseAllowWriting { id: String, allow_writing: bool },
+    /// Add saved database `id` to the currently open Protocol at `protocol_dir`.
+    UseDatabaseInProtocol { id: String, protocol_dir: PathBuf },
 }
 
 impl fmt::Debug for CredentialsAction {
@@ -429,6 +442,21 @@ impl fmt::Debug for CredentialsAction {
                 .debug_struct("UnbindProtocolVar")
                 .field("protocol_dir", protocol_dir)
                 .field("env_var", env_var)
+                .finish(),
+            Self::OpenAddDatabase => f.write_str("OpenAddDatabase"),
+            Self::EditDatabase { id } => f.debug_struct("EditDatabase").field("id", id).finish(),
+            Self::DeleteDatabase { id } => {
+                f.debug_struct("DeleteDatabase").field("id", id).finish()
+            }
+            Self::SetDatabaseAllowWriting { id, allow_writing } => f
+                .debug_struct("SetDatabaseAllowWriting")
+                .field("id", id)
+                .field("allow_writing", allow_writing)
+                .finish(),
+            Self::UseDatabaseInProtocol { id, protocol_dir } => f
+                .debug_struct("UseDatabaseInProtocol")
+                .field("id", id)
+                .field("protocol_dir", protocol_dir)
                 .finish(),
         }
     }
@@ -702,6 +730,25 @@ pub fn body(
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
 ) -> Option<CredentialsAction> {
+    body_with_databases(
+        ui,
+        sheet,
+        vault,
+        &crate::databases::SavedDatabases::in_memory(),
+        None,
+    )
+}
+
+/// Draw the Credentials sheet body with access to `databases` and any startup
+/// `databases_load_error`.
+#[must_use]
+pub fn body_with_databases(
+    ui: &mut egui::Ui,
+    sheet: &mut CredentialsSheet,
+    vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
+) -> Option<CredentialsAction> {
     let t = ui.tokens();
     let sem = semantic(ui.visuals().dark_mode);
     let secondary = chrome::colour(sem.text.secondary);
@@ -785,13 +832,43 @@ pub fn body(
                 .as_ref()
                 .is_some_and(|p| !p.rows.is_empty() || p.manifest_error.is_some());
             if show_protocol {
-                draw_this_protocol_section(ui, sheet, vault, &mut action);
+                draw_this_protocol_section(
+                    ui,
+                    sheet,
+                    vault,
+                    databases,
+                    databases_load_error,
+                    &mut action,
+                );
                 ui.add_space(t.section_gap);
                 ui.separator();
                 ui.add_space(t.section_gap);
             }
 
-            draw_saved_credentials_section(ui, sheet, vault, &mut action);
+            let open_protocol = sheet
+                .protocol
+                .as_ref()
+                .map(|p| (p.protocol_dir.as_path(), p.editable));
+            draw_saved_databases_section(
+                ui,
+                databases,
+                databases_load_error,
+                sheet.load_error.as_deref(),
+                open_protocol,
+                &mut action,
+            );
+            ui.add_space(t.section_gap);
+            ui.separator();
+            ui.add_space(t.section_gap);
+
+            draw_saved_credentials_section(
+                ui,
+                sheet,
+                vault,
+                databases,
+                databases_load_error,
+                &mut action,
+            );
             ui.add_space(t.space[2]);
             ui.label(
                 egui::RichText::new(
@@ -810,6 +887,8 @@ fn draw_this_protocol_section(
     ui: &mut egui::Ui,
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
@@ -882,20 +961,42 @@ fn draw_this_protocol_section(
                             });
                         }
                     }
-                    let pick_label = if row.status.is_bound() {
-                        "Change"
-                    } else {
-                        "Bind"
-                    };
-                    let mut pick_btn = Button::new(pick_label).dense();
-                    if degraded {
-                        pick_btn = pick_btn.unavailable(DEGRADED_VAULT_REASON);
-                    }
-                    if button(ui, pick_btn).clicked {
-                        if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
-                            sheet.binding_picker_for = None;
+                    let is_connection_var = row.consumers.iter().any(|c| c.kind == "connection");
+                    if !is_connection_var {
+                        let pick_label = if row.status.is_bound() {
+                            "Change"
                         } else {
-                            sheet.binding_picker_for = Some(row.env_var.clone());
+                            "Bind"
+                        };
+                        let db_degraded = databases_load_error.is_some() || databases.is_degraded();
+                        let mut pick_btn = Button::new(pick_label).dense();
+                        if degraded {
+                            pick_btn = pick_btn.unavailable(DEGRADED_VAULT_REASON);
+                        } else if db_degraded {
+                            pick_btn = pick_btn.unavailable(
+                                "Saved databases could not be loaded, so database-owned \
+                                 credentials cannot be identified safely.",
+                            );
+                        }
+                        if button(ui, pick_btn).clicked && !degraded && !db_degraded {
+                            if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
+                                sheet.binding_picker_for = None;
+                            } else {
+                                sheet.binding_picker_for = Some(row.env_var.clone());
+                            }
+                        }
+                    } else {
+                        let add_db_reason = databases_load_error
+                            .map(|_| "Saved databases could not be loaded.")
+                            .or_else(|| sheet.load_error.as_deref().map(|_| DEGRADED_VAULT_REASON));
+                        let mut add_db_btn = Button::new("Add database\u{2026}")
+                            .weight(Weight::Quiet)
+                            .dense();
+                        if let Some(reason) = add_db_reason {
+                            add_db_btn = add_db_btn.unavailable(reason);
+                        }
+                        if button(ui, add_db_btn).clicked && add_db_reason.is_none() {
+                            *action = Some(CredentialsAction::OpenAddDatabase);
                         }
                     }
                 });
@@ -904,7 +1005,8 @@ fn draw_this_protocol_section(
             if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
                 ui.add_space(t.space[1]);
                 ui.indent("bind-chooser", |ui| {
-                    let candidates = bind_candidates_for_row(vault.entries(), row);
+                    let mut candidates = bind_candidates_for_row(vault.entries(), row);
+                    candidates.retain(|c| !databases.owns_credential(&c.entry_id));
                     if candidates.is_empty() {
                         ui.label(
                             egui::RichText::new("No saved credentials yet.")
@@ -955,10 +1057,119 @@ fn draw_this_protocol_section(
     }
 }
 
+fn draw_saved_databases_section(
+    ui: &mut egui::Ui,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
+    vault_load_error: Option<&str>,
+    open_protocol: Option<(&Path, bool)>,
+    action: &mut Option<CredentialsAction>,
+) {
+    let t = ui.tokens();
+    let sem = semantic(ui.visuals().dark_mode);
+    let secondary = chrome::colour(sem.text.secondary);
+    let add_db_reason = databases_load_error
+        .map(|_| "Saved databases could not be loaded.")
+        .or_else(|| vault_load_error.map(|_| DEGRADED_VAULT_REASON));
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Saved databases").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut add_btn = Button::new("Add database\u{2026}").dense();
+            if let Some(reason) = add_db_reason {
+                add_btn = add_btn.unavailable(reason);
+            }
+            if button(ui, add_btn).clicked && add_db_reason.is_none() {
+                *action = Some(CredentialsAction::OpenAddDatabase);
+            }
+        });
+    });
+    ui.add_space(t.space[1]);
+
+    if let Some(err) = databases_load_error {
+        Callout::new(CalloutTone::Warning, "Saved databases could not be loaded")
+            .body(err)
+            .show(ui);
+        return;
+    }
+
+    if databases.entries().is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No saved databases yet. Add a database to keep its password in Keychain and \
+                 pin it to its address.",
+            )
+            .small()
+            .color(secondary),
+        );
+        return;
+    }
+
+    let vault_degraded = vault_load_error.is_some();
+    for db in databases.entries() {
+        ui.push_id(("saved-db", &db.id), |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(&db.name).strong());
+                    ui.label(
+                        egui::RichText::new(crate::secrets::Address::of(&db.connection).summary())
+                            .small()
+                            .color(secondary),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = t.control_gap;
+                    let mut delete_btn = Button::new("Delete").weight(Weight::Quiet).dense();
+                    let mut edit_btn = Button::new("Edit").weight(Weight::Quiet).dense();
+                    if vault_degraded {
+                        delete_btn = delete_btn.unavailable(DEGRADED_VAULT_REASON);
+                        edit_btn = edit_btn.unavailable(DEGRADED_VAULT_REASON);
+                    }
+                    if button(ui, delete_btn).clicked && !vault_degraded {
+                        *action = Some(CredentialsAction::DeleteDatabase { id: db.id.clone() });
+                    }
+                    if button(ui, edit_btn).clicked && !vault_degraded {
+                        *action = Some(CredentialsAction::EditDatabase { id: db.id.clone() });
+                    }
+                    if let Some((dir, editable)) = open_protocol {
+                        let use_reason = if vault_degraded {
+                            Some(DEGRADED_VAULT_REASON)
+                        } else if !editable {
+                            Some("Trust this Protocol before adding a database to it.")
+                        } else {
+                            None
+                        };
+                        let mut use_btn = Button::new("Use in this Protocol").dense();
+                        if let Some(reason) = use_reason {
+                            use_btn = use_btn.unavailable(reason);
+                        }
+                        if button(ui, use_btn).clicked && use_reason.is_none() {
+                            *action = Some(CredentialsAction::UseDatabaseInProtocol {
+                                id: db.id.clone(),
+                                protocol_dir: dir.to_path_buf(),
+                            });
+                        }
+                    }
+                    let mut allow = db.allow_writing;
+                    if ui.checkbox(&mut allow, "Allow writing").changed() {
+                        *action = Some(CredentialsAction::SetDatabaseAllowWriting {
+                            id: db.id.clone(),
+                            allow_writing: allow,
+                        });
+                    }
+                });
+            });
+            ui.add_space(t.space[1]);
+        });
+    }
+}
+
 fn draw_saved_credentials_section(
     ui: &mut egui::Ui,
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
@@ -1070,6 +1281,8 @@ fn draw_saved_credentials_section(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = t.control_gap;
                     let degraded = sheet.load_error.is_some();
+                    let db_degraded = databases_load_error.is_some();
+                    let owned_by_db = databases.owns_credential(&entry.id);
                     let mut delete_btn = Button::new("Delete").weight(Weight::Quiet).dense();
                     let mut rename_btn = Button::new("Rename").weight(Weight::Quiet).dense();
                     let mut edit_btn = Button::new("Edit").dense();
@@ -1077,16 +1290,25 @@ fn draw_saved_credentials_section(
                         delete_btn = delete_btn.unavailable(DEGRADED_VAULT_REASON);
                         rename_btn = rename_btn.unavailable(DEGRADED_VAULT_REASON);
                         edit_btn = edit_btn.unavailable(DEGRADED_VAULT_REASON);
+                    } else if db_degraded {
+                        delete_btn = delete_btn.unavailable(
+                            "Saved databases could not be loaded, so database-owned credentials \
+                             cannot be identified safely.",
+                        );
+                    } else if owned_by_db {
+                        delete_btn = delete_btn.unavailable(
+                            "Delete or edit this credential under Saved databases above.",
+                        );
                     }
-                    if button(ui, delete_btn).clicked {
+                    if button(ui, delete_btn).clicked && !degraded && !db_degraded && !owned_by_db {
                         *action = Some(CredentialsAction::RequestDelete {
                             entry_id: entry.id.clone(),
                         });
                     }
-                    if button(ui, rename_btn).clicked {
+                    if button(ui, rename_btn).clicked && !degraded {
                         sheet.begin_rename(entry);
                     }
-                    if button(ui, edit_btn).clicked {
+                    if button(ui, edit_btn).clicked && !degraded {
                         sheet.begin_edit(entry);
                     }
                     if matches!(entry.kind, CredentialKind::Group { .. }) {

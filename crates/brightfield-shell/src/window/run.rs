@@ -439,6 +439,25 @@ impl MeridianApp {
         self.gate_run(ctx, dir, name, kind)
     }
 
+    /// Connections in `manifest` that Brightfield must attach read-only on Run.
+    ///
+    /// Fails closed when `databases.json` could not be loaded at startup:
+    /// `manifest`'s connections are attached read-only so a saved database
+    /// whose `allow_writing` is off is not attached writable silently
+    /// (`corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only`
+    /// in `tests/databases.rs`).
+    pub(super) fn read_only_connections_for(
+        &self,
+        dir: &Path,
+        manifest: &arc::spec::Manifest,
+    ) -> Vec<String> {
+        if self.saved_databases_load_error.is_some() {
+            return manifest.connections.keys().cloned().collect();
+        }
+        self.saved_databases
+            .read_only_connections_for_run(dir, manifest)
+    }
+
     /// Hand the Protocol `protocol` in `dir` to the runner on a worker the private `poll_run`
     /// lands, once [`asset_gate`] has the downloaded packs its steps read: the end of
     /// [`Self::run_protocol`], [`Self::run_as_it_stands`] and a panel Protocol's Run. A window
@@ -459,6 +478,41 @@ impl MeridianApp {
         // opens it for writing.
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
+        // Refresh saved databases from disk under lock so another Brightfield
+        // process turning off `allow_writing` takes effect immediately; fail
+        // closed if the refreshed index cannot be read, and clear a transient
+        // load error once the file reads cleanly again.
+        self.refresh_saved_databases();
+        // Snapshot `arcform.yaml` bytes once, parse the manifest from those exact
+        // bytes, and pass them to `Run` so the worker rejects the run if the file
+        // changes while waiting on the cross-process run lock or DuckDB reads.
+        let manifest_bytes = std::fs::read(dir.join(arc::spec::MANIFEST_FILENAME)).ok();
+        let loaded_manifest = manifest_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| arc::spec::Manifest::from_yaml_str(s).ok());
+        let read_only_connections = loaded_manifest
+            .as_ref()
+            .map(|manifest| self.read_only_connections_for(&dir, manifest))
+            .unwrap_or_default();
+        if let (Some(err), Some(manifest)) = (
+            self.saved_databases_load_error.as_deref(),
+            loaded_manifest.as_ref(),
+        ) {
+            if !manifest.connections.is_empty() {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("saved-databases-load"),
+                        Severity::Warning,
+                        "Saved databases could not be loaded",
+                    )
+                    .body(format!(
+                        "{err} All database connections were attached read-only for this run."
+                    )),
+                );
+            }
+        }
+
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
         // resolving bound secrets errors so the previous log survives, `last_run` reports a
@@ -466,11 +520,12 @@ impl MeridianApp {
         let mut bound_secrets = if self.credentials_load_error.is_none()
             && self.credentials_vault.bindings_for_protocol(&dir).is_some()
         {
-            match arc::spec::Manifest::load(&dir).map_err(|e| e.to_string()) {
-                Ok(manifest) => match self
-                    .credentials_vault
-                    .resolve_bound_secrets_for_run(&dir, &manifest)
-                {
+            match loaded_manifest.as_ref() {
+                Some(manifest) => match self.credentials_vault.resolve_bound_secrets_for_run(
+                    &dir,
+                    manifest,
+                    &self.saved_databases,
+                ) {
                     Ok(secrets) => secrets,
                     Err(err) => {
                         self.unrecorded_failures
@@ -487,7 +542,7 @@ impl MeridianApp {
                         return;
                     }
                 },
-                Err(_) => std::collections::BTreeMap::new(),
+                None => std::collections::BTreeMap::new(),
             }
         } else {
             std::collections::BTreeMap::new()
@@ -524,13 +579,28 @@ impl MeridianApp {
         let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
         self.model_summary_cache.clear();
         let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
-        let begin = match kind {
-            asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first,
+        let run = match kind {
+            asset_gate::RunKind::FirstPanel => {
+                crate::run::Run::begin_first_with_read_only_for_manifest(
+                    runner,
+                    &dir,
+                    bound_secrets,
+                    read_only_connections,
+                    manifest_bytes,
+                    move || wake.request_repaint(),
+                )
+            }
             asset_gate::RunKind::Document | asset_gate::RunKind::Panel => {
-                crate::run::Run::begin_with_secrets
+                crate::run::Run::begin_with_secrets_and_read_only_for_manifest(
+                    runner,
+                    &dir,
+                    bound_secrets,
+                    read_only_connections,
+                    manifest_bytes,
+                    move || wake.request_repaint(),
+                )
             }
         };
-        let run = begin(runner, &dir, bound_secrets, move || wake.request_repaint());
         self.running.push(PendingRun {
             run,
             protocol,

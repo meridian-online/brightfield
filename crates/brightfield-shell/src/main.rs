@@ -1856,6 +1856,14 @@ fn main() -> Result<(), String> {
                     None,
                 )
             };
+            let (saved_databases, saved_databases_load_error) = if shot_after.is_none() {
+                brightfield_shell::databases::load_production_saved_databases()
+            } else {
+                (
+                    brightfield_shell::databases::SavedDatabases::in_memory(),
+                    None,
+                )
+            };
             Ok(Box::new(BrightfieldApp {
                 // `allowing_dialogs` here and nowhere else: this is the one
                 // construction with an operating-system window behind it and a
@@ -1870,6 +1878,8 @@ fn main() -> Result<(), String> {
                 )
                 .with_credentials_vault(credentials_vault)
                 .with_credentials_load_error(credentials_load_error)
+                .with_saved_databases(saved_databases)
+                .with_saved_databases_load_error(saved_databases_load_error)
                 .with_appearance(appearance)
                 .with_reduce_motion_override(reduced_motion_override)
                 .with_ambient_field(brightfield_shell::preferences::load_ambient_field())

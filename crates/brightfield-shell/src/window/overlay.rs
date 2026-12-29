@@ -123,6 +123,8 @@ pub(super) enum Overlay {
     /// Secrets for this run: the sheet a Run raises when a step it would execute reads an
     /// unsupplied secret ([`crate::secrets_run_sheet`]).
     SecretsForRun(Box<crate::secrets_run_sheet::SecretsRunSheet>),
+    /// Add or edit a saved database connection ([`crate::database_form`]).
+    AddDatabase(Box<crate::database_form::DatabaseForm>),
     /// Confirmation modal before exporting a bound report PDF when narrative premise checks
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
@@ -679,6 +681,7 @@ impl MeridianApp {
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
         let mut secrets_run_answer = None;
+        let mut database_form_answer = None;
         let mut destination_effect = crate::destination_picker::DestinationEffect::None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
@@ -1127,8 +1130,9 @@ impl MeridianApp {
                     .title(crate::secrets_run_sheet::TITLE)
                     .esc_hint("cancel");
                 let vault = &self.credentials_vault;
+                let databases = &self.saved_databases;
                 let shown = ModalLayer::show(ctx, "bf-overlay-secrets-for-run", &chrome, |ui| {
-                    crate::secrets_run_sheet::body(ui, sheet, vault)
+                    crate::secrets_run_sheet::body_with_databases(ui, sheet, vault, databases)
                 });
                 // Esc and a click on the backdrop are Cancel: the run is let go unrun.
                 secrets_run_answer = shown.inner.or(shown
@@ -1136,11 +1140,31 @@ impl MeridianApp {
                     .then_some(crate::secrets_run_sheet::SecretsRunAction::Cancel));
                 close = false;
             }
+            Overlay::AddDatabase(form) => {
+                if form.poll_test() || form.is_testing() {
+                    ctx.request_repaint();
+                }
+                let title = if form.editing_id.is_some() {
+                    crate::database_form::TITLE_EDIT
+                } else {
+                    crate::database_form::TITLE_ADD
+                };
+                let chrome = ModalChrome::new().title(title).esc_hint("cancel");
+                let shown = ModalLayer::show(ctx, "bf-overlay-add-database", &chrome, |ui| {
+                    crate::database_form::body(ui, form)
+                });
+                database_form_answer = shown.inner.or(shown
+                    .dismissed
+                    .then_some(crate::database_form::DatabaseFormAction::Cancel));
+                close = false;
+            }
             Overlay::Credentials(sheet) => {
                 let (act, dismissed) = credentials_state::draw_credentials_overlay(
                     ctx,
                     sheet,
                     &self.credentials_vault,
+                    &self.saved_databases,
+                    self.saved_databases_load_error.as_deref(),
                 );
                 credentials_action = act;
                 close = dismissed;
@@ -1380,6 +1404,9 @@ impl MeridianApp {
         if let Some(answer) = secrets_run_answer {
             self.answer_secrets_for_run(ctx, answer);
         }
+        if let Some(answer) = database_form_answer {
+            self.answer_database_form(ctx, answer);
+        }
         if share_managed_datasets {
             self.apply(
                 ctx,
@@ -1447,6 +1474,7 @@ impl MeridianApp {
             Overlay::Credentials(_) => "credentials",
             Overlay::Destination(_) => "destination",
             Overlay::SecretsForRun(_) => "secrets-for-run",
+            Overlay::AddDatabase(_) => "add-database",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
     }

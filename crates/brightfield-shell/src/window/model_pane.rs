@@ -2159,11 +2159,19 @@ impl MeridianApp {
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
         self.cancel_model_run_secrets();
+        self.refresh_saved_databases();
+        let loaded_manifest = arc::spec::Manifest::load(&dir).ok();
+        let read_only = loaded_manifest
+            .as_ref()
+            .map(|manifest| self.read_only_connections_for(&dir, manifest))
+            .unwrap_or_default();
+        let name = loaded_manifest
+            .as_ref()
+            .map_or_else(|| display_name(&dir), |m| m.name.clone());
         let Some(model) = self.model.as_mut() else {
             return false;
         };
-        let name = arc::spec::Manifest::load(&dir).map_or_else(|_| display_name(&dir), |m| m.name);
-        let finished = match model.doc.run_whole() {
+        let finished = match model.doc.run_whole_with_read_only(read_only) {
             Ok(finished) => finished,
             Err(why) => {
                 self.note_run_not_started();
