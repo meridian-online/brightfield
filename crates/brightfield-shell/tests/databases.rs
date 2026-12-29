@@ -3036,8 +3036,8 @@ fn security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_fo
         unchanged.log
     );
 
-    // 8. SecretsRunSheet filters UseDatabase candidates by the actual requested slot (`user` only
-    // DB must not match a missing `SHOP_DB_PASSWORD` row).
+    // 8. SecretsRunSheet filters UseDatabase candidates by the requested slot (a saved DB holding
+    // a `user` slot without a password must not match a missing `SHOP_DB_PASSWORD` row).
     let slot_proto = root.join("slot_proto");
     write_protocol(
         &slot_proto,

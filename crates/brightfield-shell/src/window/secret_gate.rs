@@ -423,11 +423,12 @@ impl MeridianApp {
         let dir = sheet.protocol_dir.clone();
         let dir = dir.as_path();
 
-        // Pre-validate all `Mode::UseDatabase` rows together before mutating
+        // Pre-validate `Mode::UseDatabase` rows together before mutating
         // `databases.json` or `credentials.json`: one saved database per
         // connection (rejecting conflicting selections across rows or with
-        // existing grants on other slots of the same connection), and every
-        // requested slot must exist on that saved database.
+        // existing grants on other slots of the same connection), and each
+        // requested slot must exist on that saved database
+        // (`security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules`).
         #[derive(Clone)]
         struct PlannedUseDb {
             saved_id: String,
