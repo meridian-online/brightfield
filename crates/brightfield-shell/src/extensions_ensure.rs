@@ -126,12 +126,37 @@ pub fn resolve_pin(pins: &ExtensionPins, name: &str) -> Option<String> {
 /// Preview extension mode: follows the linked DuckDB library
 /// ([`Extensions::linked`]) rather than the edition switch, because "built in"
 /// is a fact about the linked library (`docs/managed-duckdb.md`). Whether
-/// `arc extensions ensure` may run is gated separately on
-/// `edition.allows(Capability::ExtensionInstall)` inside
+/// non-built-in extensions may be loaded or installed is gated on
+/// `edition.allows(Capability::ExtensionInstall)` in
+/// [`check_edition_allows_requests`] and
 /// [`ExtensionEnsureCoordinator::ensure_extensions`].
 #[must_use]
 pub fn preview_mode(_edition: Edition) -> Extensions {
     Extensions::linked()
+}
+
+/// Refuse any requested DuckDB extension outside
+/// [`brightfield_engine::extensions::BUILT_IN`] when `edition` does not allow
+/// [`Capability::ExtensionInstall`]
+/// (`managed_edition_refuses_non_built_in_extension_requests_before_attempt`).
+pub(crate) fn check_edition_allows_requests(
+    edition: Edition,
+    requests: &[PreviewExtensionRequest],
+) -> Result<(), PreviewRefusal> {
+    if edition.allows(Capability::ExtensionInstall) {
+        return Ok(());
+    }
+    for req in requests {
+        let name = req.name.trim();
+        let lower = name.to_ascii_lowercase();
+        if !brightfield_engine::extensions::is_built_in(&lower) {
+            return Err(PreviewRefusal::ExtensionRefused(format!(
+                "This edition cannot load the DuckDB extension {name}: it runs only the DuckDB \
+                 extensions built into it."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Extract extension targets named in standalone SQL `LOAD` statements,
@@ -898,6 +923,7 @@ pub fn run_with_extension_ensure<T>(
     on_status: &mut dyn FnMut(&str),
     mut attempt: impl FnMut(PreviewExtensions<'_>) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
+    check_edition_allows_requests(ctx.edition, requests)?;
     let preview_exts = PreviewExtensions {
         requests,
         vetted: vetted_policy(),
@@ -992,6 +1018,9 @@ pub(crate) fn run_inside_gate_with_ensure_flag<T>(
         }
     }
 
+    if let Err(refused) = check_edition_allows_requests(ctx.edition, requests) {
+        return GatedEnsure::Done(Err(refused));
+    }
     let preview_exts = PreviewExtensions {
         requests,
         vetted: vetted_policy(),
@@ -1735,5 +1764,41 @@ mod tests {
     fn preview_mode_follows_linked_duckdb_library() {
         assert_eq!(preview_mode(Edition::Full), Extensions::linked());
         assert_eq!(preview_mode(Edition::Managed), Extensions::linked());
+    }
+
+    #[test]
+    fn managed_edition_refuses_non_built_in_extension_requests_before_attempt() {
+        let dir = TempDir::new("managed-req-gate");
+        let coordinator = ExtensionEnsureCoordinator::new();
+        let stop = PreviewStop::default();
+        let ctx = EnsureContext {
+            protocol_dir: Some(&dir.0),
+            runner: None,
+            protocol_trusted: true,
+            edition: Edition::Managed,
+        };
+        let reqs = [PreviewExtensionRequest {
+            name: "h3".to_string(),
+            pin_sha256: None,
+        }];
+        let mut attempted = false;
+        let err = run_with_extension_ensure(&coordinator, &ctx, &reqs, &stop, &mut |_| {}, |_| {
+            attempted = true;
+            Ok(())
+        })
+        .expect_err("managed edition must refuse h3 before touching DuckDB");
+        assert!(!attempted, "attempt must not run for a refused extension");
+        assert!(
+            matches!(&err, PreviewRefusal::ExtensionRefused(msg) if msg.contains("h3") && msg.contains("built into")),
+            "expected ExtensionRefused naming h3, got {err:?}"
+        );
+
+        // Built-in extensions (such as spatial) pass the edition check.
+        let spatial = [PreviewExtensionRequest {
+            name: "spatial".to_string(),
+            pin_sha256: None,
+        }];
+        assert!(check_edition_allows_requests(Edition::Managed, &spatial).is_ok());
+        assert!(check_edition_allows_requests(Edition::Full, &reqs).is_ok());
     }
 }

@@ -428,17 +428,22 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 ///
 /// The model is kept as written and is not read back into the operation's
 /// values. What is checked is that it makes the step's own table: after the
-/// header and arc's optional `-- operation:` record line, the model opens with
-/// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
-/// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
-/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` and
-/// `read-html-table` write), and its sole `CREATE OR REPLACE TABLE` line makes
-/// `step_name`
+/// header, arc's optional `-- operation:` record line, optional `LOAD`
+/// statements, and an optional exact `SET geometry_always_xy = true;` line
+/// (while other `SET` statements are refused,
+/// `parse_generated_accepts_geometry_always_xy_and_refuses_other_set`), the
+/// model opens with `CREATE OR REPLACE TABLE "<step_name>" AS`,
+/// `BEGIN TRANSACTION;` (with optional pre-checks ahead of the `CREATE`, as
+/// `patch-rows` and `encode-column` write), or `SET VARIABLE …` (as
+/// `promote-headers` and `read-html-table` write), and its sole
+/// `CREATE OR REPLACE TABLE` line makes `step_name`
 /// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`).
-/// `read-google-sheet` alone opens with one `SELECT CASE WHEN …;` pre-check
-/// ahead of its `CREATE`
-/// (`parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`).
-/// The step reads `tables`, and is on the first of them, or on no table for an
+/// `read-google-sheet`, `overlay-geometry`, `geocode-address` and
+/// `join-spatial` may open with one `SELECT CASE WHEN …;` pre-check ahead of
+/// their `CREATE` or `BEGIN TRANSACTION;`
+/// (`parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`,
+/// `parse_generated_accepts_geometry_always_xy_and_refuses_other_set`). The
+/// step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
 /// A step that writes a file ([`is_sink_model`]) makes no table and is read

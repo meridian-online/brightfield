@@ -744,7 +744,15 @@ fn display_select_for_columns(table: &str, columns: &[(String, String)]) -> Stri
     if !columns.iter().any(|(_, ty)| is_geometry_type(ty)) {
         return format!("SELECT * FROM {}", quote(table));
     }
-    let exprs: Vec<String> = columns
+    format!(
+        "SELECT {} FROM {}",
+        display_projection_list(columns),
+        quote(table)
+    )
+}
+
+fn display_projection_list(columns: &[(String, String)]) -> String {
+    columns
         .iter()
         .map(|(name, ty)| {
             let q = quote(name);
@@ -754,8 +762,27 @@ fn display_select_for_columns(table: &str, columns: &[(String, String)]) -> Stri
                 q
             }
         })
-        .collect();
-    format!("SELECT {} FROM {}", exprs.join(", "), quote(table))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const DISPLAY_ORD_COL: &str = "__bf_display_ord";
+
+/// Wrap an ordered or limited `SELECT *` window in an outer projection that
+/// casts `GEOMETRY` columns to `VARCHAR` (well-known text), so `ORDER BY`
+/// expressions and tie-breaks evaluate on the stored `GEOMETRY` columns before
+/// formatting for display
+/// (`preview_orders_over_geometry_column_before_display_cast`).
+fn wrap_display_projection(inner_sql: &str, columns: &[(String, String)]) -> String {
+    if !columns.iter().any(|(_, ty)| is_geometry_type(ty)) {
+        return inner_sql.to_owned();
+    }
+    let ord = quote(DISPLAY_ORD_COL);
+    format!(
+        "SELECT {} FROM (SELECT *, row_number() OVER () AS {ord} FROM ({inner_sql}) AS bf_display_src) \
+         AS bf_display_rows ORDER BY {ord}",
+        display_projection_list(columns),
+    )
 }
 
 fn describe_table_columns(
@@ -786,11 +813,12 @@ fn page_of_table(
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
     let cols = describe_table_columns(conn, table, refused)?;
-    let rows_sql = display_select_for_columns(table, &cols);
+    let raw_sql = format!("SELECT * FROM {}", quote(table));
     let sql = match op {
         Some(PreviewOp::OrderBy(order)) => {
             let width = i64::try_from(cols.len()).unwrap_or(0);
-            crate::ordered_window_sql(&rows_sql, order, width, 0, limit)
+            let ordered = crate::ordered_window_sql(&raw_sql, order, width, 0, limit);
+            wrap_display_projection(&ordered, &cols)
         }
         // The table keeps the order the statement made its rows in.
         Some(
@@ -803,9 +831,12 @@ fn page_of_table(
             | PreviewOp::Ddl { .. }
             | PreviewOp::Sink { .. },
         ) => {
-            format!("{rows_sql} LIMIT {limit}")
+            format!("{} LIMIT {limit}", display_select_for_columns(table, &cols))
         }
-        _ => crate::unordered_window_sql(&rows_sql, 0, limit),
+        _ => {
+            let unordered = crate::unordered_window_sql(&raw_sql, 0, limit);
+            wrap_display_projection(&unordered, &cols)
+        }
     };
     let (schema, mut batches) = crate::query_arrow_batches(conn, &sql).map_err(refused)?;
     if batches.is_empty() && !schema.fields().is_empty() {
@@ -1035,6 +1066,9 @@ pub(crate) struct LoadedPreviewExtensions {
     /// post-lock step SQL can strip `FROM query_farm` on those statements
     /// without re-reading the repository file on disk.
     pub(crate) query_farm: BTreeSet<String>,
+    /// Whether `SET geometry_always_xy = true;` was applied pre-lock on this
+    /// connection.
+    pub(crate) geometry_always_xy: bool,
 }
 
 /// Loads extensions and `input.data`, shuts and locks the connection, makes
@@ -1076,7 +1110,7 @@ fn with_chain<T>(
             name,
             op,
             &loaded.query_farm,
-            input.geometry_always_xy,
+            loaded.geometry_always_xy,
             &refused,
         )?;
         match op {
@@ -1132,10 +1166,11 @@ fn load_and_shut(
         "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(refused)?;
-    let loaded = load_preview_extensions(conn, input.extensions, refused, watch_refusal)?;
-    if input.geometry_always_xy {
+    let mut loaded = load_preview_extensions(conn, input.extensions, refused, watch_refusal)?;
+    if input.geometry_always_xy && loaded.all.contains("spatial") {
         conn.execute_batch(GEOMETRY_ALWAYS_XY_LINE)
             .map_err(refused)?;
+        loaded.geometry_always_xy = true;
     }
     let load = |table: &str, file: &Path, reader: FileReader| {
         let path = file.to_string_lossy().replace('\'', "''");
@@ -1636,6 +1671,7 @@ pub(crate) fn load_preview_extensions(
         return Ok(LoadedPreviewExtensions {
             all: loaded,
             query_farm: BTreeSet::new(),
+            geometry_always_xy: false,
         });
     }
 
@@ -2050,7 +2086,7 @@ impl WarmPreview {
                     name,
                     op,
                     &loaded.query_farm,
-                    geometry_always_xy,
+                    loaded.geometry_always_xy,
                     &refused,
                 )?;
                 match op {
@@ -2093,7 +2129,7 @@ impl WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
-            geometry_always_xy,
+            geometry_always_xy: loaded.geometry_always_xy,
             protocol: None,
         })
     }
@@ -3355,7 +3391,7 @@ pub fn preview_standalone_model_stoppable(
     let loaded = load_preview_extensions(&conn, extensions, &refused, || {
         watch.refusal(bounds.deadline)
     })?;
-    let geometry_always_xy = op_needs_geometry_always_xy(op);
+    let geometry_always_xy = loaded.all.contains("spatial") && op_needs_geometry_always_xy(op);
     if geometry_always_xy {
         conn.execute_batch(GEOMETRY_ALWAYS_XY_LINE)
             .map_err(&refused)?;
@@ -4971,5 +5007,95 @@ FROM pts;
             )
             .expect("earth model previews on warm_xy");
         assert_eq!(earth_page.rows, 1);
+    }
+
+    #[test]
+    fn preview_orders_over_geometry_column_before_display_cast() {
+        use duckdb::arrow::array::Array;
+
+        let dir = tempfile::Builder::new()
+            .prefix("bf-preview-geom-order-")
+            .tempdir()
+            .expect("tempdir");
+        let csv = dir.path().join("places.csv");
+        std::fs::write(
+            &csv,
+            "city,lon,lat\nmelbourne,144.9631,-37.8136\nsydney,151.2093,-33.8688\nperth,115.8605,-31.9505\n",
+        )
+        .expect("csv writes");
+
+        let spatial_req = [PreviewExtensionRequest {
+            name: "spatial".to_string(),
+            pin_sha256: None,
+        }];
+        let exts = PreviewExtensions {
+            requests: &spatial_req,
+            vetted: &EMPTY_VETTED_POLICY,
+            mode: Extensions::linked(),
+        };
+        let stop = PreviewStop::default();
+        let bounds = PreviewBounds::new(&stop);
+
+        let make_model = "\
+-- generated: make-geometry on places
+LOAD spatial;
+CREATE OR REPLACE TABLE \"places_shapes\" AS
+SELECT *, ST_Point(lon, lat) AS geom
+FROM places;
+";
+        let batches = preview_first_page_stoppable(
+            &csv,
+            FileReader::Csv,
+            "places",
+            &[
+                (
+                    "places_shapes".to_string(),
+                    PreviewOp::Model(make_model.to_string()),
+                ),
+                (
+                    "places_sorted".to_string(),
+                    PreviewOp::OrderBy("ST_X(geom) DESC".to_string()),
+                ),
+            ],
+            10,
+            bounds,
+            exts,
+        )
+        .expect("OrderBy using spatial function on GEOMETRY column previews");
+
+        let cities: Vec<String> = batches
+            .iter()
+            .flat_map(|b| {
+                let col = b
+                    .column_by_name("city")
+                    .expect("city column")
+                    .as_any()
+                    .downcast_ref::<duckdb::arrow::array::StringArray>()
+                    .expect("string city");
+                (0..col.len())
+                    .map(|i| col.value(i).to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let geoms: Vec<String> = batches
+            .iter()
+            .flat_map(|b| {
+                let col = b
+                    .column_by_name("geom")
+                    .expect("geom column")
+                    .as_any()
+                    .downcast_ref::<duckdb::arrow::array::StringArray>()
+                    .expect("wkt string geom");
+                (0..col.len())
+                    .map(|i| col.value(i).to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        assert_eq!(cities, vec!["sydney", "melbourne", "perth"]);
+        assert!(
+            geoms.iter().all(|g| g.starts_with("POINT (")),
+            "expected WKT POINT cells, got {geoms:?}"
+        );
     }
 }
