@@ -9,10 +9,13 @@
 //! looks different, carrying that part's sum, so the stack still ends at its
 //! total.
 
-use brightfield_spec::analysis::{stacked_rect, stacked_rows, StackedRows, SELECTED_COLUMN};
+use brightfield_spec::analysis::{
+    stacked_area, stacked_rect, stacked_rows, StackedRows, SELECTED_COLUMN,
+};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    mark_row_select, read_stack_order, MarkFacets, NumberOrColumn, StackOrder,
+    mark_row_select, read_sort_spec, read_stack_order, MarkFacets, NumberOrColumn, SortSpec,
+    StackOrder,
 };
 use brightfield_spec::transform::{channel_output, computed_column};
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
@@ -61,12 +64,16 @@ impl BarSumPass {
         {
             return None;
         }
+        let is_stacked_rect = stacked_rect(mark, params).is_some();
+        if is_stacked_rect && mark.options.contains_key("interval") {
+            return None;
+        }
         let StackedRows { band, value, .. } = stacked_rows(mark, params)?;
         let mut keys = vec![band];
         // Unbinned stacked rects with explicit span bounds (`x1`/`x2` on
         // `rectY`, `y1`/`y2` on `rectX`) must keep both bound columns so
         // distinct spans are not collapsed together.
-        if stacked_rect(mark, params).is_some() {
+        if is_stacked_rect {
             let span_keys = match mark.kind {
                 MarkKind::RectY => ["x1", "x2"],
                 MarkKind::RectX => ["y1", "y2"],
@@ -127,6 +134,25 @@ impl BarSumPass {
                 _ => None,
             };
             keys.extend(name.filter(|name| !keys.contains(name)));
+        }
+        if stacked_area(mark, params).is_some() {
+            let written_sort = match mark.options.get("sort") {
+                Some(ValueOrParamRef::Value(v)) => Some(v),
+                Some(ValueOrParamRef::Param(p)) => params.and_then(|held| held.get(&p.0)),
+                None => None,
+            };
+            if let Some(sort) = written_sort.and_then(read_sort_spec) {
+                let unkept = match sort {
+                    SortSpec::Column { name, .. } => !keys.contains(&name),
+                    SortSpec::Channel { channel, .. } => {
+                        channel_output(mark, &channel).is_some_and(|o| !keys.contains(&o.column))
+                    }
+                    SortSpec::None => false,
+                };
+                if unkept {
+                    return None;
+                }
+            }
         }
         (!keys.contains(&value)).then_some(Self { keys, value })
     }
@@ -274,6 +300,21 @@ mod tests {
         assert_eq!(
             keys("mark: rectY, x1: lo, x2: hi, y: val, fill: series, interval: 2"),
             None
+        );
+        // An interval-stacked rect with a plain band cannot group by raw band.
+        assert_eq!(
+            keys("mark: rectY, x: ts, interval: day, y: val, fill: series"),
+            None
+        );
+        // A stacked area sorted by a column outside the sum keys skips BarSumPass,
+        // while sorting by an already-kept column (such as the band) stays summed.
+        assert_eq!(
+            keys("mark: areaY, x: day, y: val, fill: series, sort: seq"),
+            None
+        );
+        assert_eq!(
+            keys("mark: areaY, x: day, y: val, fill: series, sort: day"),
+            Some(vec!["day".to_string(), "series".to_string()])
         );
 
         // `$param` on `order:` resolves through `params`.

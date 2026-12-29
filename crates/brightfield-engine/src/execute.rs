@@ -479,16 +479,40 @@ impl Session {
             } else {
                 None
             };
-            Some((usize::from(stack.value_key == "y"), places))
+            let offset = match mark.options.get("offset") {
+                Some(brightfield_spec::ast::ValueOrParamRef::Value(v)) => Some(v),
+                Some(brightfield_spec::ast::ValueOrParamRef::Param(p)) => {
+                    params.and_then(|held| held.get(&p.0))
+                }
+                None => None,
+            }
+            .and_then(brightfield_spec::layout::read_stack_offset);
+            let shifted_offset = matches!(
+                offset,
+                Some(
+                    brightfield_spec::layout::MarkStackOffset::Normalize
+                        | brightfield_spec::layout::MarkStackOffset::Center
+                        | brightfield_spec::layout::MarkStackOffset::Wiggle
+                )
+            );
+            Some((usize::from(stack.value_key == "y"), places, shifted_offset))
         });
         let mut projections = vec!["count(*) AS \"__bf_rows\"".to_string()];
         for (i, col) in [&x_col, &y_col].into_iter().enumerate() {
             let fallback_place = if i == 0 { &y_col } else { &x_col };
-            let places: Vec<String> = match stacked.as_ref().filter(|(si, _)| *si == i) {
-                Some((_, Some(cols))) => cols.clone(),
-                Some((_, None)) => fallback_place.clone().into_iter().collect(),
+            let stack_for_axis = stacked.as_ref().filter(|(si, _, _)| *si == i);
+            let places: Vec<String> = match stack_for_axis {
+                Some((_, Some(cols), _)) => cols.clone(),
+                Some((_, None, _)) => fallback_place.clone().into_iter().collect(),
                 None => Vec::new(),
             };
+            if stack_for_axis.is_some_and(|(_, _, shifted)| *shifted) {
+                // Shifted or normalised stack offsets (`normalize`, `center`,
+                // `wiggle`) do not span raw summed totals; omit raw extent
+                // projections so `apply_unsampled_domains` leaves the drawn
+                // offset scale intact.
+                continue;
+            }
             if let (Some(value), false) = (col, places.is_empty()) {
                 let keys: String = facet_columns(&self.spec, index)
                     .into_iter()
@@ -2628,6 +2652,66 @@ plot:
             session.executed_sql().is_empty(),
             "the second call re-ran statements: {:#?}",
             session.executed_sql()
+        );
+    }
+
+    #[test]
+    fn interval_stacked_rect_stays_unsampled_and_normalized_area_omits_raw_sum_extent() {
+        // 1. An unbinned stacked rect whose band comes from `interval` must stay
+        // unsampled so bucket totals are not cut by sampling individual raw keys.
+        let rect_yaml = "
+data:
+  t:
+    query: \"SELECT range AS ts, (range % 2)::VARCHAR AS s, 10.0 AS v FROM range(200)\"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: ts
+    interval: 10
+    y: v
+    fill: s
+";
+        let (rect_spec, rect_analysis) = parse_and_analyse(rect_yaml);
+        let mut rect_session = Engine::new()
+            .load_spec(rect_spec, rect_analysis, None)
+            .expect("loads")
+            .session;
+        rect_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        assert!(
+            rect_session.unsampled_mark_facts(0).is_none(),
+            "interval-stacked rect should remain unsampled"
+        );
+        let batches = rect_session.execute_mark(0).expect("executes");
+        let row_count: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(row_count, 200);
+
+        // 2. A sampled stacked area with `offset: normalize` must not report raw
+        // summed totals as `y_domain`, which would squash drawn [0, 1] shares.
+        let area_yaml = "
+data:
+  t:
+    query: \"SELECT (range // 2) AS k, (range % 2)::VARCHAR AS s, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    fill: s
+    offset: normalize
+";
+        let (area_spec, area_analysis) = parse_and_analyse(area_yaml);
+        let mut area_session = Engine::new()
+            .load_spec(area_spec, area_analysis, None)
+            .expect("loads")
+            .session;
+        area_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        let facts = area_session
+            .unsampled_mark_facts(0)
+            .expect("sampled area has facts")
+            .expect("facts succeed");
+        assert_eq!(
+            facts.y_domain, None,
+            "offset: normalize must not report raw summed y_domain"
         );
     }
 }

@@ -2271,6 +2271,9 @@ impl ChannelMap {
                     && resolve_plot_stack_offset(plot) == StackOffset::Normalize))
             {
                 cm.bind_stacked_value_axis(mark, true);
+                if cm.style.offset.is_none() {
+                    cm.style.offset = Some(MarkStackOffset::Normalize);
+                }
             }
             // The plot's own opacity scale, which `opacity`, `fillOpacity` and
             // `strokeOpacity` share. A domain it writes is held as the range of
@@ -2938,5 +2941,31 @@ plot:
         );
         assert_eq!(expr.get(Channel::X), Some(ERRORBAR_AVG_COL));
         assert_eq!(expr.computed_label(Channel::X), Some("height * 100"));
+    }
+
+    #[test]
+    fn plot_stack_offset_normalize_propagates_to_rect_style_unless_mark_overrides() {
+        let parse = |yaml: &str| {
+            let spec =
+                brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let brightfield_spec::ast::Component::Plot(plot) = spec.root.as_ref().unwrap() else {
+                panic!("expected plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("expected mark");
+            };
+            ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params)
+        };
+        let inherited = parse(
+            "plot:\n  - { mark: rectY, data: { from: t }, x: { bin: v }, y: { count: }, fill: g, order: sum }\nstackOffset: normalize\n",
+        );
+        assert_eq!(inherited.style().offset, Some(MarkStackOffset::Normalize));
+
+        let overridden = parse(
+            "plot:\n  - { mark: rectY, data: { from: t }, x: { bin: v }, y: { count: }, fill: g, order: sum, offset: null }\nstackOffset: normalize\n",
+        );
+        assert_eq!(overridden.style().offset, Some(MarkStackOffset::None));
     }
 }

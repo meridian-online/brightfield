@@ -1421,7 +1421,11 @@ pub fn plan_for_mark_keyed(
     // stay unsampled, and skipped when a row-picking `select:` is active so the
     // mark picks from all rows.
     if let Some(rate) = sample {
+        let interval_stacked_rect = brightfield_spec::analysis::stacked_rect(mark, param_values)
+            .is_some()
+            && mark.options.contains_key("interval");
         if plan_returns_rows(&plan)
+            && !interval_stacked_rect
             && brightfield_spec::layout::mark_row_select(mark, param_values).is_none()
         {
             plan = QueryPlan::Sample {

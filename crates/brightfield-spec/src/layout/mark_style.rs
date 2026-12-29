@@ -477,7 +477,8 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
 
 /// Parse a mark-level `offset:` option (`null`, `"none"`, `"normalize"`,
 /// `"center"`, `"wiggle"`).
-fn read_stack_offset(value: &SpecValue) -> Option<MarkStackOffset> {
+#[must_use]
+pub fn read_stack_offset(value: &SpecValue) -> Option<MarkStackOffset> {
     match value {
         SpecValue::Null => Some(MarkStackOffset::None),
         SpecValue::String(word) => MarkStackOffset::from_wire(word),
