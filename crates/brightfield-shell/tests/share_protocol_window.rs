@@ -157,7 +157,25 @@ fn saving_a_copy_of_a_fresh_protocol_writes_an_archive_that_opens() {
         .share_dialog_drawn()
         .expect("share dialog drew")
         .clone();
+    let [hdr_item, hdr_size, hdr_status] =
+        drawn.summary_header_rects.expect("summary headers drew");
     assert_eq!(drawn.summary_rows.len(), 2, "data/measures.csv and Results");
+    assert!(
+        (hdr_item.left() - drawn.summary_rows[0].item_rect.left()).abs() < 1.0,
+        "Item header must align with item column: {hdr_item:?} vs {:?}",
+        drawn.summary_rows[0].item_rect
+    );
+    assert!(
+        (hdr_size.left() - drawn.summary_rows[0].size_rect.left()).abs() < 1.0
+            && (hdr_size.right() - drawn.summary_rows[0].size_rect.right()).abs() < 1.0,
+        "Size header must align with size column: {hdr_size:?} vs {:?}",
+        drawn.summary_rows[0].size_rect
+    );
+    assert!(
+        (hdr_status.left() - drawn.summary_rows[0].status_rect.left()).abs() < 1.0,
+        "Status header must align with status column: {hdr_status:?} vs {:?}",
+        drawn.summary_rows[0].status_rect
+    );
     for row in &drawn.summary_rows {
         assert!(
             !row.item.contains('\u{00b7}')

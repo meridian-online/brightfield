@@ -29,7 +29,7 @@ pub const MANAGED_DATASETS_LABEL: &str = "Managed datasets \u{2197}";
 
 /// Detail copy shown beside each declared secret env var in the Share dialog.
 pub const KEYCHAIN_SECRET_DETAIL: &str =
-    "stays here: stored in your Keychain (only its name travels, in the Protocol file)";
+    "Stays here: stored in your Keychain (only its name travels, in the Protocol file)";
 
 /// Plain-language sentence explaining restricted mode and Trust in the Share dialog.
 pub const TRUST_STATE_EXPLANATION: &str = "Shared Protocols open in restricted mode so your \
@@ -69,6 +69,8 @@ pub struct ShareDialogState {
 /// for tests to locate buttons and read the Save button's unavailable reason.
 #[derive(Debug, Clone, Default)]
 pub struct ShareDialogDrawn {
+    /// Column header cell rects (`[Item, Size, Status]`) for the summary table.
+    pub summary_header_rects: Option<[egui::Rect; 3]>,
     /// Summary rows drawn in the aligned Item / Size / Status table.
     pub summary_rows: Vec<ShareSummaryRowDrawn>,
     /// Bounding rect of the primary Save button.
@@ -194,13 +196,13 @@ fn build_summary_rows(plan: &SharePlan) -> Vec<SummaryRow> {
             Credential::Stays(path) => rows.push(SummaryRow {
                 item: path.clone(),
                 size: String::new(),
-                status: "stays here: credentials".to_string(),
+                status: "Stays here: credentials".to_string(),
                 warning: false,
             }),
             Credential::Refused(path) => rows.push(SummaryRow {
                 item: path.clone(),
                 size: String::new(),
-                status: "outside the folder, cannot travel".to_string(),
+                status: "Outside the folder, cannot travel".to_string(),
                 warning: true,
             }),
             Credential::KeychainDeclared { env_var } => rows.push(SummaryRow {
@@ -238,7 +240,7 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
     let rows = build_summary_rows(&state.plan);
     let cols = SummaryColumns::for_width(ui.available_width(), t.space[4]);
 
-    summary_header_row(ui, cols, muted_ink);
+    output.drawn.summary_header_rects = Some(summary_header_row(ui, cols, muted_ink));
     let (rule_rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
     if ui.is_rect_visible(rule_rect) {
@@ -418,41 +420,56 @@ impl SummaryColumns {
     }
 }
 
-/// Column headers for the Share dialog summary table (`Item`, `Size`, `Status`).
-fn summary_header_row(ui: &mut egui::Ui, cols: SummaryColumns, muted_ink: egui::Color32) {
+/// Column headers for the Share dialog summary table (`Item`, `Size`, `Status`), returning
+/// `[item_rect, size_rect, status_rect]` so tests can verify header-to-column alignment.
+fn summary_header_row(
+    ui: &mut egui::Ui,
+    cols: SummaryColumns,
+    muted_ink: egui::Color32,
+) -> [egui::Rect; 3] {
     let t = ui.tokens();
     let header_text = |text: &str| {
         egui::RichText::new(text)
             .font(crate::protocol::caption_font())
             .color(muted_ink)
     };
+    let mut item_rect = egui::Rect::NOTHING;
+    let mut size_rect = egui::Rect::NOTHING;
+    let mut status_rect = egui::Rect::NOTHING;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.allocate_ui_with_layout(
+        let item_resp = ui.allocate_ui_with_layout(
             egui::vec2(cols.item_w, 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                ui.set_width(cols.item_w);
                 ui.label(header_text("Item"));
             },
         );
+        item_rect = item_resp.response.rect;
         ui.add_space(cols.col_gap);
-        ui.allocate_ui_with_layout(
+        let size_resp = ui.allocate_ui_with_layout(
             egui::vec2(cols.size_w, 0.0),
             egui::Layout::top_down(egui::Align::Max),
             |ui| {
+                ui.set_width(cols.size_w);
                 ui.label(header_text("Size"));
             },
         );
+        size_rect = size_resp.response.rect;
         ui.add_space(cols.col_gap);
-        ui.allocate_ui_with_layout(
+        let status_resp = ui.allocate_ui_with_layout(
             egui::vec2(cols.status_w, 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                ui.set_width(cols.status_w);
                 ui.label(header_text("Status"));
             },
         );
+        status_rect = status_resp.response.rect;
     });
     ui.add_space(t.space[1]);
+    [item_rect, size_rect, status_rect]
 }
 
 /// One aligned row in the dialog's travel table: item, right-aligned size, and wrapped status.
@@ -637,8 +654,30 @@ mod tests {
             });
         });
 
+        let [hdr_item, hdr_size, hdr_status] = drawn_out
+            .drawn
+            .summary_header_rects
+            .expect("summary headers drew");
         let rows = &drawn_out.drawn.summary_rows;
         assert_eq!(rows.len(), 3, "data/a.csv, .env, and Results");
+        assert!(
+            (hdr_item.left() - rows[0].item_rect.left()).abs() < 1.0,
+            "Item header left edge drifted: {} vs {}",
+            hdr_item.left(),
+            rows[0].item_rect.left()
+        );
+        assert!(
+            (hdr_size.left() - rows[0].size_rect.left()).abs() < 1.0
+                && (hdr_size.right() - rows[0].size_rect.right()).abs() < 1.0,
+            "Size header does not align with size column: {hdr_size:?} vs {:?}",
+            rows[0].size_rect
+        );
+        assert!(
+            (hdr_status.left() - rows[0].status_rect.left()).abs() < 1.0,
+            "Status header left edge drifted: {} vs {}",
+            hdr_status.left(),
+            rows[0].status_rect.left()
+        );
         for row in rows {
             assert!(
                 !row.item.contains('\u{00b7}')

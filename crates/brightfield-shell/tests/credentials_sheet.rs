@@ -673,7 +673,7 @@ steps:
         win.frame_text
     );
     assert!(
-        win.shows(".env") && win.shows("stays here: credentials"),
+        win.shows(".env") && win.shows("Stays here: credentials"),
         "Share dialog must also keep the .env notice; drew: {:?}",
         win.frame_text
     );
