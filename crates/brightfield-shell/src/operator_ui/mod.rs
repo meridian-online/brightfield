@@ -87,6 +87,8 @@ pub struct OperatorBegin<'a> {
     pub column: Option<&'a str>,
     /// The active table's columns, in order (empty for Protocol-scoped starts).
     pub columns: &'a [String],
+    /// Column facts (including DuckDB storage types) known for the active table.
+    pub facts: &'a [crate::one_step::ColumnFacts],
     /// Tables picked from the spine for [`OperatorStart::Spine`], each with
     /// its known columns.
     pub taken: &'a [(String, Vec<String>)],

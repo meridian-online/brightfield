@@ -105,6 +105,37 @@ fn open_db(win: &OpWindow) -> duckdb::Connection {
     duckdb::Connection::open(&db).expect("the Protocol's database opens")
 }
 
+fn show_step_section(win: &mut OpWindow) {
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
+    if !win.texts.iter().any(|t| t == "STEP") {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+        win.settle();
+    }
+    if !win.texts.iter().any(|t| t == "ADDRESS") && win.texts.iter().any(|t| t == "STEP") {
+        win.click_text("STEP");
+        win.settle();
+    }
+}
+
+fn wait_for_model_summary(win: &mut OpWindow) -> brightfield_shell::model_summary::ModelSummary {
+    show_step_section(win);
+    let started = Instant::now();
+    loop {
+        win.settle();
+        if let Some(summary) = win.app.inspected_model_summary() {
+            return summary.clone();
+        }
+        assert!(
+            started.elapsed().as_secs() < 15,
+            "Inspector did not load model summary within 15s (texts: {:?})",
+            win.texts
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn train_linear_model_and_apply_model_show_model_and_run_end_to_end() {
     let mut win = study_window();
@@ -123,19 +154,23 @@ fn train_linear_model_and_apply_model_show_model_and_run_end_to_end() {
         "model preview columns: {:?}",
         win.grid_columns()
     );
+    // An open unsaved draft preview must not attach its model summary to the
+    // underlying plain source table's Step section.
+    assert!(
+        win.app.inspected_model_summary().is_none(),
+        "unsaved draft preview must not show as the source table's Model summary"
+    );
 
-    // Keep the model step: once its preview lands, the Inspector's Step section
-    // shows what the model holds directly from the preview page.
+    // Keep the model step: once its preview lands and the Inspector's Step
+    // section is open, it shows what the model holds directly from the kept
+    // step's preview page.
     win.key(egui::Key::Enter);
     win.wait_for_preview();
     win.settle();
     let model_step = format!("{}_model_group2", win.table());
     assert_eq!(win.kept().len(), 1, "{:?}", win.said());
     assert_eq!(win.kept()[0].name, model_step);
-    let summary = win
-        .app
-        .inspected_model_summary()
-        .expect("Inspector shows what the trained model holds right after keeping");
+    let summary = wait_for_model_summary(&mut win);
     assert_eq!(summary.algorithm, "naive_bayes");
     assert_eq!(summary.target, "group2");
     assert_eq!(summary.library, "duckdb");
@@ -195,11 +230,7 @@ fn train_linear_model_and_apply_model_show_model_and_run_end_to_end() {
 
     // Selecting the trained model table after Run shows its Model summary from DuckDB.
     reopened.show_grid_of(&model_step);
-    reopened.settle();
-    let after_run = reopened
-        .app
-        .inspected_model_summary()
-        .expect("Inspector shows the trained model summary after Run");
+    let after_run = wait_for_model_summary(&mut reopened);
     assert_eq!(after_run.algorithm_label(), "Naive Bayes");
     assert_eq!(after_run.target, "group2");
     assert_eq!(after_run.classes, vec!["a", "b"]);
@@ -240,11 +271,7 @@ fn train_linear_model_linear_regression_previews_saves_and_runs() {
     assert_eq!(alg, "linear_regression");
 
     reopened.show_grid_of(&step);
-    reopened.settle();
-    let summary = reopened
-        .app
-        .inspected_model_summary()
-        .expect("Inspector shows linear regression model summary");
+    let summary = wait_for_model_summary(&mut reopened);
     assert_eq!(summary.algorithm_label(), "Linear regression");
     assert_eq!(summary.target, "y");
     assert_eq!(summary.library, "stats_duck");

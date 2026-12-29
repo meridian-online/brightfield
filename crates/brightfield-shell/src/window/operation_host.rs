@@ -4627,6 +4627,7 @@ impl MeridianApp {
                 table: (!front.table.is_empty()).then_some(front.table.as_str()),
                 column: front.cursor_column.as_deref(),
                 columns: &front.columns,
+                facts: &front.facts,
                 taken: &taken_tables,
                 protocol_name: protocol_name.as_deref(),
                 protocol_dir: protocol_dir.as_deref(),

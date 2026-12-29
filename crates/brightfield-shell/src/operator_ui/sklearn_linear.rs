@@ -45,10 +45,18 @@ fn defaults(b: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
             "target_column".to_string(),
             serde_json::Value::String(target_col.clone()),
         );
+        let has_known_types = b.facts.iter().any(|f| !f.storage.trim().is_empty());
         let features: Vec<serde_json::Value> = b
             .columns
             .iter()
             .filter(|c| !c.eq_ignore_ascii_case(&target_col))
+            .filter(|c| {
+                !has_known_types
+                    || b.facts
+                        .iter()
+                        .find(|f| f.column.eq_ignore_ascii_case(c))
+                        .is_some_and(|f| crate::operation_ui::form::is_numeric_storage(&f.storage))
+            })
             .take(INITIAL_FEATURE_CAP)
             .map(|c| serde_json::Value::String(c.clone()))
             .collect();
@@ -132,6 +140,7 @@ mod tests {
             table: Some("iris"),
             column: Some("species"),
             columns: &cols,
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,
@@ -160,5 +169,66 @@ mod tests {
             !check(&with).valid,
             "target column listed as a feature must be refused"
         );
+    }
+
+    #[test]
+    fn defaults_seed_numeric_features_only_when_facts_are_known() {
+        let d = desc();
+        let fact = crate::operation_ui::form::test_fact;
+        let cols: Vec<String> = ["name", "city", "plan", "age", "score", "churned"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts = vec![
+            fact("name", "VARCHAR"),
+            fact("city", "VARCHAR"),
+            fact("plan", "VARCHAR"),
+            fact("age", "INTEGER"),
+            fact("score", "DOUBLE"),
+            fact("churned", "VARCHAR"),
+        ];
+        let with = defaults(&OperatorBegin {
+            table: Some("customers"),
+            column: Some("churned"),
+            columns: &cols,
+            facts: &facts,
+            taken: &[],
+            protocol_name: None,
+            protocol_dir: None,
+            description: &d,
+        });
+        assert_eq!(
+            with.get("features"),
+            Some(&serde_json::json!(["age", "score"])),
+            "text columns ahead of numeric columns must not be seeded as features"
+        );
+        assert!(check(&with).valid);
+
+        // When no numeric column exists beside the target, leave features unset so
+        // the form refuses Keep until the analyst chooses columns.
+        let text_cols: Vec<String> = ["name", "city", "churned"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let text_facts = vec![
+            fact("name", "VARCHAR"),
+            fact("city", "VARCHAR"),
+            fact("churned", "VARCHAR"),
+        ];
+        let no_num = defaults(&OperatorBegin {
+            table: Some("customers"),
+            column: Some("churned"),
+            columns: &text_cols,
+            facts: &text_facts,
+            taken: &[],
+            protocol_name: None,
+            protocol_dir: None,
+            description: &d,
+        });
+        assert!(
+            !no_num.contains_key("features"),
+            "no numeric features must leave features unset: {no_num:?}"
+        );
+        assert!(!check(&no_num).valid);
     }
 }

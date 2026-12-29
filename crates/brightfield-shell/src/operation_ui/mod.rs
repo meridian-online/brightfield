@@ -57,7 +57,7 @@ pub mod find_itemsets;
 pub mod find_outliers;
 pub mod find_similar;
 pub mod fit_regression;
-mod form;
+pub(crate) mod form;
 pub mod generate_rows;
 pub mod group_matches;
 pub mod header;

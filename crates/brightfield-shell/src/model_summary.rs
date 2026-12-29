@@ -5,14 +5,16 @@
 //! Trained linear model tables in arc carry nine columns (`algorithm`,
 //! `target`, `target_type`, `class`, `feature`, `parameter`, `value`,
 //! `library`, `library_version`). When the inspected table holds those columns,
-//! this module reads the model's header facts and parameters (bounded to
-//! [`MAX_DISPLAY_PARAMETERS`]) either directly from an active preview
-//! [`crate::data_grid::GridPage`] or read-only from the Protocol's DuckDB
-//! database behind a one-entry metadata-stamped cache.
+//! this module reads the model's header facts, full class and feature lists,
+//! and up to [`MAX_DISPLAY_PARAMETERS`] fitted parameters either directly from
+//! an active step preview [`crate::data_grid::GridPage`] or read-only from the
+//! Protocol's DuckDB database on a background worker behind a one-entry
+//! metadata-stamped cache.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
 
 use duckdb::{AccessMode, Config, Connection};
 
@@ -50,14 +52,21 @@ pub struct ModelSummary {
     pub library: String,
     /// Exact library version recorded on the model table.
     pub library_version: String,
-    /// Distinct non-null class labels, in display order.
+    /// Distinct non-null class labels (complete from DuckDB; first-page when
+    /// [`Self::partial_preview`] is true).
     pub classes: Vec<String>,
-    /// Distinct non-null feature names, in order of appearance.
+    /// Distinct non-null feature names (complete from DuckDB; first-page when
+    /// [`Self::partial_preview`] is true).
     pub features: Vec<String>,
     /// Up to [`MAX_DISPLAY_PARAMETERS`] fitted parameter rows.
     pub parameters: Vec<ModelParameter>,
-    /// Total parameter rows in the model table (may exceed `parameters.len()`).
-    pub total_parameters: usize,
+    /// Exact parameter row count in the model table, or `None` when read from a
+    /// preview page that reached [`crate::data_grid::PREVIEW_ROWS`] and may be
+    /// truncated.
+    pub total_parameters: Option<usize>,
+    /// `true` when read from a grid preview page that reached the preview row
+    /// cap, so class, feature, and parameter lists may be incomplete until Run.
+    pub partial_preview: bool,
 }
 
 impl ModelSummary {
@@ -99,6 +108,10 @@ impl ModelSummary {
     /// Parse a [`ModelSummary`] from an in-memory [`GridPage`] when its columns
     /// match the 9-column trained-model layout and its rows name one algorithm,
     /// target, library, and library version.
+    ///
+    /// When `page.rows.len()` reaches [`crate::data_grid::PREVIEW_ROWS`], the
+    /// preview page may be truncated, so `partial_preview` is set to `true` and
+    /// `total_parameters` is `None`.
     #[must_use]
     pub fn from_grid_page(page: &GridPage) -> Option<Self> {
         let names: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
@@ -154,21 +167,28 @@ impl ModelSummary {
             });
         }
         let (algorithm, target, target_type, library, library_version) = header?;
-        Some(build_summary(
+        let preview_cap = usize::try_from(crate::data_grid::PREVIEW_ROWS).unwrap_or(128);
+        let partial_preview = page.rows.len() >= preview_cap;
+        let total_parameters = (!partial_preview).then_some(page.rows.len());
+        let (classes, features) = distinct_from_parameters(&rows);
+        Some(ModelSummary {
             algorithm,
             target,
             target_type,
             library,
             library_version,
-            rows,
-            page.rows.len(),
-        ))
+            classes,
+            features,
+            parameters: rows,
+            total_parameters,
+            partial_preview,
+        })
     }
 
     /// Read a [`ModelSummary`] read-only from `table` in the DuckDB database at
-    /// `db_path`. Returns `None` if the file cannot be opened, the table does
-    /// not exist, its columns do not match the trained-model layout, or its
-    /// rows do not describe a single model.
+    /// `db_path`. Distinct classes and features are read over the full table,
+    /// while the displayed parameter list is capped at
+    /// [`MAX_DISPLAY_PARAMETERS`].
     #[must_use]
     pub fn read_from_duckdb(db_path: &Path, table: &str) -> Option<Self> {
         if !db_path.is_file() || table.trim().is_empty() {
@@ -196,6 +216,10 @@ impl ModelSummary {
         if total <= 0 {
             return None;
         }
+
+        let classes = distinct_non_null_strings(&conn, &quoted, "class")?;
+        let features = distinct_non_null_strings(&conn, &quoted, "feature")?;
+
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT CAST(algorithm AS VARCHAR), CAST(target AS VARCHAR), \
@@ -248,33 +272,49 @@ impl ModelSummary {
             });
         }
         let (algorithm, target, target_type, library, library_version) = header?;
-        let total_parameters = usize::try_from(total).unwrap_or(parameters.len());
-        Some(build_summary(
+        let total_parameters = Some(usize::try_from(total).unwrap_or(parameters.len()));
+        Some(ModelSummary {
             algorithm,
             target,
             target_type,
             library,
             library_version,
+            classes,
+            features,
             parameters,
             total_parameters,
-        ))
+            partial_preview: false,
+        })
     }
 }
 
-fn build_summary(
-    algorithm: String,
-    target: String,
-    target_type: String,
-    library: String,
-    library_version: String,
-    parameters: Vec<ModelParameter>,
-    total_parameters: usize,
-) -> ModelSummary {
+fn distinct_non_null_strings(
+    conn: &Connection,
+    quoted_table: &str,
+    column: &str,
+) -> Option<Vec<String>> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT DISTINCT CAST({column} AS VARCHAR) \
+             FROM {quoted_table} \
+             WHERE {column} IS NOT NULL \
+             ORDER BY 1"
+        ))
+        .ok()?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    Some(rows)
+}
+
+fn distinct_from_parameters(parameters: &[ModelParameter]) -> (Vec<String>, Vec<String>) {
     let mut classes_seen = BTreeSet::new();
     let mut classes = Vec::new();
     let mut features_seen = BTreeSet::new();
     let mut features = Vec::new();
-    for p in &parameters {
+    for p in parameters {
         if let Some(c) = &p.class {
             if classes_seen.insert(c.clone()) {
                 classes.push(c.clone());
@@ -286,17 +326,7 @@ fn build_summary(
             }
         }
     }
-    ModelSummary {
-        algorithm,
-        target,
-        target_type,
-        library,
-        library_version,
-        classes,
-        features,
-        parameters,
-        total_parameters,
-    }
+    (classes, features)
 }
 
 fn quote_ident(name: &str) -> String {
@@ -334,13 +364,30 @@ struct DbPathCache {
     db_path: Option<PathBuf>,
 }
 
+struct InFlightRead {
+    key: CacheKey,
+    rx: mpsc::Receiver<Option<ModelSummary>>,
+}
+
 /// One-entry cache mapping `(protocol_dir, manifest_stamp) -> db_path` and
-/// `(db_path, mtime, len, table) -> Option<ModelSummary>` to avoid repeated
-/// YAML parsing or DuckDB reads on steady frames.
-#[derive(Clone, Debug, Default)]
+/// `(db_path, mtime, len, wal_stamp, table) -> Option<ModelSummary>`, running
+/// DuckDB reads on a background worker thread so cache misses stay off the UI
+/// thread.
+#[derive(Default)]
 pub struct ModelSummaryCache {
     db_cache: Option<DbPathCache>,
     entry: Option<(CacheKey, Option<ModelSummary>)>,
+    in_flight: Option<InFlightRead>,
+}
+
+impl std::fmt::Debug for ModelSummaryCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelSummaryCache")
+            .field("db_cache", &self.db_cache)
+            .field("entry", &self.entry)
+            .field("in_flight", &self.in_flight.as_ref().map(|r| &r.key))
+            .finish()
+    }
 }
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -349,10 +396,12 @@ fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 impl ModelSummaryCache {
-    /// Drop any cached entry (on document swap, Save, or Run completion).
+    /// Drop any cached entry and discard any in-flight background read (on
+    /// document swap, Save, or Run completion).
     pub fn clear(&mut self) {
         self.db_cache = None;
         self.entry = None;
+        self.in_flight = None;
     }
 
     fn resolve_db_path(&mut self, dir: &Path) -> Option<PathBuf> {
@@ -371,10 +420,15 @@ impl ModelSummaryCache {
         db_path
     }
 
-    /// Look up or read [`ModelSummary`] for `table` in the Protocol folder
-    /// `dir`, acquiring the in-process Protocol database lock on a cache miss
-    /// to avoid repeated YAML parsing or DuckDB I/O on steady frames.
-    pub fn get_or_read_in(&mut self, dir: &Path, table: &str) -> Option<ModelSummary> {
+    /// Return the cached [`ModelSummary`] for `table` in the Protocol folder
+    /// `dir`, or poll/start a background read on a cache miss so steady frames
+    /// and cache misses keep DuckDB I/O off the UI thread.
+    pub fn poll_or_start_in(
+        &mut self,
+        dir: &Path,
+        table: &str,
+        ctx: &egui::Context,
+    ) -> Option<ModelSummary> {
         let db_path = self.resolve_db_path(dir)?;
         if !db_path.is_file() {
             return None;
@@ -392,13 +446,52 @@ impl ModelSummaryCache {
                 return cached_val.clone();
             }
         }
-        let _guard = crate::own_files::try_protocol_database_lock(dir)?;
-        let value = ModelSummary::read_from_duckdb(&db_path, table);
-        self.entry = Some((key, value.clone()));
-        value
+        if let Some(in_flight) = &self.in_flight {
+            if in_flight.key == key {
+                match in_flight.rx.try_recv() {
+                    Ok(value) => {
+                        self.in_flight = None;
+                        self.entry = Some((key, value.clone()));
+                        return value;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                        return None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.in_flight = None;
+                        return None;
+                    }
+                }
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let dir_owned = dir.to_path_buf();
+        let db_owned = db_path;
+        let table_owned = table.to_string();
+        let ctx_owned = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("brightfield-model-summary".to_string())
+            .spawn(move || {
+                let value = crate::own_files::try_protocol_database_lock(&dir_owned)
+                    .and_then(|_guard| ModelSummary::read_from_duckdb(&db_owned, &table_owned));
+                let _ = tx.send(value);
+                ctx_owned.request_repaint();
+            });
+        if spawned.is_ok() {
+            self.in_flight = Some(InFlightRead { key, rx });
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        None
     }
 
-    /// Look up or read [`ModelSummary`] directly from `db_path` for `table`.
+    /// Whether a background model summary read is currently in flight.
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Look up or read [`ModelSummary`] synchronously from `db_path` in tests.
     #[cfg(test)]
     pub fn get_or_read(&mut self, db_path: &Path, table: &str) -> Option<ModelSummary> {
         let stamp = file_stamp(db_path);
@@ -425,40 +518,47 @@ mod tests {
     use super::*;
     use crate::data_grid::{CellText, GridColumn};
 
-    #[test]
-    fn parses_linear_regression_and_classifier_summaries_from_grid_page() {
+    fn model_columns() -> Vec<GridColumn> {
         let col = |name: &str| GridColumn {
             name: name.to_string(),
             numeric: name == "value",
             unit: None,
             storage: None,
         };
-        let null_cell = CellText {
+        vec![
+            col("algorithm"),
+            col("target"),
+            col("target_type"),
+            col("class"),
+            col("feature"),
+            col("parameter"),
+            col("value"),
+            col("library"),
+            col("library_version"),
+        ]
+    }
+
+    fn null_cell() -> CellText {
+        CellText {
             text: "NULL".to_string(),
             ink: CellInk::Muted,
             exact: None,
             invalid: false,
-        };
+        }
+    }
+
+    #[test]
+    fn parses_linear_regression_and_classifier_summaries_from_grid_page() {
         let page = GridPage {
             window: 0..2,
-            columns: vec![
-                col("algorithm"),
-                col("target"),
-                col("target_type"),
-                col("class"),
-                col("feature"),
-                col("parameter"),
-                col("value"),
-                col("library"),
-                col("library_version"),
-            ],
+            columns: model_columns(),
             rows: vec![
                 vec![
                     CellText::primary("linear_regression"),
                     CellText::primary("price"),
                     CellText::primary("DOUBLE"),
-                    null_cell.clone(),
-                    null_cell.clone(),
+                    null_cell(),
+                    null_cell(),
                     CellText::primary("intercept"),
                     CellText::primary("1.5"),
                     CellText::primary("stats_duck"),
@@ -468,7 +568,7 @@ mod tests {
                     CellText::primary("linear_regression"),
                     CellText::primary("price"),
                     CellText::primary("DOUBLE"),
-                    null_cell,
+                    null_cell(),
                     CellText::primary("rooms"),
                     CellText::primary("coefficient"),
                     CellText::primary("2.25"),
@@ -486,7 +586,40 @@ mod tests {
         assert!(summary.classes.is_empty());
         assert_eq!(summary.features, vec!["rooms"]);
         assert_eq!(summary.parameters.len(), 2);
-        assert_eq!(summary.total_parameters, 2);
+        assert_eq!(summary.total_parameters, Some(2));
+        assert!(!summary.partial_preview);
+    }
+
+    #[test]
+    fn marks_preview_page_at_cap_as_partial_with_unknown_total() {
+        let cap = usize::try_from(crate::data_grid::PREVIEW_ROWS).expect("preview rows fits usize");
+        let rows: Vec<Vec<CellText>> = (0..cap)
+            .map(|i| {
+                vec![
+                    CellText::primary("naive_bayes"),
+                    CellText::primary("species"),
+                    CellText::primary("VARCHAR"),
+                    CellText::primary(format!("c{}", i / 32)),
+                    CellText::primary(format!("f{i}")),
+                    CellText::primary("mean"),
+                    CellText::primary(format!("{i}.5")),
+                    CellText::primary("duckdb"),
+                    CellText::primary("v2.0.1"),
+                ]
+            })
+            .collect();
+        let page = GridPage {
+            window: 0..cap as u64,
+            columns: model_columns(),
+            rows,
+        };
+        let summary = ModelSummary::from_grid_page(&page).expect("parses capped preview");
+        assert!(summary.partial_preview, "capped preview must mark partial");
+        assert_eq!(
+            summary.total_parameters, None,
+            "capped preview must not report page length as full total"
+        );
+        assert_eq!(summary.parameters.len(), cap);
     }
 
     #[test]
@@ -513,5 +646,80 @@ mod tests {
         assert_eq!(summary.classes, vec!["setosa", "versicolor"]);
         assert_eq!(summary.features, vec!["petal_len"]);
         assert_eq!(summary.parameters.len(), 4);
+        assert_eq!(summary.total_parameters, Some(4));
+        assert!(!summary.partial_preview);
+    }
+
+    #[test]
+    fn reads_all_classes_and_features_beyond_display_parameter_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("wide.duckdb");
+        {
+            let conn = Connection::open(&db).expect("open db");
+            conn.execute_batch(
+                "CREATE TABLE wide_model (
+                    algorithm VARCHAR,
+                    target VARCHAR,
+                    target_type VARCHAR,
+                    class VARCHAR,
+                    feature VARCHAR,
+                    parameter VARCHAR,
+                    value DOUBLE,
+                    library VARCHAR,
+                    library_version VARCHAR
+                );",
+            )
+            .expect("create table");
+            let mut stmt = conn
+                .prepare("INSERT INTO wide_model VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .expect("prepare insert");
+            // 5 classes x (1 log_prior + 2 x 50 features) = 505 rows, so classes
+            // c2, c3, c4 start past MAX_DISPLAY_PARAMETERS (200).
+            for c in 0..5 {
+                let class = format!("c{c}");
+                stmt.execute(duckdb::params![
+                    "naive_bayes",
+                    "species",
+                    "VARCHAR",
+                    &class,
+                    Option::<String>::None,
+                    "log_prior",
+                    -1.6094_f64,
+                    "duckdb",
+                    "v2.0.1",
+                ])
+                .expect("insert prior");
+                for f in 0..50 {
+                    let feature = format!("f{f:02}");
+                    for param in ["mean", "variance"] {
+                        stmt.execute(duckdb::params![
+                            "naive_bayes",
+                            "species",
+                            "VARCHAR",
+                            &class,
+                            &feature,
+                            param,
+                            (c * 100 + f) as f64,
+                            "duckdb",
+                            "v2.0.1",
+                        ])
+                        .expect("insert feature param");
+                    }
+                }
+            }
+        }
+        let mut cache = ModelSummaryCache::default();
+        let summary = cache
+            .get_or_read(&db, "wide_model")
+            .expect("reads wide model");
+        assert_eq!(
+            summary.classes,
+            vec!["c0", "c1", "c2", "c3", "c4"],
+            "all five classes must be reported even when later classes start past row 200"
+        );
+        assert_eq!(summary.features.len(), 50);
+        assert_eq!(summary.parameters.len(), MAX_DISPLAY_PARAMETERS);
+        assert_eq!(summary.total_parameters, Some(505));
+        assert!(!summary.partial_preview);
     }
 }

@@ -1689,8 +1689,15 @@ impl MeridianApp {
                         )
                     })
             };
-            self.protocol.doc.model_summary =
-                self.resolve_inspected_model_summary(inspected_is_source, sink_dir.as_deref());
+            self.protocol.doc.model_summary = if step_section_open {
+                self.resolve_inspected_model_summary(
+                    ui.ctx(),
+                    inspected_is_source,
+                    sink_dir.as_deref(),
+                )
+            } else {
+                None
+            };
             self.protocol.doc.holds_manifest = self
                 .step_values_dir()
                 .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
@@ -3720,42 +3727,18 @@ impl MeridianApp {
     }
 
     /// Resolve the read-only [`crate::model_summary::ModelSummary`] for the
-    /// currently inspected table (from the active grid preview when viewing an
-    /// unrun preview, or read-only from the Protocol's DuckDB database via
-    /// [`Self::model_summary_cache`] when no run is writing it).
+    /// currently inspected table (from its own step preview when viewing an
+    /// unrun kept step, or read-only from the Protocol's DuckDB database via
+    /// [`Self::model_summary_cache`] on a background worker when no run is
+    /// writing it).
     fn resolve_inspected_model_summary(
         &mut self,
+        ctx: &egui::Context,
         inspected_is_source: bool,
         dir: Option<&std::path::Path>,
     ) -> Option<crate::model_summary::ModelSummary> {
         if inspected_is_source {
             return None;
-        }
-        let inspecting_front = match self.protocol.doc.model.pick() {
-            None => true,
-            Some(crate::protocol::Pick::Asset(id)) => self.canvas_holds.node() == Some(id),
-            Some(crate::protocol::Pick::Step(step)) => {
-                self.canvas_holds.node().is_some_and(|node| {
-                    self.protocol
-                        .doc
-                        .model
-                        .step_facts(step)
-                        .is_some_and(|f| f.writes.iter().any(|(id, _)| id == node))
-                })
-            }
-        };
-        if inspecting_front {
-            if let Some(page) = self
-                .charts
-                .doc
-                .grid_preview
-                .as_ref()
-                .and_then(crate::data_grid::GridPreview::page)
-            {
-                if let Some(summary) = crate::model_summary::ModelSummary::from_grid_page(page) {
-                    return Some(summary);
-                }
-            }
         }
         let table = match self.protocol.doc.model.pick() {
             Some(crate::protocol::Pick::Step(step)) => {
@@ -3784,11 +3767,21 @@ impl MeridianApp {
                 facts.label
             }
         };
+        if let Some(preview) = self.charts.doc.grid_preview.as_ref() {
+            if !preview.is_typed() && preview.step().eq_ignore_ascii_case(&table) {
+                if let Some(page) = preview.page() {
+                    if let Some(summary) = crate::model_summary::ModelSummary::from_grid_page(page)
+                    {
+                        return Some(summary);
+                    }
+                }
+            }
+        }
         let dir = dir?;
         if self.running.iter().any(|pending| pending.run.dir() == dir) || self.adding_to(dir) {
             return None;
         }
-        self.model_summary_cache.get_or_read_in(dir, &table)
+        self.model_summary_cache.poll_or_start_in(dir, &table, ctx)
     }
 
     /// The trained linear model summary currently drawn in the Inspector's Step

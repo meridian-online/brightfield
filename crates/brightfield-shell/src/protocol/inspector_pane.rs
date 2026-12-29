@@ -854,8 +854,13 @@ fn model_summary_ui(
             .color(chrome::colour(sem.text.muted)),
     );
     if !summary.classes.is_empty() {
+        let classes_label = if summary.partial_preview {
+            format!("Classes (preview page): {}", summary.classes.join(", "))
+        } else {
+            format!("Classes: {}", summary.classes.join(", "))
+        };
         ui.label(
-            egui::RichText::new(format!("Classes: {}", summary.classes.join(", ")))
+            egui::RichText::new(classes_label)
                 .font(ui_font())
                 .color(chrome::colour(sem.text.secondary)),
         );
@@ -880,7 +885,7 @@ fn model_summary_ui(
                         _ => term,
                     };
                     let value = crate::model_summary::ModelSummary::format_value(param.value);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new(label)
                                 .font(ui_font())
@@ -894,13 +899,23 @@ fn model_summary_ui(
                     });
                 }
             });
-        if summary.total_parameters > summary.parameters.len() {
-            let extra = summary.total_parameters - summary.parameters.len();
+        if summary.partial_preview {
             ui.label(
-                egui::RichText::new(format!("and {extra} more parameters"))
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.muted)),
+                egui::RichText::new(
+                    "Showing the first preview page; run the Protocol for the full model.",
+                )
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
             );
+        } else if let Some(total) = summary.total_parameters {
+            if total > summary.parameters.len() {
+                let extra = total - summary.parameters.len();
+                ui.label(
+                    egui::RichText::new(format!("and {extra} more parameters"))
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            }
         }
     }
 }
@@ -1636,5 +1651,66 @@ mod tests {
                 "offline asset must not draw measured heading {heading:?}: {offline_painted:?}"
             );
         }
+    }
+
+    #[test]
+    fn model_summary_wraps_values_inside_narrow_rail_and_marks_partial_preview() {
+        let ctx = egui::Context::default();
+        let summary = crate::model_summary::ModelSummary {
+            algorithm: "naive_bayes".to_string(),
+            target: "species".to_string(),
+            target_type: "VARCHAR".to_string(),
+            library: "duckdb".to_string(),
+            library_version: "v2.0.1".to_string(),
+            classes: vec!["versicolor".to_string(), "virginica".to_string()],
+            features: vec!["very_long_petal_length_measurement_mm".to_string()],
+            parameters: vec![crate::model_summary::ModelParameter {
+                class: Some("versicolor".to_string()),
+                feature: Some("very_long_petal_length_measurement_mm".to_string()),
+                parameter: "variance".to_string(),
+                value: 0.2208,
+            }],
+            total_parameters: None,
+            partial_preview: true,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(240.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            ui.set_max_width(240.0);
+            super::model_summary_ui(ui, Some(&summary), Mode::Light);
+        });
+        let painted = painted_text(&out.shapes);
+        assert!(
+            painted
+                .iter()
+                .any(|t| t.contains("Classes (preview page):")),
+            "partial preview labels class list as preview page: {painted:?}"
+        );
+        assert!(
+            painted
+                .iter()
+                .any(|t| t.contains("Showing the first preview page")),
+            "partial preview notes run for full model: {painted:?}"
+        );
+        let value_rect = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "0.2208" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .next()
+            .expect("fitted value 0.2208 is painted");
+        assert!(
+            value_rect.right() <= 240.0,
+            "wrapped value must stay inside 240 pt rail: {value_rect:?}"
+        );
     }
 }

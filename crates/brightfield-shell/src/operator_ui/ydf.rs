@@ -75,6 +75,7 @@ mod tests {
             table: Some("customers"),
             column: Some("churned"),
             columns: &[],
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,

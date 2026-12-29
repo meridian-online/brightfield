@@ -109,6 +109,7 @@ mod tests {
             table: None,
             column: None,
             columns: &[],
+            facts: &[],
             taken: &[],
             protocol_name,
             protocol_dir: None,
