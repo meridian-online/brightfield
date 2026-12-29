@@ -632,11 +632,30 @@ impl MeridianApp {
             CredentialsAction::DeleteDatabase { id } => {
                 if let Some(err) = self.saved_databases_load_error.clone() {
                     self.set_credentials_error(err);
-                } else if let Err(err) = self.saved_databases.remove(&id) {
-                    self.set_credentials_error(err);
                 } else {
-                    self.invalidate_open_secrets();
-                    self.refresh_credentials_protocol_context();
+                    let cred_id = self
+                        .saved_databases
+                        .get(&id)
+                        .and_then(|d| d.credential.clone());
+                    match self.saved_databases.remove(&id) {
+                        Err(err) => self.set_credentials_error(err),
+                        Ok(removed) => {
+                            if removed {
+                                if let Some(cid) = cred_id {
+                                    if !self.saved_databases.owns_credential(&cid) {
+                                        if let Err(err) = self.credentials_vault.delete(&cid) {
+                                            self.set_credentials_error(format!(
+                                                "Removed the database, but could not remove its \
+                                                 saved credential: {err}"
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            self.invalidate_open_secrets();
+                            self.refresh_credentials_protocol_context();
+                        }
+                    }
                 }
             }
             CredentialsAction::SetDatabaseAllowWriting { id, allow_writing } => {
@@ -645,6 +664,28 @@ impl MeridianApp {
                 } else if let Err(err) = self.saved_databases.set_allow_writing(&id, allow_writing)
                 {
                     self.set_credentials_error(err);
+                }
+            }
+            CredentialsAction::UseDatabaseInProtocol { id, protocol_dir } => {
+                if let Some(err) = self.saved_databases_load_error.clone() {
+                    self.set_credentials_error(err);
+                } else {
+                    match self.saved_databases.use_in_with_history_store(
+                        &id,
+                        &protocol_dir,
+                        &mut self.credentials_vault,
+                        self.history.as_ref(),
+                    ) {
+                        Ok(conn_name) => {
+                            self.invalidate_open_secrets();
+                            self.refresh_credentials_protocol_context();
+                            self.toasts.push(meridian_egui::Toast::new(
+                                meridian_egui::Severity::Info,
+                                format!("Added {conn_name} to this Protocol"),
+                            ));
+                        }
+                        Err(err) => self.set_credentials_error(err),
+                    }
                 }
             }
         }
@@ -660,7 +701,18 @@ impl MeridianApp {
             .saved_databases
             .repoint_protocol_uses(from_dirs, to_dir)
         {
-            eprintln!("saved databases did not follow the moved Protocol: {err}");
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("database-link-repoint"),
+                    meridian_egui::Severity::Warning,
+                    "Saved databases did not follow the moved Protocol",
+                )
+                .body(format!(
+                    "The saved database links for the Protocol now in {} could not be pointed at \
+                     it: {err}. Choose them again in Credentials before the next run.",
+                    to_dir.display()
+                )),
+            );
         }
         match self
             .credentials_vault

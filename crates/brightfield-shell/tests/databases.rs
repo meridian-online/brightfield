@@ -1620,3 +1620,501 @@ fn use_in_preserves_four_space_indentation() {
         Some("second.sqlite")
     );
 }
+
+#[test]
+fn removing_a_linked_database_keeps_read_only_and_withholds_password() {
+    let root = scratch_dir("remove-linked-db");
+    let proto = root.join("proto");
+    let (store, vault, mut dbs, saved, _) =
+        saved_postgres_in_protocol(&root, &proto, "pw-must-stop-on-delete");
+
+    // Flip arcform.yaml to read_only: false while allow_writing is off.
+    let yaml = std::fs::read_to_string(proto.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        proto.join("arcform.yaml"),
+        yaml.replace("database: shop", "database: shop\n    read_only: false"),
+    )
+    .unwrap();
+    let manifest = Manifest::load(&proto).unwrap();
+
+    // 1. Direct `SavedDatabases::remove` leaves the Protocol link so `--read-only` still applies
+    // and `withheld` returns `NoGrant` even if the vault entry was not yet removed.
+    assert!(dbs.remove(&saved.id).unwrap());
+    assert_eq!(
+        dbs.read_only_connections_for_run(&proto, &manifest),
+        vec!["shop_db".to_string()],
+        "deleted saved database must remain attached read-only"
+    );
+    let binding = &vault.bindings_for_protocol(&proto).unwrap()["SHOP_DB_PASSWORD"];
+    assert_eq!(
+        withheld(binding, &manifest, "SHOP_DB_PASSWORD", &dbs),
+        Some(Withheld::NoGrant),
+        "grant naming a deleted saved database must be withheld"
+    );
+    assert!(!is_bound(&vault, &dbs, &proto, "SHOP_DB_PASSWORD"));
+    store.reset_get_count();
+    assert!(vault
+        .resolve_bound_secrets_for_run(&proto, &manifest, &dbs)
+        .unwrap()
+        .is_empty());
+    assert_eq!(store.get_count(), 0);
+
+    // 2. Deleting through CredentialsAction::DeleteDatabase also deletes the owned Keychain entry
+    // while keeping the connection listed for `--read-only`.
+    let root2 = scratch_dir("delete-db-action");
+    let proto2 = root2.join("proto");
+    let (store2, vault2, dbs2, saved2, _) =
+        saved_postgres_in_protocol(&root2, &proto2, "pw-deleted-by-action");
+    let cred2 = saved2.credential.clone().expect("owned credential");
+    let yaml2 = std::fs::read_to_string(proto2.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        proto2.join("arcform.yaml"),
+        yaml2.replace("database: shop", "database: shop\n    read_only: false"),
+    )
+    .unwrap();
+    let manifest2 = Manifest::load(&proto2).unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .with_credentials_vault(vault2)
+        .with_saved_databases(dbs2);
+    app.open_credentials(&ctx);
+    app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::DeleteDatabase {
+            id: saved2.id.clone(),
+        },
+    );
+    assert!(app.saved_databases().get(&saved2.id).is_none());
+    assert!(
+        app.credentials_vault().entry(&cred2).is_none(),
+        "DeleteDatabase should remove the database's owned Keychain credential"
+    );
+    assert!(store2.is_empty());
+    assert_eq!(
+        app.saved_databases()
+            .read_only_connections_for_run(&proto2, &manifest2),
+        vec!["shop_db".to_string()]
+    );
+}
+
+#[test]
+fn pasting_a_second_connection_string_clears_prior_credentials() {
+    let mut form = DatabaseForm::new(Edition::Full);
+    form.name = "Host A".to_string();
+    form.paste_connection_string("postgres://alice:secret-a@a.example.com:5432/app")
+        .expect("paste first");
+    let (conn_a, creds_a) = form.build_connection().expect("build a");
+    assert_eq!(conn_a.host.as_deref(), Some("a.example.com"));
+    assert_eq!(creds_a.get("user").map(String::as_str), Some("alice"));
+    assert_eq!(
+        creds_a.get("password").map(String::as_str),
+        Some("secret-a")
+    );
+
+    // Pasting a second string without credentials must clear both user and password.
+    form.paste_connection_string("postgres://b.example.com:5432/app")
+        .expect("paste second without creds");
+    let (conn_b, creds_b) = form.build_connection().expect("build b");
+    assert_eq!(conn_b.host.as_deref(), Some("b.example.com"));
+    assert!(
+        !creds_b.contains_key("user") && !creds_b.contains_key("password"),
+        "credentials from host A must not survive pasting host B: {creds_b:?}"
+    );
+
+    // A paste that fails to parse must leave the form untouched.
+    assert!(form
+        .paste_connection_string("not a valid connection string")
+        .is_err());
+    let (conn_still_b, _) = form.build_connection().expect("still b");
+    assert_eq!(conn_still_b.host.as_deref(), Some("b.example.com"));
+}
+
+#[test]
+fn credentials_sheet_use_database_in_protocol_links_sqlite_and_enforces_read_only() {
+    let root = scratch_dir("use-db-from-window");
+    let sqlite_path = root.join("shop.sqlite");
+    make_sqlite_db(&sqlite_path);
+    let before_bytes = sha256_bytes(&sqlite_path);
+
+    let proto = root.join("proto");
+    write_protocol(
+        &proto,
+        "name: attach_from_ui\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: try_write\n    sql: models/try_write.sql\n",
+        &[(
+            "models/try_write.sql",
+            "CREATE TABLE shop_db.made AS SELECT 1 AS id;\n",
+        )],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&proto)
+        .expect("trust fixture");
+
+    let mut dbs = SavedDatabases::load(&root.join("cfg")).unwrap();
+    let saved_sqlite = dbs
+        .add(
+            "Shop DB",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some(sqlite_path.display().to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .with_saved_databases(dbs);
+    app.open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            proto.clone(),
+        ));
+    let step_frame = |ctx: &egui::Context, app: &mut MeridianApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    for _ in 0..12 {
+        step_frame(&ctx, &mut app);
+    }
+
+    // Open Credentials sheet and attach the saved SQLite database to the open Protocol.
+    app.open_credentials(&ctx);
+    assert_eq!(
+        app.credentials_sheet()
+            .and_then(|s| s.protocol.as_ref())
+            .map(|p| p.protocol_dir.as_path()),
+        Some(proto.as_path())
+    );
+    app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::UseDatabaseInProtocol {
+            id: saved_sqlite.id.clone(),
+            protocol_dir: proto.clone(),
+        },
+    );
+    assert!(
+        app.credentials_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_none(),
+        "UseDatabaseInProtocol must succeed without error"
+    );
+
+    // Even if `read_only: false` is written into arcform.yaml, the window's Run enforces `--read-only`.
+    let yaml = std::fs::read_to_string(proto.join("arcform.yaml")).unwrap();
+    assert!(
+        yaml.contains("shop_db:"),
+        "arcform.yaml should contain shop_db:\n{yaml}"
+    );
+    std::fs::write(
+        proto.join("arcform.yaml"),
+        yaml.replace("type: sqlite", "type: sqlite\n    read_only: false"),
+    )
+    .unwrap();
+    let manifest = Manifest::load(&proto).unwrap();
+    assert_eq!(
+        app.saved_databases()
+            .read_only_connections_for_run(&proto, &manifest),
+        vec!["shop_db".to_string()]
+    );
+
+    // Close Credentials sheet and trigger Run.
+    step_frame(&ctx, &mut app);
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events: vec![crate::support::harness::press(
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            )],
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.run_in_progress() && Instant::now() < deadline {
+        step_frame(&ctx, &mut app);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        sha256_bytes(&sqlite_path),
+        before_bytes,
+        "Run must pass --read-only for a SQLite database attached via Credentials sheet"
+    );
+}
+
+#[test]
+fn choosing_a_saved_database_with_another_reader_asks_to_allow_before_running() {
+    let root = scratch_dir("use-db-then-allow");
+    let proto = root.join("proto");
+    write_protocol(
+        &proto,
+        r#"name: shared_db_pw
+engine: duckdb
+db: local.duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: db.example.com
+    port: 5432
+    database: shop
+    options:
+      sslmode: require
+    credentials:
+      password: SHOP_DB_PASSWORD
+steps:
+  - name: pull
+    sql: models/pull.sql
+  - name: dump
+    command: echo hi
+    secrets: [SHOP_DB_PASSWORD]
+"#,
+        &[("models/pull.sql", "SELECT * FROM shop_db.public.orders;\n")],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&proto)
+        .expect("trust fixture");
+
+    let mut vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let mut dbs = SavedDatabases::in_memory();
+    let mut form = DatabaseForm::new(Edition::Full);
+    form.name = "Shop DB".to_string();
+    form.paste_connection_string(
+        "postgres://reader:pw-shared-secret@db.example.com:5432/shop?sslmode=require",
+    )
+    .unwrap();
+    let saved = form.save_into(&mut dbs, &mut vault).unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .with_credentials_vault(vault)
+        .with_saved_databases(dbs);
+    app.open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            proto.clone(),
+        ));
+    let step_frame = |ctx: &egui::Context, app: &mut MeridianApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    for _ in 0..12 {
+        step_frame(&ctx, &mut app);
+    }
+
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        step_frame(&ctx, &mut app);
+        if app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet open");
+        let pw_row = sheet.row_mut("SHOP_DB_PASSWORD").expect("pw row");
+        // An unbound hand-written connection variable must not show a false withheld warning.
+        assert_eq!(
+            pw_row.withheld, None,
+            "unbound connection variable should not claim a saved password was withheld"
+        );
+        assert_eq!(pw_row.mode, SupplyMode::UseDatabase);
+        pw_row.picked_database = Some(saved.id.clone());
+    }
+
+    // Continue & run must NOT start the run while `dump` is still unallowed; instead it
+    // keeps the sheet open and switches the row to AllowReaders.
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    {
+        let sheet = app
+            .secrets_run_sheet_mut()
+            .expect("sheet must stay open to ask about extra reader");
+        assert!(
+            sheet.error.as_deref().is_some_and(|e| e.contains("dump")),
+            "sheet error should name dump: {:?}",
+            sheet.error
+        );
+        let pw_row = sheet.row_mut("SHOP_DB_PASSWORD").expect("pw row");
+        assert_eq!(pw_row.mode, SupplyMode::AllowReaders);
+        assert_eq!(pw_row.unallowed_readers, vec!["dump".to_string()]);
+        assert!(!pw_row.allow_confirmed);
+        assert_eq!(
+            pw_row.withheld,
+            Some(Withheld::AlsoReadBy {
+                reader: "dump".to_string()
+            })
+        );
+        pw_row.allow_confirmed = true;
+    }
+
+    // Confirming AllowReaders now closes the sheet and allows the password to resolve.
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(app.secrets_run_sheet().is_none());
+    let manifest = Manifest::load(&proto).unwrap();
+    let resolved = app
+        .credentials_vault()
+        .resolve_bound_secrets_for_run(&proto, &manifest, app.saved_databases())
+        .unwrap();
+    assert_eq!(
+        resolved.get("SHOP_DB_PASSWORD").map(String::as_str),
+        Some("pw-shared-secret")
+    );
+}
+
+#[test]
+fn use_in_reuse_preserves_allowed_steps_and_restores_prior_bindings_on_failure() {
+    let root = scratch_dir("use-in-rollback");
+    let proto = root.join("proto");
+    let (_store, mut vault, mut dbs, saved, conn_name) =
+        saved_postgres_in_protocol(&root, &proto, "pw-preserve-allow");
+
+    // Allow `dump` on the existing grant.
+    vault
+        .allow_grant_reader(&proto, "SHOP_DB_PASSWORD", "dump")
+        .unwrap();
+    let before_binding = vault.bindings_for_protocol(&proto).unwrap()["SHOP_DB_PASSWORD"].clone();
+    assert!(before_binding
+        .grant
+        .as_ref()
+        .unwrap()
+        .allowed_steps
+        .contains("dump"));
+
+    // Calling `use_in` again reuses the existing connection and preserves `allowed_steps`.
+    let reused = dbs
+        .use_in(&saved.id, &proto, &mut vault, &history_in(&root))
+        .unwrap();
+    assert_eq!(reused, conn_name);
+    let after_reuse = vault.bindings_for_protocol(&proto).unwrap()["SHOP_DB_PASSWORD"].clone();
+    assert_eq!(after_reuse, before_binding);
+
+    // Replace `databases.json` with a directory so `use_in` fails when saving `databases.json`.
+    let db_file = root.join(DATABASES_FILE);
+    std::fs::remove_file(&db_file).unwrap();
+    std::fs::create_dir(&db_file).unwrap();
+
+    assert!(dbs
+        .use_in(&saved.id, &proto, &mut vault, &history_in(&root))
+        .is_err());
+    let after_fail = vault.bindings_for_protocol(&proto).unwrap()["SHOP_DB_PASSWORD"].clone();
+    assert_eq!(
+        after_fail, before_binding,
+        "failed use_in must restore exact prior bindings instead of unbinding them"
+    );
+}
+
+#[test]
+fn editing_a_connection_field_clears_test_result_while_name_and_allow_writing_keep_it() {
+    let ctx = egui::Context::default();
+    let mut form = DatabaseForm::new(Edition::Full);
+    form.name = "Shop DB".to_string();
+    form.host = "db.example.com".to_string();
+    form.database = "shop".to_string();
+    form.test_status = TestStatus::Connected {
+        table_count: 5,
+        message: "Connected. Found 5 tables.".to_string(),
+    };
+
+    let render_once = |ctx: &egui::Context, form: &mut DatabaseForm, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(720.0, 720.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = database_form::body(ui, form);
+            });
+        })
+    };
+
+    // Draw once to locate the "Allow writing" and "Require encryption" checkbox labels.
+    let out = render_once(&ctx, &mut form, Vec::new());
+    let mut drawn = Vec::new();
+    for clipped in &out.shapes {
+        collect_text(&clipped.shape, &mut drawn);
+    }
+    assert!(matches!(form.test_status, TestStatus::Connected { .. }));
+
+    let allow_pos = drawn
+        .iter()
+        .find(|(_, s)| s == "Allow writing")
+        .map(|(p, _)| *p + egui::vec2(4.0, 4.0))
+        .expect("Allow writing checkbox rendered");
+    let click_at = |ctx: &egui::Context, form: &mut DatabaseForm, pos: egui::Pos2| {
+        let _ = render_once(
+            ctx,
+            form,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = render_once(
+            ctx,
+            form,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    };
+
+    // Clicking "Allow writing" changes allow_writing but keeps the Connected result.
+    click_at(&ctx, &mut form, allow_pos);
+    assert!(form.allow_writing);
+    assert!(
+        matches!(form.test_status, TestStatus::Connected { .. }),
+        "toggling Allow writing must keep the Test connection result"
+    );
+
+    // Clicking "Require encryption" changes a connection-affecting field and clears the test result.
+    let enc_pos = drawn
+        .iter()
+        .find(|(_, s)| s == "Require encryption")
+        .map(|(p, _)| *p + egui::vec2(4.0, 4.0))
+        .expect("Require encryption checkbox rendered");
+    click_at(&ctx, &mut form, enc_pos);
+    assert!(!form.require_encryption);
+    assert_eq!(
+        form.test_status,
+        TestStatus::Idle,
+        "editing a connection-affecting control must clear Test connection status"
+    );
+}

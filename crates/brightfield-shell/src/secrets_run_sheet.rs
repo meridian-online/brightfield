@@ -289,8 +289,6 @@ impl SecretsRunSheet {
                     row.unallowed_readers = unallowed_readers(binding, &manifest, &row.env_var);
                 }
                 row.withheld = reason;
-            } else if row.connection_name.is_some() {
-                row.withheld = Some(Withheld::NoGrant);
             }
             if row.connection_name.is_some() {
                 let has_matching_db = row.connection_address.as_ref().is_some_and(|addr| {

@@ -293,6 +293,9 @@ impl DatabaseForm {
         self.database = conn.database.clone().unwrap_or_default();
         self.schema = conn.schema.clone().unwrap_or_default();
         self.path = conn.path.clone().unwrap_or_default();
+        self.billing_project.clear();
+        self.warehouse.clear();
+        self.role.clear();
         self.options = conn.options.clone();
         self.encryption_touched = false;
 
@@ -320,6 +323,11 @@ impl DatabaseForm {
             _ => {}
         }
 
+        // Clear previous credentials on every successful paste so a second string
+        // without a password never keeps the first database's password.
+        self.user.clear();
+        self.password = Zeroizing::new(String::new());
+        self.service_account_json = Zeroizing::new(String::new());
         if let Some(u) = creds.remove("user") {
             self.user = u;
         }
@@ -823,6 +831,11 @@ pub fn body(ui: &mut egui::Ui, form: &mut DatabaseForm) -> Option<DatabaseFormAc
     let secondary = chrome::colour(sem.text.secondary);
     let mut action = None;
 
+    // Snapshot connection-affecting fields before drawing so any edit to them
+    // clears a stale or in-flight Test connection result (while renaming or
+    // toggling Allow writing keeps it).
+    let conn_snapshot_before = connection_fingerprint(form);
+
     if let Some(err) = form.error.clone() {
         Callout::new(CalloutTone::Warning, "Could not save this database")
             .body(&err)
@@ -1066,6 +1079,10 @@ pub fn body(ui: &mut egui::Ui, form: &mut DatabaseForm) -> Option<DatabaseFormAc
                 .color(secondary),
             );
 
+            if connection_fingerprint(form) != conn_snapshot_before {
+                form.clear_test();
+            }
+
             // Test connection readout.
             match &form.test_status {
                 TestStatus::Idle => {}
@@ -1115,6 +1132,26 @@ pub fn body(ui: &mut egui::Ui, form: &mut DatabaseForm) -> Option<DatabaseFormAc
     });
 
     action
+}
+
+fn connection_fingerprint(form: &DatabaseForm) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    form.kind.canonical_name().hash(&mut h);
+    form.host.hash(&mut h);
+    form.port.hash(&mut h);
+    form.database.hash(&mut h);
+    form.schema.hash(&mut h);
+    form.path.hash(&mut h);
+    form.billing_project.hash(&mut h);
+    form.warehouse.hash(&mut h);
+    form.role.hash(&mut h);
+    form.options.hash(&mut h);
+    form.user.hash(&mut h);
+    form.password.as_str().hash(&mut h);
+    form.service_account_json.as_str().hash(&mut h);
+    form.require_encryption.hash(&mut h);
+    h.finish()
 }
 
 fn password_field(ui: &mut egui::Ui, form: &mut DatabaseForm, hint: &str) {

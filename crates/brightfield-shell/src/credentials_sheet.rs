@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brightfield_workbench::chrome;
 use meridian_design::semantic;
@@ -368,6 +368,8 @@ pub enum CredentialsAction {
     DeleteDatabase { id: String },
     /// Toggle `allow_writing` on saved database `id`.
     SetDatabaseAllowWriting { id: String, allow_writing: bool },
+    /// Add saved database `id` to the currently open Protocol at `protocol_dir`.
+    UseDatabaseInProtocol { id: String, protocol_dir: PathBuf },
 }
 
 impl fmt::Debug for CredentialsAction {
@@ -447,6 +449,11 @@ impl fmt::Debug for CredentialsAction {
                 .debug_struct("SetDatabaseAllowWriting")
                 .field("id", id)
                 .field("allow_writing", allow_writing)
+                .finish(),
+            Self::UseDatabaseInProtocol { id, protocol_dir } => f
+                .debug_struct("UseDatabaseInProtocol")
+                .field("id", id)
+                .field("protocol_dir", protocol_dir)
                 .finish(),
         }
     }
@@ -828,7 +835,14 @@ pub fn body_with_databases(
                 ui.add_space(t.section_gap);
             }
 
-            draw_saved_databases_section(ui, databases, databases_load_error, &mut action);
+            let open_protocol_dir = sheet.protocol.as_ref().map(|p| p.protocol_dir.as_path());
+            draw_saved_databases_section(
+                ui,
+                databases,
+                databases_load_error,
+                open_protocol_dir,
+                &mut action,
+            );
             ui.add_space(t.section_gap);
             ui.separator();
             ui.add_space(t.section_gap);
@@ -1013,6 +1027,7 @@ fn draw_saved_databases_section(
     ui: &mut egui::Ui,
     databases: &crate::databases::SavedDatabases,
     databases_load_error: Option<&str>,
+    protocol_dir: Option<&Path>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
@@ -1071,6 +1086,14 @@ fn draw_saved_databases_section(
                     }
                     if button(ui, Button::new("Edit").weight(Weight::Quiet).dense()).clicked {
                         *action = Some(CredentialsAction::EditDatabase { id: db.id.clone() });
+                    }
+                    if let Some(dir) = protocol_dir {
+                        if button(ui, Button::new("Use in this Protocol").dense()).clicked {
+                            *action = Some(CredentialsAction::UseDatabaseInProtocol {
+                                id: db.id.clone(),
+                                protocol_dir: dir.to_path_buf(),
+                            });
+                        }
                     }
                     let mut allow = db.allow_writing;
                     if ui.checkbox(&mut allow, "Allow writing").changed() {

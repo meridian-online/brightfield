@@ -684,15 +684,18 @@ pub fn withheld(
                 now,
             });
         }
-        if let Some(saved_db) = databases.get(&grant.database) {
-            let saved_addr = Address::of(&saved_db.connection);
-            if now != saved_addr {
-                return Some(Withheld::AddressChanged {
-                    saved: saved_addr,
-                    now,
-                });
-            }
+        let Some(saved_db) = databases.get(&grant.database) else {
+            return Some(Withheld::NoGrant);
+        };
+        let saved_addr = Address::of(&saved_db.connection);
+        if now != saved_addr {
+            return Some(Withheld::AddressChanged {
+                saved: saved_addr,
+                now,
+            });
         }
+    } else if databases.get(&grant.database).is_none() {
+        return Some(Withheld::NoGrant);
     }
 
     let Some(entry) = entry else {
@@ -1471,6 +1474,36 @@ impl CredentialsVault {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Restore a previous binding (or remove it when `previous` is `None`) for
+    /// `env_var` in `protocol_dir`, used for atomic rollback when a multi-step
+    /// link operation fails.
+    pub(crate) fn restore_protocol_binding(
+        &mut self,
+        protocol_dir: &Path,
+        env_var: &str,
+        previous: Option<SecretBinding>,
+    ) {
+        let key = canonical_protocol_key(protocol_dir);
+        match previous {
+            Some(binding) => {
+                self.index
+                    .protocol_bindings
+                    .entry(key)
+                    .or_default()
+                    .insert(env_var.to_string(), binding);
+            }
+            None => {
+                if let Some(vars) = self.index.protocol_bindings.get_mut(&key) {
+                    vars.remove(env_var);
+                    if vars.is_empty() {
+                        self.index.protocol_bindings.remove(&key);
+                    }
+                }
+            }
+        }
+        let _ = self.save();
     }
 
     /// Allow `reader` by name on an existing database [`Grant`] for `env_var`

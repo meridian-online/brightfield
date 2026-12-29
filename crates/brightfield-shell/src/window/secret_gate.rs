@@ -531,6 +531,38 @@ impl MeridianApp {
                         .map_err(|e| e.to_string())?;
                     self.saved_databases
                         .record_protocol_use(dir, conn_name, &saved.id, conn_addr)?;
+                    if let Some(binding) = self
+                        .credentials_vault
+                        .bindings_for_protocol(dir)
+                        .and_then(|m| m.get(&row.env_var))
+                    {
+                        if let Some(reason) = crate::secrets::withheld(
+                            binding,
+                            &manifest,
+                            &row.env_var,
+                            &self.saved_databases,
+                        ) {
+                            if matches!(reason, crate::secrets::Withheld::AlsoReadBy { .. }) {
+                                let readers = crate::secrets::unallowed_readers(
+                                    binding,
+                                    &manifest,
+                                    &row.env_var,
+                                );
+                                row.withheld = Some(reason);
+                                row.unallowed_readers.clone_from(&readers);
+                                row.mode = Mode::AllowReaders;
+                                row.allow_confirmed = false;
+                                return Err(format!(
+                                    "{} is also read by {}. Confirm allowing it before running.",
+                                    row.env_var,
+                                    readers.join(", ")
+                                ));
+                            }
+                            let msg = reason.description();
+                            row.withheld = Some(reason);
+                            return Err(msg);
+                        }
+                    }
                 }
                 Mode::Once => {}
             }

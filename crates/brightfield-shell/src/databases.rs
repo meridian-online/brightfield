@@ -304,8 +304,11 @@ impl SavedDatabases {
         Ok(())
     }
 
-    /// Remove saved database `id` and any Protocol links referencing it, rolling
-    /// back if saving fails.
+    /// Remove saved database `id`, rolling back if saving fails.
+    ///
+    /// Existing Protocol links are kept so linked connections remain attached
+    /// read-only until the explorer picks a database again
+    /// (`removing_a_linked_database_keeps_read_only_and_withholds_password`).
     ///
     /// # Errors
     ///
@@ -316,12 +319,6 @@ impl SavedDatabases {
         };
         let prev = self.index.clone();
         self.index.entries.remove(pos);
-        for conns in self.index.protocol_uses.values_mut() {
-            conns.retain(|_, u| u.database_id != id);
-        }
-        self.index
-            .protocol_uses
-            .retain(|_, conns| !conns.is_empty());
         if let Err(err) = self.save() {
             self.index = prev;
             return Err(err);
@@ -348,6 +345,43 @@ impl SavedDatabases {
         vault: &mut CredentialsVault,
         history: &LocalHistory,
     ) -> Result<String, String> {
+        self.use_in_with_writer(id, dir, vault, |edits| {
+            arc::spec::edit_spec_with_history(dir, edits, history)
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Like [`Self::use_in`], using the window's optional [`HistoryStore`](brightfield_protocol::HistoryStore)
+    /// so headless windows with no history store do not touch the user's global
+    /// history directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` is unknown, `arcform.yaml` cannot be read or
+    /// validated, credential binding fails, or `databases.json` cannot be saved.
+    pub fn use_in_with_history_store(
+        &mut self,
+        id: &str,
+        dir: &Path,
+        vault: &mut CredentialsVault,
+        history: Option<&brightfield_protocol::HistoryStore>,
+    ) -> Result<String, String> {
+        self.use_in_with_writer(id, dir, vault, |edits| {
+            crate::manifest_edit::write(dir, edits, history)
+        })
+    }
+
+    fn use_in_with_writer<F>(
+        &mut self,
+        id: &str,
+        dir: &Path,
+        vault: &mut CredentialsVault,
+        write_edits: F,
+    ) -> Result<String, String>
+    where
+        F: FnOnce(&[arc::spec::SpecEdit]) -> Result<(), String>,
+    {
         let saved = self
             .get(id)
             .cloned()
@@ -377,6 +411,14 @@ impl SavedDatabases {
                 }
             })
         });
+        let reused_connection = existing_conn_name.is_some();
+
+        // Snapshot existing Protocol bindings before changing anything so
+        // rollback restores them exactly and reuse preserves `allowed_steps`.
+        let existing_bindings: BTreeMap<String, crate::secrets::SecretBinding> = vault
+            .bindings_for_protocol(dir)
+            .cloned()
+            .unwrap_or_default();
 
         let (conn_name, written_conn, slot_bindings) = if let Some(name) = existing_conn_name {
             let existing = manifest.connections[&name].clone();
@@ -389,33 +431,54 @@ impl SavedDatabases {
                 build_protocol_connection(&saved, &conn_name, vault, &used_env_vars)?;
 
             let edits = connection_insert_edits(&original_yaml, &conn_name, &conn)?;
-            arc::spec::edit_spec_with_history(dir, &edits, history)
+            write_edits(&edits)
                 .map_err(|e| format!("Could not add connection '{conn_name}': {e}"))?;
 
             (conn_name, conn, bindings)
         };
 
-        let grant = Grant {
-            database: saved.id.clone(),
-            connection: conn_name.clone(),
-            address: Address::of(&written_conn),
-            allowed_steps: BTreeSet::new(),
-        };
+        let conn_address = Address::of(&written_conn);
 
         // Bind each declared credential variable with this address-pinned Grant.
         let mut newly_bound: Vec<String> = Vec::new();
         for (env_var, entry_id, vault_slot) in &slot_bindings {
+            let allowed_steps = if reused_connection {
+                existing_bindings
+                    .get(env_var)
+                    .and_then(|b| b.grant.as_ref())
+                    .filter(|g| {
+                        g.database == saved.id
+                            && g.connection == conn_name
+                            && g.address == conn_address
+                    })
+                    .map(|g| g.allowed_steps.clone())
+                    .unwrap_or_default()
+            } else {
+                BTreeSet::new()
+            };
+            let grant = Grant {
+                database: saved.id.clone(),
+                connection: conn_name.clone(),
+                address: conn_address.clone(),
+                allowed_steps,
+            };
             if let Err(err) = vault.bind_protocol_var_with_grant(
                 dir,
                 env_var.clone(),
                 entry_id.clone(),
                 vault_slot.clone(),
-                grant.clone(),
+                grant,
             ) {
                 for bound_var in &newly_bound {
-                    let _ = vault.unbind_protocol_var(dir, bound_var);
+                    let _ = vault.restore_protocol_binding(
+                        dir,
+                        bound_var,
+                        existing_bindings.get(bound_var).cloned(),
+                    );
                 }
-                let _ = std::fs::write(&manifest_path, &original_yaml);
+                if !reused_connection {
+                    let _ = std::fs::write(&manifest_path, &original_yaml);
+                }
                 return Err(format!(
                     "Could not bind credential for '{conn_name}': {err}"
                 ));
@@ -434,15 +497,21 @@ impl SavedDatabases {
                 conn_name.clone(),
                 ProtocolDatabaseUse {
                     database_id: saved.id.clone(),
-                    address: Address::of(&written_conn),
+                    address: conn_address,
                 },
             );
         if let Err(err) = self.save() {
             self.index = prev;
             for bound_var in &newly_bound {
-                let _ = vault.unbind_protocol_var(dir, bound_var);
+                let _ = vault.restore_protocol_binding(
+                    dir,
+                    bound_var,
+                    existing_bindings.get(bound_var).cloned(),
+                );
             }
-            let _ = std::fs::write(&manifest_path, &original_yaml);
+            if !reused_connection {
+                let _ = std::fs::write(&manifest_path, &original_yaml);
+            }
             return Err(err);
         }
 

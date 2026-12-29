@@ -7,6 +7,7 @@ Brightfield keeps a machine-wide list of saved database connections (`databases.
 Each [`SavedDatabase`](../crates/brightfield-shell/src/databases.rs) holds an opaque `id`, a display `name`, its non-secret `arc::spec::Connection` settings (`type`, `host`, `port`, `database`, `schema`, `path`, `options`), an optional `credential` ID pointing to an entry in `CredentialsVault` (`credentials.json` + macOS Keychain), and `allow_writing`, which defaults to `false`.
 
 - **Atomic writes with rollback.** Every mutation persists `databases.json` atomically at mode `0600` via `secrets::write_atomic_0600` (which names its temporary file after the target filename). If saving `databases.json` fails, the previous list is restored unchanged and any newly created Keychain entry from the form is removed.
+- **Deleting a saved database.** Removing a saved database removes its owned Keychain credential (when no other saved database references it), keeps its `protocol_uses` links so previously linked connections remain attached read-only on Run, and withholds any remaining grant (`Withheld::NoGrant`) until the explorer chooses a database again.
 - **Zero secret values on disk.** Passwords and service-account keys live only in Keychain behind `SecretStore`, never in `databases.json`, `credentials.json`, or `arcform.yaml`.
 - **Encryption by default.** For any Postgres or MySQL host other than this machine (`localhost`, `127.0.0.1`, `::1`, or a Unix socket path), encryption is on by default (`sslmode: require` for Postgres, `ssl_mode: REQUIRED` for MySQL) unless the explorer explicitly turns it off.
 
@@ -21,7 +22,7 @@ Each [`SavedDatabase`](../crates/brightfield-shell/src/databases.rs) holds an op
 
 ## Using a saved database in a Protocol
 
-`SavedDatabases::use_in` links a saved database to a Protocol folder:
+`SavedDatabases::use_in` (and the **Use in this Protocol** button on each row of **Credentials -> Saved databases** when a Protocol is open) links a saved database to a Protocol folder:
 
 - Splices a `connections.<name>:` entry into `arcform.yaml` through `arc::spec::edit_spec_with_history`, preserving comments and formatting.
 - Maps the saved credential set's slots to `arc`'s slot names (`username` to `user`, `credentials_json` to `service_account_json`), declaring logical environment variable names `<CONNECTION>_<SLOT>` (such as `SHOP_DB_USER` and `SHOP_DB_PASSWORD`) without reading Keychain values.
@@ -41,6 +42,6 @@ Each [`SavedDatabase`](../crates/brightfield-shell/src/databases.rs) holds an op
 
 Writing to a saved database requires both sides: `read_only: false` on the connection in `arcform.yaml` and **Allow writing** enabled on the saved database in `databases.json`.
 
-- Before spawning `arc run`, `window/run.rs` and `window/model_pane.rs` ask `MeridianApp::read_only_connections_for` which connections in the manifest have a saved database behind them whose `allow_writing` is off or whose address has changed since it was linked. If `databases.json` could not be loaded at startup, every connection in the manifest is attached read-only and a warning banner names the load error.
+- Before spawning `arc run`, `window/run.rs` and `window/model_pane.rs` ask `MeridianApp::read_only_connections_for` which connections in the manifest have a saved database link whose saved database has `allow_writing` off, was deleted, or whose address has changed since it was linked. If `databases.json` could not be loaded at startup, every connection in the manifest is attached read-only and a warning banner names the load error.
 - Brightfield passes `--read-only <name>` to `arc run` for every such connection, whether or not the database has a password. `arc` enforces read-only attachment over every step and operator for that connection.
 - A hand-written connection with no saved database behind it (`behind` returns `None`) is left to `arcform.yaml`'s own `read_only:` rule once the Protocol is trusted (when `databases.json` loaded cleanly or does not exist yet).
