@@ -221,7 +221,7 @@ fn summarise(
     Ok(edits)
 }
 
-/// Like [`write`], preserving an existing struct channel's `(path, label)` when
+/// Like [`write()`], preserving an existing struct channel's `(path, label)` when
 /// summarising or unsummarising it so a custom `label:` (such as `'Margin'`)
 /// survives the rewrite and the struct path stays intact.
 fn write_preserving_label(
