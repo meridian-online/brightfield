@@ -1069,15 +1069,21 @@ impl MarkLower for ErrorbarLowerer {
             push_group(col);
             q
         });
-        for key in ["stroke", "fill"] {
-            if let Some(col) = opt_string(&mark.options, key)
-                .filter(|s| !brightfield_spec::vocab::is_colour_literal(s))
-            {
-                push_group(col);
+        let z_is_null = matches!(
+            mark.options.get("z"),
+            Some(ValueOrParamRef::Value(SpecValue::Null))
+        );
+        if !z_is_null {
+            for key in ["stroke", "fill"] {
+                if let Some(col) = opt_string(&mark.options, key)
+                    .filter(|s| !brightfield_spec::vocab::is_colour_literal(s))
+                {
+                    push_group(col);
+                }
             }
-        }
-        if let Some(z_col) = opt_string(&mark.options, "z") {
-            push_group(z_col);
+            if let Some(z_col) = opt_string(&mark.options, "z") {
+                push_group(z_col);
+            }
         }
         let existing: Vec<&str> = group_by.iter().map(String::as_str).collect();
         let facets = ctx.facet_keys(&existing);
@@ -4321,6 +4327,47 @@ mod tests {
             ErrorbarLowerer.lower(&scalar, &make_ctx()).expect("lowers"),
             QueryPlan::AggregateScalar { .. }
         ));
+
+        // `z: null` suppresses stroke/fill grouping while keeping band axis.
+        let z_null_x = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![
+                ("x", SpecValue::String("height".to_string())),
+                ("y", SpecValue::String("sport".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("fill", SpecValue::String("team".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        let z_null_x_sql = crate::render::render_query(
+            &ErrorbarLowerer
+                .lower(&z_null_x, &make_ctx())
+                .expect("lowers"),
+            &mut bindings,
+        );
+        assert!(z_null_x_sql.contains("GROUP BY 1"), "{z_null_x_sql}");
+        assert!(
+            !z_null_x_sql.contains("\"sex\"") && !z_null_x_sql.contains("\"team\""),
+            "{z_null_x_sql}"
+        );
+
+        let z_null_y = make_mark_with_options(
+            MarkKind::ErrorbarY,
+            vec![
+                ("x", SpecValue::String("grp".to_string())),
+                ("y", SpecValue::String("val".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        let z_null_y_sql = crate::render::render_query(
+            &ErrorbarLowerer
+                .lower(&z_null_y, &make_ctx())
+                .expect("lowers"),
+            &mut bindings,
+        );
+        assert!(z_null_y_sql.contains("GROUP BY 1"), "{z_null_y_sql}");
+        assert!(!z_null_y_sql.contains("\"sex\""), "{z_null_y_sql}");
     }
 
     /// `stroke: black` colours the one line, and names no column to fit by.

@@ -273,15 +273,24 @@ impl MarkRenderer for ErrorbarRenderer {
         let Some(intervals) = errorbar_intervals(batch, channel_map) else {
             return;
         };
+        let (value_ch, range) = match self.axis {
+            ErrorbarAxis::X => (Channel::X, x_range),
+            ErrorbarAxis::Y => (Channel::Y, y_range),
+        };
+        let is_log = matches!(scales.get(value_ch), Some(crate::scale::Scale::Log { .. }));
         let (min, max) = intervals.into_iter().fold(
             (f64::INFINITY, f64::NEG_INFINITY),
-            |(lo_acc, hi_acc), (_, lo, hi)| (lo_acc.min(lo), hi_acc.max(hi)),
+            |(lo_acc, hi_acc), (_, lo, hi)| {
+                let mut acc = (lo_acc, hi_acc);
+                for v in [lo, hi] {
+                    if v.is_finite() && (!is_log || v > 0.0) {
+                        acc = (acc.0.min(v), acc.1.max(v));
+                    }
+                }
+                acc
+            },
         );
         if min.is_finite() && max.is_finite() {
-            let (value_ch, range) = match self.axis {
-                ErrorbarAxis::X => (Channel::X, x_range),
-                ErrorbarAxis::Y => (Channel::Y, y_range),
-            };
             merge_linear_scale(scales, value_ch, min, max, range);
         }
     }
@@ -410,5 +419,46 @@ mod tests {
         let segs = errorbar_segments(ErrorbarAxis::X, &batch, &cm, &scales).expect("segs");
         assert_eq!(segs.len(), 1);
         assert!((segs[0].line.p0.x - segs[0].line.p1.x).abs() < 1e-12);
+    }
+
+    #[test]
+    fn errorbar_augment_scales_on_log_keeps_domain_min_positive() {
+        let batch = RecordBatch::try_from_iter([
+            ("cat", Arc::new(StringArray::from(vec!["a"])) as ArrayRef),
+            (
+                ERRORBAR_AVG_COL,
+                Arc::new(Float64Array::from(vec![Some(1.0)])),
+            ),
+            (
+                ERRORBAR_SE_COL,
+                Arc::new(Float64Array::from(vec![Some(1.0)])),
+            ),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, ERRORBAR_AVG_COL.to_string());
+        cm.insert(Channel::Y, "cat".to_string());
+        cm.set_style(MarkStyle {
+            ci: Some(0.95),
+            ..MarkStyle::default()
+        });
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            crate::scale::Scale::Log {
+                domain_min: 0.5,
+                domain_max: 1.5,
+                range_start: 40.0,
+                range_end: 440.0,
+            },
+        );
+        ErrorbarRenderer {
+            axis: ErrorbarAxis::X,
+        }
+        .augment_scales(&mut scales, &batch, &cm, (40.0, 440.0), (300.0, 20.0));
+        let x_scale = scales.get(Channel::X).expect("x scale");
+        assert_eq!(x_scale.domain_min(), Some(0.5));
+        let want_hi = 1.0 + normal_quantile(0.975);
+        assert!((x_scale.domain_max().unwrap() - want_hi).abs() < 1e-8);
     }
 }

@@ -1420,7 +1420,7 @@ impl ChannelMap {
                 Channel::Y
             };
             if let Some(source_col) = cm.get(value_ch).map(str::to_string) {
-                cm.computed_labels.insert(value_ch, source_col);
+                cm.computed_labels.entry(value_ch).or_insert(source_col);
                 cm.insert(value_ch, ERRORBAR_AVG_COL.to_string());
             }
         }
@@ -2525,5 +2525,32 @@ plot:
                 .symbol_filled(),
             None
         );
+    }
+
+    #[test]
+    fn errorbar_preserves_computed_label_and_labels_plain_column() {
+        let parse = |yaml: &str| {
+            let spec =
+                brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let brightfield_spec::ast::Component::Plot(plot) = spec.root.as_ref().unwrap() else {
+                panic!("expected plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("expected mark");
+            };
+            ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params)
+        };
+        let plain =
+            parse("plot:\n  - { mark: errorbarX, data: { from: t }, x: height, y: sport }\n");
+        assert_eq!(plain.get(Channel::X), Some(ERRORBAR_AVG_COL));
+        assert_eq!(plain.computed_label(Channel::X), Some("height"));
+
+        let expr = parse(
+            "plot:\n  - { mark: errorbarX, data: { from: t }, x: { sql: height * 100 }, y: sport }\n",
+        );
+        assert_eq!(expr.get(Channel::X), Some(ERRORBAR_AVG_COL));
+        assert_eq!(expr.computed_label(Channel::X), Some("height * 100"));
     }
 }

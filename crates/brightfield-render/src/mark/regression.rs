@@ -136,7 +136,7 @@ fn t_critical(ci: f64, n: f64) -> f64 {
 
 /// Renders a linear OLS fit line plus a 95% (or configurable) CI band.
 ///
-/// Expects a one-row aggregate batch with columns:
+/// Expects an aggregate batch with one row per regression group and columns:
 ///   - `slope` — regr_slope(y, x)
 ///   - `intercept` — regr_intercept(y, x)
 ///   - `n` — regr_count(y, x)
