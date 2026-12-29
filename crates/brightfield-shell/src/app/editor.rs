@@ -1122,7 +1122,25 @@ impl ChartDoc {
                 }
             }
         }
-        !condition_mentions_any_column(condition, &dropped)
+        if dropped.is_empty() {
+            return true;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return true;
+        };
+        // Ask DuckDB's own SQL parser (`Session::condition_columns`) which
+        // columns `condition` references so non-ASCII column names match
+        // accurately and SQL function names (such as `year(day)`) are not
+        // mistaken for a dropped column of the same name
+        // (`unpivot_under_grid_filter_skips_dropped_column_clause`). An
+        // unparseable condition is skipped against a table with dropped columns.
+        let Ok(referenced) = live.session().condition_columns(condition) else {
+            return false;
+        };
+        let dropped_lower: Vec<String> = dropped.iter().map(|c| c.to_lowercase()).collect();
+        !referenced
+            .iter()
+            .any(|col| dropped_lower.contains(&col.to_lowercase()))
     }
 
     /// The condition the grid shows, trimmed; nothing when it is blank.
@@ -1317,69 +1335,4 @@ impl ChartDoc {
         }
         self.table_drawn = drawn;
     }
-}
-
-/// Whether SQL `WHERE` text `condition` names any identifier in `dropped`
-/// (case-insensitive), skipping single-quoted string literals and handling
-/// double-quoted identifiers.
-fn condition_mentions_any_column(condition: &str, dropped: &[String]) -> bool {
-    if dropped.is_empty() {
-        return false;
-    }
-    let bytes = condition.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            // Skip single-quoted string literals (`'...'` with `''` escapes).
-            b'\'' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\'' {
-                        if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            // Double-quoted SQL identifier (`"..."` with `""` escapes).
-            b'"' => {
-                i += 1;
-                let mut ident = String::new();
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
-                        if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
-                            ident.push('"');
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        break;
-                    }
-                    ident.push(bytes[i] as char);
-                    i += 1;
-                }
-                if dropped.iter().any(|c| c.eq_ignore_ascii_case(&ident)) {
-                    return true;
-                }
-            }
-            // Unquoted identifier.
-            b if b.is_ascii_alphabetic() || b == b'_' => {
-                let start = i;
-                i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                let ident = &condition[start..i];
-                if dropped.iter().any(|c| c.eq_ignore_ascii_case(ident)) {
-                    return true;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    false
 }

@@ -531,9 +531,30 @@ impl MeridianApp {
             DASHBOARDS_DIR => brightfield_protocol::chart_file::saved_dashboard_id(proto, stem),
             _ => return,
         };
-        let reads_held = model
-            .table()
-            .is_some_and(|table| model.tables_read_by(&node).contains(&table));
+        let reads_held = model.table().is_some_and(|table| {
+            let read = model.tables_read_by(&node);
+            if read.contains(&table) {
+                return true;
+            }
+            // Also keep holding the chart when a table it reads descends from
+            // `table` through recorded steps (such as after Save recorded a
+            // waiting chart step and a subsequent Run reloads the Protocol).
+            let graph = model.full_graph();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut frontier: Vec<AssetId> = read.into_iter().cloned().collect();
+            while let Some(at) = frontier.pop() {
+                if !seen.insert(at.clone()) {
+                    continue;
+                }
+                for edge in graph.edges.iter().filter(|e| e.to == at) {
+                    if edge.from == *table {
+                        return true;
+                    }
+                    frontier.push(edge.from.clone());
+                }
+            }
+            false
+        });
         if model.held_chart() != Some(&node) && reads_held {
             self.protocol.doc.model.set_held_chart(Some(node));
         }

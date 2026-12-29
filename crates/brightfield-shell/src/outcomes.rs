@@ -984,7 +984,6 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     ));
 }
 
-/// Keep the top five categories by the chart's measure and group the rest as
 /// Which channel [`top_five_other`] groups into top five plus `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TopFiveTarget {
@@ -994,6 +993,7 @@ enum TopFiveTarget {
     Colour,
 }
 
+/// Keep the top five categories by the chart's measure and group the rest as
 /// `Other` (`derive-column`).
 fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>) {
     if facts.plot().is_none_or(has_projection) {
@@ -1027,6 +1027,44 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
                     AggregateFunc::Max => format!("max({q})"),
                     AggregateFunc::Sum => format!("sum({q})"),
                     AggregateFunc::Count => format!("count({q})"),
+                }
+            }
+            Some(ValueOrParamRef::Value(SpecValue::Object(map))) if map.len() == 1 => {
+                let (k, v) = map.iter().next().expect("len == 1");
+                let col = match v {
+                    SpecValue::String(c) if !c.is_empty() => Some(quote_sql(c)),
+                    _ => None,
+                };
+                match (k.as_str(), col) {
+                    ("avg", Some(q)) => format!("avg({q})"),
+                    ("min", Some(q)) => format!("min({q})"),
+                    ("max", Some(q)) => format!("max({q})"),
+                    ("sum", Some(q)) => format!("sum({q})"),
+                    ("count", Some(q)) => format!("count({q})"),
+                    _ => "count(*)".to_string(),
+                }
+            }
+            Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+                if let SpecValue::Object(map) = &computed.written {
+                    if map.len() == 1 {
+                        let (k, v) = map.iter().next().expect("len == 1");
+                        let col = match v {
+                            SpecValue::String(c) if !c.is_empty() => Some(quote_sql(c)),
+                            _ => None,
+                        };
+                        match (k.as_str(), col) {
+                            ("avg", Some(q)) => format!("avg({q})"),
+                            ("min", Some(q)) => format!("min({q})"),
+                            ("max", Some(q)) => format!("max({q})"),
+                            ("sum", Some(q)) => format!("sum({q})"),
+                            ("count", Some(q)) => format!("count({q})"),
+                            _ => "count(*)".to_string(),
+                        }
+                    } else {
+                        "count(*)".to_string()
+                    }
+                } else {
+                    "count(*)".to_string()
                 }
             }
             Some(ValueOrParamRef::Value(SpecValue::String(c)))
@@ -1072,7 +1110,15 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
                     )
                 })
                 .unwrap_or("fill");
-            let rank = rank_from_option(primary.options.get("y"));
+            let value_key = primary
+                .kind
+                .band_aggregate_axes()
+                .map(|(v, _)| v)
+                .unwrap_or(match primary.kind {
+                    MarkKind::LineX | MarkKind::AreaX => "x",
+                    _ => "y",
+                });
+            let rank = rank_from_option(primary.options.get(value_key));
             (colour_key, p.name.clone(), rank)
         });
 
@@ -1204,7 +1250,7 @@ fn zero_value_channel(facts: &Facts<'_>) -> Option<(ShelfChannel, &'static str, 
 }
 
 /// Clear zeros (`derive-column` with `NULLIF(col, 0)`) and leave zeros out
-/// (`filter-rows` with `col != 0`).
+/// (`filter-rows` with `col IS DISTINCT FROM 0`).
 fn zero_outcomes(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let Some((_, on)) = facts.single_source() else {
         return;

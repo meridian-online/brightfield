@@ -1218,3 +1218,91 @@ height: 300
         "empty_big (0 non-null values) must be folded into Other"
     );
 }
+
+/// Clicking the legend on a horizontal stacked bar (`barX`, measure on `x`,
+/// band on `y`) ranks colours by the `x` measure rather than falling back to
+/// row count on `y`.
+#[test]
+fn legend_top_five_on_horizontal_bar_ranks_by_x_measure() {
+    let horiz = "\
+data:
+  horiz: \"SELECT band, hue, val FROM (VALUES \
+    ('b1', 'whale', 1000), \
+    ('b1', 'c1', 1), ('b2', 'c1', 1), ('b3', 'c1', 1), \
+    ('b1', 'c2', 1), ('b2', 'c2', 1), ('b3', 'c2', 1), \
+    ('b1', 'c3', 1), ('b2', 'c3', 1), ('b3', 'c3', 1), \
+    ('b1', 'c4', 1), ('b2', 'c4', 1), ('b3', 'c4', 1), \
+    ('b1', 'c5', 1), ('b2', 'c5', 1), ('b3', 'c5', 1)\
+  ) t(band, hue, val)\"
+plot:
+  - mark: barX
+    data: { from: horiz }
+    x: { sum: val }
+    y: band
+    fill: hue
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(horiz, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("horiz")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let top = outcomes(
+        &Facts {
+            spec: &spec,
+            path: &path,
+            layer: 0,
+            channels: &channels,
+            settings: &settings,
+            table: &table,
+            protocol_table: None,
+            taken_steps: &empty,
+            protocol_tables: None,
+        },
+        Part::Legend,
+    )
+    .into_iter()
+    .find(|o| o.id == "top-five-colours")
+    .expect("barX legend must offer top-five-colours");
+    let Some(Change::WithStep { step, .. }) = top.change() else {
+        panic!("expected Change::WithStep");
+    };
+    let built = step.operation_model().expect("model");
+    assert!(
+        built.model.contains("sum(\"val\")"),
+        "expected sum(\"val\") ranking on barX:\n{}",
+        built.model
+    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("horiz_top_five.parquet");
+    let profiles = brightfield_engine::preview_chart_step_to_parquet(
+        &spec,
+        None,
+        None,
+        &step.step_name,
+        &built.model,
+        &out,
+    )
+    .expect("preview");
+    let top_profile = profiles
+        .iter()
+        .find(|p| p.name == "hue_top_5")
+        .expect("hue_top_5 profile");
+    assert!(
+        top_profile.top_values.iter().any(|v| v.value == "whale"),
+        "whale (largest x sum despite 1 row) must stay out of Other: {:?}",
+        top_profile.top_values
+    );
+}

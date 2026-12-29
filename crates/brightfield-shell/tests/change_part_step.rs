@@ -1213,4 +1213,69 @@ fn unpivot_under_grid_filter_skips_dropped_column_clause() {
         "unpivoted chart must draw cleanly without failing on dropped column grid filter: {:?}",
         win.app.chart_doc().chart_fault()
     );
+
+    // Non-ASCII measure column (`größe`) + function call sharing a measure
+    // column name (`year(day) = 2026` beside column `year`).
+    let unicode_csv = "day,größe,year\n2026-01-01,10,5\n2026-01-02,20,8\n2025-12-31,15,7\n";
+    let mut win2 = saved_protocol_with_csv("step_unpivot_unicode", "metrics", unicode_csv, &[]);
+    win2.press("cmd-alt-n");
+    win2.settle();
+    let cells2 = win2.app.four_square_specs().expect("four-square specs");
+    let cell2 = cells2
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|t| !t.contains("vconcat:")))
+        .expect("a chart suggestion cell");
+    let ctx2 = win2.ctx.clone();
+    assert!(win2.app.pick_suggestion(&ctx2, cell2));
+    win2.settle();
+    let profiles2 = win2
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win2.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles2,
+    );
+    let _ = win2.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "größe",
+        &profiles2,
+    );
+    win2.settle();
+    win2.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("\"größe\" > 12".to_string()),
+            order: None,
+        });
+    win2.settle();
+    search_change(&mut win2, "one line for each column");
+    win2.press("enter");
+    win2.settle();
+    assert_eq!(hero_source(&win2).as_deref(), Some("metrics_unpivoted"));
+    assert!(
+        win2.app.chart_doc().chart_fault().is_none(),
+        "non-ASCII dropped column filter must be skipped cleanly: {:?}",
+        win2.app.chart_doc().chart_fault()
+    );
+    // Function call `year(day) = 2026` references kept column `day` (not the
+    // dropped measure column `year`), so it must still apply cleanly.
+    win2.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("year(day) = 2026".to_string()),
+            order: None,
+        });
+    win2.settle();
+    assert!(
+        win2.app.chart_doc().chart_fault().is_none(),
+        "year(day) = 2026 filter must apply cleanly without mistaking function year() for dropped column year: {:?}",
+        win2.app.chart_doc().chart_fault()
+    );
 }
