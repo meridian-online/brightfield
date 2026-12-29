@@ -188,7 +188,6 @@ fn at_data(app: &MeridianApp, plot: usize, x: f64, y: f64) -> egui::Pos2 {
     let scales = &app.chart_doc().composed.plots[plot].scales;
     let sx = scales.get(Channel::X).expect("an x scale");
     let sy = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     egui::pos2(
         rect.min.x + sx.map_f64(x) as f32,
         rect.min.y + sy.map_f64(y) as f32,
@@ -247,7 +246,6 @@ fn a_sweep_across_a_plot_issues_no_query() {
     let landed = at_data(&app, 0, lon, lat);
     let before = executes(&app);
     for step in 0..12 {
-        #[allow(clippy::cast_precision_loss)]
         let at = landed + egui::vec2(step as f32 * 2.0, 0.0);
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
     }
@@ -1409,5 +1407,54 @@ fn a_dot_with_an_unknown_tooltip_channel_still_reads_its_coordinates() {
         lines,
         vec!["longitude: 151.18".to_string(), "latitude: -33.95".to_string()],
         "an unknown column in channels: must degrade to encoded coordinates instead of clearing the readout"
+    );
+}
+
+/// **A trailing `frame` border does not suppress hover on the layer beneath it.**
+///
+/// Published specs such as `voronoi.yaml` append `- mark: frame` after the data
+/// marks. Because a frame carries no data rows, `hover_layer` skips it and reads
+/// the topmost data layer beneath it.
+#[test]
+fn a_trailing_frame_mark_does_not_suppress_hover_on_the_layer_beneath() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("points.csv");
+    std::fs::write(
+        &csv,
+        "name,longitude,latitude\n\
+         Sydney,151.18,-33.95\n\
+         London,-0.45,51.47\n",
+    )
+    .expect("write csv");
+    let spec_path = dir.path().join("framed.yaml");
+    std::fs::write(
+        &spec_path,
+        format!(
+            "data:\n  pts:\n    file: '{}'\nplot:\n  - mark: dot\n    data: {{ from: pts }}\n    x: longitude\n    y: latitude\n  - mark: frame\nwidth: 600\nheight: 400\n",
+            csv.display()
+        ),
+    )
+    .expect("write spec");
+
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8 spec path"),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .expect("open spec");
+    let mut h = harness(MeridianApp::headless(boot, Mode::Light));
+    let pt = at_data(h.state(), 0, 151.18, -33.95);
+    h.hover_at(pt);
+    h.step();
+    h.step();
+
+    let lines = lines_on_screen(&h);
+    assert_eq!(
+        lines,
+        vec![
+            "longitude: 151.18".to_string(),
+            "latitude: -33.95".to_string()
+        ],
+        "hovering a dot under a trailing frame mark must still read out the dot"
     );
 }

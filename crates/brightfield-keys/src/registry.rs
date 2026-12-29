@@ -308,6 +308,8 @@ const NEEDS_UNTRUST: &[Requirement] = &[
         "This Protocol is not trusted.",
     ),
 ];
+const NEEDS_PROTOCOL_FOLDER: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ProtocolFolder))];
 const NEEDS_FILE_TO_RELOAD: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::FileToReload))];
 const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
@@ -321,7 +323,7 @@ const NEEDS_ROWS_TO_SHOW_STORED: &[Requirement] = &[Requirement::new(
     "Stored values needs a table's rows. Open a table in the grid first.",
 )];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
-const NEEDS_GRAPH_FILTER: &[Requirement] = &[
+const NEEDS_GRAPH_DRAWN: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::Graph)),
     Requirement::of(Need::Condition(Condition::GraphFilterDrawn)),
 ];
@@ -367,6 +369,29 @@ const NEEDS_GRID_FILTER: &[Requirement] = &[
 const NEEDS_GRID_SORT: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::GridRows)),
     Requirement::of(Need::Condition(Condition::LoadedTable)),
+];
+// The cell under the cursor, and the rows the grid shows, of a table or of a
+// step's preview.
+const NEEDS_GRID_CELL: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Selected(Selected::GridCell)),
+];
+const NEEDS_GRID_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::GridRows))];
+// A mark is kept against a saved table's row, in the Protocol's folder.
+const NEEDS_MARK_ROW: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Selected(Selected::GridCell)),
+    Requirement::of(Need::Condition(Condition::ProtocolFolder)),
+    Requirement::of(Need::Condition(Condition::LoadedTable)),
+];
+const NEEDS_MARK_ROWS: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Condition(Condition::ProtocolFolder)),
+    Requirement::of(Need::Condition(Condition::LoadedTable)),
+];
+const NEEDS_MARKED: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Condition(Condition::RowsMarked)),
 ];
 // Recording a check step needs a Protocol of the analyst's own and a table's
 // rows in the grid with no unrecorded view over them.
@@ -600,7 +625,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "focus-jump",
             label: "Find step or table",
-            needs: NEEDS_GRAPH_FILTER,
+            needs: NEEDS_GRAPH_DRAWN,
             tier: CommandTier::View,
             binding_specs: vec![ws("/")],
             scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
@@ -626,7 +651,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "open-help",
-            label: "Keyboard shortcuts",
+            label: "Keys",
             needs: &[],
             tier: CommandTier::View,
             binding_specs: vec![ws("?")],
@@ -634,7 +659,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::PaletteMeta,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Show the keyboard help sheet",
+            help: "Show the Keys sheet, with every keyboard shortcut",
             scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 5, motor_note: "? = help (near-universal convention)" }),
         },
         // ---- runtime verbs ----
@@ -1224,6 +1249,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 3, convention: 3, motor_note: "e = encode/edit-channel; opens the shelf, whose cells pick the channel and whose list picks the column" }),
         },
         VerbEntry {
+            longname: "change-chart",
+            label: "Change chart",
+            needs: NEEDS_SHELF,
+            tier: CommandTier::Data,
+            binding_specs: vec![ws("shift-e")],
+            scope_applicability: vec![View],
+            drives: D::SpecEdit,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "List what each part of the chart could become, each with a picture, and search everything that can be changed",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 2, motor_note: "shift-e = the wider edit beside e, which goes to the shelf" }),
+        },
+        VerbEntry {
             longname: "remove-mark",
             label: "Remove mark",
             needs: &[],
@@ -1375,6 +1413,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "S = steps sheet (VisiData sheet family); answers 'where is my step list'" }),
         },
         VerbEntry {
+            longname: "fit-graph",
+            label: "Fit graph",
+            needs: NEEDS_GRAPH_DRAWN,
+            tier: CommandTier::View,
+            binding_specs: vec![proto("f")],
+            scope_applicability: vec![Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Show the whole graph in the canvas, or go back to full size",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "f = fit, and frame in 3D and node editors; left-hand home row, and the chart keeps = - 0 for its own zoom" }),
+        },
+        VerbEntry {
             longname: "yank-address",
             label: "Copy address",
             needs: NEEDS_ASSET,
@@ -1432,6 +1483,23 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Open the sources browser to add files, folders and databases to the Protocol",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "A = add sources (vim A appends); the browser's bare a adds what is highlighted, so the shift opens the sheet the a works in" }),
+        },
+        // Read a table from the clipboard and show it before it is added. The
+        // sheet's Add writes the file and the source, as the sources browser's
+        // does; opening it writes nothing, so View. Global: a paste is asked
+        // for wherever the explorer comes back from the copy.
+        VerbEntry {
+            longname: "paste-table",
+            label: "Paste a table",
+            needs: NEEDS_TAKES_SOURCES,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-v")],
+            scope_applicability: vec![Protocol, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Read a table from the clipboard, check it, and add it to the Protocol as a file of its own",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 5, motor_note: "cmd-v = paste (universal); a text field with the keyboard keeps it" }),
         },
         // Organise the Protocol's joins: a sheet over the model's joins, where the analyst
         // ticks the ones to keep and unticks the ones to drop. Opening it writes nothing,
@@ -1553,6 +1621,32 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "c = colour, printed on the cell; the Shelf context keeps it apart from the Workspace's cycle-colour-scheme" }),
         },
         VerbEntry {
+            longname: "go-to-label-cell",
+            label: "Go to label cell",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: vec![shelf("t")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Go to the shelf's label cell, which a text mark has",
+            scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 3, motor_note: "t = the text a label prints, printed on the cell; l is the cell to the right, and the Shelf context keeps t apart from the other contexts' t" }),
+        },
+        VerbEntry {
+            longname: "go-to-size-cell",
+            label: "Go to size cell",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: vec![shelf("s")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Go to the shelf's size cell, which a dot has",
+            scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "s = size, printed on the cell; the Shelf context keeps it apart from the other contexts' s" }),
+        },
+        VerbEntry {
             longname: "add-shelf-layer",
             label: "Add layer",
             needs: &[],
@@ -1614,7 +1708,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "On the band and on the columns, the cell to the right, stopping at colour; on a settings row, step its value forward and draw the chart at once: scale from linear to log to symlog, format from auto through its presets to custom, which opens a field, colour's scheme from viridis through blues and turbo to meridian, a switch the other way, a row that does not apply left as it is",
+            help: "On the band and on the columns, the cell to the right, stopping at the last; on a settings row, step its value forward and draw the chart at once: scale from linear to log to symlog, format from auto through its presets to custom, which opens a field, colour's scheme from viridis through blues and turbo to meridian, a switch the other way, a row that does not apply left as it is",
             scores: Some(Scores { frequency: 5, mnemonic: 4, convention: 5, motor_note: "home-row l = right (vim), as drawn: mark, x, y, colour run left to right; the Protocol panel's l is likewise the node drawn to the right" }),
         },
         VerbEntry {
@@ -1769,6 +1863,127 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Sort the grid's rows: the order by field opens with the cursor's column",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "o = order by, the clause the field writes; w beside it for where" }),
         },
+        // ---- the grid's cells on the clipboard. View-tier: a copy writes
+        //      nothing. ----
+        VerbEntry {
+            longname: "copy-cell",
+            label: "Copy cell",
+            needs: NEEDS_GRID_CELL,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("cmd-c")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy the stored value of the cell under the cursor",
+            scores: Some(Scores { frequency: 5, mnemonic: 5, convention: 5, motor_note: "cmd-c = copy (universal); a text field with the keyboard keeps it, and shift and alt make it the chart's" }),
+        },
+        VerbEntry {
+            longname: "copy-row",
+            label: "Copy row",
+            needs: NEEDS_GRID_CELL,
+            tier: CommandTier::View,
+            binding_specs: vec![grid(",")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy the row under the cursor as tab-separated text",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: ", = values side by side with commas between, which is a row; every bare and shifted letter on the grid is an operation's" }),
+        },
+        VerbEntry {
+            longname: "copy-column",
+            label: "Copy column",
+            needs: NEEDS_GRID_CELL,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("|")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy the column under the cursor, its name first, for every row the grid shows",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "| = the upright line a column is; read from the text typed, whichever key a layout puts it on" }),
+        },
+        VerbEntry {
+            longname: "copy-rows",
+            label: "Copy rows shown",
+            needs: NEEDS_GRID_ROWS,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("*")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy every row the grid shows as tab-separated text, the column names first",
+            scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 4, motor_note: "* = every row, as in SQL's select; read from the text typed, whichever key a layout puts it on" }),
+        },
+        // ---- marks on the grid's rows. View-tier: a mark is a note in a file
+        //      of its own, and no step is recorded. ----
+        VerbEntry {
+            longname: "mark-row-selected",
+            label: "Mark row selected",
+            needs: NEEDS_MARK_ROW,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("1")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Mark the row under the cursor as selected, or take that mark off",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: "1 = the first of the three marks, in the order the row draws them; digits mark in photo libraries" }),
+        },
+        VerbEntry {
+            longname: "mark-row-flagged",
+            label: "Mark row flagged",
+            needs: NEEDS_MARK_ROW,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("2")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Mark the row under the cursor as flagged, or take that mark off",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: "2 = the second of the three marks, beside 1 and 3" }),
+        },
+        VerbEntry {
+            longname: "mark-row-starred",
+            label: "Mark row starred",
+            needs: NEEDS_MARK_ROW,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("3")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Mark the row under the cursor as starred, or take that mark off",
+            scores: Some(Scores { frequency: 3, mnemonic: 3, convention: 4, motor_note: "3 = the third of the three marks, beside 1 and 2" }),
+        },
+        VerbEntry {
+            longname: "mark-rows-shown",
+            label: "Mark the rows shown",
+            needs: NEEDS_MARK_ROWS,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("4")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Choose a mark for every row the grid shows, on screen or not",
+            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 2, motor_note: "4 = beside the three marks; it asks which of them every row shown takes" }),
+        },
+        VerbEntry {
+            longname: "show-marked-rows",
+            label: "Show marked rows",
+            needs: NEEDS_MARKED,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("5")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Show only the rows that carry a mark, or every row again",
+            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 2, motor_note: "5 = beside 4, which marks the rows this shows" }),
+        },
         VerbEntry {
             longname: "add-check",
             label: "Add a check",
@@ -1794,6 +2009,24 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Propose a derive-column SQL expression from typed output examples for sample rows",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "B = by example; proposes a derive-column SQL expression from typed examples" }),
+        },
+        // A step that runs a line of shell. It has no key: it is reached from
+        // the palette and the Shape tab, and it starts a program from outside
+        // the app, so it needs the full edition as a script's operator does.
+        // The palette matches a verb like this one on its long name and its
+        // help, so the help opens with the words the ribbon shows.
+        VerbEntry {
+            longname: "add-command-step",
+            label: "Run a command",
+            needs: crate::operations::OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
+            tier: CommandTier::View,
+            binding_specs: vec![],
+            scope_applicability: vec![Protocol, Dashboard, View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Run a command: add a step that runs a line of shell, with what it reads, what it produces and the programs it uses",
+            scores: None,
         },
         // ---- the Versions panel's cursor: one row of the ledger's list of a
         //      chart's saved versions. The chart is drawn as the version under
@@ -2203,8 +2436,8 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-backslash splits an editor in two in VS Code and Zed" }),
         },
         // The console, the bottom rail: the run log, the problems, the chart's
-        // versions and its editor. Closed, it is one line holding the latest
-        // entry; cmd-j opens it and puts it away again. It writes nothing.
+        // versions and its editor. Closed, it draws nothing; cmd-j opens it
+        // and puts it away again. It writes nothing.
         VerbEntry {
             longname: "toggle-console",
             label: "Console",
@@ -2215,7 +2448,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Open the console, or put it away to its one line",
+            help: "Open the console, or put it away",
             scores: Some(Scores { frequency: 4, mnemonic: 2, convention: 5, motor_note: "cmd-j is the bottom panel in VS Code (workbench.action.togglePanel) and Zed" }),
         },
         // The open places above the spine. A browser's keys for its tabs: the
@@ -2277,6 +2510,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Open the console on the chart's versions, what the store keeps of it",
             scores: Some(Scores { frequency: 2, mnemonic: 2, convention: 3, motor_note: "cmd-y is history in Safari and Chrome; shift keeps it off redo" }),
+        },
+        VerbEntry {
+            longname: "open-protocol-versions",
+            label: "Protocol versions",
+            needs: NEEDS_PROTOCOL_FOLDER,
+            tier: CommandTier::View,
+            binding_specs: vec![versions("p")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "List the Protocol's own versions in the console, to step back to one; again lists the chart's",
+            scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "p = Protocol, in the Versions panel's own context" }),
         },
         VerbEntry {
             longname: "open-run-log",
@@ -2820,6 +3066,8 @@ pub fn palette_corpus(reg: &[VerbEntry]) -> Vec<PaletteEntry> {
 pub struct HelpRow {
     /// The verb.
     pub longname: &'static str,
+    /// The command's name, as a menu and the palette write it.
+    pub label: &'static str,
     /// The verb's bound keystrokes, its primary key first.
     pub keys: Vec<&'static str>,
     /// One-line help.
@@ -2840,6 +3088,7 @@ pub fn help_sheet(reg: &[VerbEntry]) -> Vec<HelpRow> {
         .filter(|v| !v.is_reserved() && v.is_bound())
         .map(|v| HelpRow {
             longname: v.longname,
+            label: v.label,
             keys: v.binding_specs.iter().map(|b| b.keystrokes).collect(),
             help: v.help,
             altitudes: v.scope_applicability.clone(),
@@ -3129,6 +3378,7 @@ mod tests {
             "change-mark-type",
             "add-mark",
             "set-channel",
+            "change-chart",
             "remove-mark",
             "undo",
             "step-back",
@@ -3140,10 +3390,12 @@ mod tests {
             "protocol-drill-in",
             "protocol-drill-out",
             "open-steps-sheet",
+            "fit-graph",
             "yank-address",
             "remove-step",
             "pick-step",
             "open-sources-browser",
+            "paste-table",
             "organise-joins",
             "put-column-on-x",
             "put-column-on-y",
@@ -3152,6 +3404,8 @@ mod tests {
             "go-to-x-cell",
             "go-to-y-cell",
             "go-to-colour-cell",
+            "go-to-label-cell",
+            "go-to-size-cell",
             "add-shelf-layer",
             "move-shelf-next-row",
             "move-shelf-prev-row",
@@ -3168,8 +3422,18 @@ mod tests {
             "move-cursor-right",
             "filter-rows-at-cursor",
             "sort-rows-at-cursor",
+            "copy-cell",
+            "copy-row",
+            "copy-column",
+            "copy-rows",
+            "mark-row-selected",
+            "mark-row-flagged",
+            "mark-row-starred",
+            "mark-rows-shown",
+            "show-marked-rows",
             "add-check",
             "derive-by-example",
+            "add-command-step",
             "move-version-cursor-down",
             "move-version-cursor-up",
             "step-back-to-version",
@@ -3202,6 +3466,7 @@ mod tests {
             "prev-place",
             "close-place",
             "open-chart-versions",
+            "open-protocol-versions",
             "open-run-log",
             "open-run-quality",
             "toggle-gallery",
@@ -3262,6 +3527,7 @@ mod tests {
             "change-mark-type",
             "add-mark",
             "set-channel",
+            "change-chart",
             "remove-mark",
             "undo",
             "filter-view",
@@ -3305,6 +3571,7 @@ mod tests {
             "protocol-drill-out",
             "open-steps-sheet",
             "pick-step",
+            "fit-graph",
         ] {
             let v = reg.iter().find(|v| v.longname == name).unwrap();
             assert_eq!(
@@ -3363,6 +3630,7 @@ mod tests {
                 || v.longname == "toggle-fold"
                 || v.longname == "open-steps-sheet"
                 || v.longname == "pick-step"
+                || v.longname == "fit-graph"
                 || v.longname == "yank-address"
                 || v.longname == "organise-joins"
         }) {
@@ -3429,6 +3697,8 @@ mod tests {
             ("x", "go-to-x-cell"),
             ("y", "go-to-y-cell"),
             ("c", "go-to-colour-cell"),
+            ("t", "go-to-label-cell"),
+            ("s", "go-to-size-cell"),
             // Another mark over the chart.
             ("a", "add-shelf-layer"),
             // The next and previous row.
@@ -3498,6 +3768,15 @@ mod tests {
             ("w", "filter-rows-at-cursor"),
             ("shift-w", "keep-selection-as-filter"),
             ("o", "sort-rows-at-cursor"),
+            ("cmd-c", "copy-cell"),
+            (",", "copy-row"),
+            ("|", "copy-column"),
+            ("*", "copy-rows"),
+            ("1", "mark-row-selected"),
+            ("2", "mark-row-flagged"),
+            ("3", "mark-row-starred"),
+            ("4", "mark-rows-shown"),
+            ("5", "show-marked-rows"),
             ("shift-c", "add-check"),
             ("shift-b", "derive-by-example"),
         ];
@@ -3550,6 +3829,7 @@ mod tests {
             ("up", "move-version-cursor-up"),
             ("enter", "step-back-to-version"),
             ("escape", "return-to-now"),
+            ("p", "open-protocol-versions"),
         ];
         for (keys, longname) in expected {
             assert_eq!(
@@ -3885,8 +4165,12 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, Splink, CSV, JSON, Parquet, PDF, XML,
+            // HTML, RSS, Atom, YAML, US, a Google Sheet / Google Sheets, OpenDocument,
+            // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R, Surprise) and no
+            // other word.
             for word in v.label.split(' ').skip(1) {
+                let word = word.trim_end_matches(',');
                 assert!(
                     !word.starts_with(char::is_uppercase)
                         || [
@@ -3895,8 +4179,32 @@ mod tests {
                             "Ossie",
                             "Excel",
                             "CSV",
+                            "JSON",
+                            "Parquet",
                             "PDF",
-                            "XML"
+                            "XML",
+                            "US",
+                            "Splink",
+                            "HTML",
+                            "RSS",
+                            "Atom",
+                            "YAML",
+                            "Google",
+                            "Sheet",
+                            "Sheets",
+                            "OpenDocument",
+                            "SAS",
+                            "SPSS",
+                            "Stata",
+                            "Windows",
+                            "HTTP",
+                            "REST",
+                            "API",
+                            "Python",
+                            "JavaScript",
+                            "TypeScript",
+                            "R",
+                            "Surprise"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

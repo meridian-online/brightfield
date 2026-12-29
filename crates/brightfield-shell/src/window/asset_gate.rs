@@ -125,7 +125,7 @@ pub(super) struct OpenCheck {
 /// to `arc`, which says what is wrong with it.
 fn may_need_packs(dir: &Path) -> bool {
     crate::unknown_operator::load_manifest(dir)
-        .is_ok_and(|manifest| manifest.steps.iter().any(|step| step.op.is_some()))
+        .is_ok_and(|manifest| manifest.leaves().into_iter().any(|step| step.op.is_some()))
 }
 
 impl MeridianApp {
@@ -476,6 +476,19 @@ impl MeridianApp {
                 Stage::Downloading { progress, .. } => Some(progress),
                 _ => None,
             })
+    }
+
+    /// Whether a run of the Protocol the window holds waits on a transfer started from the
+    /// Downloaded assets sheet: that transfer then holds the run back as its own download would
+    /// (`run_waits_for_active_sheet_download_without_duplicating_pull`).
+    #[must_use]
+    pub fn run_waits_on_sheet_download(&self) -> bool {
+        let Some(held) = self.step_values_dir() else {
+            return false;
+        };
+        self.asset_runs.iter().any(|gated| {
+            gated.dir == held && matches!(gated.stage, Stage::WaitingForSheetTransfer { .. })
+        })
     }
 
     /// The download under way for the Protocol the window holds (or a

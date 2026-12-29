@@ -41,8 +41,9 @@
 //! version and commit, and `--help` prints usage; both answer on stdout and
 //! exit 0 *before* any window, layout read or file boot happens.
 //!
-//! Usage: `brightfield-shell [FILE] [--theme system|light|dark] [--shot-out PATH]
-//!         [--shot-after N] [--exit-after-first-frame] [--force-sample N]
+//! Usage: `brightfield-shell [FILE] [--theme system|light|dark]
+//!         [--reduced-motion] [--shot-out PATH] [--shot-after N]
+//!         [--exit-after-first-frame] [--force-sample N]
 //!         [--flow vertical|horizontal] [--help] [--version]`
 //!
 //! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]`,
@@ -74,6 +75,9 @@ struct Args {
     /// Optional `--theme` override for this launch; `None` reads the persisted
     /// Appearance preference (which defaults to [`Appearance::System`]).
     appearance: Option<Appearance>,
+    /// Optional reduced-motion override (`--reduced-motion` forces `Some(true)`;
+    /// `None` follows the host OS Reduce Motion preference).
+    reduced_motion_override: Option<bool>,
     shot_out: PathBuf,
     flow: Flow,
     /// `Some(n)`: capture the window automatically after `n` frames, write it
@@ -88,12 +92,13 @@ struct Args {
     /// The window's half of the flag `brightfield-shot` carries, so the live
     /// surface and the captures are judged at the same rate.
     ///
-    /// A plot with a band axis or a sequential ramp is REFUSED before the
-    /// window opens — those domains are read off the rows that were drawn and
-    /// the unsampled query's value set does not put them back, so the sampled
-    /// render would place or colour a value differently from the complete one
-    /// under a notice that mentions only the dropped rows. A colour channel is
-    /// drawn, in the complete render's colours.
+    /// A band axis, a list of colours and a linear, logarithmic or stepped
+    /// colour scale are drawn as the complete render draws them, from what was
+    /// measured over the unsampled rows. A plot is REFUSED before the window
+    /// opens when one of those could not be measured, when a sampled mark feeds
+    /// a quantile colour scale, or when it has an opacity column without
+    /// `opacityDomain` or a radius column without both `rDomain` and `rRange`:
+    /// the sampled render would draw a value differently from the complete one.
     force_sample: Option<brightfield_sql::ir::SampleRate>,
 }
 
@@ -149,16 +154,21 @@ Arguments:
 Options:
   --theme <system|light|dark>     Appearance override for this launch
                                   (default: saved preference, or system).
+  --reduced-motion                Force reduced-motion snap transitions for this
+                                  launch (default: follow system Reduce Motion).
   --flow <vertical|horizontal>    Pane flow for the opening view
                                   (default: vertical).
   --shot-out <PATH>               Where F12 and --shot-after write the PNG
                                   (default: render-proof/live-screenshot.png).
   --force-sample <N>              Draw one row in N (a power of two) through the
                                   pushed-down sampling clause, with the notice
-                                  in the plot's own ink. Refuses a plot with a
-                                  band axis or a sequential ramp, and refuses a
-                                  data file, whose dashboard has no authored
-                                  plot to push the rate into.
+                                  in the plot's own ink. Refuses a quantile colour
+                                  scale over the sampled rows, an axis or colour
+                                  scale that could not be measured over every
+                                  row, an opacity column without opacityDomain,
+                                  a radius column without both rDomain and
+                                  rRange, and a data file, whose dashboard has
+                                  no authored plot to push the rate into.
   --shot-after <N>                Render N frames, capture the window to
                                   --shot-out, then exit. Exit 0 means the PNG
                                   landed; for unattended smoke tests.
@@ -232,6 +242,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
     }
     let mut spec: Option<String> = None;
     let mut appearance: Option<Appearance> = None;
+    let mut reduced_motion_override: Option<bool> = None;
     let mut shot_out = PathBuf::from("render-proof/live-screenshot.png");
     let mut flow = Flow::Vertical;
     let mut shot_after: Option<u32> = None;
@@ -247,6 +258,9 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
                 if let Some(v) = it.next() {
                     appearance = Appearance::parse(&v).or(Some(Appearance::Light));
                 }
+            }
+            "--reduced-motion" => {
+                reduced_motion_override = Some(true);
             }
             "--shot-out" => {
                 if let Some(v) = it.next() {
@@ -294,6 +308,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
     Ok(Invocation::Run(Args {
         spec,
         appearance,
+        reduced_motion_override,
         shot_out,
         flow,
         shot_after,
@@ -626,8 +641,14 @@ impl eframe::App for BrightfieldApp {
         self.frame(ui);
     }
 
+    /// The frame tone, which is what each band and the ground between
+    /// regions are filled with, so nothing of another tone shows where no
+    /// region paints.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        visuals.panel_fill.to_normalized_gamma_f32()
+        brightfield_workbench::chrome::colour(
+            meridian_design::semantic(visuals.dark_mode).surfaces.frame,
+        )
+        .to_normalized_gamma_f32()
     }
 
     /// Write the layout on the way out, debounce or not.
@@ -1581,7 +1602,7 @@ fn main() -> Result<(), String> {
     // is this binary.
     // Likewise for dovetail, the own-files discoverer, under its own variable.
     if std::env::var_os(brightfield_shell::discovery::DOVETAIL_ENV).is_some()
-        || std::env::var_os(brightfield_shell::run::RUNNER_ENV).is_some()
+        || brightfield_shell::run::started_as_runner()
         || std::env::var_os(brightfield_shell::secrets_probe::PROBE_ENV).is_some()
     {
         brightfield_shell::rosetta::refuse_if_translated(false);
@@ -1641,6 +1662,7 @@ fn main() -> Result<(), String> {
     let appearance = args
         .appearance
         .unwrap_or_else(brightfield_shell::appearance::load);
+    let reduced_motion_override = args.reduced_motion_override;
     let initial_system_mode = brightfield_shell::appearance::system_mode();
     let initial_mode = appearance.resolve(initial_system_mode);
 
@@ -1684,15 +1706,18 @@ fn main() -> Result<(), String> {
     // `window::fit_window_to_display` for why it cannot be read before then.
     let mut fit = None;
     if cap_applies(startup::kept_window_geometry(outcome), boot.is_empty()) {
-        let (w, h) = boot.window_size();
+        let [w, h] = brightfield_workbench::at_least_min_window_size(boot.window_size().into());
         layout.window.size = [w, h];
         fit = Some((w, h));
     }
+    // A size saved below the window's minimum, by a build that had none, is raised to it.
+    layout.window.size = brightfield_workbench::at_least_min_window_size(layout.window.size);
     // An empty icon tells eframe to leave the application icon alone. Without
     // it eframe sets its own egui logo as the app icon once the window opens,
     // which on a Mac replaces Brightfield.icns from the app bundle in the Dock.
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(layout.window.size)
+        .with_min_inner_size(brightfield_workbench::MIN_WINDOW_SIZE)
         .with_icon(std::sync::Arc::new(egui::IconData::default()));
     if let Some([x, y]) = layout.window.position {
         viewport = viewport.with_position([x, y]);
@@ -1817,6 +1842,9 @@ fn main() -> Result<(), String> {
             brightfield_shell::protocol_archive::sweep_staging(
                 &brightfield_shell::protocols_dir::root(),
             );
+            // Sample folders left behind if an earlier Brightfield process crashed while a
+            // database browsing session was open.
+            brightfield_shell::database_session::sweep_orphaned_samples();
             brightfield_shell::apply_mode_without_unaligned_marker(&cc.egui_ctx, initial_mode);
             let (credentials_vault, credentials_load_error) = if shot_after.is_none() {
                 brightfield_shell::window::load_production_credentials_vault()
@@ -1843,6 +1871,8 @@ fn main() -> Result<(), String> {
                 .with_credentials_vault(credentials_vault)
                 .with_credentials_load_error(credentials_load_error)
                 .with_appearance(appearance)
+                .with_reduce_motion_override(reduced_motion_override)
+                .with_ambient_field(brightfield_shell::preferences::load_ambient_field())
                 .with_initial_system_mode(initial_system_mode)
                 .with_system_mode_reader(brightfield_shell::appearance::system_mode)
                 .persisting_appearance()
@@ -1863,6 +1893,7 @@ fn main() -> Result<(), String> {
                 } else {
                     brightfield_shell::telemetry::Telemetry::inactive()
                 })
+                .with_reference_index_auto_refresh(shot_after.is_none() && !exit_after_first_frame)
                 .restoring_at_launch(spec.as_deref())
                 .running_with(brightfield_shell::run::Runner::this_binary())
                 .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),
@@ -2304,6 +2335,17 @@ mod tests {
         assert!(a.spec.is_none());
         let with_file = run_args(&["sample.csv", "--exit-after-first-frame"]);
         assert!(with_file.exit_after_first_frame);
+        assert_eq!(with_file.spec.as_deref(), Some("sample.csv"));
+    }
+
+    #[test]
+    fn reduced_motion_flag_parses_and_defaults_none() {
+        assert_eq!(run_args(&[]).reduced_motion_override, None);
+        let flag_only = run_args(&["--reduced-motion"]);
+        assert_eq!(flag_only.reduced_motion_override, Some(true));
+        assert!(flag_only.spec.is_none());
+        let with_file = run_args(&["sample.csv", "--reduced-motion"]);
+        assert_eq!(with_file.reduced_motion_override, Some(true));
         assert_eq!(with_file.spec.as_deref(), Some("sample.csv"));
     }
 

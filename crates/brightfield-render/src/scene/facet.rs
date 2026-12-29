@@ -18,7 +18,7 @@ use crate::channel::Channel;
 use crate::facet::{FacetGrid, PanelRows, NAME_GAP};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
-use crate::mark::{hold_opacity_range, HighlightState};
+use crate::mark::{hold_opacity_ranges, HighlightState};
 use crate::past_ends::axis_count_reserves;
 use crate::scale::ScaleSet;
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
@@ -60,13 +60,23 @@ pub(super) fn draw_grid(
             if let Some(backdrop) = &backdrop {
                 scene.append(backdrop, Some(place));
             }
-            scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
-            for layer in &layers {
+            let mut clipped = false;
+            for (entry, layer) in entries.iter().zip(&layers) {
+                let needs_clip = entry.renderer.clips_to_plot();
+                if needs_clip && !clipped {
+                    scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
+                    clipped = true;
+                } else if !needs_clip && clipped {
+                    scene.pop_layer();
+                    clipped = false;
+                }
                 for panel in layer.at(column, row) {
                     scene.append(panel, Some(place));
                 }
             }
-            scene.pop_layer();
+            if clipped {
+                scene.pop_layer();
+            }
         }
     }
 
@@ -105,7 +115,7 @@ impl Layer {
             render_entry(&mut scene, entry, scales);
             return Self::Whole(Box::new(scene));
         }
-        let channel_map = hold_opacity_range(entry.channel_map, entry.batch);
+        let channel_map = hold_opacity_ranges(entry.channel_map, entry.batch);
         Self::Split(
             grid.split(entry.batch, facets)
                 .into_iter()

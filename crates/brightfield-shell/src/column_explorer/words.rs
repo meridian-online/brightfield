@@ -43,7 +43,6 @@ pub fn compact_count(n: u64, approximate: bool) -> String {
     if n < 1000 {
         return format!("{tilde}{n}");
     }
-    #[allow(clippy::cast_precision_loss)]
     let text = scaled(n as f64, 3, &["K", "M", "B", "T"]);
     format!("{tilde}{text}")
 }
@@ -73,7 +72,6 @@ fn significant(v: f64, figures: i32) -> String {
     if v == 0.0 {
         return "0".to_owned();
     }
-    #[allow(clippy::cast_possible_truncation)]
     let order = v.abs().log10().floor() as i32;
     let decimals = usize::try_from((figures - 1 - order).max(0)).unwrap_or(0);
     let text = format!("{v:.decimals$}");
@@ -171,7 +169,6 @@ pub fn span_words(micros: i128) -> String {
     const HOUR: f64 = 60.0 * MINUTE;
     const DAY: f64 = 24.0 * HOUR;
     const YEAR: f64 = 365.25 * DAY;
-    #[allow(clippy::cast_precision_loss)]
     let us = micros.max(0) as f64;
     let (amount, one, many) = if us >= YEAR {
         (us / YEAR, "year", "years")

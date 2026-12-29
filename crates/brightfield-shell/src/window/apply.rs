@@ -4,16 +4,15 @@
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_workbench::{PaneKey, Request};
-use meridian_egui::{Notification, NotificationId, Picker, Severity, Toast};
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::app::CHART;
-use crate::overlays::HelpSheet;
 use crate::protocol::NodeView;
 
 use super::keys::{navigation_verb, registered_longname};
 use super::{
     chart_rename_sheet, console_tab_of, dashboard_add_sheet, declared_sentence, place_move_verb,
-    CanvasHolds, Leaving, MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE,
+    CanvasHolds, Leaving, MeridianApp, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE,
     CYCLE_SPINE_WIDTH, EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE,
     KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS,
     OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA,
@@ -136,10 +135,10 @@ impl MeridianApp {
                 // The palette, the help sheet and the Graph filter search,
                 // chosen from a menu: what their keys open or focus.
                 Request::Verb(verb) if verb.as_str() == "open-palette" => {
-                    self.open_palette_for_canvas(graph_on_canvas);
+                    self.open_palette_for_canvas(ctx, graph_on_canvas);
                 }
                 Request::Verb(verb) if verb.as_str() == "open-help" => {
-                    self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+                    self.open_help(ctx);
                 }
                 Request::Verb(verb) if verb.as_str() == "focus-jump" => {
                     taken = self.graph_filter_header_visible();
@@ -155,7 +154,7 @@ impl MeridianApp {
                         Some(brightfield_keys::Availability::Available)
                     );
                     if taken {
-                        self.open_quick_open();
+                        self.open_quick_open(ctx);
                     }
                 }
                 // set-channel hands the hero pane's keys to the shelf band, as
@@ -172,6 +171,13 @@ impl MeridianApp {
                     if taken {
                         self.ws_mut().set_focus(PaneKey::new(CHART));
                         self.charts.shelf.holds = true;
+                        ctx.request_repaint();
+                    }
+                }
+                // The Change section opens on the marks, as its key opens it.
+                Request::Verb(verb) if verb.as_str() == super::change_host::CHANGE_CHART => {
+                    taken = !graph_on_canvas && self.change_chart();
+                    if taken {
                         ctx.request_repaint();
                     }
                 }
@@ -231,6 +237,10 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == crate::check_form::ADD_CHECK_VERB => {
                     taken = self.start_check_form(ctx);
                 }
+                // Opening the command form in the inspector's Operation section.
+                Request::Verb(verb) if verb.as_str() == crate::command_form::ADD_COMMAND_VERB => {
+                    taken = self.start_command_form(ctx);
+                }
                 // Opening the derive-by-example form in the inspector's Operation section.
                 Request::Verb(verb)
                     if verb.as_str() == crate::by_example::DERIVE_BY_EXAMPLE_VERB =>
@@ -286,6 +296,17 @@ impl MeridianApp {
                 // every grid, as the Columns tab's example values are.
                 Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
                     taken = self.toggle_stored_values(ctx);
+                }
+                // The grid's cells on the clipboard, over a table or a step's preview.
+                Request::Verb(verb) if crate::grid_copy::COPY_VERBS.contains(&verb.as_str()) => {
+                    taken = self.copy_from_grid(ctx, verb.as_str());
+                }
+                // The marks on the grid's rows.
+                Request::Verb(verb) if crate::row_marks::MARK_VERBS.contains(&verb.as_str()) => {
+                    taken = self.mark_verb(ctx, verb.as_str());
+                }
+                Request::Verb(verb) if verb.as_str() == crate::versions::OPEN_PROTOCOL_VERSIONS => {
+                    taken = self.open_protocol_versions(ctx);
                 }
                 Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
                     taken = self.open_console_tab(ctx, verb.as_str());
@@ -349,6 +370,16 @@ impl MeridianApp {
                     );
                     if taken {
                         self.open_add_to_dashboard();
+                    }
+                }
+                // A paste is the window's: the clipboard's text comes back on a later frame.
+                Request::Verb(verb) if verb.as_str() == crate::paste_table::PASTE_TABLE => {
+                    taken = matches!(
+                        self.availability_of(crate::paste_table::PASTE_TABLE),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.ask_for_paste(ctx);
                     }
                 }
                 // The open places are the window's for the same reason.
@@ -780,7 +811,10 @@ impl MeridianApp {
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
                 StepEffect::Operation(_) => Some(Err((step.name.clone(), dir.clone()))),
-                StepEffect::Sql | StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
+                StepEffect::Sql
+                | StepEffect::Check { .. }
+                | StepEffect::Operator { .. }
+                | StepEffect::Command => None,
             }
         })();
         let (name, dir) = match found {
@@ -806,7 +840,7 @@ impl MeridianApp {
                 .ok()
                 .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
                 .and_then(|manifest| {
-                    let step = manifest.steps.iter().find(|s| s.name == name)?;
+                    let step = manifest.leaves().into_iter().find(|s| s.name == name)?;
                     std::fs::read_to_string(dir.join(step.sql.as_ref()?)).ok()
                 });
             self.step_sql_read = Some((name.clone(), dir.clone(), text));
@@ -851,12 +885,28 @@ impl MeridianApp {
         }
         let model = &self.protocol.doc.model;
         if self.charts.doc.is_removing(step) {
-            let read: Vec<String> = self
+            let remaining: Vec<String> = self
                 .charts
                 .doc
                 .removing_steps()
                 .into_iter()
-                .filter(|other| model.readers_of(other).iter().any(|r| r == step))
+                .filter(|other| other.as_str() != step)
+                .collect();
+            let remaining_set = model.expanded_removing(&remaining);
+            let step_scope = model.removal_scope_of(step, &remaining_set);
+            let read: Vec<String> = remaining
+                .iter()
+                .filter(|other| {
+                    let without_other: Vec<String> =
+                        remaining.iter().filter(|s| *s != *other).cloned().collect();
+                    let already = model.expanded_removing(&without_other);
+                    let other_scope = model.removal_scope_of(other, &already);
+                    model
+                        .readers_of_set(&other_scope)
+                        .iter()
+                        .any(|r| step_scope.contains(r))
+                })
+                .cloned()
                 .collect();
             if read.is_empty() {
                 self.notifications.dismiss(banner);
@@ -869,10 +919,13 @@ impl MeridianApp {
             }
             return;
         }
+        let removing: Vec<String> = self.charts.doc.removing_steps();
+        let already_removing = model.expanded_removing(&removing);
+        let scope = model.removal_scope_of(step, &already_removing);
         let readers: Vec<String> = model
-            .readers_of(step)
+            .readers_of_set(&scope)
             .into_iter()
-            .filter(|r| !self.charts.doc.is_removing(r))
+            .filter(|r| !already_removing.contains(r))
             .collect();
         if readers.is_empty() {
             self.notifications.dismiss(banner);

@@ -226,7 +226,7 @@ fn a_split_chart_offers_no_gesture_that_would_read_the_wrong_place() {
     let brush = "  - { select: intervalX, as: $brush }\nparams: { brush: { select: crossfilter } }";
     let whole = dots("", brush);
     let plot = &whole.plots[0];
-    assert!(plot.gesture.is_some() && plot.hover.is_some());
+    assert!(!plot.gestures.is_empty() && plot.hover.is_some());
     assert!(pan(&plot.scales, AxisLock::Both, 5.0, 0.0)
         .refused
         .is_empty());
@@ -234,7 +234,7 @@ fn a_split_chart_offers_no_gesture_that_would_read_the_wrong_place() {
 
     let split = dots("fx: g", brush);
     let plot = &split.plots[0];
-    assert!(plot.gesture.is_none() && plot.hover.is_none());
+    assert!(plot.gestures.is_empty() && plot.hover.is_none());
     let refused = pan(&plot.scales, AxisLock::Both, 5.0, 0.0).refused;
     assert_eq!(
         refused,

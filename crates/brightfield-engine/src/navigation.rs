@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use brightfield_sql::ir::SelectionPredicate;
-use brightfield_sql::navigation_filter_pass::NavigationFilterPass;
+use brightfield_sql::navigation_filter_pass::{AxisFilter, AxisKind, NavigationFilterPass};
 use brightfield_sql::passes::Pass;
 
 use crate::facts::positional_columns;
@@ -105,6 +105,43 @@ impl Session {
         &self.nav_extents
     }
 
+    /// Recompute per-mark navigated grid domain overrides from `self.nav_extents`
+    /// against the current `self.mark_index_map` and `self.spec`. Shared by
+    /// [`Session::set_navigation_extent`] and [`Session::read_source_facts`] so
+    /// spec reloads never retain stale mark indices or column bindings
+    /// (`reload_spec_recomputes_nav_domains_for_reindexed_marks`).
+    pub(crate) fn compute_nav_domains(
+        &self,
+    ) -> std::collections::BTreeMap<
+        usize,
+        (
+            Option<brightfield_sql::lower::DomainBounds>,
+            Option<brightfield_sql::lower::DomainBounds>,
+        ),
+    > {
+        let mut out = std::collections::BTreeMap::new();
+        let mark_count = self.mark_index_map.len();
+        for index in 0..mark_count {
+            let Some(plot) = self.mark_plot_path(index) else {
+                continue;
+            };
+            let Some(active) = self.nav_extents.get(&plot) else {
+                continue;
+            };
+            let (x_col, y_col) = self.positional_column_names(index);
+            let axis_bounds = |a: Option<&AxisExtent>, col: Option<&String>| {
+                a.filter(|a| col.is_some_and(|c| *c == a.column))
+                    .and_then(|a| brightfield_sql::lower::DomainBounds::new(a.min, a.max))
+            };
+            let nx = axis_bounds(active.x.as_ref(), x_col.as_ref());
+            let ny = axis_bounds(active.y.as_ref(), y_col.as_ref());
+            if nx.is_some() || ny.is_some() {
+                out.insert(index, (nx, ny));
+            }
+        }
+        out
+    }
+
     /// Hold `plot` at `extent` from now on, WITHOUT re-querying.
     ///
     /// A full extent removes the entry outright rather than storing an empty
@@ -116,11 +153,13 @@ impl Session {
     /// cannot serve a stale batch, and returning to a previous extent (zoom out
     /// to where you were) is a cache hit rather than a re-scan.
     pub fn set_navigation_extent(&mut self, plot: &str, extent: NavigationExtent) {
+        self.axis_kinds.get_mut().retain(|_, kind| kind.is_some());
         if extent.is_full() {
             self.nav_extents.remove(plot);
         } else {
             self.nav_extents.insert(plot.to_string(), extent);
         }
+        self.source_facts.nav_domains = self.compute_nav_domains();
     }
 
     /// Hold `plot` at `extent` and re-query the marks that plot draws.
@@ -180,10 +219,10 @@ impl Session {
     /// `rule` or `hexgrid` sibling with no positional column of its own is
     /// skipped rather than filtered on a column it never selected.
     ///
-    /// A bar that stacks its rows takes no extent on its value axis. The
+    /// A bar, a waffle or an area that stacks its rows takes no extent on its value axis. The
     /// extent there is a range of totals, and the column holds the rows the
     /// totals are made of, so a filter on it would take rows out of the stack
-    /// it is a view of. The scale crops the bar instead.
+    /// it is a view of. The scale crops the mark instead.
     pub(super) fn navigation_passes(&self, index: usize) -> Vec<Box<dyn Pass>> {
         match self.navigation_pass(index) {
             Some(pass) => vec![Box::new(pass)],
@@ -199,26 +238,83 @@ impl Session {
             .and_then(|plot| self.nav_extents.get(&plot))?;
         let (mut x_col, mut y_col) = self.positional_column_names(index);
         if let Some(mark) = brightfield_sql::emit::collect_marks(&self.spec).get(index) {
-            if brightfield_spec::analysis::stacked_bar(mark).is_some() {
-                match mark.kind.band_aggregate_axes() {
-                    Some(("x", _)) => x_col = None,
-                    _ => y_col = None,
-                }
+            // Literal marks (`data: [...]`, `hexgrid`, or `frame`) carry no
+            // filtered table rows, so navigation passes never touch or decline them.
+            if matches!(mark.data, Some(brightfield_spec::ast::MarkData::Inline(_)))
+                || matches!(
+                    mark.kind,
+                    brightfield_spec::vocab::MarkKind::Hexgrid
+                        | brightfield_spec::vocab::MarkKind::Frame
+                )
+            {
+                return None;
+            }
+            match brightfield_spec::analysis::stacked_axis(mark, Some(&self.param_state)) {
+                Some("x") => x_col = None,
+                Some(_) => y_col = None,
+                None => {}
             }
         }
-        fn axis<'a>(
-            a: Option<&'a AxisExtent>,
-            col: Option<&String>,
-        ) -> Option<(&'a str, f64, f64)> {
-            a.filter(|a| col.is_some_and(|c| *c == a.column))
-                .map(|a| (a.column.as_str(), a.min, a.max))
+        let filters: Vec<AxisFilter> = [(extent.x.as_ref(), x_col), (extent.y.as_ref(), y_col)]
+            .into_iter()
+            .filter_map(|(axis, column)| {
+                let axis = axis.filter(|axis| column.is_some_and(|c| c == axis.column))?;
+                Some(AxisFilter {
+                    column: axis.column.clone(),
+                    min: axis.min,
+                    max: axis.max,
+                    kind: self.axis_kind(index, &axis.column),
+                })
+            })
+            .collect();
+        (!filters.is_empty()).then(|| NavigationFilterPass::new(filters))
+    }
+
+    /// What `column` of the mark at `index` holds, as DuckDB describes the
+    /// mark's own query at full extent. The drawn scale is not asked: it does
+    /// not say whether a time carries a zone, and a plot panned past its rows
+    /// draws a plain number axis. A query DuckDB cannot describe is taken as
+    /// numbers until the next gesture, which asks again: a remote file may
+    /// answer then, and a repaint in between asks nothing.
+    fn axis_kind(&self, index: usize, column: &str) -> AxisKind {
+        let Ok(query) = brightfield_sql::emit::emit_query_keyed(
+            &self.spec,
+            index,
+            Some(&self.param_state),
+            None,
+            &[],
+            None,
+            &self.source_facts,
+        ) else {
+            return AxisKind::Number;
+        };
+        let key = (query.sql, column.to_string());
+        if let Some(known) = self.axis_kinds.borrow().get(&key) {
+            return known.unwrap_or_default();
         }
-        let x = axis(extent.x.as_ref(), x_col.as_ref());
-        let y = axis(extent.y.as_ref(), y_col.as_ref());
-        if x.is_none() && y.is_none() {
-            return None;
+        let held = self.conn.query_row(
+            &format!(
+                "SELECT column_type FROM (DESCRIBE {}) WHERE column_name = ?",
+                key.0
+            ),
+            [column],
+            |row| row.get::<_, String>(0),
+        );
+        let kind = match held {
+            Ok(held) if held == "DATE" || held.starts_with("TIMESTAMP") => Some(AxisKind::Time {
+                zoned: held.contains("TIME ZONE"),
+            }),
+            Ok(_) | Err(duckdb::Error::QueryReturnedNoRows) => Some(AxisKind::Number),
+            Err(_) => None,
+        };
+        let mut known = self.axis_kinds.borrow_mut();
+        // A param moved while a plot is held in view writes a query of its own
+        // each time.
+        if known.len() >= 64 {
+            known.clear();
         }
-        Some(NavigationFilterPass::from_extents(x, y))
+        known.insert(key, kind);
+        kind.unwrap_or_default()
     }
 
     /// The marks of `plot` whose navigation extent could not be applied, and
@@ -257,9 +353,10 @@ impl Session {
                 let plan = brightfield_sql::emit::plan_for_mark_keyed(
                     &self.spec,
                     index,
+                    Some(&self.param_state),
                     selections_ref,
                     self.sample,
-                    &self.geometry_keys,
+                    &self.source_facts,
                 )
                 .ok()?;
                 let axes = pass.declined(&plan);
@@ -316,6 +413,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use duckdb::arrow::array::Int64Array;
+
     use crate::tests::parse_and_analyse;
     use crate::Engine;
 
@@ -339,6 +438,32 @@ mod tests {
             batches.iter().any(|b| b.column_by_name("k").is_some()),
             "the param column must survive navigation"
         );
+    }
+
+    /// A zoom along a stack is over its totals, so it takes no rows out of a
+    /// waffle with no categories, whose rows are one stack. A dot's rows stand
+    /// where their values are, and are narrowed.
+    #[test]
+    fn a_zoom_along_a_waffle_with_no_categories_keeps_its_rows() {
+        let rows = |mark: &str, channel: &str| {
+            let yaml = format!(
+                "data:\n  t:\n    - {{ n: 30 }}\n    - {{ n: 55 }}\n    - {{ n: 12 }}\n\
+                 plot:\n  - {{ mark: {mark}, data: {{ from: t }}, {channel}: n }}\n"
+            );
+            let (spec, analysis) = parse_and_analyse(&yaml);
+            let engine = Engine::new();
+            let mut session = engine.load_spec(spec, analysis, None).unwrap().session;
+            let extent = Some(("n", 50.0, 97.0));
+            let results = match channel {
+                "x" => session.update_extent(extent, None),
+                _ => session.update_extent(None, extent),
+            };
+            let batches = results[0].1.as_ref().expect("the mark is read");
+            batches.iter().map(|b| b.num_rows()).sum::<usize>()
+        };
+        assert_eq!(rows("waffleY", "y"), 3);
+        assert_eq!(rows("waffleX", "x"), 3);
+        assert_eq!(rows("dot", "y"), 1);
     }
 
     // --- (nav): update_extent with navigation filter ---
@@ -372,6 +497,91 @@ plot:
         let (idx, result) = &results[0];
         assert_eq!(*idx, 0);
         assert!(result.is_ok(), "dot mark should succeed via SimpleLowerer");
+    }
+
+    /// The frame is in UTC, so the rows under it are too, wherever the reader
+    /// is.
+    #[test]
+    fn a_pan_over_times_with_a_zone_reads_the_hours_in_view() {
+        let yaml = "
+data:
+  t:
+    query: SELECT CAST((TIMESTAMP '2024-01-01' + INTERVAL (i) HOUR)::VARCHAR || '+00' AS TIMESTAMPTZ) AS at, i AS v FROM range(48) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: at, y: v }
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        session
+            .conn
+            .execute_batch("SET TimeZone = 'Australia/Sydney'")
+            .unwrap();
+        let hour = |h: f64| 1_704_067_200_000_000.0 + h * 3_600_000_000.0;
+        let results = session.update_extent(Some(("at", hour(10.0), hour(14.0))), None);
+        let batches = results[0].1.as_ref().expect("the dots draw");
+        let hours: Vec<i64> = batches
+            .iter()
+            .flat_map(|batch| {
+                let held = batch.column_by_name("v").unwrap();
+                let held = held.as_any().downcast_ref::<Int64Array>().unwrap();
+                held.values().to_vec()
+            })
+            .collect();
+        assert_eq!(hours, [10, 11, 12, 13, 14]);
+    }
+
+    /// A table that cannot be read for one gesture, as a remote file may not
+    /// be, does not leave its dates compared as numbers from then on.
+    #[test]
+    fn a_pan_that_could_not_ask_what_an_axis_holds_asks_again() {
+        let yaml = "
+data:
+  t:
+    query: SELECT DATE '2024-01-01' + i::INTEGER AS d, i AS v FROM range(10) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: d, y: v }
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let kind: String = session
+            .conn
+            .query_row(
+                "SELECT table_type FROM information_schema.tables WHERE table_name = 't'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let kind = if kind == "VIEW" { "VIEW" } else { "TABLE" };
+        let day = |d: f64| 1_704_067_200_000_000.0 + d * 86_400_000_000.0;
+        let pan = |session: &mut crate::Session| {
+            session
+                .update_extent(Some(("d", day(2.0), day(4.0))), None)
+                .remove(0)
+                .1
+        };
+        session
+            .conn
+            .execute_batch(&format!("ALTER {kind} t RENAME TO away"))
+            .unwrap();
+        pan(&mut session).expect_err("the table is away");
+        let unanswered = |session: &crate::Session| {
+            let known = session.axis_kinds.borrow();
+            known.values().filter(|kind| kind.is_none()).count()
+        };
+        assert_eq!(unanswered(&session), 1, "a repaint does not ask again");
+        session
+            .conn
+            .execute_batch(&format!("ALTER {kind} away RENAME TO t"))
+            .unwrap();
+        let batches = pan(&mut session).expect("the days draw");
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+        assert_eq!(unanswered(&session), 0);
     }
 
     #[test]
@@ -443,5 +653,108 @@ plot:
         // With None/None, should behave like execute_all (no filter).
         let results = session.update_extent(None, None);
         assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn reload_spec_recomputes_nav_domains_for_reindexed_marks() {
+        use super::{AxisExtent, NavigationExtent};
+
+        let initial = r#"
+data:
+  pts:
+    - { px: 20.0, py: 20.0 }
+    - { px: 130.0, py: 50.0 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let (spec, analysis) = parse_and_analyse(initial);
+        let engine = Engine::new();
+        let mut session = engine.load_spec(spec, analysis, None).unwrap().session;
+        session.set_navigation_extent(
+            "root",
+            NavigationExtent {
+                x: Some(AxisExtent {
+                    column: "px".to_string(),
+                    min: 50.0,
+                    max: 150.0,
+                }),
+                y: None,
+            },
+        );
+        let sql0 = session.emitted_sql_for_mark(0).expect("raster sql");
+        assert!(sql0.contains("CAST(150.0 AS DOUBLE)"), "got: {sql0}");
+
+        // Reload with a leading text mark so the raster shifts from mark 0 to mark 1.
+        let reloaded = r#"
+data:
+  pts:
+    - { px: 20.0, py: 20.0 }
+    - { px: 130.0, py: 50.0 }
+plot:
+  - mark: text
+    data: [{ label: Hi }]
+    text: label
+    frameAnchor: top-left
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let (spec2, analysis2) = parse_and_analyse(reloaded);
+        session.reload_spec(spec2, analysis2);
+        let sql1 = session.emitted_sql_for_mark(1).expect("shifted raster sql");
+        assert!(
+            sql1.contains("CAST(150.0 AS DOUBLE)"),
+            "shifted raster at index 1 must keep navigated bounds: {sql1}"
+        );
+        assert!(
+            !session.source_facts.nav_domains.contains_key(&0),
+            "stale index 0 entry must be dropped after reload"
+        );
+    }
+
+    /// A pixel grid whose plot writes its ends is asked for again over the view,
+    /// so nothing says it still covers rows outside. Without written ends it
+    /// does cover them, and is named.
+    #[test]
+    fn a_pixel_grid_over_written_ends_follows_the_view() {
+        use super::{AxisExtent, NavigationExtent};
+
+        for mark in ["rasterTile", "denseLine"] {
+            for (ends, declined) in [
+                ("xDomain: [0, 100]\nyDomain: [0, 100]\n", vec![]),
+                ("xDomain: [0, 100]\n", vec!["py"]),
+                ("", vec!["px", "py"]),
+            ] {
+                let (spec, analysis) = parse_and_analyse(&format!(
+                    "data:\n  pts:\n    - {{ px: 20.0, py: 20.0 }}\n    - {{ px: 90.0, py: 50.0 }}\n\
+                     plot:\n  - mark: {mark}\n    data: {{ from: pts }}\n    x: px\n    y: py\n{ends}"
+                ));
+                let mut session = Engine::new()
+                    .load_spec(spec, analysis, None)
+                    .unwrap()
+                    .session;
+                session.set_navigation_extent(
+                    "root",
+                    NavigationExtent {
+                        x: Some(AxisExtent::new("px", 10.5, 60.0)),
+                        y: Some(AxisExtent::new("py", 5.0, 40.0)),
+                    },
+                );
+                let axes: Vec<String> = session
+                    .declined_navigation("root")
+                    .into_iter()
+                    .flat_map(|mark| mark.axes)
+                    .collect();
+                assert_eq!(axes, declined, "{mark} with {ends:?}");
+            }
+        }
     }
 }

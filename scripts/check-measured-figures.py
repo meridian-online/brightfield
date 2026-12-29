@@ -1742,6 +1742,37 @@ def self_test() -> int:
     return 0
 
 
+def _bump_tenth(value: str) -> str:
+    return str(decimal.Decimal(value) + decimal.Decimal("0.1"))
+
+
+def _mutate_first_measured_median(doc: str) -> str:
+    heading = doc.find("## Measured")
+    start = heading if heading != -1 else 0
+    match = re.search(r"\*\*(\d+\.\d)\s*ms\*\*", doc[start:])
+    if not match:
+        return doc
+    lo = start + match.start(1)
+    hi = start + match.end(1)
+    return doc[:lo] + _bump_tenth(match.group(1)) + doc[hi:]
+
+
+def _mutate_readme_cubed_lo(readme: str) -> str:
+    match = README_PAIR.search(readme)
+    if not match:
+        return readme
+    bumped = _bump_tenth(match.group("cubed_lo"))
+    return readme[: match.start("cubed_lo")] + bumped + readme[match.end("cubed_lo") :]
+
+
+def _mutate_sampled_ratio_100k(doc: str) -> str:
+    match = SAMPLED_RATIO_CLAIM.search(doc)
+    if not match:
+        return doc
+    bumped = _bump_tenth(match.group("ratio_100k"))
+    return doc[: match.start("ratio_100k")] + bumped + doc[match.end("ratio_100k") :]
+
+
 def _end_to_end_self_test() -> int:
     """The exit codes `main` returns, over a copy of this checkout.
 
@@ -1758,16 +1789,25 @@ def _end_to_end_self_test() -> int:
     readme = (root / README).read_text()
     cases = [
         ("this checkout, unmodified", doc, readme, 0),
-        ("one median off by a tenth", doc.replace("**5.1 ms**", "**5.2 ms**"), readme, 1),
+        ("one median off by a tenth", _mutate_first_measured_median(doc), readme, 1),
         ("the Measured heading renamed", doc.replace("## Measured", "## Timings"), readme, 2),
         (
             "README cubed range off by a tenth",
             doc,
-            readme.replace("0.6 to 5.8 ms", "0.5 to 5.8 ms"),
+            _mutate_readme_cubed_lo(readme),
             1,
         ),
         ("README missing", doc, None, 2),
     ]
+    if SAMPLED_RATIO_CLAIM.search(doc):
+        cases.append(
+            (
+                "sampled-brush 10^7 vs 10^5 ratio off by a tenth",
+                _mutate_sampled_ratio_100k(doc),
+                readme,
+                1,
+            )
+        )
     failures = 0
     for name, doc_text, readme_text, expected in cases:
         if expected and doc_text == doc and readme_text == readme:

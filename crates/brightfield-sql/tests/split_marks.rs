@@ -67,6 +67,19 @@ fn a_mark_kept_out_of_the_split_emits_what_it_did() {
     assert_ne!(sql(&format!("{plain}, fx: year"), ""), whole);
 }
 
+/// The same of a histogram, whose `fx` would otherwise divide its stack.
+#[test]
+fn a_histogram_kept_out_of_the_split_is_stacked_whole() {
+    for fx in ["year", "{ sql: 'year % 2' }"] {
+        let plain = "mark: rectY, x: { bin: a }, y: { count: }, stroke: kind";
+        assert_eq!(
+            sql(&format!("{plain}, fx: {fx}, facet: null"), ""),
+            sql(plain, "")
+        );
+        assert_ne!(sql(&format!("{plain}, fx: {fx}"), ""), sql(plain, ""));
+    }
+}
+
 #[test]
 fn a_bar_split_by_its_own_category_is_grouped_by_it_once() {
     let bar = sql("mark: barY, x: site, y: { sum: load }, fx: site", "");

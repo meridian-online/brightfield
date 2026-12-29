@@ -1,19 +1,21 @@
 //! Dot mark renderer (`dot`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Circle};
-use peniko::{Color, Fill};
+use kurbo::Circle;
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{
     anchor_scale, diverging_scale, diverging_stops, merge_linear_scale, ColourScale, Scale,
     ScaleSet, SequentialScheme,
 };
 
+use super::outline::{augment_stroke_ramp, is_filled, ring_stroke, Outline};
 use super::{
     apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_position,
-    FillColour, HighlightState, Interpolation, MarkOpacity, MarkRenderer, Projection, DOT_RADIUS,
+    FillColour, HighlightState, Interpolation, MarkRenderer, Projection, DOT_RADIUS,
 };
 
 /// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
@@ -21,7 +23,7 @@ use super::{
 /// read as numbers or has no `Channel::R` scale (for example a text column, a
 /// missing column, or an unaggregated `{count:}`), falls back to `DOT_RADIUS`
 /// so the layer still draws instead of disappearing.
-enum DotRadius<'a> {
+pub(super) enum DotRadius<'a> {
     Constant(f64),
     Scaled {
         values: Vec<Option<f64>>,
@@ -30,7 +32,7 @@ enum DotRadius<'a> {
 }
 
 impl<'a> DotRadius<'a> {
-    fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(super) fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         if let Some(col) = channel_map.get(Channel::R) {
             if let (Some(values), Some(scale)) = (column_as_f64(batch, col), scales.get(Channel::R))
             {
@@ -44,7 +46,7 @@ impl<'a> DotRadius<'a> {
         Self::Constant(DOT_RADIUS)
     }
 
-    fn radius(&self, row: usize) -> Option<f64> {
+    pub(super) fn radius(&self, row: usize) -> Option<f64> {
         let r = match self {
             Self::Constant(r) => *r,
             Self::Scaled { values, scale } => {
@@ -58,7 +60,7 @@ impl<'a> DotRadius<'a> {
         (r.is_finite() && r > 0.0).then_some(r)
     }
 
-    fn is_channel(&self) -> bool {
+    pub(super) fn is_channel(&self) -> bool {
         matches!(self, Self::Scaled { .. })
     }
 }
@@ -75,7 +77,7 @@ impl<'a> DotRadius<'a> {
 /// has no work to do on a projected axis. `None` means the row does not draw —
 /// either a coordinate is missing, or the projection has no position for it (see
 /// [`Projection::project`]).
-fn dot_position(
+pub(super) fn dot_position(
     projection: Option<Projection>,
     x_scale: &Scale,
     y_scale: &Scale,
@@ -292,7 +294,55 @@ pub struct DotRenderer {
     pub colour_scale: ColourScale,
 }
 
+/// Widen a mark's linear X and Y domains so a unit is as long on both, for a
+/// mark that asked for equal aspect or is drawn through a projection. Any other
+/// mark's are left alone.
+pub(super) fn fit_to_frame(
+    scales: &mut ScaleSet,
+    channel_map: &ChannelMap,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+) {
+    // A projected mark aspect-fits for the same reason an equal-aspect one
+    // does, and by the same arithmetic: the difference is the UNITS its
+    // domains are already in, which `infer_scales` decided — degrees for an
+    // equal-aspect mark, the projection's planar units for a projected one
+    // (`project_positional_domains`). Neither may be true of the other, and
+    // `ChannelMap::equal_aspect` is what guarantees it: it answers `false`
+    // whenever a projection is set, so a mark that wrote both takes this
+    // branch once, through the projection, rather than widening degrees
+    // against projected units.
+    if !(channel_map.equal_aspect() || channel_map.projection().is_some()) {
+        return;
+    }
+    let (
+        Some(Scale::Linear {
+            domain_min: x0,
+            domain_max: x1,
+            ..
+        }),
+        Some(Scale::Linear {
+            domain_min: y0,
+            domain_max: y1,
+            ..
+        }),
+    ) = (scales.get(Channel::X), scales.get(Channel::Y))
+    else {
+        // No linear pair to fit — a table with nothing bound on one axis
+        // draws nothing either way, and there is no bbox to widen.
+        return;
+    };
+    let bbox = (*x0, *x1, *y0, *y1);
+    let ((nx0, nx1), (ny0, ny1)) = aspect_fit_domains(bbox, x_range, y_range);
+    merge_linear_scale(scales, Channel::X, nx0, nx1, x_range);
+    merge_linear_scale(scales, Channel::Y, ny0, ny1, y_range);
+}
+
 impl MarkRenderer for DotRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     /// Build the fill ramp a number-column fill paints along
     /// (`DotRenderer::augment_fill_ramp`), then equal-aspect the X/Y domains
     /// when the mark asked for it
@@ -319,39 +369,8 @@ impl MarkRenderer for DotRenderer {
         y_range: (f64, f64),
     ) {
         Self::augment_fill_ramp(self.scheme, self.colour_scale, scales, batch, channel_map);
-        // A projected mark aspect-fits for the same reason an equal-aspect one
-        // does, and by the same arithmetic: the difference is the UNITS its
-        // domains are already in, which `infer_scales` decided — degrees for an
-        // equal-aspect mark, the projection's planar units for a projected one
-        // (`project_positional_domains`). Neither may be true of the other, and
-        // `ChannelMap::equal_aspect` is what guarantees it: it answers `false`
-        // whenever a projection is set, so a mark that wrote both takes this
-        // branch once, through the projection, rather than widening degrees
-        // against projected units.
-        if !(channel_map.equal_aspect() || channel_map.projection().is_some()) {
-            return;
-        }
-        let (
-            Some(Scale::Linear {
-                domain_min: x0,
-                domain_max: x1,
-                ..
-            }),
-            Some(Scale::Linear {
-                domain_min: y0,
-                domain_max: y1,
-                ..
-            }),
-        ) = (scales.get(Channel::X), scales.get(Channel::Y))
-        else {
-            // No linear pair to fit — a table with nothing bound on one axis
-            // draws nothing either way, and there is no bbox to widen.
-            return;
-        };
-        let bbox = (*x0, *x1, *y0, *y1);
-        let ((nx0, nx1), (ny0, ny1)) = aspect_fit_domains(bbox, x_range, y_range);
-        merge_linear_scale(scales, Channel::X, nx0, nx1, x_range);
-        merge_linear_scale(scales, Channel::Y, ny0, ny1, y_range);
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        fit_to_frame(scales, channel_map, x_range, y_range);
     }
 
     fn render(
@@ -395,7 +414,9 @@ impl MarkRenderer for DotRenderer {
         let fill = NumberFill::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
         let radius = DotRadius::of(scales, channel_map, batch);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, ring_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let n = batch.num_rows();
         let mut draw_order: Vec<(usize, f64)> = (0..n)
             .filter_map(|i| Some((i, radius.radius(i)?)))
@@ -419,9 +440,16 @@ impl MarkRenderer for DotRenderer {
                 Some(fill) => fill.colour(i),
                 None => fill_colour.resolve(i),
             };
-            let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
             let circle = Circle::new((px, py), r);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
+            paint.draw(
+                scene,
+                i,
+                &circle,
+                filled.then(|| apply_highlight(colour, i, highlight)),
+                outline
+                    .as_ref()
+                    .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+            );
         }
     }
 
@@ -473,7 +501,9 @@ impl MarkRenderer for DotRenderer {
         let fill = NumberFill::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
         let radius = DotRadius::of(scales, channel_map, batch);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, ring_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let n = batch.num_rows();
         let mut draw_order: Vec<(usize, f64)> = (0..n)
             .filter_map(|i| Some((i, radius.radius(i)?)))
@@ -506,9 +536,16 @@ impl MarkRenderer for DotRenderer {
                 Some(fill) => fill.colour(i),
                 None => fill_colour.resolve(i),
             };
-            let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
             let circle = Circle::new((px, py), r);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
+            paint.draw(
+                scene,
+                i,
+                &circle,
+                filled.then(|| apply_highlight(colour, i, highlight)),
+                outline
+                    .as_ref()
+                    .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+            );
         }
     }
 }

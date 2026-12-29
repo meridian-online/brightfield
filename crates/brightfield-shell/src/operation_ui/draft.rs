@@ -128,8 +128,8 @@ pub fn draft_model(
     let parsed = brightfield_protocol::parse_manifest_str(&text)
         .map_err(|e| format!("the draft's manifest did not read back: {e}"))?;
     let step = parsed
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .find(|step| step.name == name)
         .ok_or_else(|| format!("arc recorded no step for {name}"))?;
     let path = step

@@ -95,14 +95,14 @@ pub use behavior::PaneChrome;
 pub use chrome::StatusCentre;
 pub use item::{Handled, Item, ItemCtx, ItemId, ItemMap, PaneKey, Request};
 pub use persist::{
-    DirtyTracker, GridSort, LoadOutcome, Recent, SavedLayout, SortField, WindowGeometry,
-    RECENTS_KEPT,
+    at_least_min_window_size, DirtyTracker, GridSort, LoadOutcome, Recent, SavedLayout, SortField,
+    WindowGeometry, MIN_WINDOW_SIZE, RECENTS_KEPT,
 };
 pub use registry::{audit, window_tree, DockSide, ItemRegistry, ItemSpec, Slot};
 pub use shell::{ModalOutcome, ModalView, StatusItem, ToolbarItem, WorkspaceCtx, WorkspaceView};
 pub use subject::{
-    Action, Affordance, Crumb, Dirty, EmptyState, HideAffordance, Icon, RunState, StatusEntry,
-    StatusSide, Subject, Tone, ToolbarEntry, ToolbarLocation, Verb,
+    Action, Affordance, Crumb, Dirty, EmptyState, HideAffordance, Icon, RunState, StatusControl,
+    StatusEntry, StatusSide, Subject, Tone, ToolbarEntry, ToolbarLocation, Verb,
 };
 pub use workspace::Workspace;
 

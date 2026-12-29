@@ -469,6 +469,10 @@ fn a_failed_run_in_the_model_pane_says_so_in_a_toast() {
     let shop = shop_folder(&root, "shop_broken");
     win.app.open_queue().push(OpenRequest::Path(shop.clone()));
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+        win.settle();
+    }
     win.app
         .model_pane_mut()
         .expect("the folder opens into the model pane")
@@ -496,6 +500,10 @@ fn run_in_the_model_pane_is_the_protocols_run_and_a_reopen_keeps_it_fresh() {
         .open_queue()
         .push(OpenRequest::Path(shop_folder(&root, "shop")));
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+        win.settle();
+    }
     win.app
         .model_pane_mut()
         .expect("the folder opens into the model pane")
@@ -953,7 +961,7 @@ fn door_tree_surface(mode: Mode, name: &str) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 /// The door over the fixed tree with two of its Protocols in Recents, so both halves and their
@@ -1000,7 +1008,7 @@ fn door_tree_with_recents_surface(mode: Mode, name: &str) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 #[test]

@@ -8,12 +8,13 @@ use brightfield_workbench::channel::ShelfChannel;
 
 use super::settings::{
     end_number, end_text, format_specifier, log_refusal, opacity_number, pivot_number, row_key,
-    size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, Ends, Number,
-    RowEdit, RowStep, SettingRow, SettingValue, DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT,
-    NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW,
-    TITLE_NEEDS_TEXT, TITLE_ROW,
+    size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, Ends,
+    FormatPreferenceOffer, Number, RowEdit, RowStep, SettingRow, SettingValue, DOMAIN_ROW,
+    FORMAT_ROW, LEGEND_ROW, LOG_CANNOT, NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW,
+    SIZE_ROW, STEPS_ROW, SUMMARY_ROW, TITLE_NEEDS_TEXT, TITLE_ROW,
 };
 use super::{chord_token, key_token, shelf_keys, ShelfChannels, UNDO};
+use crate::column_mark::ColumnMarkIndex;
 use crate::shelf_edit::{default_marks, ListMark};
 
 // ---------------------------------------------------------------------------
@@ -84,6 +85,9 @@ pub enum ListReport {
     /// open: the window drops any preview, while the status band derives its
     /// refusal line each frame from the open field.
     Refused(String),
+    /// The explorer accepted the offer beneath the format row to keep the
+    /// axis's format specifier as the column's recorded preference.
+    PreferFormat(FormatPreferenceOffer),
 }
 
 /// Which of its three states a channel's list is in: the table's columns, the
@@ -196,6 +200,9 @@ pub struct ColumnList {
     /// jumping to whichever row shifted into its slot
     /// (`stepping_a_set_row_to_auto_keeps_it_under_the_cursor_until_moved`).
     pub(super) set_pinned: Option<(ShelfChannel, &'static str)>,
+    /// Shared column marks for the table's columns, so the picker draws the
+    /// same glyph and colour kind as the grid and Column Explorer.
+    pub(super) column_marks: ColumnMarkIndex,
     /// The open field of a typed row, which has the keys while it is open.
     pub(super) field: Option<RowField>,
     /// The channel that owns the row whose field is open.
@@ -222,11 +229,18 @@ impl ColumnList {
             row: None,
             set_row: None,
             set_pinned: None,
+            column_marks: ColumnMarkIndex::new(),
             field: None,
             field_channel: None,
         };
         list.cursor = list.held();
         list
+    }
+
+    /// Hand the list the table's [`ColumnMarkIndex`] so column rows paint
+    /// their shared glyph and kind colour.
+    pub fn set_column_marks(&mut self, marks: ColumnMarkIndex) {
+        self.column_marks = marks;
     }
 
     /// Hand the list every Mosaic mark judged against the plot on the shelf.
@@ -502,10 +516,28 @@ impl ColumnList {
     /// query put it. Reports nothing: the page is already drawn from the
     /// channels the list was handed.
     pub fn rebind(&mut self, channels: ShelfChannels) {
-        self.channels = channels;
+        self.take_channels(channels);
         if self.query.is_empty() {
             self.cursor = self.held();
             self.scroll = true;
+        }
+    }
+
+    /// Whether the band draws a cell for `channel`.
+    fn has_cell(&self, channel: ShelfChannel) -> bool {
+        self.channels.cells().contains(&channel)
+    }
+
+    /// Hold `channels`. A list open on a cell the mark no longer has goes to
+    /// the mark's, as [`super::ShelfBand::set_channels`] puts the band.
+    fn take_channels(&mut self, channels: ShelfChannels) {
+        self.channels = channels;
+        if !self.has_cell(self.channel) {
+            self.channel = ShelfChannel::Mark;
+            self.tab = ListTab::Columns;
+            self.query.clear();
+            self.querying = false;
+            self.cursor = self.held();
         }
     }
 
@@ -528,7 +560,7 @@ impl ColumnList {
             .is_marks()
             .then(|| self.cursor.and_then(|i| self.marks.get(i)).map(|m| m.kind))
             .flatten();
-        self.channels = channels;
+        self.take_channels(channels);
         if let Some(settings) = settings {
             self.set_settings(settings);
         }
@@ -1320,9 +1352,9 @@ impl ColumnList {
             .channel
             .index()
             .checked_add_signed(by)
-            .and_then(|i| ShelfChannel::ALL.get(i));
+            .and_then(|i| self.channels.cells().get(i).copied());
         if let Some(to) = to {
-            self.go_to(*to, true, out);
+            self.go_to(to, true, out);
         }
     }
 
@@ -1356,6 +1388,12 @@ impl ColumnList {
             "go-to-x-cell" => self.go_to(ShelfChannel::X, false, out),
             "go-to-y-cell" => self.go_to(ShelfChannel::Y, false, out),
             "go-to-colour-cell" => self.go_to(ShelfChannel::Colour, false, out),
+            "go-to-label-cell" if self.has_cell(ShelfChannel::Label) => {
+                self.go_to(ShelfChannel::Label, false, out);
+            }
+            "go-to-size-cell" if self.has_cell(ShelfChannel::Size) => {
+                self.go_to(ShelfChannel::Size, false, out);
+            }
             UNDO => out.push(ListReport::Undo),
             _ => return false,
         }

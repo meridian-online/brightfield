@@ -17,7 +17,7 @@
 //!   when a Protocol opened that needs a large pack it does not have: it names the pack and its
 //!   size, and its Download & run asks with the same sheet. Opening a Protocol never downloads and
 //!   never raises a sheet.
-//! - [`DownloadProgress`] is what the title band's activity area says while packs download.
+//! - [`DownloadProgress`] is what the title band's progress readout says while packs download.
 
 use std::path::PathBuf;
 

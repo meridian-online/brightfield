@@ -178,15 +178,40 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         QueryPlan::Singleton { columns } => {
             format!("SELECT {}", columns.join(", "))
         }
+        QueryPlan::InlineRows { columns, rows } => {
+            let quoted_cols: Vec<String> = columns.iter().map(|c| quoted_name(c)).collect();
+            let value_rows: Vec<String> = rows
+                .iter()
+                .map(|vals| format!("({})", vals.join(", ")))
+                .collect();
+            format!(
+                "SELECT * FROM (VALUES {}) AS _i({})",
+                value_rows.join(", "),
+                quoted_cols.join(", ")
+            )
+        }
         QueryPlan::Filter { input, predicate } => {
             let inner = render_query(input, bindings);
             let pred_sql = render_predicate(predicate, bindings);
-            format!("SELECT * FROM ({inner}) AS _f WHERE {pred_sql}")
+            let alias = relation_alias("_f", [pred_sql.as_str()]);
+            format!("SELECT * FROM ({inner}) AS {alias} WHERE {pred_sql}")
         }
         QueryPlan::Projection { input, columns } => {
             let inner = render_query(input, bindings);
             let cols = columns.join(", ");
-            format!("SELECT {cols} FROM ({inner}) AS _p")
+            let alias = relation_alias("_p", [cols.as_str()]);
+            format!("SELECT {cols} FROM ({inner}) AS {alias}")
+        }
+        QueryPlan::Compute { input, columns, .. } => {
+            // A bare table is named in place, so a scan of it stays a scan.
+            let from = match &**input {
+                QueryPlan::Source { table } => quoted_name(table),
+                other => format!("({})", render_query(other, bindings)),
+            };
+            format!(
+                "SELECT source.*, {} FROM {from} AS source",
+                columns.join(", ")
+            )
         }
         QueryPlan::Aggregation {
             input,
@@ -203,7 +228,8 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
             // DuckDB positional GROUP BY
             let positions: Vec<String> = (1..=group_by.len()).map(|i| i.to_string()).collect();
             let group = positions.join(", ");
-            format!("SELECT {select} FROM ({inner}) AS _a GROUP BY {group}")
+            let alias = relation_alias("_a", [select.as_str()]);
+            format!("SELECT {select} FROM ({inner}) AS {alias} GROUP BY {group}")
         }
         QueryPlan::AggregateScalar { input, aggregates } => {
             let inner = render_query(input, bindings);
@@ -212,7 +238,8 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 .map(ToString::to_string)
                 .collect::<Vec<String>>()
                 .join(", ");
-            format!("SELECT {select} FROM ({inner}) AS _as")
+            let alias = relation_alias("_as", [select.as_str()]);
+            format!("SELECT {select} FROM ({inner}) AS {alias}")
         }
         QueryPlan::Bin {
             input,
@@ -287,9 +314,22 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         // subquery projects. WHICH columns those are is therefore load-bearing,
         // in both directions — see the two placement rules recorded on the
         // sampling seam in `emit`.
-        QueryPlan::Sample { input, modulus } => {
+        QueryPlan::Sample {
+            input,
+            modulus,
+            whole,
+        } => {
             let inner = render_query(input, bindings);
-            format!("SELECT * FROM ({inner}) AS _s WHERE hash(_s) % {modulus} = 0")
+            let hashed = whole
+                .as_ref()
+                .map_or_else(|| "_s".to_string(), |c| format!("_s.{}", quoted_name(c)));
+            format!("SELECT * FROM ({inner}) AS _s WHERE hash({hashed}) % {modulus} = 0")
+        }
+        QueryPlan::PixelGrid { input, grid } => {
+            // The ends come first in the text, so their bindings do too.
+            let rows = render_query(&grid.rows, bindings);
+            let inner = render_query(input, bindings);
+            grid.sql(&inner, &rows)
         }
         QueryPlan::AttachShapes {
             input,
@@ -319,6 +359,35 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 quoted_name(key)
             )
         }
+    }
+}
+
+/// ` AS source` for a table read by an expression that says `source.`.
+pub(crate) fn source_alias(text: &str) -> &'static str {
+    match relation_alias("", [text]) {
+        "source" => " AS source",
+        _ => "",
+    }
+}
+
+/// The alias of a relation some SQL text is read over: `source` when the text
+/// says `source.`, as a channel's expression may, and `default` otherwise.
+pub(crate) fn relation_alias<'a>(
+    default: &'static str,
+    texts: impl IntoIterator<Item = &'a str>,
+) -> &'static str {
+    let names_source = |text: &str| {
+        text.match_indices("source.").any(|(at, _)| {
+            !text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '"'))
+        }) || text.contains("\"source\".")
+    };
+    if texts.into_iter().any(names_source) {
+        "source"
+    } else {
+        default
     }
 }
 
@@ -376,9 +445,12 @@ fn render_predicate(predicate: &Predicate, bindings: &mut Vec<Binding>) -> Strin
                 format!("({})", parts.join(" OR "))
             }
         },
-        // No binding to record: the cell list and extent are literals, so it
-        // renders the way `Display` does.
-        Predicate::Cells { .. } => predicate.to_string(),
+        // No binding to record: the values in these are literals, so they
+        // render the way `Display` does.
+        Predicate::Cells { .. }
+        | Predicate::PointSet { .. }
+        | Predicate::Match { .. }
+        | Predicate::ListContains { .. } => predicate.to_string(),
     }
 }
 

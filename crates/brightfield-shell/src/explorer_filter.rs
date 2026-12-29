@@ -141,7 +141,6 @@ pub fn temporal_range(
         // A bound no literal spells is compared as the profile measured it.
         _ => format!("epoch_us({q}) >= {lo_us} AND epoch_us({q}) {upper} {hi_us}"),
     };
-    #[allow(clippy::cast_precision_loss)]
     RangeFilter {
         lo: lo_us as f64,
         hi: hi_us as f64,
@@ -155,6 +154,9 @@ fn operand(sql: &str) -> String {
     let sql = sql.trim();
     if enclosed(sql) {
         sql.to_owned()
+    } else if sql.contains("--") {
+        // A comment at its end would take the closing parenthesis.
+        format!("({sql}\n)")
     } else {
         format!("({sql})")
     }
@@ -380,6 +382,12 @@ mod tests {
 
     fn set(values: &[Option<&str>]) -> BTreeSet<Option<String>> {
         values.iter().map(|v| v.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn a_where_that_ends_in_a_comment_keeps_the_condition_after_it() {
+        let joined = ExplorerFilterState::default().combined_sql(Some("a > 1 -- note"), Some("b"));
+        assert_eq!(joined.unwrap(), "(a > 1 -- note\n) AND (b)");
     }
 
     #[test]

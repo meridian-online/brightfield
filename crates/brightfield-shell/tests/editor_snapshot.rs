@@ -63,26 +63,26 @@ fn options() -> SnapshotOptions {
 fn editor_light_snapshot() {
     let mut harness = harness(Access::Editable, Mode::Light);
     harness.run();
-    harness.snapshot_options("editor_light", &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, "editor_light", &options());
 }
 
 #[test]
 fn editor_dark_snapshot() {
     let mut harness = harness(Access::Editable, Mode::Dark);
     harness.run();
-    harness.snapshot_options("editor_dark", &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, "editor_dark", &options());
 }
 
 #[test]
 fn editor_readonly_light_snapshot() {
     let mut harness = harness(Access::ReadOnly, Mode::Light);
     harness.run();
-    harness.snapshot_options("editor_readonly_light", &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, "editor_readonly_light", &options());
 }
 
 #[test]
 fn editor_readonly_dark_snapshot() {
     let mut harness = harness(Access::ReadOnly, Mode::Dark);
     harness.run();
-    harness.snapshot_options("editor_readonly_dark", &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, "editor_readonly_dark", &options());
 }

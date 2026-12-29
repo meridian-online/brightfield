@@ -36,7 +36,7 @@
 - layer: 3
   at: plot 2, color scale
   mosaic: log 1 to 2217
-  brightfield: linear 0 to 3030
+  brightfield: linear 1 to 3030
   cause: scale-options
 - layer: 4
   at: plot 1, interactor 1, brush, plot 2 mark 1 (hexbin), x
@@ -68,8 +68,3 @@
   mosaic: 1189 values, 1 to 851, sum 106989
   brightfield: 1008 values, 1 to 1188, sum 106989 (#9ed2f0ca)
   cause: hexagons
-- layer: 4
-  at: input 1 (menu), choose
-  mosaic: $scale is linear
-  brightfield: no control drawn
-  cause: inputs

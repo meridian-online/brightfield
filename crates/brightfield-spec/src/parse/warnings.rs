@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::error::NameSurface;
+use crate::support::ExceptionReason;
 use crate::vocab::ImplStatus;
 
 /// Where a plot attribute a warning names was written.
@@ -49,6 +50,15 @@ pub enum ParseWarning {
         /// The dotted field path where the unknown key was found.
         path: String,
         /// The unknown key.
+        key: String,
+    },
+
+    /// A `data:` entry sets a loading option that what it loads does not use
+    /// ([`crate::source_options::unused_source_options`]).
+    UnusedDataOption {
+        /// The entry's name under `data:`.
+        source: String,
+        /// The option's key.
         key: String,
     },
 
@@ -105,14 +115,16 @@ pub enum ParseWarning {
         name: String,
     },
 
-    /// A legend's `as:` references a param name that is not declared in
-    /// `params:`. The legend stays display-only — unlike
-    /// interactors, a legend producer binding requires a declared selection
-    /// because its self-exclusion contract depends on the declared
-    /// resolution.
-    LegendBindingMissing {
-        /// The undeclared param name.
-        name: String,
+    /// A click, a hover or a region publishes the value of a channel that no
+    /// mark of its plot it can pick from draws a column on, so it has nothing
+    /// to publish. A click and a region cannot pick from a mark that draws a
+    /// summary of its rows.
+    /// `channel` is `channels` when the file names none and has to.
+    InteractorChannelMissing {
+        /// The interactor kind's wire name.
+        interactor: String,
+        /// The channel, or `channels`.
+        channel: String,
     },
 
     /// A legend's `as:` references a param that is declared as a
@@ -121,6 +133,15 @@ pub enum ParseWarning {
     LegendBindingNonSelection {
         /// The param name.
         name: String,
+    },
+
+    /// A legend's `as:` names a selection, and its plot has marks, but none of
+    /// them draws a plain column on the legend's channel, so a click on the
+    /// legend has no column to compare and publishes nothing. A channel worked
+    /// out in SQL or by an aggregate is not a plain column.
+    LegendChannelMissing {
+        /// The legend channel's wire name (`color`, `opacity` or `symbol`).
+        channel: String,
     },
 
     /// A mark channel carried a single-key aggregate-shaped map (`fill: {X:}`)
@@ -135,16 +156,13 @@ pub enum ParseWarning {
         name: String,
     },
 
-    /// A legend's `as:` references a selection whose resolution is not
-    /// `crossfilter`. Only crossfilter resolution self-excludes the
-    /// contributor's own plot (`compile_selection`), so any other resolution
-    /// would let the legend filter its own `for:` plot and invalidate the
-    /// launch-time colour-scale snapshot; the legend stays display-only.
-    LegendBindingNonCrossfilter {
-        /// The param name.
-        name: String,
-        /// The declared resolution's wire name (e.g. `single`).
-        resolution: String,
+    /// A channel names a transform whose arguments or options cannot be read:
+    /// `argmax` of one column, a window frame of three bounds.
+    MalformedTransform {
+        /// The channel it is on.
+        channel: String,
+        /// The transform's name, as a spec writes it.
+        transform: String,
     },
 
     /// A plot-level inset attribute (`inset`, `xInset`, `yInset`,
@@ -311,6 +329,27 @@ pub enum ParseWarning {
         /// Where the key was written: under `plotDefaults:`, which is named
         /// once there and not at each plot that inherits it, or on one chart.
         plot: ChartRef,
+    },
+
+    /// A plot attribute Mosaic's schema declares, that is not an axis's and
+    /// that no resolver reads: `opacityClamp`, `facetMargin`. The plot draws as
+    /// a file without it. [`crate::support::is_unread_plot_setting`] is the
+    /// judge.
+    UnreadPlotSetting {
+        /// The attribute key, as written.
+        attribute: String,
+        /// Where the key was written, as [`Self::UnreadAxisAttribute`] says it.
+        plot: ChartRef,
+    },
+
+    /// A plot attribute or a mark option that is left undrawn on purpose
+    /// ([`crate::support::exception_for`]). Said once in a file for each name,
+    /// however many marks set it.
+    SettingLeftOut {
+        /// The name, as written.
+        setting: String,
+        /// Why it is left out.
+        reason: ExceptionReason,
     },
 
     /// A plot-level tick-format attribute (`xTickFormat`, `yTickFormat`) carried
@@ -607,6 +646,18 @@ pub enum ParseWarning {
         interactor: String,
     },
 
+    /// An `image` mark names pictures that could not be drawn: the address
+    /// answered with none, it is not a kind this build reads, or it is past a
+    /// limit. **The rest of the chart is drawn without them.**
+    PicturesLeftOut {
+        /// The pictures left out.
+        missing: usize,
+        /// The pictures the chart names.
+        total: usize,
+        /// Whether the web was not asked, as the chart's Protocol is not trusted.
+        untrusted: bool,
+    },
+
     /// A mark carried an option key that **no lowerer and no renderer reads**
     /// — see [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`]. The key is parsed,
     /// held in the AST and serialised back out faithfully, and then dropped:
@@ -659,10 +710,10 @@ pub enum ParseWarning {
         missing: Vec<String>,
     },
 
-    /// A channel the renderer maps carried a single-key **transform** map —
-    /// `x: {bin: t}`, `y: {count:}` — that no lowerer computes. The channel is
-    /// held in the AST as a plain object, the renderer's channel extraction
-    /// finds no column in it, and the mark draws nothing at all.
+    /// A channel the renderer maps carried a map that is not computed: one
+    /// whose key is not a transform's, or an aggregate on a mark that cannot take one
+    /// ([`crate::transform::takes_aggregate`]). The renderer finds no column in
+    /// it, and the mark draws nothing at all.
     ///
     /// Distinct from [`ParseWarning::UnconsumedMarkOption`], which is about a
     /// *key* nothing reads. Here the key is one the renderer very much reads;
@@ -688,12 +739,8 @@ pub enum ParseWarning {
     /// does not say so; see `shadowed_colour` for why that is a warning and
     /// not a refusal.
     ///
-    /// **It offers no remedy, because there is none.** The obvious one —
-    /// `z: {name}` to mean the column — is dead advice: `z` is in
-    /// `GROUPING_CHANNEL_FIELDS`, so it refuses the lift, and nothing
-    /// downstream reads it either (`brightfield-render`'s `Channel` has no `z`
-    /// variant and no `"z"` arm in `from_wire`). A spec that takes the advice
-    /// draws a blank frame.
+    /// **It offers no remedy.** `z: {name}` splits the bars by the column, and
+    /// cannot colour them by it.
     ///
     /// **The bars are painted the named colour.** `brightfield_render`'s
     /// `ChannelMap::from_mark` binds a colour-channel string this module
@@ -836,6 +883,11 @@ impl fmt::Display for ParseWarning {
                 f,
                 "The setting `{key}` under `{path}` is not recognised, so Brightfield ignored it."
             ),
+            Self::UnusedDataOption { source, key } => write!(
+                f,
+                "The setting `{key}` has no effect on the data `{source}`, so Brightfield ignored \
+                 it."
+            ),
             Self::Unimplemented { name, surface, .. } => write!(
                 f,
                 "The {} `{name}` is not supported yet, so it was not drawn.",
@@ -872,16 +924,39 @@ impl fmt::Display for ParseWarning {
                 "An interactive selection references `{name}`, which `params:` declares as a \
                  value, not a selection."
             ),
-            Self::LegendBindingMissing { name } => write!(
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } if channel == "channels" => write!(
                 f,
-                "The legend references `{name}`, which is not declared under `params:`, so \
-                 clicking it will not filter the chart."
+                "The interaction `{interactor}` needs `channels:` to say which columns it \
+                 filters by, so it does nothing."
+            ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } => write!(
+                f,
+                "The interaction `{interactor}` filters by `{channel}`, which no mark it can \
+                 pick from sets to a column, so it does nothing."
             ),
             Self::LegendBindingNonSelection { name } => write!(
                 f,
                 "The legend references `{name}`, which is a value and not a selection, so \
                  clicking it will not filter the chart."
             ),
+            Self::LegendChannelMissing { channel } => {
+                let (legend, drawn) = match channel.as_str() {
+                    "opacity" => ("opacity", "opacity"),
+                    "symbol" => ("symbol", "symbol"),
+                    _ => ("colour", "fill or stroke"),
+                };
+                write!(
+                    f,
+                    "Clicking the {legend} legend (`legend: {channel}`) selects nothing, because \
+                     no mark of its chart sets its {drawn} to a column."
+                )
+            }
             // The channel is left unread. It is not looked up as a column, so
             // the sentence does not say the raw values were drawn.
             Self::UnknownAggregate { field, name } => write!(
@@ -889,10 +964,10 @@ impl fmt::Display for ParseWarning {
                 "The aggregate `{name}` on `{field}` is not recognised, so Brightfield ignored \
                  `{field}`."
             ),
-            Self::LegendBindingNonCrossfilter { name, resolution } => write!(
+            Self::MalformedTransform { channel, transform } => write!(
                 f,
-                "The legend references `{name}`, which resolves by `{resolution}` and not \
-                 `crossfilter`, so clicking it will not filter the chart."
+                "The calculation `{transform}` on `{channel}` is not written in a way Brightfield \
+                 can read, so it ignored `{channel}`. Check its values and options."
             ),
             Self::NonNumericInset { attribute } => write!(
                 f,
@@ -969,6 +1044,37 @@ impl fmt::Display for ParseWarning {
             // Three origins, three wordings: a key under `plotDefaults:` is
             // every chart's, and a key on the one unnamed chart is that
             // chart's own.
+            Self::UnreadPlotSetting { attribute, plot } => {
+                let (under, target) = match plot {
+                    ChartRef::PlotDefaults => {
+                        (" under `plotDefaults:`", "every chart in this file")
+                    }
+                    ChartRef::ThisChart | ChartRef::Named(_) => ("", "this chart"),
+                };
+                write!(
+                    f,
+                    "{}The chart setting `{attribute}`{under} is not supported yet, so \
+                     Brightfield drew {target} without it.",
+                    chart_prefix(plot.label())
+                )
+            }
+            Self::SettingLeftOut { setting, reason } => match reason {
+                ExceptionReason::WebPage => write!(
+                    f,
+                    "The setting `{setting}` is for charts on a web page, so it changes nothing \
+                     here."
+                ),
+                ExceptionReason::BrowserDrawing => write!(
+                    f,
+                    "The setting `{setting}` tells a web browser how to draw, so it changes \
+                     nothing here."
+                ),
+                ExceptionReason::Typeface => write!(
+                    f,
+                    "The setting `{setting}` picks a typeface. Brightfield drew the text in its \
+                     own."
+                ),
+            },
             Self::UnreadAxisAttribute { attribute, plot } => {
                 let (under, target) = match plot {
                     ChartRef::PlotDefaults => {
@@ -1113,6 +1219,25 @@ impl fmt::Display for ParseWarning {
                 "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
                  split it by a column with fewer values."
             ),
+            Self::PicturesLeftOut {
+                missing,
+                total,
+                untrusted: true,
+            } => write!(
+                f,
+                "{missing} of the chart's {total} pictures could not be drawn. Brightfield does \
+                 not fetch pictures from the web until you trust the Protocol."
+            ),
+            Self::PicturesLeftOut {
+                missing,
+                total,
+                untrusted: false,
+            } => write!(
+                f,
+                "{missing} of the chart's {total} pictures could not be drawn. Check that each \
+                 address opens a PNG, JPEG, GIF, WebP or SVG picture under 10 MB. A \
+                 chart draws up to 2,000 pictures."
+            ),
             Self::UnconsumedMarkOption { mark, key } => write!(
                 f,
                 "The `{key}` option on `{mark}` is not supported yet, so it had no effect."
@@ -1190,8 +1315,12 @@ mod tests {
                 path: s("meta"),
                 key: s("credit"),
             },
+            W::UnusedDataOption {
+                source: s("orders"),
+                key: s("where"),
+            },
             W::Unimplemented {
-                name: s("voronoi"),
+                name: s("rule"),
                 surface: NameSurface::Mark,
                 status: ImplStatus::Unimplemented,
             },
@@ -1207,15 +1336,21 @@ mod tests {
             },
             W::InteractorBindingMissing { name: s("brush") },
             W::InteractorBindingNonSelection { name: s("brush") },
-            W::LegendBindingMissing { name: s("brush") },
+            W::InteractorChannelMissing {
+                interactor: s("region"),
+                channel: s("z"),
+            },
             W::LegendBindingNonSelection { name: s("brush") },
+            W::LegendChannelMissing {
+                channel: s("color"),
+            },
             W::UnknownAggregate {
                 field: s("fill"),
                 name: s("stdev"),
             },
-            W::LegendBindingNonCrossfilter {
-                name: s("brush"),
-                resolution: s("single"),
+            W::MalformedTransform {
+                channel: s("y"),
+                transform: s("argmax"),
             },
             W::NonNumericInset {
                 attribute: s("xInsetLeft"),
@@ -1251,6 +1386,14 @@ mod tests {
             W::UnreadAxisAttribute {
                 attribute: s("xTickRotate"),
                 plot: ChartRef::Named(s("Chart 2")),
+            },
+            W::UnreadPlotSetting {
+                attribute: s("opacityClamp"),
+                plot: ChartRef::Named(s("Chart 2")),
+            },
+            W::SettingLeftOut {
+                setting: s("ariaLabel"),
+                reason: ExceptionReason::WebPage,
             },
             W::InvalidTickFormat {
                 attribute: s("xTickFormat"),
@@ -1315,6 +1458,11 @@ mod tests {
             W::BrushOnSplitPlot {
                 interactor: s("intervalXY"),
             },
+            W::PicturesLeftOut {
+                missing: 3,
+                total: 40,
+                untrusted: false,
+            },
             W::SmallChartsLeftOut {
                 drawn: 12,
                 total: 40,
@@ -1354,10 +1502,39 @@ mod tests {
     /// standard retires, and stays short enough for a tile's note band.
     #[test]
     fn every_warning_is_a_plain_sentence() {
-        let all = one_of_each();
+        let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 47, "one of each variant");
+        assert_eq!(all.len(), 52, "one of each variant");
+        // A sentence of its own, for the same variant.
+        let untrusted = ParseWarning::PicturesLeftOut {
+            missing: 40,
+            total: 40,
+            untrusted: true,
+        };
+        all.push(untrusted);
+        // Said in other words when it is `channels:` itself that is missing.
+        all.push(ParseWarning::InteractorChannelMissing {
+            interactor: "toggle".to_string(),
+            channel: "channels".to_string(),
+        });
+        // Each legend channel has its own words.
+        for channel in ["opacity", "symbol"] {
+            all.push(ParseWarning::LegendChannelMissing {
+                channel: channel.to_string(),
+            });
+        }
+        // A setting left out has a sentence for each reason.
+        all.extend(
+            [
+                ("imageFilter", ExceptionReason::BrowserDrawing),
+                ("fontFamily", ExceptionReason::Typeface),
+            ]
+            .map(|(setting, reason)| ParseWarning::SettingLeftOut {
+                setting: setting.to_string(),
+                reason,
+            }),
+        );
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

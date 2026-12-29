@@ -286,6 +286,9 @@ struct Produced {
     whole_dirs: HashSet<PathBuf>,
     partial_dirs: HashSet<PathBuf>,
     partitioned_dirs: HashSet<PathBuf>,
+    /// Glob patterns produced by `for_each` steps (each `{{column}}` replaced with `*`),
+    /// stored as `(canonical_prefix, glob_parts)`.
+    patterns: Vec<(PathBuf, Vec<String>)>,
 }
 
 impl Produced {
@@ -295,6 +298,7 @@ impl Produced {
             whole_dirs: HashSet::new(),
             partial_dirs: HashSet::new(),
             partitioned_dirs: HashSet::new(),
+            patterns: Vec::new(),
         }
     }
 
@@ -314,18 +318,40 @@ impl Produced {
         self.partitioned_dirs.insert(path);
     }
 
+    fn insert_pattern(&mut self, prefix: PathBuf, parts: Vec<String>) {
+        self.patterns.push((prefix, parts));
+    }
+
+    fn matches_pattern(&self, resolved: &Path) -> bool {
+        self.patterns.iter().any(|(prefix, pat_parts)| {
+            let Ok(rel) = resolved.strip_prefix(prefix) else {
+                return false;
+            };
+            let rel_parts: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            !rel_parts.is_empty() && glob_parts_match(pat_parts, &rel_parts)
+        })
+    }
+
     /// Whether `resolved` is directly produced by an earlier step (exact file, exact partial or
-    /// partitioned folder, or any path beneath a whole-produced folder).
+    /// partitioned folder, a `for_each` output pattern, or any path beneath a whole-produced
+    /// folder).
     fn contains_direct(&self, resolved: &Path) -> bool {
         self.files.contains(resolved)
             || self.partial_dirs.contains(resolved)
             || self.partitioned_dirs.contains(resolved)
             || self.whole_dirs.iter().any(|dir| resolved.starts_with(dir))
+            || self.matches_pattern(resolved)
     }
 
     /// Whether a file expanded from a glob was written by an earlier step (an exact produced file,
-    /// a file beneath a whole or split folder, or a file inside a `key=value` subdirectory of a
-    /// partitioned folder).
+    /// a `for_each` output pattern, a file beneath a whole or split folder, or a file inside a
+    /// `key=value` subdirectory of a partitioned folder).
     fn contains_glob_match(&self, resolved: &Path) -> bool {
         self.files.contains(resolved)
             || self
@@ -337,6 +363,7 @@ impl Produced {
                 .partitioned_dirs
                 .iter()
                 .any(|dir| is_in_partition_subdir(dir, resolved))
+            || self.matches_pattern(resolved)
     }
 
     /// Whether a produced path could satisfy the glob anchored at `prefix` with segments `parts`:
@@ -396,6 +423,35 @@ impl Produced {
                 && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
                 && (!requires_subdir || tail.len() > 1 || tail[0] == "**")
         };
+        if self.patterns.iter().any(|(pat_prefix, pat_parts)| {
+            if pat_prefix == prefix {
+                glob_parts_match(parts, pat_parts) || glob_parts_match(pat_parts, parts)
+            } else if let Ok(rel) = pat_prefix.strip_prefix(prefix) {
+                let mut combined: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                combined.extend(pat_parts.iter().cloned());
+                glob_parts_match(parts, &combined)
+            } else if let Ok(rel) = prefix.strip_prefix(pat_prefix) {
+                let mut combined: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                combined.extend(parts.iter().cloned());
+                glob_parts_match(pat_parts, &combined)
+            } else {
+                false
+            }
+        }) {
+            return true;
+        }
         self.whole_dirs
             .iter()
             .chain(self.partial_dirs.iter())
@@ -466,10 +522,11 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // Read SQL files upfront (capped at `MAX_CHECKED_TEXT`) so cross-file writes to an attached
     // inside database are collected once and visible when classifying an `ATTACH` in an earlier
     // step (`a_writable_attached_inside_database_written_in_a_later_model_is_produced`).
+    let steps = manifest.in_run_order();
     let mut sql_texts: HashMap<PathBuf, String> = HashMap::new();
-    let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(manifest.steps.len());
+    let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(steps.len());
     let mut seen_sql = HashSet::new();
-    for step in &manifest.steps {
+    for step in &steps {
         let resolved_sql =
             step_sql_file(step).and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
         if let Some(sql_path) = &resolved_sql {
@@ -500,21 +557,61 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         collect_written_catalogs(text, &mut written_catalogs);
     }
 
-    // Walk manifest steps in execution order: operator steps declare remote URLs, local inputs,
-    // and intermediate outputs, and SQL steps name their model files. Each step's `sql:` path is
-    // also checked against the Protocol folder, as `protocol_archive` checks it on unpack.
-    let mut processed_sql = HashSet::new();
-    for (step, sql_path) in manifest.steps.iter().zip(step_sql_paths) {
-        collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
+    // Walk manifest steps in execution order (blocks and inner steps alike): operator steps
+    // declare remote URLs, local inputs, and intermediate outputs, and SQL steps name their model
+    // files. Each step's `sql:` path, `for_each.file`, `wait.for.file`, and inline `only_if` /
+    // `wait.for.query` file literals are also checked against the Protocol folder, as
+    // `protocol_archive` checks them on unpack.
+    let mut processed_sql: HashSet<(PathBuf, Option<String>)> = HashSet::new();
+    for (step, sql_path) in steps.iter().zip(step_sql_paths) {
+        let enclosing_block = manifest.block_of(&step.name);
+        let enclosing_for_each = enclosing_block.and_then(|block| block.for_each.as_ref());
+        let for_each_key = enclosing_block
+            .filter(|block| block.for_each.is_some())
+            .map(|block| block.name.clone());
+        collect_operator_step(
+            &canonical_dir,
+            step,
+            enclosing_for_each,
+            &mut produced,
+            &mut builder,
+        );
         if let Some(sql_rel) = step_sql_file(step) {
             check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
         }
+        if let Some(file) = step.for_each.as_ref().and_then(|f| f.file.as_deref()) {
+            check_inline_manifest_file(&canonical_dir, file, true, &produced, &mut builder);
+        }
+        if let Some(file) = step.wait.as_ref().and_then(|w| w.r#for.file.as_deref()) {
+            check_inline_manifest_file(&canonical_dir, file, false, &produced, &mut builder);
+        }
+        if let Some(url) = step.wait.as_ref().and_then(|w| w.r#for.url.as_deref()) {
+            if matches!(classify_uri(url), SourceKind::Remote(_)) {
+                builder.push_remote(url);
+            }
+        }
+        for inline_sql in [
+            step.only_if.as_deref(),
+            step.wait.as_ref().and_then(|w| w.r#for.query.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            check_inline_sql_paths(
+                &canonical_dir,
+                inline_sql,
+                &written_catalogs,
+                &mut produced,
+                &mut builder,
+            );
+        }
         if let Some(sql_path) = sql_path {
-            if processed_sql.insert(sql_path.clone()) {
+            if processed_sql.insert((sql_path.clone(), for_each_key)) {
                 if let Some(text) = sql_texts.get(&sql_path) {
                     collect_sql_text(
                         &canonical_dir,
                         text,
+                        enclosing_for_each,
                         &written_catalogs,
                         &mut produced,
                         &mut builder,
@@ -530,6 +627,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
             collect_sql_text(
                 &canonical_dir,
                 text,
+                None,
                 &written_catalogs,
                 &mut produced,
                 &mut builder,
@@ -963,10 +1061,11 @@ fn collect_archive_entries(
         entries,
     )?;
 
-    // 2. Every SQL file named by the manifest (steps and hooks) outside or inside `models/`.
+    // 2. Every SQL file named by the manifest (steps, inner block steps, and hooks) outside or
+    //    inside `models/`.
     let all_steps = manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
         .chain(&manifest.hooks.on_failure)
@@ -1674,11 +1773,11 @@ fn plan_bring_in_edits(
 ) -> Result<Vec<PlannedEdit>, String> {
     let mut edits = Vec::new();
 
-    // 1. Every SQL file inside the Protocol folder (manifest step `sql:` paths + any other `.sql`
-    //    files in the folder).
+    // 1. Every SQL file inside the Protocol folder (manifest step `sql:` paths, including steps
+    //    inside blocks, + any other `.sql` files in the folder).
     let mut sql_paths: Vec<PathBuf> = Vec::new();
     let mut seen_sql: HashSet<PathBuf> = HashSet::new();
-    for step in &manifest.steps {
+    for step in manifest.leaves() {
         if let Some(sql_rel) = step_sql_file(step) {
             if let Some(sql_path) = resolve_sql_file(canonical_dir, sql_rel) {
                 if sql_path.starts_with(canonical_dir) && seen_sql.insert(sql_path.clone()) {
@@ -1793,6 +1892,56 @@ fn plan_bring_in_edits(
     Ok(edits)
 }
 
+/// Whether the operator `op_base` takes a table of the Protocol under `input:`, and not a file.
+///
+/// arc holds each of these to a table's name, bare or with its schema (`silver.orders`), which
+/// would otherwise read as a file with an extension and be looked for in the folder.
+fn input_names_a_table(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "parquet_export"
+            | "describe_write"
+            | "analyse_text"
+            | "image_embed"
+            | "standardise_contact"
+            | "parse_international_address"
+            | "reconcile"
+            | "convert_charset"
+            | "encrypt_column"
+            | "stata_write"
+            | "google_sheets_write"
+    )
+}
+
+/// Whether the operator `op_base` writes its `model:` key instead of reading it as an input.
+fn operator_model_is_output(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "statsforecast" | "sklearn_linear" | "sklearn_mlp" | "ydf"
+    )
+}
+
+/// Extra file/directory input keys in `with:` beyond the shared key list, keyed by base operator
+/// name. Shared by [`plan_manifest_operator_edit`] and [`collect_operator_step`].
+fn operator_extra_inputs(op_base: &str) -> &'static [&'static str] {
+    match op_base {
+        "surprise" => &["ratings", "pairs"],
+        "ydf" | "sklearn_mlp" => &["train", "score"],
+        "ydf_apply" => &["score"],
+        "highs" => &["variables", "constraints", "coefficients", "quadratic"],
+        "model_store" => &["from"],
+        _ => &[],
+    }
+}
+
+/// Whether `input:` for `op_base` names a file even without an extension check.
+fn operator_input_is_file(op_base: &str) -> bool {
+    matches!(
+        op_base,
+        "umap_project" | "statsforecast" | "find_topics" | "hmmlearn" | "rules" | "reduce_columns"
+    )
+}
+
 /// Rewrite operator step input paths in `arcform.yaml` when any match `replacements` or name an
 /// inside source by an absolute or escaping path. Returns `None` when no operator input changes.
 fn plan_manifest_operator_edit(
@@ -1825,7 +1974,7 @@ fn plan_manifest_operator_edit(
         false
     };
 
-    for step in steps {
+    let mut rewrite_step = |step: &mut serde_yaml::Value| {
         let op = step
             .get("op")
             .and_then(serde_yaml::Value::as_str)
@@ -1836,7 +1985,7 @@ fn plan_manifest_operator_edit(
             .get_mut("with")
             .and_then(serde_yaml::Value::as_mapping_mut)
         else {
-            continue;
+            return;
         };
 
         for key in [
@@ -1846,7 +1995,13 @@ fn plan_manifest_operator_edit(
             "schema",
             "overrides",
             "extension",
+            "path",
         ] {
+            if (key == "schema" && op_base == "describe_write")
+                || (key == "model" && operator_model_is_output(op_base))
+            {
+                continue;
+            }
             if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
                 if rewrite_str(val) {
                     changed += 1;
@@ -1854,10 +2009,18 @@ fn plan_manifest_operator_edit(
             }
         }
 
-        if op_base != "parquet_export" {
+        for key in operator_extra_inputs(op_base) {
+            if let Some(val) = with.get_mut(serde_yaml::Value::String((*key).to_string())) {
+                if rewrite_str(val) {
+                    changed += 1;
+                }
+            }
+        }
+
+        if !input_names_a_table(op_base) {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
-                    matches!(op_base, "text_embed" | "umap_project")
+                    operator_input_is_file(op_base)
                         || looks_like_operator_file(canonical_dir, input)
                 });
                 if should_check && rewrite_str(val) {
@@ -1888,6 +2051,19 @@ fn plan_manifest_operator_edit(
                     }
                 }
             }
+        }
+    };
+
+    for step in steps {
+        if let Some(inner) = step
+            .get_mut("steps")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+        {
+            for child in inner {
+                rewrite_step(child);
+            }
+        } else {
+            rewrite_step(step);
         }
     }
 
@@ -2059,13 +2235,22 @@ fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
         }
     }
     let all_steps = manifest
-        .steps
-        .iter()
+        .in_run_order()
+        .into_iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
         .chain(&manifest.hooks.on_failure)
         .chain(&manifest.hooks.on_exit);
     for step in all_steps {
+        if let Some(wait) = &step.wait {
+            for val in wait.r#for.headers_env.values() {
+                if let Some(var) = val.as_str() {
+                    push(var);
+                } else if let Some(var) = val.get("env").and_then(serde_yaml::Value::as_str) {
+                    push(var);
+                }
+            }
+        }
         if step_sql_file(step).is_some() {
             continue;
         }
@@ -2081,11 +2266,248 @@ fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
     out
 }
 
+/// Check a file path declared inline in `arcform.yaml` (`for_each.file` or `wait.for.file`).
+/// Paths outside the Protocol folder are refused as blockers because the archive opener refuses
+/// them and `bring_in` does not rewrite block/wait YAML fields.
+fn check_inline_manifest_file(
+    canonical_dir: &Path,
+    file: &str,
+    classify_inside: bool,
+    produced: &Produced,
+    builder: &mut PlanBuilder,
+) {
+    if matches!(classify_uri(file), SourceKind::Remote(_)) {
+        builder.push_remote(file);
+        return;
+    }
+    let candidate = expand_local_path(file, canonical_dir, Path::new(""));
+    let outside = absolute_local(file)
+        || escapes(Path::new(""), file)
+        || !stays_inside_after_symlinks(canonical_dir, &candidate);
+    if outside {
+        builder.push_refused(format!("{file} is outside the Protocol's folder."));
+    } else if classify_inside {
+        classify_source(canonical_dir, Path::new(""), file, produced, builder);
+    }
+}
+
+/// Check file literals read inside inline manifest SQL (`only_if:` or `wait.for.query:`).
+/// Local paths outside the Protocol folder are refused as blockers (matching the archive opener),
+/// while inside paths are classified through `collect_sql_text`.
+fn check_inline_sql_paths(
+    canonical_dir: &Path,
+    sql: &str,
+    written_catalogs: &HashSet<String>,
+    produced: &mut Produced,
+    builder: &mut PlanBuilder,
+) {
+    let mut has_outside = false;
+    for literal in file_literals(sql) {
+        if matches!(classify_uri(&literal), SourceKind::Remote(_)) {
+            continue;
+        }
+        let candidate = expand_local_path(&literal, canonical_dir, Path::new(""));
+        let outside = absolute_local(&literal)
+            || escapes(Path::new(""), &literal)
+            || !stays_inside_after_symlinks(canonical_dir, &candidate);
+        if outside {
+            builder.push_refused(format!("{literal} is outside the Protocol's folder."));
+            has_outside = true;
+        }
+    }
+    if !has_outside {
+        collect_sql_text(
+            canonical_dir,
+            sql,
+            None,
+            written_catalogs,
+            produced,
+            builder,
+        );
+    }
+}
+
+/// Render `path` against one inline `for_each.values` item, replacing each `{{column}}`
+/// placeholder from `item` (using `key` for scalar items).
+fn expand_inline_for_each_item(path: &str, item: &serde_yaml::Value, key: &str) -> Option<String> {
+    let mut rendered = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(open) = rest.find("{{") {
+        rendered.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        let close = after_open.find("}}")?;
+        let col = after_open[..close].trim();
+        if col.is_empty() {
+            return None;
+        }
+        let val = match item {
+            serde_yaml::Value::Mapping(map) => {
+                map.get(serde_yaml::Value::String(col.to_string()))?
+            }
+            scalar if col == key => scalar,
+            _ => return None,
+        };
+        let piece = match val {
+            serde_yaml::Value::String(s) => s.clone(),
+            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_yaml::Value::Bool(b) => b.to_string(),
+            _ => return None,
+        };
+        rendered.push_str(&piece);
+        rest = &after_open[close + 2..];
+    }
+    rendered.push_str(rest);
+    Some(rendered)
+}
+
+/// Substitute inline `for_each.values` into a path holding `{{column}}` placeholders.
+///
+/// Returns `Some(paths)` when `for_each.values` is present and non-empty and each item resolves
+/// each placeholder in `path`, or `None` when values come from a table/file or a placeholder
+/// cannot be resolved inline.
+pub(crate) fn expand_inline_for_each(
+    path: &str,
+    for_each: &arc::spec::ForEach,
+) -> Option<Vec<String>> {
+    let items = for_each.values.as_deref()?;
+    if items.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = HashSet::new();
+    for item in items {
+        let rendered = expand_inline_for_each_item(path, item, &for_each.key)?;
+        if seen.insert(rendered.clone()) {
+            out.push(rendered);
+        }
+    }
+    Some(out)
+}
+
+/// Whether a glob pattern from template expansion has no folder or fixed stem (such as `*` or
+/// `./*`), which would match unrelated top-level files like `arcform.yaml`.
+pub(crate) fn is_bare_top_level_wildcard(pattern: &str) -> bool {
+    let trimmed = pattern.trim_start_matches("./");
+    !trimmed.is_empty() && trimmed.chars().all(|c| c == '*')
+}
+
+/// Replace `{{column}}` template placeholders in a `for_each` path with `*` so Share and
+/// previews treat per-item paths as patterns matching arc's `block::as_pattern`.
+pub(crate) fn expand_template_placeholders(
+    path: &str,
+    in_for_each: bool,
+) -> std::borrow::Cow<'_, str> {
+    if !in_for_each || !path.contains("{{") {
+        return std::borrow::Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        if let Some(close) = after_open.find("}}") {
+            if close > 0 {
+                out.push('*');
+                rest = &after_open[close + 2..];
+                continue;
+            }
+        }
+        out.push_str("{{");
+        rest = after_open;
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Whether `candidate` names a local path outside the Protocol's folder (absolute, escaping via
+/// `..`, or resolving outside through symlinks). Remote URIs and `:memory:` return `false`.
+fn template_path_leaves_folder(canonical_dir: &Path, candidate: &str) -> bool {
+    let SourceKind::Local(local) = classify_uri(candidate) else {
+        return false;
+    };
+    absolute_local(local)
+        || escapes(Path::new(""), local)
+        || !stays_inside_after_symlinks(
+            canonical_dir,
+            &expand_local_path(local, canonical_dir, Path::new("")),
+        )
+}
+
+/// Classify a source path from inside an optional `for_each` block: inline `values:` are
+/// substituted into concrete paths; otherwise `{{column}}` becomes `*`, refusing a bare
+/// top-level wildcard that cannot identify which files are read. Any templated source that
+/// points outside the Protocol's folder is refused rather than marked to bring in, because
+/// `bring_in` cannot rewrite a `{{column}}` template literal.
+fn classify_for_each_source(
+    canonical_dir: &Path,
+    raw: &str,
+    for_each: Option<&arc::spec::ForEach>,
+    produced: &Produced,
+    builder: &mut PlanBuilder,
+) {
+    let Some(fe) = for_each.filter(|_| raw.contains("{{")) else {
+        classify_source(canonical_dir, Path::new(""), raw, produced, builder);
+        return;
+    };
+    if template_path_leaves_folder(canonical_dir, raw) {
+        builder.push_refused(format!("{raw} is outside the Protocol's folder."));
+        return;
+    }
+    if let Some(paths) = expand_inline_for_each(raw, fe) {
+        if paths
+            .iter()
+            .any(|path| template_path_leaves_folder(canonical_dir, path))
+        {
+            builder.push_refused(format!("{raw} is outside the Protocol's folder."));
+            return;
+        }
+        for path in paths {
+            classify_source(canonical_dir, Path::new(""), &path, produced, builder);
+        }
+        return;
+    }
+    let expanded = expand_template_placeholders(raw, true);
+    if is_bare_top_level_wildcard(&expanded) {
+        builder.push_refused(format!(
+            "{raw} in a for_each block is a bare placeholder, so Share cannot tell which files it reads."
+        ));
+    } else {
+        classify_source(canonical_dir, Path::new(""), &expanded, produced, builder);
+    }
+}
+
+/// Record a produced output target from inside an optional `for_each` block: inline `values:`
+/// record concrete targets (so sibling hand-placed seed files are not hidden); table- or
+/// file-backed lists fall back to a non-bare wildcard pattern.
+fn record_for_each_output(
+    canonical_dir: &Path,
+    raw: &str,
+    force_dir: bool,
+    for_each: Option<&arc::spec::ForEach>,
+    produced: &mut Produced,
+) {
+    let Some(fe) = for_each.filter(|_| raw.contains("{{")) else {
+        record_produced_target(canonical_dir, raw, force_dir, produced);
+        return;
+    };
+    if let Some(paths) = expand_inline_for_each(raw, fe) {
+        for path in paths {
+            record_produced_target(canonical_dir, &path, force_dir, produced);
+        }
+        return;
+    }
+    let expanded = expand_template_placeholders(raw, true);
+    if !is_bare_top_level_wildcard(&expanded) {
+        record_produced_target(canonical_dir, &expanded, force_dir, produced);
+    }
+}
+
 /// Record remote URLs, local inputs, and local intermediate outputs declared by an operator step's
 /// `with:` (`operator_inputs_and_produces_are_classified`).
 fn collect_operator_step(
     canonical_dir: &Path,
     step: &arc::spec::Step,
+    for_each: Option<&arc::spec::ForEach>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
@@ -2094,6 +2516,12 @@ fn collect_operator_step(
     };
     let op = step.op.as_deref().unwrap_or_default();
     let op_base = op.split('@').next().unwrap_or(op);
+    let classify_input = |raw: &str, produced: &Produced, builder: &mut PlanBuilder| {
+        classify_for_each_source(canonical_dir, raw, for_each, produced, builder);
+    };
+    let record_output = |raw: &str, force_dir: bool, produced: &mut Produced| {
+        record_for_each_output(canonical_dir, raw, force_dir, for_each, produced);
+    };
 
     for key in ["url", "from"] {
         if let Some(value) = with.get(key).and_then(serde_yaml::Value::as_str) {
@@ -2134,20 +2562,31 @@ fn collect_operator_step(
         "schema",
         "overrides",
         "extension",
+        "path",
     ] {
+        if (key == "schema" && op_base == "describe_write")
+            || (key == "model" && operator_model_is_output(op_base))
+        {
+            continue;
+        }
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
-            classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            classify_input(path, produced, builder);
         }
     }
 
-    // `input:` names a Parquet file for operators such as `text_embed` and `umap_project`, while
-    // `parquet_export` takes a SQL table or view name (including schema-qualified `silver.orders`).
-    if op_base != "parquet_export" {
+    for key in operator_extra_inputs(op_base) {
+        if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
+            classify_input(path, produced, builder);
+        }
+    }
+
+    // `input:` names a Parquet file for operators such as `umap_project`, while
+    // `parquet_export` and `describe_write` take a SQL table or view name
+    // (including schema-qualified `silver.orders`).
+    if !input_names_a_table(op_base) {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-            if matches!(op_base, "text_embed" | "umap_project")
-                || looks_like_operator_file(canonical_dir, input)
-            {
-                classify_source(canonical_dir, Path::new(""), input, produced, builder);
+            if operator_input_is_file(op_base) || looks_like_operator_file(canonical_dir, input) {
+                classify_input(input, produced, builder);
             }
         }
     }
@@ -2155,11 +2594,11 @@ fn collect_operator_step(
     if let Some(reads) = with.get("reads") {
         match reads {
             serde_yaml::Value::String(path) => {
-                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                classify_input(path, produced, builder);
             }
             serde_yaml::Value::Sequence(items) => {
                 for path in items.iter().filter_map(serde_yaml::Value::as_str) {
-                    classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                    classify_input(path, produced, builder);
                 }
             }
             _ => {}
@@ -2169,7 +2608,7 @@ fn collect_operator_step(
     if let Some(inputs) = with.get("inputs").and_then(serde_yaml::Value::as_sequence) {
         for input in inputs {
             if let Some(path) = input.get("path").and_then(serde_yaml::Value::as_str) {
-                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                classify_input(path, produced, builder);
             }
         }
     }
@@ -2188,23 +2627,68 @@ fn collect_operator_step(
                 if !members.is_empty() {
                     for member in members {
                         let member_path = format!("{target}/{member}");
-                        record_produced_target(canonical_dir, &member_path, false, produced);
+                        record_output(&member_path, false, produced);
                     }
                     continue;
                 }
             }
-            record_produced_target(canonical_dir, target, is_extract_dest, produced);
+            record_output(target, is_extract_dest, produced);
+        }
+    }
+
+    if op_base == "describe_write" {
+        for key in ["dictionary", "schema", "lineage"] {
+            if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
+                record_output(target, false, produced);
+            }
+        }
+    }
+    if op_base == "surprise" {
+        if let Some(target) = with.get("predictions").and_then(serde_yaml::Value::as_str) {
+            record_output(target, false, produced);
+        }
+    }
+    if op_base == "find_topics" {
+        if let Some(target) = with.get("weights").and_then(serde_yaml::Value::as_str) {
+            record_output(target, false, produced);
+        }
+    }
+    if matches!(op_base, "sklearn_mlp" | "ydf") {
+        if let Some(target) = with.get("model").and_then(serde_yaml::Value::as_str) {
+            record_output(target, true, produced);
+        }
+    }
+    if op_base == "model_store" {
+        if let Some(target) = with.get("store").and_then(serde_yaml::Value::as_str) {
+            record_output(target, true, produced);
+        }
+    }
+    if op_base == "hmmlearn" {
+        for key in ["parameters", "log_likelihoods"] {
+            if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
+                record_output(target, false, produced);
+            }
+        }
+    }
+    if op_base == "highs" {
+        if let Some(target) = with.get("summary").and_then(serde_yaml::Value::as_str) {
+            record_output(target, false, produced);
+        }
+    }
+    if op_base == "reduce_columns" {
+        if let Some(target) = with.get("fit").and_then(serde_yaml::Value::as_str) {
+            record_output(target, false, produced);
         }
     }
 
     if let Some(produces) = with.get("produces") {
         match produces {
             serde_yaml::Value::String(target) => {
-                record_produced_target(canonical_dir, target, false, produced);
+                record_output(target, false, produced);
             }
             serde_yaml::Value::Sequence(items) => {
                 for target in items.iter().filter_map(serde_yaml::Value::as_str) {
-                    record_produced_target(canonical_dir, target, false, produced);
+                    record_output(target, false, produced);
                 }
             }
             _ => {}
@@ -2220,7 +2704,7 @@ fn looks_like_operator_file(canonical_dir: &Path, text: &str) -> bool {
         || canonical_dir.join(text).exists()
 }
 
-/// Add an inside, non-remote operator output path to `produced`.
+/// Add an inside, non-remote operator output path (or `for_each` glob pattern) to `produced`.
 fn record_produced_target(
     canonical_dir: &Path,
     target: &str,
@@ -2231,6 +2715,30 @@ fn record_produced_target(
         || absolute_local(target)
         || escapes(Path::new(""), target)
     {
+        return;
+    }
+    if target.contains('*') {
+        let mut prefix_rel = PathBuf::new();
+        let mut parts = Vec::new();
+        let mut saw_glob = false;
+        for component in Path::new(target).components() {
+            if let Component::Normal(seg) = component {
+                let s = seg.to_string_lossy();
+                if saw_glob || s.contains('*') || s.contains('?') || s.contains('[') {
+                    saw_glob = true;
+                    parts.push(s.into_owned());
+                } else {
+                    prefix_rel.push(seg);
+                }
+            }
+        }
+        if force_dir || target.ends_with('/') {
+            parts.push("**".to_string());
+        }
+        let prefix = resolve_with_symlinks(&canonical_dir.join(prefix_rel));
+        if prefix.starts_with(canonical_dir) && !parts.is_empty() {
+            produced.insert_pattern(prefix, parts);
+        }
         return;
     }
     let resolved = resolve_with_symlinks(&canonical_dir.join(target));
@@ -2268,6 +2776,7 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
 fn collect_sql_text(
     canonical_dir: &Path,
     text: &str,
+    for_each: Option<&arc::spec::ForEach>,
     written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
@@ -2278,31 +2787,56 @@ fn collect_sql_text(
     for file_ref in refs {
         match file_ref {
             SqlFileRef::Output { path, kind } => {
-                if matches!(
-                    classify_uri(&path),
-                    SourceKind::Remote(_) | SourceKind::InMemory
-                ) {
-                    continue;
-                }
-                if absolute_local(&path) || escapes(Path::new(""), &path) {
-                    continue;
-                }
-                let resolved = resolve_with_symlinks(&canonical_dir.join(&path));
-                if resolved.starts_with(canonical_dir) {
-                    match kind {
-                        OutputKind::WholeDir => produced.insert_whole_dir(resolved),
-                        OutputKind::PartitionedDir => produced.insert_partitioned_dir(resolved),
-                        OutputKind::PartialDir => produced.insert_partial_dir(resolved),
-                        OutputKind::File if resolved.is_dir() => {
-                            produced.insert_partial_dir(resolved);
-                        }
-                        OutputKind::File => produced.insert_file(resolved),
+                let record_one = |candidate: &str, produced: &mut Produced| {
+                    if matches!(
+                        classify_uri(candidate),
+                        SourceKind::Remote(_) | SourceKind::InMemory
+                    ) {
+                        return;
                     }
+                    if absolute_local(candidate) || escapes(Path::new(""), candidate) {
+                        return;
+                    }
+                    if candidate.contains('*') {
+                        if !is_bare_top_level_wildcard(candidate) {
+                            record_produced_target(
+                                canonical_dir,
+                                candidate,
+                                !matches!(kind, OutputKind::File),
+                                produced,
+                            );
+                        }
+                        return;
+                    }
+                    let resolved = resolve_with_symlinks(&canonical_dir.join(candidate));
+                    if resolved.starts_with(canonical_dir) {
+                        match kind {
+                            OutputKind::WholeDir => produced.insert_whole_dir(resolved),
+                            OutputKind::PartitionedDir => produced.insert_partitioned_dir(resolved),
+                            OutputKind::PartialDir => produced.insert_partial_dir(resolved),
+                            OutputKind::File if resolved.is_dir() => {
+                                produced.insert_partial_dir(resolved);
+                            }
+                            OutputKind::File => produced.insert_file(resolved),
+                        }
+                    }
+                };
+                if let Some(fe) = for_each.filter(|_| path.contains("{{")) {
+                    if let Some(paths) = expand_inline_for_each(&path, fe) {
+                        for p in paths {
+                            record_one(&p, produced);
+                        }
+                    } else {
+                        let expanded = expand_template_placeholders(&path, true);
+                        record_one(&expanded, produced);
+                    }
+                } else {
+                    record_one(&path, produced);
                 }
             }
             SqlFileRef::Source(literal) => {
                 handled.insert(literal.clone());
-                classify_source(canonical_dir, Path::new(""), &literal, produced, builder);
+                classify_for_each_source(canonical_dir, &literal, for_each, produced, builder);
             }
             SqlFileRef::Attach {
                 path,
@@ -2315,19 +2849,120 @@ fn collect_sql_text(
                 if let Some(dp) = &data_path {
                     handled.insert(dp.clone());
                 }
-                classify_attach(
-                    canonical_dir,
-                    AttachTarget {
-                        raw: &path,
-                        read_only,
-                        alias: alias.as_deref(),
-                        data_path: data_path.as_deref(),
-                        attach_type: attach_type.as_deref(),
-                    },
-                    written_catalogs,
-                    produced,
-                    builder,
-                );
+                let has_template =
+                    path.contains("{{") || data_path.as_deref().is_some_and(|dp| dp.contains("{{"));
+                if let Some(fe) = for_each.filter(|_| has_template) {
+                    if template_path_leaves_folder(canonical_dir, &path) {
+                        builder.push_refused(format!("{path} is outside the Protocol's folder."));
+                        continue;
+                    }
+                    if let Some(dp) = data_path
+                        .as_deref()
+                        .filter(|dp| template_path_leaves_folder(canonical_dir, dp))
+                    {
+                        builder.push_refused(format!("{dp} is outside the Protocol's folder."));
+                        continue;
+                    }
+                    if let Some(items) = fe.values.as_deref().filter(|items| !items.is_empty()) {
+                        let pairs: Option<Vec<(String, Option<String>)>> = items
+                            .iter()
+                            .map(|item| {
+                                let p = expand_inline_for_each_item(&path, item, &fe.key)?;
+                                let dp = match data_path.as_deref() {
+                                    Some(raw_dp) => {
+                                        Some(expand_inline_for_each_item(raw_dp, item, &fe.key)?)
+                                    }
+                                    None => None,
+                                };
+                                Some((p, dp))
+                            })
+                            .collect();
+                        if let Some(pairs) = pairs {
+                            if pairs
+                                .iter()
+                                .any(|(p, _)| template_path_leaves_folder(canonical_dir, p))
+                            {
+                                builder.push_refused(format!(
+                                    "{path} is outside the Protocol's folder."
+                                ));
+                                continue;
+                            }
+                            if let Some(dp_raw) = data_path.as_deref() {
+                                if pairs.iter().any(|(_, dp)| {
+                                    dp.as_deref().is_some_and(|d| {
+                                        template_path_leaves_folder(canonical_dir, d)
+                                    })
+                                }) {
+                                    builder.push_refused(format!(
+                                        "{dp_raw} is outside the Protocol's folder."
+                                    ));
+                                    continue;
+                                }
+                            }
+                            let mut seen_pairs = HashSet::new();
+                            for (p, dp) in pairs {
+                                if !seen_pairs.insert((p.clone(), dp.clone())) {
+                                    continue;
+                                }
+                                classify_attach(
+                                    canonical_dir,
+                                    AttachTarget {
+                                        raw: &p,
+                                        read_only,
+                                        alias: alias.as_deref(),
+                                        data_path: dp.as_deref(),
+                                        attach_type: attach_type.as_deref(),
+                                    },
+                                    written_catalogs,
+                                    produced,
+                                    builder,
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    let expanded_path = expand_template_placeholders(&path, true);
+                    let expanded_dp = data_path
+                        .as_deref()
+                        .map(|dp| expand_template_placeholders(dp, true));
+                    if is_bare_top_level_wildcard(&expanded_path)
+                        || expanded_dp
+                            .as_deref()
+                            .is_some_and(is_bare_top_level_wildcard)
+                    {
+                        builder.push_refused(format!(
+                            "{path} in a for_each block is a bare placeholder, so Share cannot tell which files it attaches."
+                        ));
+                        continue;
+                    }
+                    classify_attach(
+                        canonical_dir,
+                        AttachTarget {
+                            raw: &expanded_path,
+                            read_only,
+                            alias: alias.as_deref(),
+                            data_path: expanded_dp.as_deref(),
+                            attach_type: attach_type.as_deref(),
+                        },
+                        written_catalogs,
+                        produced,
+                        builder,
+                    );
+                } else {
+                    classify_attach(
+                        canonical_dir,
+                        AttachTarget {
+                            raw: &path,
+                            read_only,
+                            alias: alias.as_deref(),
+                            data_path: data_path.as_deref(),
+                            attach_type: attach_type.as_deref(),
+                        },
+                        written_catalogs,
+                        produced,
+                        builder,
+                    );
+                }
             }
         }
     }
@@ -3013,10 +3648,14 @@ fn expand_glob(
 
 /// Whether the relative path segments `path_parts` match the glob segments `pattern_parts`,
 /// where `**` crosses zero or more directory levels.
-fn glob_parts_match(pattern_parts: &[String], path_parts: &[String]) -> bool {
+pub(crate) fn glob_parts_match<P: AsRef<str>, S: AsRef<str>>(
+    pattern_parts: &[P],
+    path_parts: &[S],
+) -> bool {
     let mut prev = vec![false; path_parts.len() + 1];
     prev[0] = true;
     for pat in pattern_parts {
+        let pat = pat.as_ref();
         let mut next = vec![false; path_parts.len() + 1];
         if pat == "**" {
             let mut any = false;
@@ -3028,7 +3667,7 @@ fn glob_parts_match(pattern_parts: &[String], path_parts: &[String]) -> bool {
             }
         } else {
             for i in 0..path_parts.len() {
-                if prev[i] && glob_part_matches(pat, &path_parts[i]) {
+                if prev[i] && glob_part_matches(pat, path_parts[i].as_ref()) {
                     next[i + 1] = true;
                 }
             }
@@ -5063,16 +5702,17 @@ mod tests {
     fn operator_extension_and_input_file_and_file_size_bytes_copy_are_handled() {
         let temp = tempfile::tempdir().expect("tempdir");
 
-        // `text_embed@1` referencing a local extension over SEED_LIMIT blocks sharing.
+        // `finetype_validate@1` referencing a local extension over SEED_LIMIT blocks sharing.
         let embed_dir = temp.path().join("embed_proto");
         write_file(&embed_dir.join("data/corpus.parquet"), b"small");
+        write_file(&embed_dir.join("data/corpus.schema.json"), b"{}");
         write_sized_file(
             &embed_dir.join("subtoken.duckdb_extension"),
             SEED_LIMIT + 1024,
         );
         write_file(
             &embed_dir.join("arcform.yaml"),
-            b"name: embed_proto\nengine: duckdb\nsteps:\n  - name: embed\n    op: text_embed@1\n    with:\n      input: data/corpus.parquet\n      out: build/embedded.parquet\n      extension: subtoken.duckdb_extension\n      text_column: body\n",
+            b"name: embed_proto\nengine: duckdb\nsteps:\n  - name: embed\n    op: finetype_validate@1\n    with:\n      parquet: data/corpus.parquet\n      schema: data/corpus.schema.json\n      extension: subtoken.duckdb_extension\n",
         );
         let embed_plan = plan(&embed_dir).expect("plan succeeds");
         assert_eq!(
@@ -5103,6 +5743,315 @@ mod tests {
     }
 
     #[test]
+    fn describe_write_outputs_are_treated_as_produced_not_sources() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("describe_proto");
+        write_file(
+            &dir.join("models/01_orders.sql"),
+            b"CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n",
+        );
+        write_file(
+            &dir.join("models/02_read_dict.sql"),
+            b"SELECT * FROM read_json('build/orders.schema.json');\n",
+        );
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: describe_proto\nengine: duckdb\nsteps:\n  - name: orders\n    sql: models/01_orders.sql\n  - name: describe\n    op: describe_write@1\n    with:\n      input: orders\n      dictionary: build/dictionary.md\n      schema: build/orders.schema.json\n      lineage: build/lineage.json\n  - name: read_schema\n    sql: models/02_read_dict.sql\n",
+        );
+        let describe_plan = plan(&dir).expect("plan succeeds");
+        assert_eq!(describe_plan.blocker(), None);
+        assert!(describe_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn statsforecast_surprise_and_find_topics_keys_are_classified_for_share() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+
+        // `statsforecast@1` with `model: ets` (an algorithm name, not a path)
+        // classifies only its `input:` Parquet as a source.
+        let sf_dir = root.join("sf_proto");
+        write_file(&sf_dir.join("data/series.parquet"), b"small");
+        write_file(
+            &sf_dir.join("arcform.yaml"),
+            b"name: sf_proto\nengine: duckdb\nsteps:\n  - name: fc\n    op: statsforecast@1\n    with:\n      input: data/series.parquet\n      time: ds\n      value: y\n      horizon: 3\n      model: ets\n      out: build/fc.parquet\n",
+        );
+        let sf_plan = plan(&sf_dir).expect("statsforecast plan succeeds");
+        assert_eq!(sf_plan.blocker(), None);
+        assert_eq!(sf_plan.sources.len(), 1);
+        assert_eq!(sf_plan.sources[0].label, "data/series.parquet");
+        assert_eq!(sf_plan.sources[0].fate, Fate::Travels);
+
+        // `surprise@1` treats `ratings:` and `pairs:` as sources (travelling
+        // inside, brought-in outside) and `predictions:` as produced.
+        let outside_pairs = root.join("outside_pairs.parquet");
+        write_file(&outside_pairs, b"pairs");
+        let rec_dir = root.join("rec_proto");
+        write_file(&rec_dir.join("data/ratings.parquet"), b"ratings");
+        write_file(
+            &rec_dir.join("models/read_preds.sql"),
+            b"SELECT * FROM read_parquet('build/preds.parquet');\n",
+        );
+        write_file(
+            &rec_dir.join("arcform.yaml"),
+            format!(
+                "name: rec_proto\nengine: duckdb\nsteps:\n  - name: rec\n    op: surprise@1\n    \
+                 with:\n      ratings: data/ratings.parquet\n      pairs: {}\n      user: u\n      \
+                 item: i\n      rating: r\n      out: build/top.parquet\n      \
+                 predictions: build/preds.parquet\n  - name: read_preds\n    \
+                 sql: models/read_preds.sql\n",
+                outside_pairs.display()
+            )
+            .as_bytes(),
+        );
+        let rec_plan = plan(&rec_dir).expect("surprise plan succeeds");
+        assert_eq!(rec_plan.blocker(), None);
+        assert!(
+            rec_plan
+                .sources
+                .iter()
+                .any(|s| s.label == "data/ratings.parquet" && s.fate == Fate::Travels),
+            "inside ratings travels: {:?}",
+            rec_plan.sources
+        );
+        assert_eq!(
+            rec_plan.to_bring_in().len(),
+            1,
+            "outside pairs is offered to bring in: {:?}",
+            rec_plan.to_bring_in()
+        );
+        assert!(
+            !rec_plan
+                .sources
+                .iter()
+                .any(|s| s.label == "build/preds.parquet"),
+            "predictions is produced, not a source: {:?}",
+            rec_plan.sources
+        );
+
+        // `find_topics@1` records `weights:` as produced so a downstream step
+        // reading it does not block sharing before a run.
+        let ft_dir = root.join("ft_proto");
+        write_file(&ft_dir.join("data/docs.parquet"), b"docs");
+        write_file(
+            &ft_dir.join("models/read_weights.sql"),
+            b"SELECT * FROM read_parquet('build/weights.parquet');\n",
+        );
+        write_file(
+            &ft_dir.join("arcform.yaml"),
+            b"name: ft_proto\nengine: duckdb\nsteps:\n  - name: topics\n    op: find_topics@1\n    with:\n      input: data/docs.parquet\n      column: body\n      topics: 3\n      out: build/topics.parquet\n      weights: build/weights.parquet\n  - name: read_weights\n    sql: models/read_weights.sql\n",
+        );
+        let ft_plan = plan(&ft_dir).expect("find_topics plan succeeds");
+        assert_eq!(ft_plan.blocker(), None);
+        assert_eq!(ft_plan.sources.len(), 1);
+        assert_eq!(ft_plan.sources[0].label, "data/docs.parquet");
+        assert_eq!(ft_plan.sources[0].fate, Fate::Travels);
+    }
+
+    #[test]
+    fn a_recommend_steps_ratings_and_pairs_travel_and_its_predictions_do_not() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("recommend_proto");
+        write_file(&dir.join("data/ratings.parquet"), b"ratings");
+        write_file(&dir.join("data/pairs.parquet"), b"pairs");
+        write_file(&dir.join("build/predictions.parquet"), b"made by the step");
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: recommend_proto\nengine: duckdb\nsteps:\n  - name: recommend_items\n    op: surprise@1\n    with:\n      ratings: data/ratings.parquet\n      user: viewer\n      item: film\n      rating: stars\n      out: build/recommendations.parquet\n      pairs: data/pairs.parquet\n      predictions: build/predictions.parquet\n  - name: read_back\n    sql: models/read_back.sql\n",
+        );
+        write_file(
+            &dir.join("models/read_back.sql"),
+            b"CREATE OR REPLACE TABLE predicted AS FROM read_parquet('build/predictions.parquet');",
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        let mut travelling: Vec<&str> = result
+            .sources
+            .iter()
+            .filter(|entry| entry.fate == Fate::Travels)
+            .map(|entry| entry.label.as_str())
+            .collect();
+        travelling.sort_unstable();
+        assert_eq!(travelling, ["data/pairs.parquet", "data/ratings.parquet"]);
+        assert_eq!(result.sources.len(), 2, "sources: {:?}", result.sources);
+    }
+
+    #[test]
+    fn a_forecast_steps_method_is_not_read_as_a_file_and_its_input_travels() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let forecasting = |name: &str, input: &str| {
+            format!(
+                "name: {name}\nengine: duckdb\nsteps:\n  - name: forecast\n    op: \
+                 statsforecast@1\n    with:\n      input: {input}\n      series: store\n      \
+                 time: week\n      value: sales\n      horizon: 4\n      model: \
+                 seasonal_naive\n      out: build/forecast.parquet\n"
+            )
+        };
+
+        // The method's name is no file, so it neither blocks sharing nor travels. A file in
+        // the folder with the method's name is left alone too.
+        let dir = root.join("forecast_proto");
+        write_file(&dir.join("sales"), b"past values");
+        write_file(&dir.join("seasonal_naive"), b"not a source");
+        write_file(
+            &dir.join("arcform.yaml"),
+            forecasting("forecast_proto", "sales").as_bytes(),
+        );
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert_eq!(result.sources.len(), 1, "sources: {:?}", result.sources);
+        assert_eq!(result.sources[0].label, "sales");
+        assert_eq!(result.sources[0].fate, Fate::Travels);
+
+        // An input outside the folder is brought in, and the step then names the copy and
+        // keeps its method.
+        let outside = root.join("shared/sales.parquet");
+        write_file(&outside, b"past values");
+        let outside_dir = root.join("outside_forecast_proto");
+        write_file(
+            &outside_dir.join("arcform.yaml"),
+            forecasting("outside_forecast_proto", "../shared/sales.parquet").as_bytes(),
+        );
+        let before = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        assert_eq!(to_bring, vec![outside]);
+        bring_in(&outside_dir, &to_bring).expect("the file is brought in");
+        assert!(outside_dir.join("data/sales.parquet").is_file());
+        let rewritten =
+            std::fs::read_to_string(outside_dir.join("arcform.yaml")).expect("the manifest");
+        assert!(
+            rewritten.contains("input: data/sales.parquet"),
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("model: seasonal_naive"), "{rewritten}");
+    }
+
+    #[test]
+    fn a_recommend_steps_outside_ratings_and_pairs_are_brought_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let ratings = root.join("shared/ratings.parquet");
+        let pairs = root.join("shared/pairs.parquet");
+        write_file(&ratings, b"ratings");
+        write_file(&pairs, b"pairs");
+        let dir = root.join("recommend_proto");
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: recommend_proto\nengine: duckdb\nsteps:\n  - name: recommend_items\n    op: surprise@1\n    with:\n      ratings: ../shared/ratings.parquet\n      user: viewer\n      item: film\n      rating: stars\n      out: build/recommendations.parquet\n      pairs: ../shared/pairs.parquet\n      predictions: build/predictions.parquet\n",
+        );
+        let before = plan(&dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let mut to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        to_bring.sort();
+        assert_eq!(to_bring, vec![pairs, ratings]);
+        bring_in(&dir, &to_bring).expect("the files are brought in");
+        let rewritten = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest");
+        assert!(
+            rewritten.contains("ratings: data/ratings.parquet"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("pairs: data/pairs.parquet"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("predictions: build/predictions.parquet"),
+            "{rewritten}"
+        );
+    }
+
+    #[test]
+    fn a_file_reader_steps_path_is_classified_archived_and_brought_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let reading = |name: &str, op: &str, path: &str| {
+            format!(
+                "name: {name}\nengine: duckdb\nsteps:\n  - name: read_file\n    op: {op}\n    \
+                 with:\n      path: {path}\n      output: rows\n"
+            )
+        };
+
+        // A file inside the folder travels, and the archive's entries hold it.
+        let inside_dir = root.join("inside_proto");
+        write_file(&inside_dir.join("docs/report.pdf"), b"%PDF-1.4\n");
+        write_file(
+            &inside_dir.join("arcform.yaml"),
+            reading("inside_proto", "pdf_read@1", "docs/report.pdf").as_bytes(),
+        );
+        let inside_plan = plan(&inside_dir).expect("plan succeeds");
+        assert_eq!(inside_plan.blocker(), None);
+        assert_eq!(inside_plan.sources.len(), 1, "{:?}", inside_plan.sources);
+        assert_eq!(inside_plan.sources[0].label, "docs/report.pdf");
+        assert_eq!(inside_plan.sources[0].fate, Fate::Travels);
+        let loaded = arc::spec::Manifest::load(&inside_dir).expect("the manifest loads");
+        let excluded = collect_excluded_paths(&inside_dir, &loaded);
+        let mut entries = ArchiveEntries::new();
+        collect_archive_entries(&inside_dir, &loaded, &inside_plan, &excluded, &mut entries)
+            .expect("the archive's entries are listed");
+        assert!(entries.by_rel.contains_key(Path::new("docs/report.pdf")));
+
+        // A file that is not there blocks sharing, and so does one over the limit.
+        let missing_dir = root.join("missing_proto");
+        write_file(
+            &missing_dir.join("arcform.yaml"),
+            reading("missing_proto", "evtx_read@1", "logs/system.evtx").as_bytes(),
+        );
+        assert_eq!(
+            plan(&missing_dir).expect("plan succeeds").blocker(),
+            Some("logs/system.evtx cannot be found.".to_string())
+        );
+        let large_dir = root.join("large_proto");
+        write_sized_file(&large_dir.join("data/survey.sav"), SEED_LIMIT + 1);
+        write_file(
+            &large_dir.join("arcform.yaml"),
+            reading("large_proto", "statistics_read@1", "data/survey.sav").as_bytes(),
+        );
+        assert_eq!(
+            plan(&large_dir).expect("plan succeeds").blocker(),
+            Some("data/survey.sav cannot travel.".to_string())
+        );
+
+        // A file outside the folder is brought in, and the step then names the copy.
+        let outside = root.join("shared/report.pdf");
+        write_file(&outside, b"%PDF-1.4\n");
+        let outside_dir = root.join("outside_proto");
+        write_file(
+            &outside_dir.join("arcform.yaml"),
+            reading("outside_proto", "pdf_read@1", "../shared/report.pdf").as_bytes(),
+        );
+        let before = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        assert_eq!(to_bring, vec![outside]);
+        bring_in(&outside_dir, &to_bring).expect("the file is brought in");
+
+        assert!(outside_dir.join("data/report.pdf").is_file());
+        let rewritten =
+            std::fs::read_to_string(outside_dir.join("arcform.yaml")).expect("the manifest");
+        assert!(rewritten.contains("path: data/report.pdf"), "{rewritten}");
+        let after = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(after.blocker(), None);
+        assert_eq!(after.sources.len(), 1, "{:?}", after.sources);
+        assert_eq!(after.sources[0].label, "data/report.pdf");
+        assert_eq!(after.sources[0].fate, Fate::Travels);
+    }
+
+    #[test]
     fn parquet_export_schema_qualified_table_and_env_postgres_attach_do_not_block() {
         let temp = tempfile::tempdir().expect("tempdir");
 
@@ -5115,6 +6064,35 @@ mod tests {
         let export_plan = plan(&export_dir).expect("plan succeeds");
         assert_eq!(export_plan.blocker(), None);
         assert!(export_plan.sources.is_empty());
+
+        // So does another operator whose `input:` is a table, even beside a file of that name:
+        // the table is not a source.
+        for (op, rest) in [
+            ("analyse_text", "output: gold.reviews\n      column: body\n"),
+            ("stata_write", "dest: build/reviews.dta\n"),
+            (
+                "google_sheets_write",
+                "spreadsheet: book\n      sheet: reviews\n      credentials_env: SHEETS_KEY\n",
+            ),
+        ] {
+            let dir = temp.path().join(format!("{op}_proto"));
+            write_file(&dir.join("silver.reviews"), b"a file of the table's name");
+            write_file(
+                &dir.join("arcform.yaml"),
+                format!(
+                    "name: {op}_proto\nengine: duckdb\nsteps:\n  - name: step\n    op: \
+                     {op}@1\n    with:\n      input: silver.reviews\n      {rest}"
+                )
+                .as_bytes(),
+            );
+            let table_plan = plan(&dir).expect("plan succeeds");
+            assert_eq!(table_plan.blocker(), None, "{op}");
+            assert!(
+                table_plan.sources.is_empty(),
+                "{op}: {:?}",
+                table_plan.sources
+            );
+        }
 
         // `ATTACH '' AS pg (TYPE postgres)` uses environment variables and gets a readable label.
         let pg_dir = temp.path().join("pg_env_proto");

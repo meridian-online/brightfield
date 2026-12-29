@@ -14,7 +14,8 @@ use brightfield_spec::layout::{Rect, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::ParseWarning;
 
-use super::GestureBinding;
+use super::{GestureBinding, PanZoomBinding};
+use crate::navigation::AxisLock;
 
 /// One placed plot of the composed dashboard, carried beside the scene so the
 /// shell can act on the chart rather than merely picture it: the margin
@@ -38,8 +39,14 @@ pub struct PlotHandle {
     /// The mark kinds drawn on this plot, in declaration order. The first is
     /// the plot's presenting kind — the parameter the chart item reads.
     pub marks: Vec<MarkKind>,
-    /// The plot's brush/point gesture binding, when its spec declares one.
-    pub gesture: Option<GestureBinding>,
+    /// The brushes and clicks the plot's spec declares, in file order. One
+    /// release of the button is put to each of them, so a plot with a brush and
+    /// a click on a bar answers both.
+    pub gestures: Vec<GestureBinding>,
+    /// The pan and pan-and-zoom interactors the plot's spec declares, in file
+    /// order. Empty when the plot declares none (it then keeps Brightfield's
+    /// default view navigation).
+    pub pan_zoom: Vec<PanZoomBinding>,
     /// **This plot's own committed selection, as its raster-local pixel
     /// rectangle** — the same box `ink_committed_selections` washes,
     /// resolved through the *displayed* scales at compose time rather than
@@ -55,15 +62,16 @@ pub struct PlotHandle {
     /// The x channel's column on this plot's first mark — the column a
     /// navigation extent over its x axis names. Carried here rather than
     /// re-derived at gesture time because a plot with no brush interactor is
-    /// still navigable, so `gesture` cannot be the only place columns live.
+    /// still navigable, so `gestures` cannot be the only place columns live.
     pub x_column: Option<String>,
     /// The y channel's column on this plot's first mark. See
     /// [`PlotHandle::x_column`].
     pub y_column: Option<String>,
     /// **The column this plot's bins are split by**, when one of its marks is
-    /// a binned rect whose `fill:` named a column — the fact that decides
-    /// whether a normalise control is offered here at all, and the column that
-    /// control names in its hover text.
+    /// a binned rect with a channel that splits its bars, `fill` first — the fact
+    /// that decides whether a normalise control is offered here at all, and the
+    /// column that control names in its hover text. A computed channel's column
+    /// is named there by its label.
     ///
     /// Read off the drawn mark's channel map
     /// ([`ChannelMap::stacked_group`](brightfield_render::channel::ChannelMap::stacked_group)),
@@ -129,6 +137,9 @@ pub struct PlotHandle {
     /// given instead. A plot whose
     /// fill is a colour literal or is not set holds `None`.
     pub fill_column: Option<String>,
+    /// What each computed channel's column is called where a person reads it,
+    /// as `(column, label)`; see [`Self::column_label`].
+    pub column_labels: Vec<(String, String)>,
     /// **The file puts a colour legend on this plot** — its own `legend: color`
     /// item, a standalone one that names it by `for:`, or a standalone one with
     /// no `for:` when this is the one plot of the file whose scales call for a
@@ -165,6 +176,13 @@ pub struct PlotHandle {
     /// title. `None` for a plot with no legend and for one whose legend is
     /// under it ([`Self::legend_below`]).
     pub legend_right: Option<Rect>,
+    /// **What else the plot's legends hold**: the legend of the file that
+    /// governs its colour legend, with that legend's options, the opacity and
+    /// symbol legends it draws in [`Self::legend_right`] under the colour
+    /// legend, and what its rows say of those two channels. The rows' facts are
+    /// set by the composition and the rest by the crate-private
+    /// `legend::declare_legends`.
+    pub legends: crate::legend::PlotLegends,
     /// **Where each part of this plot's axes is drawn** — the title, the tick
     /// labels and the axis line of x and of y, as the render crate reports them
     /// from the axes it drew. In the plot's own scene, the tile's top-left corner
@@ -214,6 +232,44 @@ pub struct AxisHit {
 }
 
 impl PlotHandle {
+    /// What a person calls `column`: a computed channel's label, or the name of
+    /// a column of the author's.
+    #[must_use]
+    pub fn column_label<'a>(&'a self, column: &'a str) -> &'a str {
+        self.column_labels
+            .iter()
+            .find(|(computed, _)| computed == column)
+            .map_or(column, |(_, label)| label)
+    }
+
+    /// Which axes this plot's declared pan/zoom interactors allow panning, or
+    /// `None` when the plot declares no pan/zoom interactor.
+    #[must_use]
+    pub fn declared_pan_lock(&self) -> Option<AxisLock> {
+        let x = self.pan_zoom.iter().any(|p| p.axes.moves_x());
+        let y = self.pan_zoom.iter().any(|p| p.axes.moves_y());
+        match (x, y) {
+            (true, true) => Some(AxisLock::Both),
+            (true, false) => Some(AxisLock::XOnly),
+            (false, true) => Some(AxisLock::YOnly),
+            (false, false) => None,
+        }
+    }
+
+    /// Which axes this plot's declared pan/zoom interactors allow wheel zooming,
+    /// or `None` when zoom is disabled (such as `pan`, `panX`, `panY`).
+    #[must_use]
+    pub fn declared_zoom_lock(&self) -> Option<AxisLock> {
+        let x = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_x());
+        let y = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_y());
+        match (x, y) {
+            (true, true) => Some(AxisLock::Both),
+            (true, false) => Some(AxisLock::XOnly),
+            (false, true) => Some(AxisLock::YOnly),
+            (false, false) => None,
+        }
+    }
+
     /// Whether the composition drew this plot. A plot it skipped
     /// ([`crate::pipeline::PlotPlacement::Skip`]) stands in at no size, its
     /// marks still listed.
@@ -266,10 +322,10 @@ impl PlotHandle {
     /// on this plot paints inside.
     ///
     /// The parse refuses a spec whose declared size cannot hold its margins
-    /// (`brightfield_spec::layout::plot_frame_fault`), but the window can
-    /// place a plot smaller than it declared, and this returns what the layout
-    /// holds either way — so a caller clamping into it takes `min` and `max`
-    /// rather than `f64::clamp`, which panics on an inverted range.
+    /// (`brightfield_spec::layout::plot_frame_fault`), and [`ChartLayout`]
+    /// collapses a tile placed smaller than its margins to zero width or
+    /// height inside the tile rather than inverting it. Callers clamping into
+    /// it still use `min`/`max` defensively rather than `f64::clamp`.
     #[must_use]
     pub fn data_area(&self) -> Rect {
         Rect::new(
@@ -328,6 +384,8 @@ pub struct HoverLayer {
     /// on a `dot` mark (such as auto-inferred identity columns on geographic
     /// point maps), in declared order.
     pub tooltip_channels: Vec<(String, String)>,
+    /// What each computed channel's column is called, as `(column, label)`.
+    pub labels: Vec<(String, String)>,
     /// The tick formats a readout prints a value on each positional axis with. For
     /// [`HoverKind::Rows`] they are the ones the axes draw with ([`tick_format_as_drawn`]); for
     /// [`HoverKind::Bin`] they are the ones the plot wrote, since a bin's edges take their
@@ -362,7 +420,7 @@ pub struct ShapeLayer {
     pub mark: usize,
     /// The drawn shapes, as pixel paths in the plot's own coordinates.
     pub features: brightfield_render::mark::GeoFeatures,
-    /// The table the layer reads, when it names one.
+    /// The table the layer reads, with any `$param` resolved, when it names one.
     pub table: Option<String>,
     /// How the table takes its shapes from a table of shapes through a key,
     /// when the Protocol's model says so: what a click needs to name the
@@ -440,19 +498,16 @@ pub(super) fn dead_shape_toggles(
                     .is_some_and(|t| source_columns.contains_key(t))
         })
     };
-    let dead = plots.iter().any(|plot| {
-        plot.gesture
-            .as_ref()
-            .is_some_and(|g| g.kind == BrushKind::Shape)
-            && !selects(plot)
-    });
+    let dead = plots
+        .iter()
+        .any(|plot| plot.gestures.iter().any(|g| g.kind == BrushKind::Shape) && !selects(plot));
     if dead {
         vec![ParseWarning::Unimplemented {
             name: brightfield_spec::vocab::InteractorKind::Toggle
                 .wire_name()
                 .to_string(),
             surface: brightfield_spec::error::NameSurface::Interactor,
-            status: brightfield_spec::vocab::InteractorKind::Toggle.status(),
+            status: brightfield_spec::vocab::ImplStatus::Unimplemented,
         }]
     } else {
         Vec::new()
@@ -506,20 +561,24 @@ fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
         {
             Some(column.clone())
         }
+        ValueOrParamRef::Value(SpecValue::Transform(computed)) => Some(computed.label()),
         _ => None,
     }
 }
 
 /// The [`ShapeLayer`] of a plot, given the marks it drew in draw order, the
-/// batches and channel maps they were drawn with, the plot's scales, and the
-/// tables the Protocol's model says take their shapes through a key.
+/// batches and channel maps they were drawn with, the plot's scales, the
+/// spec's declared parameters, and the live session holding current parameter
+/// values and the tables the Protocol's model says take their shapes through a
+/// key.
 pub(super) fn shape_layer(
     drawn: &[usize],
     marks: &[&brightfield_spec::ast::Mark],
     batches: &[Option<RecordBatch>],
     maps: &[ChannelMap],
     scales: &ScaleSet,
-    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+    params: &indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
+    session: Option<&brightfield_engine::Session>,
 ) -> Option<ShapeLayer> {
     let geo: Vec<usize> = drawn
         .iter()
@@ -535,9 +594,12 @@ pub(super) fn shape_layer(
     let batch = batches.get(mark)?.as_ref()?;
     let map = &maps[mark];
     let table = match &marks[mark].data {
-        Some(MarkData::From { source, .. }) => Some(source.clone()),
+        Some(MarkData::From { source, .. }) => {
+            Some(super::resolved_table(source, session, params).to_string())
+        }
         _ => None,
     };
+    let keys = session.map(brightfield_engine::Session::geometry_keys);
     let key = table.as_ref().and_then(|t| keys?.get(t)).cloned();
     let rows = batch.num_rows();
     let keys = key
@@ -579,13 +641,15 @@ pub(super) fn shape_layer(
 /// neither shows neither rather than two blank rows.
 const READOUT_CHANNELS: [Channel; 4] = [Channel::X, Channel::Y, Channel::Fill, Channel::Size];
 
-/// What one mark encodes, restricted to channels bound to a plain column.
+/// What one mark encodes, restricted to channels bound to a plain column or to
+/// a transform, whose column the mark's own rows carry.
 ///
 /// The **raw option** is what decides, not the channel map: `ChannelMap` maps
 /// `y: { count: }` onto the reserved count column and `x: { bin: c }` onto `c`,
 /// both of which are columns of the *chart's* query and neither of which is a
-/// column of the step's rows. Only a bare string is a column name a row read
-/// can project. The channel map is then consulted anyway, because a colour
+/// column of the step's rows. A bare string is a column name a row read can
+/// project, and so is a transform's, since the engine reads a mark that has one
+/// from its own query. The channel map is then consulted anyway, because a colour
 /// literal is a bare string too and that is the one place the distinction
 /// already lives — a literal binds no column there.
 fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(Channel, String)> {
@@ -595,7 +659,9 @@ fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(
             let raw = mark.options.get(channel.wire_name())?;
             if !matches!(
                 raw,
-                brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::String(_))
+                brightfield_spec::ast::ValueOrParamRef::Value(
+                    SpecValue::String(_) | SpecValue::Transform(_)
+                )
             ) {
                 return None;
             }
@@ -604,10 +670,36 @@ fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(
         .collect()
 }
 
+/// Each computed channel's column on `map`, with what a person calls it.
+pub(super) fn computed_labels(map: &ChannelMap) -> Vec<(String, String)> {
+    map.iter()
+        .filter_map(|(channel, column)| {
+            Some((
+                column.to_string(),
+                map.computed_label(*channel)?.to_string(),
+            ))
+        })
+        // A stack's group may be on a channel the map does not hold, as `z`.
+        .chain(
+            map.stacked_group()
+                .zip(map.stacked_group_label())
+                .map(|(column, label)| (column.to_string(), label.to_string())),
+        )
+        .collect()
+}
+
 /// Additional `(label, column)` pairs declared under `channels:` on a `dot`
 /// mark, preserving YAML key order.
 fn hover_tooltip_channels(mark: &brightfield_spec::ast::Mark) -> Vec<(String, String)> {
-    if mark.kind != MarkKind::Dot {
+    // A group of rows has no one value of another column.
+    let groups = mark.options.values().any(|value| {
+        matches!(
+            value,
+            brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(computed))
+                if computed.expr.aggregates()
+        )
+    });
+    if mark.kind != MarkKind::Dot || groups {
         return Vec::new();
     }
     let Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Object(map))) =
@@ -708,10 +800,11 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
     ) {
         return None;
     }
-    for channel in [Channel::X, Channel::Y] {
-        if !scales.get(channel).is_some_and(continuous_numeric_scale) {
-            return None;
-        }
+    let on_time = |channel| matches!(scales.get(channel), Some(Scale::Time { .. }));
+    let continuous =
+        |channel| on_time(channel) || scales.get(channel).is_some_and(continuous_numeric_scale);
+    if !continuous(Channel::X) || !continuous(Channel::Y) {
+        return None;
     }
     [("x", Channel::X), ("y", Channel::Y)]
         .into_iter()
@@ -725,6 +818,15 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
                 };
                 Some(HoverKind::Bin { axis, expression })
             }
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+                use brightfield_spec::transform::ChannelExpr;
+                let (operand, _) = computed.as_bin()?;
+                let expression = match operand {
+                    ChannelExpr::Column(_) => None,
+                    other => other.to_sql(),
+                };
+                Some(HoverKind::Bin { axis, expression })
+            }
             _ => None,
         })
 }
@@ -732,11 +834,12 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
 /// The [`HoverLayer`] for a plot, given its mark indices, the marks it
 /// **drew** in draw order, and the scales it drew them against.
 ///
-/// The layer that narrows, latest first; the topmost drawn layer when no mark
-/// of the plot narrows, which is what an authored single-layer plot gets. When
-/// the plot carries a narrowing layer that drew zero rows (for example after a
-/// brush emptied the subset), this returns `None` rather than falling back to
-/// the unfiltered ghost layer behind it.
+/// The layer that narrows, latest first; otherwise the topmost drawn
+/// non-backdrop layer (skipping decorative `frame`, `hexgrid`, `sphere` and
+/// `graticule` marks that carry no data rows), which is what an authored
+/// single-layer plot gets. When the plot carries a narrowing layer that drew
+/// zero rows (for example after a brush emptied the subset), this returns
+/// `None` rather than falling back to the unfiltered ghost layer behind it.
 ///
 /// Offers [`HoverKind::Bin`] for a binned rect on continuous numeric scales,
 /// and [`HoverKind::Rows`] for a mark binding both positional channels to plain
@@ -758,13 +861,23 @@ pub(super) fn hover_layer(
             .find(|&&mi| narrows(marks[mi]))
             .copied()?
     } else {
-        drawn.last().copied()?
+        drawn
+            .iter()
+            .rev()
+            .find(|&&mi| {
+                !matches!(
+                    marks[mi].kind,
+                    MarkKind::Frame | MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+                )
+            })
+            .copied()?
     };
     if let Some(kind) = binned_rect_hover(marks[mark], scales) {
         return Some(HoverLayer {
             mark,
             channels: Vec::new(),
             tooltip_channels: Vec::new(),
+            labels: Vec::new(),
             tick_formats: tick_formats.clone(),
             kind,
         });
@@ -786,6 +899,7 @@ pub(super) fn hover_layer(
         mark,
         channels,
         tooltip_channels,
+        labels: computed_labels(&maps[mark]),
         tick_formats: brightfield_spec::layout::TickFormats {
             x: as_drawn(Channel::X, tick_counts.x_target(), &tick_formats.x),
             y: as_drawn(Channel::Y, tick_counts.y_target(), &tick_formats.y),

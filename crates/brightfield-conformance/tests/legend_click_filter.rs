@@ -3,9 +3,8 @@
 //! A spec binding a standalone legend to a selection — `legend: color
 //! as: $sel for: scatter` — parses clean (the `as:` binding rides the legend
 //! option bag; no Unimplemented vocabulary) and preflights Implemented at the
-//! legend surface. The channel gate is unchanged: `legend: symbol as: $sel`
-//! still reports Unimplemented — a binding never smuggles an unrenderable
-//! channel past preflight.
+//! legend surface. A symbol legend is drawn too, so `legend: symbol as: $sel`
+//! parses and preflights the same way.
 
 use brightfield_conformance::{preflight, ComponentIdentity, Surface};
 use brightfield_spec::{parse_spec, ComponentKind, Format, ParseWarning};
@@ -61,7 +60,7 @@ fn legend_as_binding_parses_and_preflights_implemented() {
 }
 
 #[test]
-fn symbol_legend_binding_still_channel_blocked() {
+fn a_bound_symbol_legend_parses_and_preflights_as_a_colour_one_does() {
     // The replace below must rewrite exactly the ONE legend node — if the
     // example ever grows a second `legend: color` (or a comment containing
     // it), this fixture would silently stop testing what it claims to.
@@ -71,26 +70,24 @@ fn symbol_legend_binding_still_channel_blocked() {
         "examples/legend-select.yaml must contain exactly one `legend: color`"
     );
     let symbol = LEGEND_AS_BINDING.replace("legend: color", "legend: symbol");
-    let parsed = parse_spec(&symbol, Format::Yaml).expect("symbol-legend spec still parses");
+    let parsed = parse_spec(&symbol, Format::Yaml).expect("symbol-legend spec parses");
 
-    // The channel gate fires exactly as before the binding existed.
     assert!(
-        parsed.warnings.iter().any(|w| matches!(
-            w,
-            ParseWarning::Unimplemented { name, .. } if name == "symbol"
-        )),
-        "`legend: symbol as: $sel` must still warn Unimplemented: {:?}",
+        !parsed
+            .warnings
+            .iter()
+            .any(|w| matches!(w, ParseWarning::Unimplemented { .. })),
+        "`legend: symbol as: $sel` is drawn and must not warn Unimplemented: {:?}",
         parsed.warnings
     );
 
-    // And preflight still blocks on the legend node.
     let report = preflight(&parsed.spec);
     assert!(
-        report.blocking().iter().any(|e| matches!(
+        !report.entries.iter().any(|e| matches!(
             e.identity,
             ComponentIdentity::Component(ComponentKind::Legend)
         )),
-        "a symbol legend must block preflight, bound or not: {:?}",
+        "a symbol legend is drawn and must not appear in preflight: {:?}",
         report.entries
     );
 }

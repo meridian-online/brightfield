@@ -24,6 +24,9 @@ use crate::storage_browser::{
     ArcStorageLister, StorageCancel, StorageFailure, StorageLister, StorageListing, StorageRequest,
 };
 
+/// The headline of the banner over a Run held for a folder one of its steps writes to.
+pub const RUN_NEEDS_FOLDER: &str = "Run needs access to a folder";
+
 /// An operation waiting on where it writes, with what it was started from.
 pub(super) type Starting = (
     &'static OperationUi,
@@ -36,6 +39,8 @@ pub(super) type Starting = (
 enum DestinationFor {
     /// An operation that has not begun its draft.
     Start(Starting),
+    /// A remote-writing operator waiting on its initial remote destination.
+    StartOperator(&'static crate::operator_ui::OperatorUi),
     /// The value named of the operation being made.
     Draft(&'static str),
     /// The field named of the operator form.
@@ -100,7 +105,7 @@ pub(super) fn draw_destination_overlay(
     vault: &CredentialsVault,
 ) -> (DestinationEffect, bool) {
     let chrome = ModalChrome::new()
-        .title(destination_picker::TITLE)
+        .title(sheet.modal.title())
         .enter_hint(sheet.modal.enter_hint(ctx))
         .esc_hint("cancel");
     let shown = ModalLayer::show(ctx, "bf-overlay-destination", &chrome, |ui| {
@@ -193,7 +198,25 @@ impl MeridianApp {
         self.open_destination(ctx, modal, DestinationFor::Draft(key));
     }
 
-    /// Ask where the operator in the form writes, for its field `key`.
+    /// Ask where a remote-writing operator writes, before its form opens.
+    pub(super) fn ask_destination_to_start_operator(
+        &mut self,
+        ctx: &egui::Context,
+        slot: &'static crate::operator_ui::OperatorUi,
+        allow_directory: bool,
+    ) {
+        let options = DestinationOptions {
+            default_ext: "",
+            allow_directory,
+            allow_remote: true,
+            inside_only: false,
+        };
+        let modal = DestinationModal::new(options, "file", allow_directory, self.storage_lister())
+            .remote_only(true, false, None);
+        self.open_destination(ctx, modal, DestinationFor::StartOperator(slot));
+    }
+
+    /// Ask where the operator in the form writes or reads, for its field `key`.
     pub(super) fn ask_destination_of_operator(
         &mut self,
         ctx: &egui::Context,
@@ -211,8 +234,21 @@ impl MeridianApp {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let modal = DestinationModal::new(ask.options, &slug, ask.directory, self.storage_lister())
-            .holding(&held, None, ask.layer);
+        let credential = if ask.remote_only {
+            crate::operator_ui::web_creds::active_store_credential_id(
+                &making.draft,
+                &making.secret_picks,
+                &making.protocol_bindings,
+            )
+        } else {
+            None
+        };
+        let mut modal =
+            DestinationModal::new(ask.options, &slug, ask.directory, self.storage_lister());
+        if ask.remote_only {
+            modal = modal.remote_only(ask.allow_file_servers, ask.pick_existing_folder, ask.title);
+        }
+        let modal = modal.holding(&held, credential, ask.layer);
         self.open_destination(ctx, modal, DestinationFor::Operator(key));
     }
 
@@ -258,6 +294,9 @@ impl MeridianApp {
             DestinationFor::Start((spec, start, column, taken)) => {
                 self.start_operation_taking(ctx, spec, start, column, taken, Some(chosen));
             }
+            DestinationFor::StartOperator(slot) => {
+                self.start_operator_taking(slot, ctx, None, Some(chosen));
+            }
             DestinationFor::Draft(key) => {
                 if let Some(making) = self.charts.doc.making_mut() {
                     making.draft.set(key, chosen.path.clone());
@@ -265,8 +304,17 @@ impl MeridianApp {
                 }
             }
             DestinationFor::Operator(key) => {
+                let vault = &self.credentials_vault;
                 if let Some(making) = self.charts.doc.making_operator_mut() {
-                    making.take_destination(&key, &chosen.path);
+                    if chosen.credential.is_some()
+                        || destination_picker::RemoteService::of_address(&chosen.path).is_some()
+                        || destination_picker::is_file_server_address(&chosen.path)
+                        || destination_picker::is_http_address(&chosen.path)
+                    {
+                        making.take_remote_destination(&key, &chosen, vault);
+                    } else {
+                        making.take_destination(&key, &chosen.path);
+                    }
                 }
             }
         }
@@ -361,6 +409,74 @@ impl MeridianApp {
         crate::ask_grant::begin_ask_for_destination(&on, &proposed, directory, move || {
             wake.request_repaint();
         })
+    }
+
+    /// **Hold a Run for the folders its steps write to**, in an edition that needs access
+    /// to them: a Protocol opened again, or written elsewhere, may hold a step whose
+    /// destination outside its folder no ask has covered, and DuckDB's refusal part way
+    /// through a run says less than the ask does. `None` when no such folder is
+    /// still to be allowed, which is so in an edition that reads any path
+    /// (`store_pre_run_check_asks_grant_for_ungranted_outside_local_sink`). `Some(true)` when
+    /// the run waits on the ask, to start once each folder is allowed
+    /// ([`GrantThen::Run`]); a folder not allowed leaves the run unstarted with the
+    /// banner raised here. `Some(false)` when another folder is already being asked for.
+    pub(super) fn hold_run_for_destinations(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &Path,
+        protocol: &str,
+        kind: super::asset_gate::RunKind,
+    ) -> Option<bool> {
+        use meridian_egui::{Notification, NotificationId, Severity};
+        let folders = crate::grants::store().needs(&destination_picker::local_writes_outside(dir));
+        if folders.is_empty() {
+            return None;
+        }
+        if let Some(ask) = &self.grant_ask {
+            // A second press while this run's own ask stands is the same press.
+            let this_run = matches!(&ask.then, GrantThen::Run { dir: held, .. } if held == dir);
+            if !this_run {
+                self.note_run_not_started();
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("run-protocol"),
+                        Severity::Warning,
+                        RUN_NEEDS_FOLDER,
+                    )
+                    .body(
+                        "Brightfield is waiting for you to choose another folder. Run again \
+                         once that prompt closes.",
+                    ),
+                );
+                ctx.request_repaint();
+            }
+            return Some(this_run);
+        }
+        let named: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new("run-protocol"),
+                Severity::Warning,
+                RUN_NEEDS_FOLDER,
+            )
+            .body(format!(
+                "A step of this Protocol writes to {}. Allow access to run it.",
+                named.join(" and ")
+            )),
+        );
+        self.grant_ask = Some(GrantAsk {
+            folders,
+            why: crate::ask_grant::why_destination,
+            then: GrantThen::Run {
+                dir: dir.to_path_buf(),
+                protocol: protocol.to_string(),
+                kind,
+            },
+            granted: Vec::new(),
+            waiting: None,
+        });
+        ctx.request_repaint();
+        Some(true)
     }
 
     /// **Keep access to where a step outside the Protocol's folder writes**, in an edition

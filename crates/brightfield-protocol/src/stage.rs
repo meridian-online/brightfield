@@ -31,6 +31,7 @@ use crate::graph::{
 
 const FRICTIONLESS_VALIDATE_OP: &str = "frictionless_validate";
 const DATAPACKAGE_DESCRIBE_OP: &str = "datapackage_describe";
+const DESCRIBE_WRITE_OP: &str = "describe_write";
 
 /// Resolved analytical stage for a step or asset node.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1150,13 +1151,14 @@ fn derive_badges(
         let mut badges = BTreeSet::new();
         match &seam.kind {
             SeamKind::Op { name, .. } => match name.as_str() {
-                "http_fetch" | "opendal_fetch" | "html_link_discover" => {
+                "http_fetch" | "opendal_fetch" | "opendal_list" | "opendal_put"
+                | "html_link_discover" => {
                     badges.insert(KindBadge::Http);
                 }
                 "dlt" => {
                     badges.insert(KindBadge::Dlt);
                 }
-                "archive_extract" => {
+                "archive_extract" | "archive_create" => {
                     badges.insert(KindBadge::Zip);
                 }
                 EXPORT_OP => {
@@ -1165,10 +1167,14 @@ fn derive_badges(
                 "splink" => {
                     badges.insert(KindBadge::Splink);
                 }
-                "ydf" | "umap_project" | "text_embed" => {
+                // `text_embed` is no longer arc's, but a record an older arc made may name it.
+                "ydf" | "ydf_apply" | "sklearn_linear" | "model_store" | "umap_project"
+                | "reduce_columns" | "statsforecast" | "surprise" | "hmmlearn" | "highs"
+                | "sklearn_mlp" | "rules" | "find_topics" | "analyse_text" | "image_embed"
+                | "text_embed" => {
                     badges.insert(KindBadge::Ml);
                 }
-                GATE_OP | DATAPACKAGE_DESCRIBE_OP => {
+                GATE_OP | DATAPACKAGE_DESCRIBE_OP | DESCRIBE_WRITE_OP => {
                     badges.insert(KindBadge::FineType);
                 }
                 FRICTIONLESS_VALIDATE_OP => {
@@ -1177,7 +1183,10 @@ fn derive_badges(
                 "uv" => {
                     badges.insert(KindBadge::Python);
                 }
-                "ducklake_write" | "ducklake_publish" | "lake_descriptor" => {
+                // The file readers each load a table into the Protocol's
+                // database inside arc.
+                "ducklake_write" | "ducklake_publish" | "database_write" | "lake_descriptor"
+                | "statistics_read" | "pdf_read" | "evtx_read" => {
                     badges.insert(KindBadge::DuckDb);
                 }
                 _ => {
@@ -1498,6 +1507,7 @@ mod tests {
             stage_authored: false,
             group: None,
             tags: Vec::new(),
+            command: None,
             gate_target: None,
         }
     }
@@ -2595,6 +2605,20 @@ steps:
                 },
             ),
             (
+                "s_forecast",
+                SeamKind::Op {
+                    name: "statsforecast".into(),
+                    version: "1".into(),
+                },
+            ),
+            (
+                "s_recommend",
+                SeamKind::Op {
+                    name: "surprise".into(),
+                    version: "1".into(),
+                },
+            ),
+            (
                 "s_ft",
                 SeamKind::Op {
                     name: "finetype_validate".into(),
@@ -2679,6 +2703,8 @@ steps:
         assert!(class.step_kinds["s_zip"].contains(&KindBadge::Zip));
         assert!(class.step_kinds["s_splink"].contains(&KindBadge::Splink));
         assert!(class.step_kinds["s_ml"].contains(&KindBadge::Ml));
+        assert!(class.step_kinds["s_forecast"].contains(&KindBadge::Ml));
+        assert!(class.step_kinds["s_recommend"].contains(&KindBadge::Ml));
         assert!(class.step_kinds["s_ft"].contains(&KindBadge::FineType));
         assert!(class.step_kinds["s_py"].contains(&KindBadge::Python));
         assert!(class.step_kinds["s_export"].contains(&KindBadge::Parquet));
@@ -2687,6 +2713,40 @@ steps:
         assert!(class.step_kinds["s_sql"].contains(&KindBadge::Sql));
         assert!(class.step_kinds["s_join"].contains(&KindBadge::Join));
         assert!(class.step_kinds["s_cmd"].contains(&KindBadge::Shell));
+    }
+
+    #[test]
+    fn a_file_reader_step_carries_the_duckdb_badge_and_not_the_shells() {
+        let ops = [
+            ("statistics_read", KindBadge::DuckDb),
+            ("pdf_read", KindBadge::DuckDb),
+            ("evtx_read", KindBadge::DuckDb),
+            ("opendal_list", KindBadge::Http),
+            ("opendal_put", KindBadge::Http),
+            ("archive_create", KindBadge::Zip),
+            ("bun", KindBadge::Shell),
+        ];
+        let mut seams = BTreeMap::new();
+        for (idx, (op, _)) in ops.iter().enumerate() {
+            let kind = SeamKind::Op {
+                name: (*op).into(),
+                version: "1".into(),
+            };
+            seams.insert((*op).to_string(), simple_seam(op, idx, kind));
+        }
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: BTreeMap::new(),
+            seams,
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let class = classify_graph(&graph, &empty_input(&sql_sources, &source_steps));
+        for (op, badge) in ops {
+            assert_eq!(class.step_kinds[op], vec![badge], "{op}");
+        }
     }
 
     #[test]

@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use brightfield_render::vello_renderer::{device_limits, VelloRenderer};
-use meridian_design::chrome::{INK_DARK, INK_LIGHT};
 use vello::wgpu;
 
 use crate::canvas::SharedEguiRenderer;
@@ -291,6 +290,12 @@ fn capture_window(
     // The shelf band is authoring chrome: a picture of the dashboard derives
     // from the spec alone, so the capture draws none.
     app.set_shelf_band_drawn(false);
+    // Keep captures hermetic against the host machine's Reduce motion setting
+    // and pin the Protocol canvas flow-dot clock to `t = 0.0` so scripted vs
+    // unscripted baseline guards compare identical dot positions; tests
+    // exercising reduced motion or time evolution override these in `prepare`.
+    app.set_reduce_motion_override(Some(false));
+    app.set_canvas_motion_time(Some(0.0));
     prepare(&mut app);
 
     let ctx = egui::Context::default();
@@ -332,8 +337,10 @@ fn capture_window(
         // capture waits for both as it waits on `ready`: otherwise the picture
         // would hold them or not by how fast the workers ran.
         let unready = !ready(&app);
-        waiting_on_regions =
-            !unready && (app.chart_doc().regions_pending() || app.four_square_pending());
+        waiting_on_regions = !unready
+            && (app.chart_doc().regions_pending()
+                || app.chart_doc().pictures_pending()
+                || app.four_square_pending());
         held.set(unready || waiting_on_regions);
     });
     finish_capture(&host, full, app.mode(), target_format, out)
@@ -601,14 +608,12 @@ pub(crate) fn render_shapes(
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let page = match mode {
-        Mode::Light => INK_LIGHT.page,
-        Mode::Dark => INK_DARK.page,
-    };
+    // The window's own clear colour: the frame tone.
+    let ground = meridian_design::semantic(mode.is_dark()).surfaces.frame;
     let clear = wgpu::Color {
-        r: f64::from(page.r),
-        g: f64::from(page.g),
-        b: f64::from(page.b),
+        r: f64::from(ground.r),
+        g: f64::from(ground.g),
+        b: f64::from(ground.b),
         a: 1.0,
     };
 
@@ -720,18 +725,16 @@ impl BenchFrameHost {
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let page = match mode {
-            Mode::Light => INK_LIGHT.page,
-            Mode::Dark => INK_DARK.page,
-        };
+        // The window's own clear colour: the frame tone.
+        let ground = meridian_design::semantic(mode.is_dark()).surfaces.frame;
         let clear = wgpu::Color {
-            r: f64::from(page.r),
-            g: f64::from(page.g),
-            b: f64::from(page.b),
+            r: f64::from(ground.r),
+            g: f64::from(ground.g),
+            b: f64::from(ground.b),
             a: 1.0,
         };
         let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let clear_rgba = [to_u8(page.r), to_u8(page.g), to_u8(page.b), 255];
+        let clear_rgba = [to_u8(ground.r), to_u8(ground.g), to_u8(ground.b), 255];
         Ok(Self {
             device,
             queue,
@@ -760,14 +763,31 @@ impl BenchFrameHost {
         before_draw: impl FnOnce(&mut MeridianApp),
         events: Vec<egui::Event>,
     ) -> Result<std::time::Duration, String> {
+        self.render_frame_sampled(before_draw, events, None)
+            .map(|sample| sample.duration)
+    }
+
+    fn render_frame_sampled(
+        &mut self,
+        before_draw: impl FnOnce(&mut MeridianApp),
+        events: Vec<egui::Event>,
+        time_s: Option<f64>,
+    ) -> Result<BenchFrameSample, String> {
         let started = std::time::Instant::now();
         before_draw(&mut self.app);
 
-        let out = self
-            .ctx
-            .run_ui(frame_input(self.screen, self.scale, events, None), |ui| {
-                self.app.draw(ui)
-            });
+        let mut input = frame_input(self.screen, self.scale, events, None);
+        if let Some(t) = time_s {
+            input.time = Some(t);
+        }
+        let out = self.ctx.run_ui(input, |ui| self.app.draw(ui));
+        let wants_immediate_repaint = wants_another_frame(&out);
+        let repaint_delay = out
+            .viewport_output
+            .values()
+            .map(|v| v.repaint_delay)
+            .min()
+            .unwrap_or(std::time::Duration::MAX);
         {
             let mut r = self.egui_renderer.write();
             for (id, delta) in &out.textures_delta.set {
@@ -824,7 +844,11 @@ impl BenchFrameHost {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| format!("GPU wait failed: {e:?}"))?;
-        Ok(started.elapsed())
+        Ok(BenchFrameSample {
+            duration: started.elapsed(),
+            wants_immediate_repaint,
+            repaint_delay,
+        })
     }
 }
 
@@ -967,6 +991,53 @@ pub fn bench_frames(
         times.push(host.render_frame(|app| on_frame(app, i))?);
     }
     Ok(times)
+}
+
+/// Per-frame GPU timing and egui repaint request captured by
+/// [`bench_frames_with_clock`].
+#[derive(Debug, Clone, Copy)]
+pub struct BenchFrameSample {
+    /// End-to-end GPU-completed frame duration.
+    pub duration: std::time::Duration,
+    /// Whether any viewport asked for an immediate next-frame repaint
+    /// (`repaint_delay.is_zero()`).
+    pub wants_immediate_repaint: bool,
+    /// Shortest repaint delay requested by any viewport (`Duration::MAX` when
+    /// completely idle).
+    pub repaint_delay: std::time::Duration,
+}
+
+/// Render `frames` real headless wgpu frames with explicit per-frame clock
+/// times, inputs, and repaint-request inspection.
+///
+/// # Errors
+/// Returns a message if no GPU adapter/device is available or GPU polling fails.
+pub fn bench_frames_with_clock(
+    config: BenchFrameConfig,
+    prepare: impl FnOnce(&mut MeridianApp),
+    mut time_for_frame: impl FnMut(usize) -> Option<f64>,
+    mut before_draw: impl FnMut(&mut MeridianApp, usize),
+    mut events_for_frame: impl FnMut(&mut MeridianApp, usize) -> Vec<egui::Event>,
+    mut observe_frame: impl FnMut(&MeridianApp, usize, &BenchFrameSample),
+) -> Result<Vec<BenchFrameSample>, String> {
+    let BenchFrameConfig {
+        boot,
+        mode,
+        scale,
+        size,
+        frames,
+    } = config;
+    let mut host = BenchFrameHost::new_at(boot, mode, scale, size, false)?;
+    prepare(&mut host.app);
+    let mut samples = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let time_s = time_for_frame(i);
+        let events = events_for_frame(&mut host.app, i);
+        let sample = host.render_frame_sampled(|app| before_draw(app, i), events, time_s)?;
+        observe_frame(&host.app, i, &sample);
+        samples.push(sample);
+    }
+    Ok(samples)
 }
 
 /// Per-frame durations and post-loop ink readback returned by
@@ -1179,7 +1250,8 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
 ///
 /// A legend is not part of the scene. The window draws it with egui into the
 /// band beside or under its plot ([`crate::legend::draw_right`] and
-/// [`crate::legend::draw_below`]), so this runs those same two functions in an
+/// [`crate::legend::draw_below`]), or for a plot that holds no mark into the
+/// legend's own box ([`crate::legend::draw_page_legends`]), so this runs those same functions in an
 /// egui pass over the picture rather than drawing a second legend: the
 /// placement, the entries, the names and the colours are the window's. The
 /// picture is as tall as the composition plus the band a legend under the
@@ -1192,9 +1264,7 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
 /// # Errors
 /// Returns a message on GPU failure.
 pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage, String> {
-    if crate::legend::right_blocks(composed).is_empty()
-        && crate::legend::below_blocks(composed).is_empty()
-    {
+    if !crate::legend::any(composed) {
         return render_composed(composed, scale);
     }
     let win_w = composed.width as f32;
@@ -1216,6 +1286,7 @@ pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage
     let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
         crate::legend::draw_right(ui, egui::Pos2::ZERO, composed);
         crate::legend::draw_below(ui, egui::Pos2::ZERO, composed, composed.mode);
+        crate::legend::draw_page_legends(ui, egui::Pos2::ZERO, composed);
     });
     let composed_mode = composed.mode;
     let scene = render_composed(composed, scale)?;

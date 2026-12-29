@@ -149,7 +149,7 @@ fn shell_capture(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) -> image
 
 /// The same, diffed against the committed baseline.
 fn shell_surface(mode: Mode, name: &str) {
-    egui_kittest::image_snapshot(&shell_capture(mode, name, Vec::new()), name);
+    crate::support::gpu_jitter::image_snapshot(&shell_capture(mode, name, Vec::new()), name);
 }
 
 /// One frame that moves the pointer to a logical position.
@@ -370,7 +370,7 @@ fn capture_boot(
 /// was handed before any guard has run.
 fn protocol_surface(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) {
     let img = protocol_capture(mode, name, script);
-    egui_kittest::image_snapshot(&img, name);
+    crate::support::gpu_jitter::image_snapshot(&img, name);
 }
 
 /// One frame of a keypress, the same event pair `capture::parse_script`
@@ -486,7 +486,7 @@ fn shell_palette_open_surface(mode: Mode, name: &str, baseline: &str) {
          palette, so this baseline photographs the closed shell and would pass \
          forever"
     );
-    egui_kittest::image_snapshot(&opened, name);
+    crate::support::gpu_jitter::image_snapshot(&opened, name);
 }
 
 #[test]
@@ -547,7 +547,7 @@ fn protocol_steps_light_surface() {
         "the canvas body in protocol_steps_light is pixel-identical to protocol_light — \
          shift-S did not draw the steps sheet on the canvas"
     );
-    egui_kittest::image_snapshot(&steps, "protocol_steps_light");
+    crate::support::gpu_jitter::image_snapshot(&steps, "protocol_steps_light");
 }
 
 /// Pins the protocol panel in dark mode, chrome **and** DAG raster.
@@ -639,7 +639,7 @@ fn cte_surface(mode: Mode, name: &str) {
          the fold chord did not dispatch, so this baseline photographs the \
          folded canvas and would pass forever"
     );
-    egui_kittest::image_snapshot(&opened, name);
+    crate::support::gpu_jitter::image_snapshot(&opened, name);
 }
 
 #[test]
@@ -862,7 +862,7 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         prepare: None,
     },
     OverlayCase {
-        what: "the keyboard help sheet over the chart",
+        what: "the Keys sheet over the chart",
         area: "bf-overlay-help",
         key: egui::Key::Questionmark,
         command: false,
@@ -880,7 +880,7 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         prepare: None,
     },
     OverlayCase {
-        what: "the keyboard help sheet over the protocol graph",
+        what: "the Keys sheet over the protocol graph",
         area: "bf-overlay-help",
         key: egui::Key::Questionmark,
         command: false,
@@ -1143,8 +1143,10 @@ impl OverlayCase {
              assertion below would be about a window with no overlay in it",
             self.what
         );
+        let (card, keys_hint) = self.layout(mode);
         OpenOverlay {
-            card: self.card_rect(mode),
+            card,
+            keys_hint,
             open,
             closed,
         }
@@ -1161,6 +1163,16 @@ impl OverlayCase {
     /// that pointed anywhere but the card would redden both assertions below
     /// rather than quieten them — each looks *inside* it for card fill.
     fn card_rect(&self, mode: Mode) -> egui::Rect {
+        self.layout(mode).0
+    }
+
+    /// [`Self::card_rect`], and with it where the closed window's status band
+    /// drew its right end, read off the frame before the opening keystroke:
+    /// the run status and the line saying where the keys are listed, as one
+    /// rect. The band takes that line away under an overlay and the run
+    /// status moves into its room, so those pixels are the one place outside
+    /// the card where the open window is not the closed one under the scrim.
+    fn layout(&self, mode: Mode) -> (egui::Rect, Option<egui::Rect>) {
         let boot = self.boot(mode);
         let (w, h) = boot.window_size();
         let mut app = MeridianApp::headless(boot, mode);
@@ -1183,6 +1195,22 @@ impl OverlayCase {
                 .native_pixels_per_point = Some(SCALE);
             input
         };
+        // The closed window's own frame, in a window nothing was prepared in:
+        // a prepared overlay is open from the first frame.
+        let keys_hint = {
+            let mut app = MeridianApp::headless(self.boot(mode), mode);
+            let _ = egui::Context::default().run_ui(raw(Vec::new()), |ui| app.draw(ui));
+            let rail = app.rail();
+            let end_of = |id: &str| {
+                rail.rects
+                    .iter()
+                    .find(|(drawn, _)| *drawn == id)
+                    .map(|(_, rect)| *rect)
+            };
+            end_of(brightfield_shell::window::KEYS_HINT_STATUS_ID).map(|hint| {
+                end_of(brightfield_shell::window::RUN_STATUS_ID).map_or(hint, |run| hint.union(run))
+            })
+        };
         let _ = ctx.run_ui(raw(Vec::new()), |ui| app.draw(ui));
         let _ = ctx.run_ui(raw(self.opening_keystroke()), |ui| app.draw(ui));
         for _ in 0..SETTLE_CAP {
@@ -1195,14 +1223,16 @@ impl OverlayCase {
                 break;
             }
         }
-        ctx.memory(|m| m.area_rect(egui::Id::new(self.area)))
+        let card = ctx
+            .memory(|m| m.area_rect(egui::Id::new(self.area)))
             .unwrap_or_else(|| {
                 panic!(
                     "{}: no egui Area named {} after the opening keystroke, so \
                      the overlay never opened in the layout pass",
                     self.what, self.area
                 )
-            })
+            });
+        (card, keys_hint)
     }
 }
 
@@ -1238,6 +1268,10 @@ struct OpenOverlay {
     open: image::RgbaImage,
     closed: image::RgbaImage,
     card: egui::Rect,
+    /// Where the closed window's status band drew its right end, the run
+    /// status and the line saying where the keys are listed, when it drew
+    /// that line.
+    keys_hint: Option<egui::Rect>,
 }
 
 /// `src`, an egui premultiplied colour, composited over the 8-bit `dst` the
@@ -1299,21 +1333,24 @@ fn shadow_reach(mode: Mode) -> f32 {
 fn card_padding_bands(card: egui::Rect) -> [Region; 3] {
     let t = &meridian_egui::TOKENS;
     let inset = 1.0 + meridian_design::radius::PANEL;
+    // Stay 1 px clear of both the outer surface ring and the inner content edge
+    // so antialiased glyphs or rules on the 0.5 px frame boundary cannot bleed
+    // into the pure-padding opacity check.
     [
         Region {
             x0: (card.min.x + inset).ceil() as u32,
             y0: (card.min.y + 1.0).ceil() as u32,
             x1: (card.max.x - inset).floor() as u32,
-            y1: (card.min.y + t.modal_padding).floor() as u32,
+            y1: (card.min.y + t.modal_padding - 1.0).floor() as u32,
         },
         Region {
             x0: (card.min.x + 1.0).ceil() as u32,
             y0: (card.min.y + inset).ceil() as u32,
-            x1: (card.min.x + t.modal_padding).floor() as u32,
+            x1: (card.min.x + t.modal_padding - 1.0).floor() as u32,
             y1: (card.max.y - inset).floor() as u32,
         },
         Region {
-            x0: (card.max.x - t.modal_padding).ceil() as u32,
+            x0: (card.max.x - t.modal_padding + 1.0).ceil() as u32,
             y0: (card.min.y + inset).ceil() as u32,
             x1: (card.max.x - 1.0).floor() as u32,
             y1: (card.max.y - inset).floor() as u32,
@@ -1402,6 +1439,13 @@ fn uniform_colour(img: &image::RgbaImage, r: Region) -> Option<[u8; 4]> {
 /// token composited over the pixel the closed window had there — exactly, with
 /// no tolerance.
 ///
+/// One part of the closed window is not under the scrim: the status band's
+/// right end. The band takes its line saying where the keys are listed away
+/// while an overlay holds the keys, and the run status moves into its room,
+/// so the pixels of that end are left out of the comparison.
+/// `the_keys_hint_is_not_drawn_while_a_field_or_an_overlay_takes_the_keys`
+/// holds what the band draws there.
+///
 /// Three failures redden this and they are the three worth having: a backdrop
 /// that stops being painted (the open window equals the closed one), a
 /// backdrop painted at a fraction of its opacity (which is what the fade-in
@@ -1409,11 +1453,16 @@ fn uniform_colour(img: &image::RgbaImage, r: Region) -> Option<[u8; 4]> {
 /// and a scrim token that changes without the pictures being re-shot.
 #[test]
 fn every_modal_backdrop_is_exactly_the_scrim_token_over_the_page() {
+    let mut hints = 0u32;
     for mode in [Mode::Light, Mode::Dark] {
         for case in OVERLAY_CASES {
             let shot = case.open(mode);
             let keep_out = shot.card.expand(shadow_reach(mode) + 1.0);
             let tone = scrim(mode);
+            // The band's right end, a pixel wider each way for its glyphs'
+            // edges.
+            let hint = shot.keys_hint.map(|rect| rect.expand(1.0));
+            let mut hint_ink = 0u32;
 
             let mut looked = 0u32;
             let mut wrong = 0u32;
@@ -1421,13 +1470,18 @@ fn every_modal_backdrop_is_exactly_the_scrim_token_over_the_page() {
             let mut first = None;
             for y in 0..shot.open.height() {
                 for x in 0..shot.open.width() {
-                    #[allow(clippy::cast_precision_loss)]
                     if keep_out.contains(egui::pos2(x as f32, y as f32)) {
                         continue;
                     }
-                    looked += 1;
                     let was = shot.closed.get_pixel(x, y);
                     let now = shot.open.get_pixel(x, y);
+                    if hint.is_some_and(|rect| rect.contains(egui::pos2(x as f32, y as f32))) {
+                        if now.0 != was.0 {
+                            hint_ink += 1;
+                        }
+                        continue;
+                    }
+                    looked += 1;
                     if now.0 != was.0 {
                         changed += 1;
                     }
@@ -1444,6 +1498,16 @@ fn every_modal_backdrop_is_exactly_the_scrim_token_over_the_page() {
                  window, so there is nowhere to read the backdrop",
                 case.what
             );
+            if let Some(rect) = hint {
+                assert!(
+                    hint_ink > 0,
+                    "{} in {mode:?}: no pixel at {rect:?} changed when the overlay \
+                     opened, where the status band's right end is recorded, so \
+                     the rect left out of the comparison is not that end's",
+                    case.what
+                );
+                hints += 1;
+            }
             assert!(
                 changed > 0,
                 "{} in {mode:?}: not one of {looked} pixels outside the card \
@@ -1461,6 +1525,11 @@ fn every_modal_backdrop_is_exactly_the_scrim_token_over_the_page() {
             );
         }
     }
+    assert!(
+        hints > 0,
+        "no closed window's status band said where the keys are listed, so the \
+         end this test reads round was never drawn"
+    );
 }
 
 /// The rect [`OverlayCase::card_rect`] reads back is the card and not the
@@ -1645,6 +1714,23 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          report_view.rs::export_report_pdf_with_failed_guard_prompts_confirmation_before_writing. \
          It is shown through ModalLayer on the default rung, so its scrim and width \
          are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-paste-table",
+        "the Paste a table sheet, raised by a paste or `paste-table`. It opens only \
+         over a Protocol of the reader's own with a table on the clipboard, while an \
+         OverlayCase presses a key over a booted chart or contract fixture with \
+         neither. Its behaviour is paste_a_table.rs's. It is shown through \
+         ModalLayer, so its scrim and width are the layer's; what it has is no \
+         baseline of its own",
+    ),
+    (
+        "bf-overlay-marks",
+        "the list behind `mark-rows-shown` and `show-marked-rows`. It opens only over \
+         a loaded table of a Protocol's folder, while an OverlayCase presses a key \
+         over a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is row_marks.rs's. It is shown through ModalLayer, so its \
+         scrim and width are the layer's; what it has is no baseline of its own",
     ),
 ];
 

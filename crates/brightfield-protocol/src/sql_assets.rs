@@ -247,177 +247,64 @@ pub fn split_statements(sql: &str) -> Vec<Fragment> {
     fragments
 }
 
-/// One statement of a SQL file that writes a file rather than a table: a
-/// `COPY ... TO` or an `EXPORT DATABASE`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileWrite {
-    /// Byte range of the statement in the SQL, its trailing semicolon left out.
-    pub range: (usize, usize),
-    /// Where it writes, when that is a string and not an expression.
-    pub to: Option<String>,
-}
-
-/// What a SQL file writes outside its database ([`file_writes`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FileWrites {
-    /// The statements that write a file, in order.
-    pub writes: Vec<FileWrite>,
-    /// Whether another statement may change the database: one that does not
-    /// open with one of `SESSION_WORDS`.
-    pub makes_more: bool,
-}
-
-impl FileWrites {
-    /// The SQL `sql`, which these were read from, without the statements that
-    /// write a file.
-    #[must_use]
-    pub fn cut_from(&self, sql: &str) -> String {
-        let mut text = sql.to_string();
-        for FileWrite { range, .. } in self.writes.iter().rev() {
-            let (start, end) = *range;
-            // The semicolon goes too, so no empty statement is left.
-            let rest = &sql[end..];
-            let gap = rest.len() - rest.trim_start().len();
-            let end = if rest.trim_start().starts_with(';') {
-                end + gap + 1
-            } else {
-                end
-            };
-            text.replace_range(start..end, "");
-        }
-        text
-    }
-}
-
-/// The first words of statements that leave nothing in the database for a
-/// later step.
-const SESSION_WORDS: &[&str] = &[
-    "load", "install", "set", "reset", "use", "attach", "detach", "pragma", "begin", "commit",
-    "select", "from",
-];
-
-/// The statements of `sql` that write a file, read by token: a `COPY` or a `TO`
-/// in a comment, a string or a quoted name is not one, and neither is a
-/// `COPY ... FROM`. `None` when `sql` does not tokenise.
+/// Whether `sql` tokenises as DuckDB SQL, so the word and literal scans below
+/// ([`mentions`], [`string_literals`]) read it rather than an empty token list.
 #[must_use]
-pub fn file_writes(sql: &str) -> Option<FileWrites> {
-    let dialect = DuckDbDialect {};
-    Tokenizer::new(&dialect, sql).tokenize().ok()?;
-    let mut out = FileWrites::default();
-    for fragment in split_statements(sql) {
-        let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
-            .tokenize()
-            .ok()?
-            .into_iter()
-            .filter(|token| !matches!(token, Token::Whitespace(_)))
-            .collect();
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        if let Some(to) = file_write_target(&tokens) {
-            out.writes.push(FileWrite {
-                range: (fragment.start, fragment.end),
-                to,
-            });
-        } else if !SESSION_WORDS.iter().any(|word| is_word(first, word)) {
-            out.makes_more = true;
-        }
-    }
-    Some(out)
+pub fn tokenises(sql: &str) -> bool {
+    Tokenizer::new(&DuckDbDialect {}, sql).tokenize().is_ok()
 }
 
-/// Whether `sql` rebuilds what it makes from scratch, so that a second run
-/// leaves the database as the first did: its statements other than those that
-/// write a file or leave nothing behind are each a `CREATE OR REPLACE`, over a
-/// name the SQL has not mentioned before.
-///
-/// Blunt on purpose. A wrong yes adds rows twice with no error, and a wrong no
-/// only leaves a step to the analyst's Run, so SQL that is safe for a subtler
-/// reason, such as an `INSERT INTO` a table it has just replaced, is a no.
+/// How many times `sql` says `name` or its last part as a word, quoted or not, or
+/// as a whole string, in any case, outside its comments. `None` when it does not
+/// tokenise.
 #[must_use]
-pub fn rebuilds(sql: &str) -> bool {
-    let dialect = DuckDbDialect {};
-    if Tokenizer::new(&dialect, sql).tokenize().is_err() {
-        return false;
-    }
-    let mut mentioned: Vec<String> = Vec::new();
-    // An `EXPORT DATABASE` reads each table and names none.
-    let mut exported = false;
-    for fragment in split_statements(sql) {
-        let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
-            .tokenize()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|token| !matches!(token, Token::Whitespace(_)))
-            .collect();
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        // Each reads a table named in a string.
-        if tokens
+pub fn word_or_string_count(sql: &str, name: &str) -> Option<usize> {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let matches = |text: &str| text.eq_ignore_ascii_case(last) || text.eq_ignore_ascii_case(name);
+    let tokens = Tokenizer::new(&DuckDbDialect {}, sql).tokenize().ok()?;
+    Some(
+        tokens
             .iter()
-            .any(|token| is_word(token, "query") || is_word(token, "query_table"))
-        {
-            return false;
-        }
-        let writes = file_write_target(&tokens).is_some();
-        exported |= writes && tokens.iter().any(|token| is_word(token, "export"));
-        if writes || SESSION_WORDS.iter().any(|word| is_word(first, word)) {
-            mentioned.extend(dotted_names(&tokens));
-            continue;
-        }
-        let replaces = is_word(first, "create")
-            && tokens.get(1).is_some_and(|token| is_word(token, "or"))
-            && tokens.get(2).is_some_and(|token| is_word(token, "replace"));
-        if !replaces || exported {
-            return false;
-        }
-        // `[TEMP] TABLE`, `[RECURSIVE] VIEW`, `MACRO` and so on, then the name.
-        let kind = 3 + tokens[3..]
-            .iter()
-            .take_while(|token| {
-                ["temp", "temporary", "recursive"]
-                    .iter()
-                    .any(|word| is_word(token, word))
+            .filter(|token| match token {
+                Token::Word(w) => matches(&w.value),
+                other => string_of(other).is_some_and(|s| matches(&s)),
             })
-            .count();
-        let mut names = dotted_names(tokens.get(kind + 1..).unwrap_or_default()).into_iter();
-        let Some(made) = names.next() else {
-            return false;
-        };
-        mentioned.extend(names);
-        // `t` and `main.t` may be one table; `raw.t` and `clean.t` are two.
-        let same = |name: &String| {
-            *name == made
-                || name.ends_with(&format!(".{made}"))
-                || made.ends_with(&format!(".{name}"))
-        };
-        if mentioned.iter().any(same) {
-            return false;
-        }
-    }
-    true
+            .count(),
+    )
 }
 
-/// The words of `tokens`, lowercased, those joined by dots as one name.
-fn dotted_names(tokens: &[Token]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    let mut joined = false;
-    for token in tokens {
+/// Whether the `COPY ... TO` statement `statement` writes a directory: one whose
+/// options after its `TO` name `PARTITION_BY`, `PER_THREAD_OUTPUT`,
+/// `FILE_SIZE_BYTES` or `ROW_GROUPS_PER_FILE`, each of which makes DuckDB write
+/// files into a folder. Read by token, so a word in a string, a comment or the
+/// query copied is not one. arc's reading gives a statement's form and
+/// destination but not whether that destination is a folder.
+#[must_use]
+pub fn copy_writes_a_directory(statement: &str) -> bool {
+    let Ok(tokens) = Tokenizer::new(&DuckDbDialect {}, statement).tokenize() else {
+        return false;
+    };
+    let tokens: Vec<Token> = tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect();
+    let mut depth = 0i32;
+    for (at, token) in tokens.iter().enumerate() {
         match token {
-            Token::Word(w) => {
-                let word = w.value.to_lowercase();
-                match names.last_mut() {
-                    Some(name) if joined => *name = format!("{name}.{word}"),
-                    _ => names.push(word),
-                }
-                joined = false;
+            Token::LParen => depth += 1,
+            Token::RParen => depth -= 1,
+            _ if depth == 0 && is_word(token, "to") => {
+                return tokens[at + 1..].iter().any(|t| {
+                    is_word(t, "partition_by")
+                        || is_word(t, "per_thread_output")
+                        || is_word(t, "file_size_bytes")
+                        || is_word(t, "row_groups_per_file")
+                });
             }
-            Token::Period => joined = true,
-            _ => joined = false,
+            _ => {}
         }
     }
-    names
+    false
 }
 
 /// The string literals of `sql`, in order, comments left out. Empty when it
@@ -461,35 +348,6 @@ fn string_of(token: &Token) -> Option<String> {
         Token::DollarQuotedString(s) => Some(s.value.clone()),
         _ => None,
     }
-}
-
-/// Where the statement of `tokens` writes a file: `None` for a statement that
-/// does not, and an inner `None` when the destination is an expression.
-fn file_write_target(tokens: &[Token]) -> Option<Option<String>> {
-    // `EXPLAIN ANALYZE` runs the statement it explains.
-    let start = tokens
-        .iter()
-        .position(|t| !is_word(t, "explain") && !is_word(t, "analyze"))?;
-    let tokens = &tokens[start..];
-    if is_word(&tokens[0], "export") {
-        return Some(tokens.iter().find_map(string_of));
-    }
-    // `COPY FROM DATABASE a TO b` copies between databases, not to a file.
-    if !is_word(&tokens[0], "copy") || tokens.get(1).is_some_and(|t| is_word(t, "from")) {
-        return None;
-    }
-    let mut depth = 0i32;
-    for (at, token) in tokens.iter().enumerate() {
-        match token {
-            Token::LParen => depth += 1,
-            Token::RParen => depth -= 1,
-            _ if depth == 0 && is_word(token, "to") => {
-                return Some(tokens.get(at + 1).and_then(string_of));
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Collects consumed relations/files from one statement's AST. CTE names are
@@ -1055,104 +913,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_statement_that_writes_a_file_is_told_from_one_that_does_not() {
-        let targets = |sql: &str| -> Vec<Option<String>> {
-            file_writes(sql)
-                .expect("it tokenises")
-                .writes
-                .into_iter()
-                .map(|w| w.to)
-                .collect()
-        };
-        let to = |path: &str| vec![Some(path.to_string())];
+    fn a_copy_writes_a_directory_only_when_an_option_after_its_to_says_so() {
         for (sql, expected) in [
-            ("COPY orders TO 'out.csv' (HEADER);", to("out.csv")),
-            ("copy \"to\" to 'it''s.csv'", to("it's.csv")),
+            ("COPY orders TO 'out/a.parquet' (FORMAT PARQUET)", false),
+            ("COPY (SELECT 1 AS partition_by) TO 'out/a.csv'", false),
             (
-                "COPY(SELECT a AS \"to\" FROM t)TO's3://b/k'",
-                to("s3://b/k"),
-            ),
-            ("-- why\nCOPY t (a, b) TO 'x.parquet'", to("x.parquet")),
-            ("EXPLAIN ANALYZE COPY t TO 'x.csv'", to("x.csv")),
-            ("EXPORT DATABASE 'all' (FORMAT parquet)", to("all")),
-            ("COPY t TO (getvariable('p'))", vec![None]),
-            ("COPY t FROM 'in.csv'", vec![]),
-            ("COPY FROM DATABASE a TO b", vec![]),
-            ("-- COPY t TO 'x.csv'\nSELECT 'COPY t TO x'", vec![]),
-        ] {
-            assert_eq!(targets(sql), expected, "{sql}");
-        }
-        assert_eq!(file_writes("COPY t TO 'unended"), None);
-    }
-
-    #[test]
-    fn a_file_write_beside_a_table_says_more_is_made() {
-        let sql = "LOAD httpfs;\nCREATE TABLE a AS SELECT 1;\nCOPY a TO 'a.csv';";
-        let mixed = file_writes(sql).unwrap();
-        assert!(mixed.makes_more);
-        let (start, end) = mixed.writes[0].range;
-        assert_eq!(&sql[start..end], "COPY a TO 'a.csv'");
-        let alone = file_writes("LOAD httpfs; SET VARIABLE x = 1; COPY a TO 'a.csv';").unwrap();
-        assert!(!alone.makes_more);
-    }
-
-    #[test]
-    fn sql_rebuilds_its_tables_only_when_it_replaces_each_unread() {
-        for (sql, expected) in [
-            ("CREATE OR REPLACE TABLE a AS FROM b", true),
-            ("create or replace temp table \"A\" as from b", true),
-            (
-                "LOAD httpfs; CREATE OR REPLACE TABLE a AS FROM b; COPY a TO 'a.csv'; \
-                 CREATE OR REPLACE VIEW c AS SELECT a.n FROM a;",
-                true,
-            ),
-            ("CREATE OR REPLACE TABLE clean.a AS FROM raw.a", true),
-            ("CREATE TABLE a AS SELECT 1", false),
-            ("CREATE TABLE IF NOT EXISTS a (n INT)", false),
-            ("INSERT INTO a VALUES (1)", false),
-            ("-- why\nUPDATE a SET n = n + 1", false),
-            ("COPY a FROM 'a.csv'", false),
-            (
-                "CREATE OR REPLACE TABLE a (n INT); INSERT INTO a FROM b",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE a AS FROM a UNION ALL FROM b",
-                false,
-            ),
-            ("CREATE OR REPLACE TABLE main.a AS PIVOT a ON n", false),
-            (
-                "CREATE OR REPLACE TEMP TABLE m AS FROM a UNION ALL FROM b; \
-                 CREATE OR REPLACE TABLE a AS FROM m",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TEMP TABLE m AS WITH a AS (FROM a) FROM a UNION ALL FROM b; \
-                 CREATE OR REPLACE TABLE a AS FROM m",
-                false,
-            ),
-            ("CREATE OR REPLACE TABLE a AS FROM query_table('a')", false),
-            ("CREATE OR REPLACE TABLE b AS FROM a; TRUNCATE a", false),
-            (
-                "CREATE OR REPLACE TABLE a AS (WITH a AS (FROM a) FROM a UNION ALL FROM b)",
-                false,
-            ),
-            // `raw` may be the database's own name, so this may be one table.
-            ("CREATE OR REPLACE TABLE a AS FROM raw.a", false),
-            (
-                "CREATE OR REPLACE TABLE a AS SELECT 1; EXPORT DATABASE 'all'",
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, PARTITION_BY (region))",
                 true,
             ),
             (
-                "EXPORT DATABASE 'all'; CREATE OR REPLACE TABLE a AS SELECT 1",
-                false,
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, PER_THREAD_OUTPUT)",
+                true,
             ),
-            ("CREATE OR REPLACE", false),
-            ("CREATE OR REPLACE TABLE", false),
-            ("SELECT 'unended", false),
+            (
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, FILE_SIZE_BYTES 1000000)",
+                true,
+            ),
+            (
+                "COPY orders TO 'out/2025' (FORMAT PARQUET, ROW_GROUPS_PER_FILE 1)",
+                true,
+            ),
+            ("COPY orders TO 'partition_by' (FORMAT PARQUET)", false),
+            ("COPY t TO 'unended", false),
         ] {
-            assert_eq!(rebuilds(sql), expected, "{sql}");
+            assert_eq!(copy_writes_a_directory(sql), expected, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_name_is_counted_as_a_word_or_a_string_and_not_in_a_comment() {
+        let sql = "CREATE TABLE A AS SELECT * FROM f(\"a\", 'a') -- a\n";
+        assert_eq!(word_or_string_count(sql, "main.a"), Some(3));
+        assert_eq!(word_or_string_count("SELECT 'unended", "a"), None);
+    }
+
+    #[test]
+    fn sql_that_does_not_tokenise_is_told_apart() {
+        assert!(tokenises("SELECT 'a;b' FROM t"));
+        assert!(!tokenises("SELECT 'unended"));
     }
 
     #[test]

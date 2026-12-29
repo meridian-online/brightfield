@@ -44,6 +44,23 @@ pub struct Making {
     /// set picked there. Its form may have changed the path since: ask
     /// [`Making::credential_for`].
     pub destination: Option<crate::destination_picker::ChosenDestination>,
+    /// The saved step the draft edits in place, when it was opened from one: keeping
+    /// it rewrites that step through arc and keeps no new step.
+    pub edits: Option<SavedEdit>,
+}
+
+/// **A saved step open in its operation's form**, as it stood when the form opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedEdit {
+    /// The step's name.
+    pub step: String,
+    /// The entries of the Protocol file's `secrets:` the step names.
+    pub secrets: Vec<String>,
+    /// The saved credential set those entries stand for on this computer, by its id
+    /// in the vault, when they stand for one.
+    pub credential: Option<String>,
+    /// Where the step writes.
+    pub destination: String,
 }
 
 impl Making {
@@ -57,6 +74,29 @@ impl Making {
         (RemoteService::of_address(&chosen.path) == Some(store))
             .then_some(chosen.credential.as_deref())
             .flatten()
+    }
+
+    /// **Where the draft writes as it stands, with the saved credential set
+    /// that still goes with it**: what a kept step holds for its Save. `None`
+    /// when no set was picked, or the path has since left the store the set
+    /// was picked for.
+    #[must_use]
+    pub fn chosen_destination(&self) -> Option<crate::destination_picker::ChosenDestination> {
+        let picked = self.destination.as_ref()?;
+        let store = crate::destination_picker::RemoteService::of_address(&picked.path)?;
+        self.draft
+            .values
+            .iter()
+            .map(|(_, value)| value)
+            .find(|value| {
+                crate::destination_picker::RemoteService::of_address(value) == Some(store)
+            })
+            .and_then(|path| {
+                Some(crate::destination_picker::ChosenDestination {
+                    path: path.clone(),
+                    credential: Some(self.credential_for(path)?.to_string()),
+                })
+            })
     }
 
     /// **The form the operation asks with now**, when it has one: always for an
@@ -74,8 +114,9 @@ impl Making {
             &crate::operation_ui::FormCx<'_>,
         ) -> crate::operation_ui::FormEvent,
     > {
-        let asks =
-            self.spec.keeps == crate::operation_ui::Keeps::OnEnter || self.corrects.is_some();
+        let asks = self.spec.keeps == crate::operation_ui::Keeps::OnEnter
+            || self.corrects.is_some()
+            || self.edits.is_some();
         self.spec.form.filter(|_| asks)
     }
 }
@@ -111,6 +152,9 @@ pub enum PendingWork {
 pub(super) fn kept_words(step: &crate::typed_sql::TypedStep) -> String {
     if step.check.is_some() {
         return format!("check \u{b7} {}", step.name);
+    }
+    if step.command.is_some() {
+        return format!("command \u{b7} {}", step.name);
     }
     if let Some(op) = &step.operator {
         let bare = op
@@ -201,6 +245,27 @@ impl ChartDoc {
     /// Close the open `check:` step form and return it.
     pub(crate) fn take_making_check(&mut self) -> Option<crate::check_form::MakingCheck> {
         self.making_check.take()
+    }
+
+    /// The `command:` step form currently open, if any.
+    #[must_use]
+    pub const fn making_command(&self) -> Option<&crate::command_form::MakingCommand> {
+        self.making_command.as_ref()
+    }
+
+    /// Mutable access to the open `command:` step form.
+    pub fn making_command_mut(&mut self) -> Option<&mut crate::command_form::MakingCommand> {
+        self.making_command.as_mut()
+    }
+
+    /// Open a `command:` step form on the document.
+    pub(crate) fn set_making_command(&mut self, making: crate::command_form::MakingCommand) {
+        self.making_command = Some(making);
+    }
+
+    /// Close the open `command:` step form and return it.
+    pub(crate) fn take_making_command(&mut self) -> Option<crate::command_form::MakingCommand> {
+        self.making_command.take()
     }
 
     /// The derive-by-example form currently open, if any.
@@ -627,6 +692,7 @@ impl ChartDoc {
         step.operation = None;
         step.patch = None;
         step.operator = None;
+        step.command = None;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
@@ -650,6 +716,34 @@ impl ChartDoc {
         step.check = None;
         step.patch = None;
         step.operator = Some(operator);
+        step.command = None;
+        step.extensions.clear();
+        for step in &mut self.typed[at..] {
+            step.rows = None;
+        }
+        true
+    }
+
+    /// Correct the kept command step `name` in place: it keeps its name and
+    /// its place, and takes `command`. Returns `true` when the kept step was
+    /// found and replaced.
+    pub(crate) fn replace_command(
+        &mut self,
+        name: &str,
+        command: crate::command_form::CommandDraft,
+    ) -> bool {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return false;
+        };
+        let step = &mut self.typed[at];
+        step.statement.clear();
+        step.reads = command.declared_reads();
+        step.operation = None;
+        step.check = None;
+        step.patch = None;
+        step.operator = None;
+        step.join_config = None;
+        step.command = Some(command);
         step.extensions.clear();
         for step in &mut self.typed[at..] {
             step.rows = None;
@@ -678,11 +772,24 @@ impl ChartDoc {
         step.reads = crate::typed_sql::tables_read(&request);
         step.operation = Some(request);
         step.operator = None;
+        step.command = None;
         step.extensions = extensions;
         step.patch = patch;
         step.join_config = join_config;
         for step in &mut self.typed[at..] {
             step.rows = None;
+        }
+    }
+
+    /// Hold `destination` as where the kept step `name` writes
+    /// ([`crate::typed_sql::TypedStep::destination`]).
+    pub(crate) fn set_kept_destination(
+        &mut self,
+        name: &str,
+        destination: Option<crate::destination_picker::ChosenDestination>,
+    ) {
+        if let Some(step) = self.typed.iter_mut().find(|s| s.name == name) {
+            step.destination = destination;
         }
     }
 
@@ -702,6 +809,8 @@ impl ChartDoc {
         };
         let produced: Vec<String> = if let Some(op) = &self.typed[at].operator {
             op.produces.iter().map(|a| a.name.clone()).collect()
+        } else if let Some(command) = &self.typed[at].command {
+            command.declared_produces()
         } else if self.typed[at].check.is_some() {
             Vec::new()
         } else {
@@ -1089,6 +1198,8 @@ impl ChartDoc {
     pub fn begin_controls_frame(&mut self) {
         self.controls.clear();
         self.column_bar = None;
+        self.input_dragging = false;
+        self.page_inputs.dragging = false;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {

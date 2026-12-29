@@ -1,10 +1,12 @@
-//! The status band: its leading line, the entries it carries for the grid,
-//! the shelf, a shown version and a held selection, the command it teaches
-//! after a pointer use, and its trailing count.
+//! The status band, the window's foot: the count it leads with, its line
+//! naming where the window is, the entries it carries for the grid, the shelf,
+//! a shown version and a held selection, the command it teaches after a
+//! pointer use, and at its right end the run's status and where the keys are
+//! listed.
 
 use brightfield_workbench::{
-    chrome, Activity, ActivityIndicator, HideAffordance, Request, StatusEntry, StatusSide, Subject,
-    Tone, Verb,
+    arrangement, chrome, Activity, ActivityIndicator, HideAffordance, Request, RunState,
+    StatusControl, StatusEntry, StatusSide, Subject, Tone, Verb,
 };
 
 use crate::app::ChartDoc;
@@ -150,7 +152,6 @@ pub const STATUS_LEAD_ID: &str = "status-lead";
 /// How long a taught command's key stays in the status band after a pointer
 /// use: matches the design system's default toast lifetime
 /// (`meridian_egui::notify::DEFAULT_TOAST_SECONDS`).
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub const TEACH_FOR: std::time::Duration = std::time::Duration::from_millis(
     (meridian_egui::notify::DEFAULT_TOAST_SECONDS * 1000.0) as u64,
 );
@@ -167,8 +168,77 @@ pub(super) struct TeachingShown {
 /// The stable id for a transient graph yank confirmation in the status band.
 const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
 
-/// The stable id for the status band's trailing count and idle line.
-const IDLE_STATUS_ID: &str = "chart-idle";
+/// The stable id for the count the status band leads with while the engine is at rest. While it
+/// works the count is the merged activity entry's ([`ActivityIndicator::ID`]).
+pub const COUNT_STATUS_ID: &str = "status-count";
+
+/// The stable id of the status band's run status, its control for the console: the id the
+/// arrangement names as what brings the console back while it is away
+/// ([`arrangement::LEDGER_REOPENER`]). `the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot`
+/// finds the control by the arrangement's name, which holds the two to one word.
+pub const RUN_STATUS_ID: &str = "run-status";
+
+/// The stable id of the status band's line saying where the keys are listed.
+pub const KEYS_HINT_STATUS_ID: &str = "keys-hint";
+
+/// What the status band's last entry says: the key that lists every key.
+pub const KEYS_HINT: &str = "Press ? for keys";
+
+/// The command a click on the run status runs over a Protocol.
+const OPEN_RUN_LOG: &str = "open-run-log";
+
+/// The run status's words while a run is under way. How far it has got is the title band's to
+/// say.
+pub const RUN_STATUS_RUNNING: &str = "Running";
+
+/// The run status's words over a document with no Protocol to run, where it is the console's
+/// control and nothing more.
+pub const RUN_STATUS_CONSOLE: &str = "Console";
+
+/// What the run status offers on hover over such a document while the console is away.
+pub const OPEN_CONSOLE_CONTROL_NAME: &str = "Open the console";
+
+/// What it offers there while the console is open.
+pub const CLOSE_CONSOLE_CONTROL_NAME: &str = "Close the console";
+
+/// The word on the open console's strip that puts it away.
+pub const CLOSE_CONSOLE_LABEL: &str = "Close";
+
+/// The run status's words for the Protocol's last run: "Ran just now, 1.9 s" inside its first
+/// minute and "Ran 23 Oct, 1.9 s" after it, with the duration left out where no record holds
+/// one, and "Failed 23 Oct" for a run that failed, whose steps' times are not a run's length.
+/// "Not run yet" for a record that says the Protocol has not run.
+#[must_use]
+pub fn run_status_words(last: &crate::run::LastRun) -> String {
+    // `describe_ran` writes the day as "ran 23 Oct" and the first minute as "just now".
+    let day = last.when.strip_prefix("ran ").unwrap_or(&last.when);
+    let when = if last.age == "just now" {
+        "just now"
+    } else {
+        day
+    };
+    match last.state {
+        RunState::NeverRun => super::NOT_RUN_YET.to_string(),
+        RunState::Failed => format!("Failed {when}"),
+        RunState::Fresh
+        | RunState::Previewed
+        | RunState::StaleOwnEdit
+        | RunState::StaleUpstream => match last.duration_ms {
+            Some(ms) => format!("Ran {when}, {}", crate::run::run_duration_words(ms)),
+            None => format!("Ran {when}"),
+        },
+    }
+}
+
+/// The mark the run status draws before its words: a failed run's and a stale one's, the two
+/// states the words alone do not tell from a good run.
+fn run_status_mark(state: RunState) -> Option<meridian_egui::StepMark> {
+    match state {
+        RunState::Failed => Some(meridian_egui::StepMark::Failed),
+        RunState::StaleOwnEdit | RunState::StaleUpstream => Some(meridian_egui::StepMark::Stale),
+        RunState::Fresh | RunState::Previewed | RunState::NeverRun => None,
+    }
+}
 
 /// The stable id for the status band's active report PDF export indicator.
 const REPORT_EXPORT_STATUS_ID: &str = "report-pdf-export";
@@ -182,18 +252,63 @@ fn rows_count_words(n: u64) -> String {
     }
 }
 
+/// Compute the displayed selected row count for the status band.
+///
+/// With motion enabled, eases selected-count changes over `DURATION_COUNT_S`
+/// (`320 ms`) using `ease_out_cubic` and snaps to the exact `u64` count once
+/// settled (`t >= 1.0`) with zero further repaints. Under reduced motion,
+/// returns `rows.selected` immediately with no transition state or repaint
+/// request.
+fn animated_selected_rows(ctx: &egui::Context, epoch: u64, rows: crate::pipeline::RowCount) -> u64 {
+    if meridian_egui::motion_settings(ctx).reduced_motion {
+        return rows.selected;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let target = rows.selected as f32;
+    let id = egui::Id::new(("status_selected_row_count", epoch, rows.total));
+    let (value, animating) = meridian_egui::animate_eased(
+        ctx,
+        id,
+        target,
+        meridian_egui::motion::DURATION_COUNT_S,
+        false,
+    );
+    if animating {
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let rounded = (value.round().clamp(0.0, rows.total as f32) as u64).min(rows.total);
+        rounded
+    } else {
+        rows.selected
+    }
+}
+
 /// The count clause read off a composed chart alone: its row count when the
 /// composition carries one, else its sample or the marks of the plots it drew.
 /// A tile the composition skipped keeps its marks in its stub and is drawn
 /// nowhere, so it is not counted.
+#[cfg(test)]
 fn composed_count_words(composed: &Composed) -> Option<String> {
+    composed_count_words_with_selected(composed, None)
+}
+
+/// The count clause read off a composed chart alone, using `displayed_selected`
+/// when a rolling selected-count transition is active.
+fn composed_count_words_with_selected(
+    composed: &Composed,
+    displayed_selected: Option<u64>,
+) -> Option<String> {
     if let Some(rows) = composed.rows {
-        return Some(if rows.selected == rows.total {
+        let selected = displayed_selected.unwrap_or(rows.selected);
+        return Some(if selected == rows.total {
             rows_count_words(rows.total)
         } else {
             format!(
                 "{} of {} rows",
-                brightfield_model::profile_model::thousands(rows.selected),
+                brightfield_model::profile_model::thousands(selected),
                 brightfield_model::profile_model::thousands(rows.total),
             )
         });
@@ -219,14 +334,18 @@ pub const SELECTED_ROWS_STATUS_ID: &str = "chart-selected-rows";
 /// `1,204 of 16,640 rows selected`. The same two figures from
 /// [`crate::pipeline::Composed::rows`], so the band says the count beside the
 /// predicate. `None` when the composition carries no row count.
-fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
+fn selected_rows_status_entry(
+    composed: &Composed,
+    displayed_selected: Option<u64>,
+) -> Option<StatusEntry> {
     let rows = composed.rows?;
+    let selected = displayed_selected.unwrap_or(rows.selected);
     Some(StatusEntry {
         id: SELECTED_ROWS_STATUS_ID,
         side: StatusSide::Leading,
         text: format!(
             "{} of {} rows selected",
-            brightfield_model::profile_model::thousands(rows.selected),
+            brightfield_model::profile_model::thousands(selected),
             brightfield_model::profile_model::thousands(rows.total),
         ),
         tone: Tone::Neutral,
@@ -262,9 +381,11 @@ impl MeridianApp {
         (self.now() < shown.until).then(|| (shown.command.clone(), shown.keystroke.clone()))
     }
 
-    /// Record a teaching message for `longname` when it has a registry binding
-    /// that fires in `dispatch`, replacing any earlier message and holding it
-    /// for [`TEACH_FOR`]. No-op on the front door, where no status band draws.
+    /// Record a teaching message for `longname` when it has a key that fires in
+    /// `dispatch` (via [`Self::keycap_of_in`], so contextual overrides such as
+    /// Add sources on a one-table grid or canvas match the ribbon), replacing
+    /// any earlier message and holding it for [`TEACH_FOR`]. No-op on the front
+    /// door, where no status band draws.
     pub(super) fn teach_for_verb(
         &mut self,
         ctx: &egui::Context,
@@ -278,9 +399,7 @@ impl MeridianApp {
         let Some(verb) = reg.iter().find(|v| v.longname == longname) else {
             return;
         };
-        let Some(keystroke) =
-            crate::ribbon::keycap_of(longname, dispatch, brightfield_keys::KeyPlatform::host())
-        else {
+        let Some(keystroke) = self.keycap_of_in(longname, dispatch) else {
             return;
         };
         let now = self.now();
@@ -313,7 +432,7 @@ impl MeridianApp {
         }
         let graph_on_canvas = self.graph_on_canvas();
         let (node, activity): (String, &'static str) =
-            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            if self.model.as_deref().is_some_and(ModelDoc::shown) {
                 (self.subject_title(), "Model")
             } else if let Some(showing) = self.model_rows_on_canvas() {
                 (showing.to_string(), "Grid")
@@ -382,7 +501,7 @@ impl MeridianApp {
                                 .then(|| "filtered - Esc to clear".to_string())
                         })
                 })
-        } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        } else if self.model.as_deref().is_some_and(ModelDoc::shown) {
             None
         } else if self.model_rows_on_canvas().is_some() {
             self.charts
@@ -429,25 +548,37 @@ impl MeridianApp {
         }
     }
 
-    /// The count the status band's trailing entry opens with this frame, such
-    /// as `8,831 of 16,640 rows` — a test hook, since the band's text is
-    /// painted rather than kept.
+    /// The count the status band leads with this frame, such as
+    /// `8,831 of 16,640 rows`: a test hook, since the band's text is painted
+    /// rather than kept.
     #[doc(hidden)]
     #[must_use]
     pub fn status_count_words(&self) -> Option<String> {
-        self.status_count(self.graph_on_canvas())
+        self.status_count(self.graph_on_canvas(), None)
     }
 
-    /// The count clause the status band's right end carries beside `idle` or
-    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
+    /// The count text last rendered in the status band (reflecting any active
+    /// rolling count transition).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn displayed_status_count_words(&self) -> Option<&str> {
+        self.last_status_count_displayed.as_deref()
+    }
+
+    /// The count the status band leads with, such as `"19,028 rows"` or
+    /// `"5 nodes · 3 steps"`.
     ///
     /// Chosen from what the canvas holds so a grid view of one table does not
     /// inherit a stale row count from a chart composed over another table.
-    fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
+    fn status_count(
+        &self,
+        graph_on_canvas: bool,
+        displayed_selected: Option<u64>,
+    ) -> Option<String> {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return None;
         }
         if self.model_rows_on_canvas().is_some() {
@@ -471,7 +602,7 @@ impl MeridianApp {
                         .map(rows_count_words)
                 }),
             CanvasHolds::Dashboard { node, .. } | CanvasHolds::Draft { table: node } => {
-                composed_count_words(&self.charts.doc.composed)
+                composed_count_words_with_selected(&self.charts.doc.composed, displayed_selected)
                     .or_else(|| {
                         self.charts
                             .doc
@@ -486,12 +617,15 @@ impl MeridianApp {
                             .map(rows_count_words)
                     })
             }
-            CanvasHolds::Chart => composed_count_words(&self.charts.doc.composed).or_else(|| {
-                self.charts
-                    .doc
-                    .grid_drawn()
-                    .map(|table| rows_count_words(table.rows))
-            }),
+            CanvasHolds::Chart => {
+                composed_count_words_with_selected(&self.charts.doc.composed, displayed_selected)
+                    .or_else(|| {
+                        self.charts
+                            .doc
+                            .grid_drawn()
+                            .map(|table| rows_count_words(table.rows))
+                    })
+            }
             CanvasHolds::Graph => Some(self.protocol.doc.model.graph_counts()),
             CanvasHolds::Report { .. } => {
                 let n = self.report_page_count();
@@ -501,9 +635,97 @@ impl MeridianApp {
         }
     }
 
-    /// The status band: a fixed bottom band naming where the window is at the
-    /// left, optional key grammar or teaching message in the centre, and
-    /// counts plus whether the engine is idle or working at the right.
+    /// Whether this frame draws the rails round the canvas, the console among them. The front
+    /// door, the model pane and a Protocol with no sources each draw the canvas alone, in the
+    /// order the frame asks after them.
+    pub(super) fn draws_the_rails(&self) -> bool {
+        !self.front_door_is_live()
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
+            && self.empty_protocol.is_none()
+    }
+
+    /// The status band's run status: how the Protocol's last run went, and the control that
+    /// opens the console on the run log. Over a document with no Protocol to run it reads
+    /// "Console" and opens the console on the tab it last showed. `None` where the window
+    /// draws no console ([`Self::draws_the_rails`]), or where the command the click runs
+    /// cannot act now, since a control the band shows must act.
+    fn run_status_entry(&self) -> Option<StatusEntry> {
+        if !self.draws_the_rails() {
+            return None;
+        }
+        let can = |longname: &str| {
+            matches!(
+                self.availability_of(longname),
+                Some(brightfield_keys::Availability::Available)
+            )
+        };
+        let (text, verb, hover, mark) = if self.run_progress().is_some() {
+            (
+                RUN_STATUS_RUNNING.to_string(),
+                OPEN_RUN_LOG,
+                super::ACTIVITY_CONTROL_NAME,
+                None,
+            )
+        } else if let Some(last) = self.last_run() {
+            (
+                run_status_words(&last),
+                OPEN_RUN_LOG,
+                super::ACTIVITY_CONTROL_NAME,
+                run_status_mark(last.state),
+            )
+        } else if self.holds_protocol_to_run() {
+            (
+                super::NOT_RUN_YET.to_string(),
+                OPEN_RUN_LOG,
+                super::ACTIVITY_CONTROL_NAME,
+                None,
+            )
+        } else {
+            let hover = if self.collapsed.contains(&arrangement::LEDGER_RAIL) {
+                OPEN_CONSOLE_CONTROL_NAME
+            } else {
+                CLOSE_CONSOLE_CONTROL_NAME
+            };
+            (
+                RUN_STATUS_CONSOLE.to_string(),
+                super::TOGGLE_CONSOLE,
+                hover,
+                None,
+            )
+        };
+        can(verb).then(|| StatusEntry {
+            id: RUN_STATUS_ID,
+            side: StatusSide::Trailing,
+            text,
+            tone: Tone::Neutral,
+            hide: HideAffordance::Control(StatusControl {
+                verb: Verb::new(verb),
+                hover,
+                mark,
+            }),
+        })
+    }
+
+    /// Whether `?` would open the Keys sheet on this frame: the key is bound, no overlay is
+    /// open, and no owner listed here takes the typing. An egui text field takes it, and so do three
+    /// owners that are not egui fields and that the frame hands the keys to before
+    /// `overlay_open_keys` reads them: an operation's field in place on a header, the
+    /// shelf's column list, and the mark's open menus. A folder panel standing over the
+    /// window has the frame's keys cleared.
+    pub(super) fn question_mark_opens_the_keys_sheet(&self, ctx: &egui::Context) -> bool {
+        self.overlay_keys.help.is_some()
+            && self.overlay.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.field_in_place_takes_typing()
+            && !self.shelf_takes_typing()
+            && self.mark_menu_drawn.is_empty()
+            && !self.folder_panel_active()
+    }
+
+    /// The status band, the window's foot: at the left the count, then where
+    /// the window is and what it holds; an optional key grammar or teaching
+    /// message in the centre; at the right the run's status, then where the
+    /// keys are listed.
     ///
     /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via
     /// [`chrome::status_band`]. Dismissal verbs the band's entries declare are
@@ -574,15 +796,29 @@ impl MeridianApp {
                 );
             }
         }
-        let count = self.status_count(graph_on_canvas);
-        if let Some(mut indicator) =
+        // The count leads the band. While the engine works it says so after the count, and at
+        // rest it says the count alone: an engine at rest is not a thing to be told.
+        let displayed_selected = (!graph_on_canvas)
+            .then(|| {
+                self.charts
+                    .doc
+                    .composed
+                    .rows
+                    .map(|rows| animated_selected_rows(ui.ctx(), self.status_count_epoch, rows))
+            })
+            .flatten();
+        let count = self.status_count(graph_on_canvas, displayed_selected);
+        self.last_status_count_displayed = count.clone();
+        let working = |count: Option<String>| match count {
+            Some(c) => format!("{c} \u{b7} working"),
+            None => "working".to_string(),
+        };
+        let count_entry = if let Some(mut indicator) =
             ActivityIndicator::compose(chart_subjects.iter().chain(protocol_subjects.iter()))
         {
-            indicator.text = match count {
-                Some(c) => format!("{c} \u{b7} working"),
-                None => "working".to_string(),
-            };
-            entries.push(indicator);
+            indicator.text = working(count);
+            indicator.side = StatusSide::Leading;
+            Some(indicator)
         } else {
             if !graph_on_canvas {
                 // While a selection is held and no activity is in flight, keep
@@ -590,7 +826,9 @@ impl MeridianApp {
                 // offer the action that promotes an active brush into `where`.
                 if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
                     let mut insert_at = at + 1;
-                    if let Some(selected) = selected_rows_status_entry(&self.charts.doc.composed) {
+                    if let Some(selected) =
+                        selected_rows_status_entry(&self.charts.doc.composed, displayed_selected)
+                    {
                         entries.insert(insert_at, selected);
                         insert_at += 1;
                     }
@@ -600,24 +838,18 @@ impl MeridianApp {
                 }
             }
             let text = if self.report_export_in_progress() {
-                match count {
-                    Some(c) => format!("{c} \u{b7} working"),
-                    None => "working".to_string(),
-                }
+                Some(working(count))
             } else {
-                match count {
-                    Some(c) => format!("{c} \u{b7} idle"),
-                    None => "idle".to_string(),
-                }
+                count
             };
-            entries.push(StatusEntry {
-                id: IDLE_STATUS_ID,
-                side: StatusSide::Trailing,
+            text.map(|text| StatusEntry {
+                id: COUNT_STATUS_ID,
+                side: StatusSide::Leading,
                 text,
                 tone: Tone::Neutral,
                 hide: HideAffordance::WithRail,
-            });
-        }
+            })
+        };
         if self.report_export_in_progress() {
             entries.insert(
                 0,
@@ -689,6 +921,24 @@ impl MeridianApp {
                     hide: HideAffordance::WithRail,
                 },
             );
+        }
+        if let Some(count) = count_entry {
+            entries.insert(0, count);
+        }
+        // The right end: the run's status, then where the keys are listed, against the
+        // window's edge.
+        if let Some(run) = self.run_status_entry() {
+            entries.push(run);
+        }
+        // The band names the key where `question_mark_opens_the_keys_sheet` says it acts.
+        if self.question_mark_opens_the_keys_sheet(ui.ctx()) {
+            entries.push(StatusEntry {
+                id: KEYS_HINT_STATUS_ID,
+                side: StatusSide::Trailing,
+                text: KEYS_HINT.to_string(),
+                tone: Tone::Neutral,
+                hide: HideAffordance::WithRail,
+            });
         }
 
         let now = self.now();
@@ -886,5 +1136,43 @@ plot:
             !lead.contains("column x"),
             "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
         );
+    }
+
+    #[test]
+    fn animated_selected_rows_never_exceeds_total_above_f32_exact_integer_range() {
+        // 16_777_219u64 rounds upward to 16_777_220.0 in f32; clamping in u64
+        // space guarantees displayed selected rows never exceed total.
+        let total: u64 = 16_777_219;
+        let ctx = egui::Context::default();
+        meridian_egui::set_motion_settings(
+            &ctx,
+            meridian_egui::MotionSettings {
+                reduced_motion: false,
+            },
+        );
+        let step = |time: f64, selected: u64| -> u64 {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = 0;
+            let _ = ctx.run_ui(input, |ui| {
+                out = super::animated_selected_rows(
+                    ui.ctx(),
+                    1,
+                    crate::pipeline::RowCount { selected, total },
+                );
+            });
+            out
+        };
+        assert_eq!(step(0.0, 10_000_000), 10_000_000);
+        for t in [0.05, 0.10, 0.20, 0.30, 0.319, 0.40] {
+            let displayed = step(t, total);
+            assert!(
+                displayed <= total,
+                "at t={t}, displayed count {displayed} exceeded total {total}"
+            );
+        }
+        assert_eq!(step(0.50, total), total);
     }
 }

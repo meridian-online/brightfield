@@ -576,6 +576,9 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     let mut win = Live::open(boot);
@@ -610,6 +613,9 @@ fn a_table_a_skipped_step_left_in_place_is_drawn_as_there() {
                 in_place,
                 bytes: None,
                 content_hash: None,
+                contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+                path: None,
+                produced_by: None,
             },
         );
         let mut win = Live::open(boot);
@@ -664,6 +670,9 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     let mut win = Live::open(boot);
@@ -683,20 +692,35 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
         "the file stands above the merged table it feeds"
     );
     assert_eq!(rows[table].step.as_deref(), Some("load"));
-    assert_eq!(rows[file].lanes.to_below, [0], "the file feeds the table");
-    assert_eq!(rows[table].lanes.from_above, [0]);
     assert!(
-        rows.iter()
-            .filter(|r| matches!(
-                r.role,
-                SpineRole::StageHeader | SpineRole::GroupHeader | SpineRole::PlumbingDrawer
-            ))
-            .all(|r| r.lanes.node.is_none()),
-        "stage/group headers and drawers do not claim gutter nodes"
+        rows[file].lanes.to_below.is_empty(),
+        "vertical lanes close cleanly above the Shape StageHeader rather than dangling across it"
     );
     assert!(
-        rows[table].lanes.node.is_some(),
-        "the table Asset row occupies a graph lane"
+        rows[table].lanes.from_above.is_empty(),
+        "vertical lanes do not open an orphan stub below the Shape StageHeader"
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader))
+            .all(|r| r.lanes.node.is_none() && r.lanes.through.is_empty()),
+        "stage and group headers do not claim gutter nodes or carry vertical lanes through them"
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| r.role == SpineRole::PlumbingDrawer)
+            .all(|r| r.lanes.node.is_none()),
+        "plumbing drawers do not claim gutter nodes"
+    );
+    assert_eq!(
+        rows[file].lanes.node,
+        Some(0),
+        "the file Asset row occupies lane 0"
+    );
+    assert_eq!(
+        rows[table].lanes.node,
+        Some(0),
+        "the table Asset row occupies lane 0"
     );
 }
 
@@ -719,6 +743,9 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     boot.protocol.steps.insert(
@@ -830,28 +857,133 @@ fn merged_step_table_row_shows_row_count_and_step_mark() {
     );
 }
 
+/// **A standalone timed step row draws its duration when wide, and gives up
+/// the timeline column when narrow while keeping what it made.**
 #[test]
 fn a_step_row_too_narrow_for_its_timeline_keeps_what_it_made() {
-    let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Ok));
+    use brightfield_protocol::contract::{StepKind, StepState};
+    use brightfield_workbench::arrangement::{self, NAVIGATOR_RAIL};
+
+    let arrangement::Extent::Rail { min, .. } = arrangement::default_arrangement()
+        .expect_region(NAVIGATOR_RAIL)
+        .extent
+    else {
+        panic!("the navigator rail is declared a rail");
+    };
+
+    let manifest = "\
+name: split
+steps:
+  - name: split
+    sql: models/split.sql
+    produces:
+      - north
+      - south
+";
+    let models = [(
+        "models/split.sql",
+        "CREATE TABLE north AS SELECT 1 AS id;\n\
+         CREATE TABLE south AS SELECT 2 AS id;\n",
+    )];
+    let mut inputs = brightfield_shell::protocol::load_protocol_str(manifest, &models)
+        .unwrap_or_else(|e| panic!("the multi-output manifest loads: {e}"));
+    inputs.statuses.insert("split".to_string(), SeamStatus::Ok);
+    inputs.steps.insert(
+        "split".to_string(),
+        brightfield_protocol::contract_graph::StepView {
+            name: "split".to_string(),
+            label: "split".to_string(),
+            kind: StepKind::Sql,
+            state: StepState::Success,
+            live_state: None,
+            skip_reason: None,
+            attempts: None,
+            max_attempts: None,
+            sql_text: None,
+            op: None,
+            gate: false,
+            start_ms: Some(0),
+            duration_ms: Some(2_300),
+            reads: std::collections::BTreeSet::new(),
+            check: None,
+            measure: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
+        },
+    );
+
+    let boot = Boot::protocol(inputs, brightfield_protocol::layout::Flow::Vertical, None);
+    let mut win = Live::open(boot);
     win.settle();
     win.expand_spine();
-    let table = win.row("california_housing_sample");
+
+    // Wide rail: the standalone step row keeps both its output and its timeline duration.
+    win.drag_edge_to(NAVIGATOR_RAIL, 360.0);
+    let wide_step = win.row("split");
     assert_eq!(
-        table.kind, "19,028 rows",
-        "the merged row keeps its row count"
+        wide_step.role,
+        SpineRole::Step,
+        "a multi-output step stands alone rather than merging into a table row"
     );
-    assert_eq!(table.mark, Some(StepMark::Ok));
-    assert_eq!(table.duration, None, "the timeline column gave way");
-    let painted = texts(&win.shapes());
+    assert_eq!(wide_step.mark, Some(StepMark::Ok));
+    assert_eq!(
+        wide_step.kind, "2 tables",
+        "the wide step row says what it made"
+    );
+    assert_eq!(
+        wide_step.duration.as_deref(),
+        Some("2.3s"),
+        "the wide step row keeps its timeline duration"
+    );
+    let wide_painted = texts(&win.shapes());
     assert!(
-        painted
+        wide_painted
             .iter()
-            .any(|(t, rect, _)| t == "19,028 rows" && table.rect.contains_rect(*rect)),
-        "the merged row painted no row count"
+            .any(|(t, rect, _)| t == "2 tables" && wide_step.rect.contains_rect(*rect)),
+        "the wide step row painted no output"
     );
     assert!(
-        !painted.iter().any(|(t, _, _)| t == "2.3s"),
-        "a duration was painted that the record does not hold"
+        wide_painted
+            .iter()
+            .any(|(t, rect, _)| t == "2.3s" && wide_step.rect.contains_rect(*rect)),
+        "the wide step row painted no duration"
+    );
+
+    // Narrow rail (floor): the timeline column gives way while the output stays.
+    win.drag_edge_to(NAVIGATOR_RAIL, min / 2.0);
+    let rail = win
+        .app
+        .region_rect(NAVIGATOR_RAIL)
+        .expect("the navigator rail drew");
+    assert!(
+        (rail.width() - min).abs() < 1e-3,
+        "the drag did not reach the rail's declared floor: it drew at {}pt \
+         against a {min}pt floor",
+        rail.width()
+    );
+    let narrow_step = win.row("split");
+    assert_eq!(narrow_step.role, SpineRole::Step);
+    assert_eq!(narrow_step.mark, Some(StepMark::Ok));
+    assert_eq!(
+        narrow_step.kind, "2 tables",
+        "the narrow step row keeps what it made"
+    );
+    assert_eq!(
+        narrow_step.duration, None,
+        "the timeline column gave way at the narrow width"
+    );
+    let narrow_painted = texts(&win.shapes());
+    assert!(
+        narrow_painted
+            .iter()
+            .any(|(t, rect, _)| t == "2 tables" && narrow_step.rect.contains_rect(*rect)),
+        "the narrow step row painted no output"
+    );
+    assert!(
+        !narrow_painted.iter().any(|(t, _, _)| t == "2.3s"),
+        "a duration was painted after the timeline column gave way"
     );
 }
 
@@ -3307,6 +3439,9 @@ fn rows_that_are_no_tables_own_stand_where_they_are_made() {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     let mut win = Live::open(Boot::protocol(
@@ -3430,7 +3565,7 @@ fn spine_model_first_surface(mode: Mode, name: &str) {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, name);
+    crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
 #[test]

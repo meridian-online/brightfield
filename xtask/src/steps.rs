@@ -986,7 +986,7 @@ pub static STEPS: &[Step] = &[
         runs: "./scripts/build-duckdb.sh unless its inputs are unchanged since the last build, then ./scripts/build-duckdb-selftest.sh",
         only_in_ci: None,
         only_at_night: Some(
-            "it builds DuckDB and seven extensions from source, 30 to 90 minutes cold; \
+            "it builds DuckDB and nine extensions from source, 30 to 90 minutes cold; \
              the nightly runs it, and --step runs it here",
         ),
         run: duckdb_managed,

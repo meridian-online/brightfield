@@ -264,7 +264,7 @@ fn the_point_map_dashboard_light_baseline() {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, "point_map_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "point_map_light");
 }
 
 /// **The same dashboard in dark.**
@@ -282,7 +282,7 @@ fn the_point_map_dashboard_dark_baseline() {
     let image = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    egui_kittest::image_snapshot(&image, "point_map_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "point_map_dark");
 }
 
 /// Regression check through the real `brightfield-shot` binary over a global

@@ -2,7 +2,9 @@
 //! banded aggregates, ranked bar sorts, inline schema harvesting, and
 //! shadowed-colour detection.
 
-use crate::ast::{AggregateFunc, BinOperand};
+use crate::ast::{AggregateFunc, BinOperand, SpecValue};
+use crate::layout::NumberOrColumn;
+use crate::transform::{names_a_column, FIELD_CHANNELS, PLACING_CHANNELS};
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -24,9 +26,9 @@ pub const AGGREGATE_CHANNEL_FIELDS: &[&str] = &["fill", "r"];
 pub(super) const CHANNEL_TRANSFORM_KEYS: &[&str] = &["sql"];
 
 /// The mark channels a renderer maps to ink. A single-key map on one of these
-/// is a request to *compute* the channel — `x: {bin: t}`, `y: {count:}` — and
-/// no lowerer computes any of them, so each one is a hole in the drawing
-/// rather than an ignored knob.
+/// is a request to *compute* the channel (`x: {bin: t}`, `y: {count:}`), so
+/// one that cannot be read leaves a hole in the drawing and is not an ignored
+/// knob.
 ///
 /// Deliberately narrower than [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`],
 /// which also carries scalars (`bins`, `binWidth`, `thresholds`, `geometry`,
@@ -36,14 +38,18 @@ pub(super) const RENDERED_CHANNEL_FIELDS: &[&str] = &[
     "x", "y", "x1", "y1", "x2", "y2", "fill", "stroke", "size", "text",
 ];
 
+/// Mark options whose map is not a value a channel is computed from: the order
+/// of a band, the extra channels by name, and the tooltip's own options.
+pub(super) const NOT_CHANNEL_FIELDS: &[&str] = &["sort", "channels", "tip", "filter"];
+
 /// The two positional channels a `bin` + `count` pair can occupy, in the order
 /// [`binned_histogram`] tries them: `bin` on `x` counting on `y` (a `rectY`
 /// histogram), then the transpose (`rectX`).
 const BIN_COUNT_AXES: [(&str, &str); 2] = [("x", "y"), ("y", "x")];
 
 /// The modifier keys a `{bin: col, …}` map may carry and still be lifted.
-/// Anything else means the author asked for something the lowerer does not do,
-/// and the pair is left uncomputed rather than half-honoured.
+/// Anything else means the author asked for something the histogram's lowerer
+/// does not do, and the pair is read as two transforms of its own.
 const BIN_MODIFIER_KEYS: &[&str] = &["steps"];
 
 /// The channels that, bound to a COLUMN, split a binned rect into groups. `z`
@@ -98,18 +104,22 @@ pub(super) struct BandedAggregate {
     pub(super) func: AggregateFunc,
     /// The column the aggregate reads; `None` for `{count:}`.
     pub(super) column: Option<String>,
+    /// The aggregate a `text` mark writes on its label, worked out over the
+    /// same groups: `text: {avg: wind}` beside `y: {avg: wind}`.
+    pub(super) label: Option<(AggregateFunc, Option<String>)>,
 }
 
 /// Resolve a mark's positional `bin` + `count` pair, or `None` when the mark
-/// is not the histogram idiom brightfield computes.
+/// is not the plain histogram its lowerer draws.
 ///
-/// Every condition below is a refusal that keeps a spec's uncomputed-transform
-/// diagnostic rather than drawing something wrong:
+/// A pair refused here is still drawn: each channel is read as a transform of
+/// its own ([`crate::transform`]). The conditions keep the plain histogram to
+/// what its lowerer can carry:
 ///
 /// - **The mark kind** must bin positionally ([`MarkKind::bins_positionally`]).
 /// - **Both halves** must be present, on opposite positional axes. A lone
 ///   `x: {bin: t}` has nothing to aggregate and a lone `y: {count:}` has
-///   nothing to group by; either alone keeps warning.
+///   nothing to group by.
 /// - **The `bin` map's keys** must be `bin`, `steps`, or a
 ///   [`BIN_MODIFIER_KEYS`] entry. An unrecognised modifier refuses the lift
 ///   rather than dropping it: honouring the `bin` and ignoring the modifier
@@ -117,10 +127,8 @@ pub(super) struct BandedAggregate {
 /// - **No grouping channel the lowerer cannot carry**
 ///   ([`binned_grouping_is_unsupported`]). A `fill:` naming a column is
 ///   carried: `RectLowerer` adds it to the GROUP BY and stacks the segments it
-///   produces. `z` and `stroke` are not, and lifting a mark that binds either
-///   would collapse its groups into one bar per bin — the right TOTAL, with the
-///   composition the author asked for silently gone. A different chart, drawn
-///   confidently.
+///   produces. Lifting a mark split by any other channel would collapse its
+///   groups into one bar per bin, so its two halves are read as transforms.
 pub(super) fn binned_histogram(
     kind: MarkKind,
     parent: &serde_yaml::Mapping,
@@ -149,8 +157,8 @@ pub(super) fn binned_histogram(
 /// `y: {avg: wind}` with `x: month` on a `lineY` — which lowers to one
 /// `GROUP BY` on the plain column and one aggregate call.
 ///
-/// Like [`binned_histogram`], every condition below is a refusal that keeps a
-/// spec's uncomputed-transform diagnostic rather than drawing something wrong:
+/// As in [`binned_histogram`], a mark refused here is still drawn, from
+/// transforms read a channel at a time. The conditions:
 ///
 /// - **The mark kind** must draw a summary on that axis
 ///   ([`MarkKind::summary_axes`]). An aggregate on a bar's band axis is a
@@ -162,16 +170,21 @@ pub(super) fn binned_histogram(
 ///   `x1`/`x2` already has both ends written; aggregating over it would throw
 ///   one of them away.
 /// - **No grouping channel beyond the band itself**
-///   ([`mark_is_grouped_beyond`]). Mosaic STACKS a bar split by a second
-///   column and brightfield does not, so lifting one would collapse the
-///   stacks into a single bar — the right TOTAL with the composition silently
-///   gone, which is the same failure the binned rect refuses.
+///   ([`mark_is_grouped_beyond`]). This form holds one group column, so a bar
+///   split by a second would collapse into one bar: the right TOTAL with the
+///   composition silently gone. Read as transforms, both columns are groups.
 /// - **A column-taking aggregate must name its column.** A bare `{sum:}` has
 ///   nothing to sum; degrading it to a count would answer a question nobody
 ///   asked.
 /// - **No column of its own on a mark that is not a bar**
 ///   ([`PER_ROW_FIELDS`]): a dot sized by a column has a size a row, which a
-///   grouped row does not hold.
+///   grouped row does not hold. A `text` mark's label is the exception where a
+///   group has one value for it: the group's own column, or an aggregate.
+/// - **No non-count aggregate over a group or facet column.** A non-count
+///   aggregate aliases to its source column, so naming the group column (or a
+///   mark facet `fx`/`fy`) would emit two columns of that name and draw the
+///   group value in place of the summary. `{count: col}` aliases to
+///   `__bf_count` and stays distinct.
 ///
 /// `{count: col}` is `COUNT(col)`, which leaves out the rows with no value in
 /// `col`, and `{count:}` is `COUNT(*)`, as in Mosaic.
@@ -185,9 +198,17 @@ pub(super) fn banded_aggregate(
     {
         return None;
     }
-    if kind.band_aggregate_axes().is_none() && PER_ROW_FIELDS.iter().any(|f| per_row(parent, f)) {
+    if kind.band_aggregate_axes().is_none()
+        && PER_ROW_FIELDS
+            .iter()
+            .any(|f| !(kind == MarkKind::Text && *f == "text") && per_row(parent, f))
+    {
         return None;
     }
+    let label = (kind == MarkKind::Text)
+        .then(|| channel_map_at(parent, "text"))
+        .flatten()
+        .and_then(aggregate_transform);
     kind.summary_axes()
         .iter()
         .find_map(|&(value_channel, group_channel)| {
@@ -195,13 +216,43 @@ pub(super) fn banded_aggregate(
             if mark_is_grouped_beyond(parent, &group_column) {
                 return None;
             }
+            let names_the_group =
+                || plain_column_at(parent, "text").is_some_and(|c| c == group_column);
+            if kind == MarkKind::Text
+                && per_row(parent, "text")
+                && label.is_none()
+                && !names_the_group()
+            {
+                return None;
+            }
             let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
+            if func != AggregateFunc::Count
+                && column
+                    .as_deref()
+                    .is_some_and(|col| col == group_column || mark_facet_matches(parent, col))
+            {
+                return None;
+            }
             Some(BandedAggregate {
                 value_channel,
                 func,
                 column,
+                label: label.clone(),
             })
         })
+}
+
+/// Whether `parent` splits into panels on `col` (`fx` or `fy`, without
+/// `facet: null` or `facet: false`), which adds `col` to the grouped query's
+/// `GROUP BY` keys.
+fn mark_facet_matches(parent: &serde_yaml::Mapping, col: &str) -> bool {
+    let off = matches!(
+        parent.get(serde_yaml::Value::String("facet".to_string())),
+        Some(serde_yaml::Value::Null | serde_yaml::Value::Bool(false))
+    );
+    !off && ["fx", "fy"]
+        .iter()
+        .any(|f| plain_column_at(parent, f).is_some_and(|c| !c.is_empty() && c == col))
 }
 
 /// Whether `field` holds something other than one constant for the whole mark:
@@ -431,7 +482,20 @@ pub(super) fn inline_source_columns(root: &serde_yaml::Mapping) -> InlineColumns
         return out;
     };
     for (name, def) in data {
-        let (Some(name), serde_yaml::Value::Sequence(rows)) = (name.as_str(), def) else {
+        // The rows alone, or under `data:` beside their options. A `select:`
+        // is SQL, so what it leaves is for DuckDB to say.
+        let rows = match def {
+            serde_yaml::Value::Mapping(entry)
+                if entry.contains_key(serde_yaml::Value::String("select".to_string())) =>
+            {
+                None
+            }
+            serde_yaml::Value::Mapping(entry) => {
+                entry.get(serde_yaml::Value::String("data".to_string()))
+            }
+            rows => Some(rows),
+        };
+        let (Some(name), Some(serde_yaml::Value::Sequence(rows))) = (name.as_str(), rows) else {
             continue;
         };
         let columns: std::collections::HashSet<String> = rows
@@ -517,18 +581,11 @@ fn mark_source_name(parent: &serde_yaml::Mapping) -> Option<&str> {
 /// Whether a mark binds a grouping channel the binned-rect lowerer does not
 /// carry — the refusal [`binned_histogram`] turns on.
 ///
-/// `fill: species`, a field name on the one grouping channel with a renderer
-/// behind it, is carried and so is NOT a refusal: the lowerer groups by it and
-/// the rect stacks the segments. The other bindings in
-/// `GROUPING_CHANNEL_FIELDS` still refuse, each for its own reason:
-///
-/// - **`z`**, whatever its value. `brightfield-render`'s `Channel` has no `z`
-///   variant, so no colour, no stack order and no legend could be recovered
-///   from it downstream.
-/// - **`stroke`** naming a field. A rect is drawn as a fill and reads no
-///   per-row stroke column, so a split on it would be invisible.
-/// - **A non-string binding on a colour channel** (a map, a `$param`, a
-///   number) — not a colour constant, and not a column name either.
+/// `fill: species` is carried and so is NOT a refusal: the lowerer groups by it
+/// and the rect stacks the segments. Any other channel holding a column splits
+/// the bars too ([`crate::transform::splitting_channels`]), and so does a value
+/// that is not a string on `z`, `fill` or `stroke`. A mark refused here is read
+/// as two transforms, whose grouping takes every channel.
 ///
 /// A name that is BOTH a colour keyword and a column classifies as a colour
 /// constant here, and is reported one level up by `shadowed_colour` rather
@@ -541,14 +598,39 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
             Some(serde_yaml::Value::String(s)) => *field != "fill" && !is_colour_literal(s),
             Some(_) => true,
         }
+    }) || parent.iter().any(|(key, value)| {
+        matches!((key.as_str(), value.as_str()), (Some(key), Some(name))
+            if key != "fill"
+                && FIELD_CHANNELS.contains(&key)
+                && !PLACING_CHANNELS.contains(&key)
+                && dollar_ident(name).is_none()
+                && names_a_column(key, name))
     })
+}
+
+/// Whether a channel's map names an expression or a transform. One that cannot
+/// be read as its transform has a warning of its own.
+fn names_a_transform(val: &serde_yaml::Value) -> bool {
+    matches!(val, serde_yaml::Value::Mapping(map) if map.keys().any(|key| {
+        key.as_str()
+            .is_some_and(|key| key == "sql" || crate::transform::TransformName::from_wire(key).is_some())
+    }))
+}
+
+/// Whether `val` asks a mark for what it draws without being asked: a raster
+/// or a heatmap filled by how many rows are in each cell. A summary of another
+/// kind has a diagnostic of its own, and is not named here either.
+pub(super) fn is_drawn_unasked(mark_name: &str, key: &str, val: &serde_yaml::Value) -> bool {
+    matches!((mark_name, key), ("raster" | "heatmap", "fill"))
+        && (val.is_mapping() || val.as_str() == Some("density"))
 }
 
 /// If `v` is a lift-shaped form, return the lifted ParamRef.
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
 /// readout actually reads, for keys whose consumption depends on value shape
-/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, and `channels` on `dot`).
+/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels` on `dot`, and
+/// `shape` on the vector marks).
 /// Shapes the pipeline drops still emit `ParseWarning::UnconsumedMarkOption`.
 pub(super) fn consumed_option_shape_is_readable(
     mark_name: &str,
@@ -570,11 +652,12 @@ pub(super) fn consumed_option_shape_is_readable(
                     })
         );
     }
-    // A split is by a column named in the file. `facet` is read where it says
+    // A split is by a column or a value of each row. `facet` is read where it says
     // whether the mark is split, and not where it says how (`exclude`, `super`).
     match key {
         "fx" | "fy" => {
-            return maybe_lift(val).is_none() && val.as_str().is_some_and(|s| !s.is_empty())
+            return maybe_lift(val).is_none()
+                && (val.as_str().is_some_and(|s| !s.is_empty()) || names_a_transform(val))
         }
         "facet" => {
             return matches!(
@@ -584,8 +667,47 @@ pub(super) fn consumed_option_shape_is_readable(
         }
         _ => {}
     }
+    // A raster is coloured by a summary of each cell's rows, and not by one
+    // colour or by a column that splits them.
+    if (mark_name, key) == ("raster", "fill") {
+        return names_a_transform(val);
+    }
     if maybe_lift(val).is_some() {
         return true;
+    }
+    // A paint or line option has one reader, which says what it takes. `text`
+    // reads its own offsets, below.
+    if mark_name != "text" {
+        let written = match val {
+            serde_yaml::Value::Null => SpecValue::Null,
+            serde_yaml::Value::Bool(on) => SpecValue::Bool(*on),
+            serde_yaml::Value::Number(n) => match n.as_i64() {
+                Some(whole) => SpecValue::Integer(whole),
+                None => SpecValue::Float(n.as_f64().unwrap_or(f64::NAN)),
+            },
+            serde_yaml::Value::String(text) => SpecValue::String(text.clone()),
+            // No option of either kind takes a list or a map.
+            _ => SpecValue::Array(Vec::new()),
+        };
+        // These draw bins or a fit, whose rows have no such column.
+        let summarises =
+            crate::vocab::MarkKind::from_wire(mark_name).is_some_and(|kind| kind.draws_a_summary());
+        let takes_a_column = matches!(
+            key,
+            "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
+        );
+        if names_a_transform(val) && (takes_a_column || key == "z") {
+            return key == "z" || !summarises;
+        }
+        if summarises
+            && takes_a_column
+            && NumberOrColumn::read(&written).is_some_and(|read| read.column().is_some())
+        {
+            return false;
+        }
+        if let Some(reads) = crate::layout::paint_option_reads(key, &written) {
+            return reads;
+        }
     }
     let is_finite_number = |v: &serde_yaml::Value| match v {
         serde_yaml::Value::Number(n) => {
@@ -594,9 +716,59 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
+        ("dot", "r") => {
+            is_finite_number(val)
+                || matches!(val, serde_yaml::Value::String(_))
+                || names_a_transform(val)
+        }
         ("text", "dx" | "dy")
-        | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        | (
+            "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame"
+            | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow",
+            "inset",
+        ) => is_finite_number(val),
+        ("frame", "anchor") => {
+            matches!(val, serde_yaml::Value::Null)
+                || val
+                    .as_str()
+                    .is_some_and(|s| crate::layout::FrameEdge::from_wire(s).is_some())
+        }
+        (
+            "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame",
+            "rx" | "ry",
+        ) => val.as_f64().is_some_and(|r| r.is_finite() && r >= 0.0),
+        // The two shapes Plot has names for; a shape written as code is not drawn.
+        ("vector" | "vectorX" | "vectorY" | "spike", "shape") => {
+            matches!(val.as_str(), Some("arrow" | "spike"))
+        }
+        // One value for the whole mark, where a calculation has one for each row.
+        // A picture's own width and height are its rows'.
+        (
+            _,
+            "anchor"
+            | "bandwidth"
+            | "dim"
+            | "gap"
+            | "imageRendering"
+            | "interpolate"
+            | "multiple"
+            | "normalize"
+            | "origin"
+            | "pad"
+            | "pixelSize"
+            | "preserveAspectRatio"
+            | "round"
+            | "rx"
+            | "ry"
+            | "unit",
+        )
+        | ("denseLine" | "rasterTile", "width" | "height") => !names_a_transform(val),
+        // A hexbin is coloured by a summary of each hexagon's rows, and not by
+        // one colour or by a column that splits them.
+        ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
+        ("text", "frameAnchor") => val
+            .as_str()
+            .is_some_and(|s| crate::layout::FrameAnchor::from_wire(s).is_some()),
         ("text", "fontSize") => match val {
             serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
             serde_yaml::Value::String(s) => {
@@ -613,6 +785,7 @@ pub(super) fn consumed_option_shape_is_readable(
         },
         (_, "opacity") => {
             is_finite_number(val)
+                || names_a_transform(val)
                 || matches!(val, serde_yaml::Value::String(s) if !s.trim().ends_with('%'))
         }
         _ => true,
@@ -763,9 +936,8 @@ mod tests {
         );
     }
 
-    /// Every refusal, in one place. Each leaves the channels as plain objects,
-    /// which is what keeps the uncomputed-transform diagnostic firing. The
-    /// one grouping channel the lowerer CAN carry — a column-valued `fill` —
+    /// Every refusal, in one place. Each leaves the channels to be read as
+    /// transforms of their own. The one grouping channel the lowerer CAN carry — a column-valued `fill` —
     /// is pinned separately, as a LIFT rather than a refusal, in
     /// [`a_column_valued_fill_still_lifts_the_bin_as_a_stack`].
     #[test]
@@ -792,11 +964,11 @@ mod tests {
             "mark: rectY\nx: { bin: delay }\ny: { count: }\nz: version\nfill: steelblue\n",
             "`z` is Mosaic's grouping channel",
         );
-        // A field-valued `stroke`: a rect draws no per-row stroke, so a
-        // split on it would be invisible.
+        // A field-valued `stroke` splits the bars, which the plain histogram
+        // does for `fill` alone.
         refused(
             "mark: rectY\nx: { bin: delay }\ny: { count: }\nstroke: version\nfill: steelblue\n",
-            "a rect reads no per-row stroke column",
+            "a split by `stroke` is read as two transforms",
         );
         // A non-string binding on a colour channel (here a map): not a
         // colour constant, and not a column name either.
@@ -983,10 +1155,8 @@ mod tests {
         // rephrased freely, it just may not assert either of these.
         assert!(
             !said.contains("z: "),
-            "must not offer `z:` as the remedy — it is dead advice. `z` is a \
-             GROUPING_CHANNEL_FIELD, so it refuses the lift, and nothing in the \
-             render path reads it: a spec that takes the advice draws a blank \
-             frame. Measured, not reasoned — {said}"
+            "must not offer `z:` as the remedy: it splits the bars and cannot \
+             colour them: {said}"
         );
         assert!(
             !said.contains("uncomputed"),
@@ -1190,7 +1360,7 @@ mod tests {
     /// column or without.
     #[test]
     fn a_mark_that_could_summarise_is_one_the_parser_lifts() {
-        for kind in ["barY", "dot", "line", "lineY", "areaY"] {
+        for kind in ["barY", "dot", "line", "lineY", "areaY", "text"] {
             for (written, func, column) in [
                 ("avg: wind", AggregateFunc::Avg, Some("wind")),
                 ("count: wind", AggregateFunc::Count, Some("wind")),
@@ -1207,7 +1377,9 @@ mod tests {
     }
 
     /// A mark with a value of its own a row, or a column that would split each
-    /// group, is not summarised, and nor is a kind that draws no summary.
+    /// group, is not summarised, and nor is a kind that draws no summary. A
+    /// non-count aggregate that names its own group or facet column is refused
+    /// too, because its alias would collide with the group key.
     #[test]
     fn a_mark_split_beyond_its_groups_is_not_summarised() {
         for mark in [
@@ -1216,7 +1388,17 @@ mod tests {
             "{ mark: dot, x: weather, y: { avg: wind }, r: rain }",
             "{ mark: barY, y: { avg: wind } }",
             "{ mark: barX, x: weather, y: { avg: wind } }",
-            "{ mark: text, x: weather, y: { avg: wind } }",
+            "{ mark: text, x: weather, y: { avg: wind }, text: rain }",
+            "{ mark: dot, x: wind, y: { sum: wind } }",
+            "{ mark: dot, x: wind, y: { avg: wind } }",
+            "{ mark: dot, x: wind, y: { min: wind } }",
+            "{ mark: dot, x: wind, y: { max: wind } }",
+            "{ mark: barY, x: wind, y: { sum: wind } }",
+            "{ mark: line, x: wind, y: { sum: wind } }",
+            "{ mark: areaY, x: wind, y: { sum: wind } }",
+            "{ mark: text, x: wind, y: { sum: wind }, text: wind }",
+            "{ mark: dot, x: weather, y: { sum: wind }, fx: wind }",
+            "{ mark: dot, x: weather, y: { sum: wind }, fy: wind }",
         ] {
             let y = y_of(mark);
             assert!(
@@ -1224,6 +1406,102 @@ mod tests {
                 "{mark}: {y:?}"
             );
         }
+
+        // `count` aliases to `__bf_count`, so counting the group column does
+        // not collide with the group key; `facet: false` turns the facet off.
+        for (mark, want) in [
+            (
+                "{ mark: dot, x: wind, y: { count: wind } }",
+                summary(AggregateFunc::Count, Some("wind")),
+            ),
+            (
+                "{ mark: dot, x: wind, y: { count: } }",
+                summary(AggregateFunc::Count, None),
+            ),
+            (
+                "{ mark: dot, x: weather, y: { sum: wind }, fx: wind, facet: false }",
+                summary(AggregateFunc::Sum, Some("wind")),
+            ),
+        ] {
+            assert_eq!(y_of(mark), want, "{mark}");
+        }
+
+        // Same check along `x` (such as `barX` and `dot`).
+        for mark in [
+            "{ mark: barX, y: wind, x: { sum: wind } }",
+            "{ mark: dot, y: wind, x: { sum: wind } }",
+        ] {
+            let out = parse_spec(&format!("plot:\n  - {mark}\n"), Format::Yaml).expect("parses");
+            let Some(Component::Plot(plot)) = &out.spec.root else {
+                panic!("expected a plot")
+            };
+            let Component::Mark(parsed) = &plot.items[0] else {
+                panic!("expected a mark")
+            };
+            assert!(
+                !matches!(
+                    parsed.options.get("x"),
+                    Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                ),
+                "{mark}: {:?}",
+                parsed.options.get("x")
+            );
+            assert!(
+                !crate::analysis::mark_could_summarise(parsed, "x"),
+                "{mark}"
+            );
+            // It is computed under a name of its own instead.
+            assert!(
+                matches!(
+                    parsed.options.get("x"),
+                    Some(ValueOrParamRef::Value(SpecValue::Transform(_)))
+                ),
+                "{mark}: {:?}",
+                parsed.options.get("x")
+            );
+            assert!(out.warnings.is_empty(), "{mark}: {:?}", out.warnings);
+        }
+    }
+
+    /// A label worked out over the groups is lifted with the axis it stands on,
+    /// and the group's own name may label it. With no summary on an axis it is
+    /// calculated as any other channel is, over the rows that share a point.
+    #[test]
+    fn a_label_is_summarised_with_the_axis_it_stands_on() {
+        let label_of = |mark: &str| {
+            let out = parse_spec(mark, Format::Yaml).expect("parses");
+            let Some(Component::Mark(m)) = out.spec.root else {
+                panic!("expected a mark");
+            };
+            let named = out
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::UnconsumedChannelTransform { .. }));
+            if matches!(
+                m.options.get("y"),
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+            ) {
+                assert!(crate::analysis::mark_could_summarise(&m, "y"), "{mark}");
+            }
+            (m.options.get("text").cloned(), named)
+        };
+        assert_eq!(
+            label_of("{ mark: text, x: weather, y: { avg: wind }, text: { max: rain } }"),
+            (summary(AggregateFunc::Max, Some("rain")), false)
+        );
+        assert_eq!(
+            label_of("{ mark: text, x: weather, y: { avg: wind }, text: weather }"),
+            (
+                Some(ValueOrParamRef::Value(SpecValue::String("weather".into()))),
+                false
+            )
+        );
+        let (label, named) = label_of("{ mark: text, x: weather, y: wind, text: { avg: wind } }");
+        assert!(!named, "a label over the rows of each point is calculated");
+        assert!(matches!(
+            label,
+            Some(ValueOrParamRef::Value(SpecValue::Transform(_)))
+        ));
     }
 
     /// an aggregate channel round-trips through serialise → parse.

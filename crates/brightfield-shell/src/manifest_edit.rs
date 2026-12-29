@@ -22,7 +22,22 @@ use brightfield_protocol::HistoryStore;
 /// in the text it edits, so a step another writer moved is still the one edited.
 #[must_use]
 pub fn step_path(step: &str, keys: &[&str]) -> Vec<PathPart> {
-    let mut path = vec![PathPart::from("steps"), PathPart::Named(step.to_string())];
+    step_path_in(None, step, keys)
+}
+
+/// The path of `keys` in the step named `step`, nested under `block` when
+/// `block` is `Some` (`steps[name=<block>].steps[name=<step>].<keys>`).
+#[must_use]
+pub fn step_path_in(block: Option<&str>, step: &str, keys: &[&str]) -> Vec<PathPart> {
+    let mut path = match block {
+        Some(block) => vec![
+            PathPart::from("steps"),
+            PathPart::Named(block.to_string()),
+            PathPart::from("steps"),
+            PathPart::Named(step.to_string()),
+        ],
+        None => vec![PathPart::from("steps"), PathPart::Named(step.to_string())],
+    };
     path.extend(keys.iter().map(|key| PathPart::from(*key)));
     path
 }
@@ -42,8 +57,13 @@ pub fn write(dir: &Path, edits: &[SpecEdit], history: Option<&HistoryStore>) -> 
     let _hold = crate::run::hold_for(dir);
     match history {
         Some(store) => {
+            let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(store, dir);
             let history = store.open().map_err(|e| e.to_string())?;
-            arc::spec::edit_spec_with_history(dir, edits, &history)
+            let res = arc::spec::edit_spec_with_history(dir, edits, &history);
+            if res.is_ok() {
+                snap.finish();
+            }
+            res
         }
         None => arc::spec::edit_spec(dir, edits),
     }
@@ -95,7 +115,10 @@ mod tests {
             "what stood before is kept byte for byte: {after}"
         );
         let manifest = brightfield_protocol::parse_manifest_str(&after).expect("loads");
-        assert_eq!(manifest.steps[1].command.as_deref(), Some("echo tidy"));
+        assert_eq!(
+            manifest.top_level_steps()[1].command.as_deref(),
+            Some("echo tidy")
+        );
         assert_eq!(
             manifest
                 .hooks

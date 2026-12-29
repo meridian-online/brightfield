@@ -31,8 +31,10 @@ use std::collections::BTreeSet;
 
 /// The DuckDB extensions built into the managed edition's DuckDB, by the names
 /// a statement may give them: those `scripts/duckdb-managed/extensions.cmake`
-/// compiles in, and the four DuckDB's release links itself. The sqlite
-/// extension answers to `sqlite` and to `sqlite_scanner`.
+/// compiles in, and the four DuckDB's release links itself. The sqlite,
+/// postgres and mysql extensions answer to both their short names (`sqlite`,
+/// `postgres`, `mysql`) and their scanner names (`sqlite_scanner`,
+/// `postgres_scanner`, `mysql_scanner`).
 pub const BUILT_IN: &[&str] = &[
     "core_functions",
     "parquet",
@@ -42,6 +44,10 @@ pub const BUILT_IN: &[&str] = &[
     "excel",
     "sqlite",
     "sqlite_scanner",
+    "postgres",
+    "postgres_scanner",
+    "mysql",
+    "mysql_scanner",
     "httpfs",
     "ducklake",
     "spatial",
@@ -366,6 +372,10 @@ pub enum StatementKind {
     Load,
     /// `SET VARIABLE`.
     SetVariable,
+    /// `SET <option> = <value>` (such as `SET geometry_always_xy = true`).
+    SetOption,
+    /// `SELECT ...` (a read-only query, such as a working-column guard before `COPY ... TO`).
+    Select,
     /// Any other statement, `COPY <table> FROM` among them.
     Other,
 }
@@ -386,6 +396,10 @@ pub fn statement_kinds(sql: &str) -> Vec<StatementKind> {
                 StatementKind::Load
             } else if is(0, "set") && is(1, "variable") {
                 StatementKind::SetVariable
+            } else if is(0, "set") {
+                StatementKind::SetOption
+            } else if is(0, "select") {
+                StatementKind::Select
             } else {
                 copy_to(&span.words).map_or(StatementKind::Other, StatementKind::CopyTo)
             }
@@ -733,7 +747,7 @@ mod tests {
 
     #[test]
     fn a_copy_out_is_read_with_where_it_writes() {
-        use StatementKind::{CopyTo, Load, Other, SetVariable};
+        use StatementKind::{CopyTo, Load, Other, Select, SetOption, SetVariable};
         let to = |path: &str| CopyTo(Some(path.to_string()));
         for (sql, kinds) in [
             ("COPY orders TO 'out.csv' (HEADER);", vec![to("out.csv")]),
@@ -742,6 +756,11 @@ mod tests {
                 "-- COPY a TO 'no'\nLOAD httpfs;\nSET VARIABLE x = 1;\n\
                  COPY (SELECT a AS to, 'TO' FROM (SELECT 1 AS a)) TO 's3://b/k';",
                 vec![Load, SetVariable, to("s3://b/k")],
+            ),
+            (
+                "LOAD spatial;\nSET geometry_always_xy = true;\n\
+                 COPY (SELECT * FROM sites) TO 'exports/sites.geojson' (FORMAT gdal, DRIVER 'GeoJSON');",
+                vec![Load, SetOption, to("exports/sites.geojson")],
             ),
             ("COPY(SELECT 1)TO'az://c/k'", vec![to("az://c/k")]),
             ("COPY t TO (getvariable('p'))", vec![CopyTo(None)]),
@@ -752,7 +771,12 @@ mod tests {
             ),
             ("COPY (SELECT $1) TO 'k'", vec![to("k")]),
             ("COPY (SELECT $q$) TO 'no'$q$) TO 'k'", vec![to("k")]),
-            ("COPY t FROM 'in.csv'; SELECT 'x TO y'", vec![Other, Other]),
+            (
+                "LOAD webbed;\nSELECT CASE WHEN count(*) > 0 THEN error('clash') END FROM duckdb_columns();\n\
+                 COPY (SELECT 1) TO 'exports/books.xml';",
+                vec![Load, Select, to("exports/books.xml")],
+            ),
+            ("COPY t FROM 'in.csv'; SELECT 'x TO y'", vec![Other, Select]),
         ] {
             assert_eq!(statement_kinds(sql), kinds, "{sql}");
         }

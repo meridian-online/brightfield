@@ -2,10 +2,16 @@
 
 use std::collections::BTreeMap;
 
+use arrow::compute::kernels::cast_utils::string_to_timestamp_nanos;
+use brightfield_model::inputs::table::PageTableModel;
+use brightfield_render::channel::parse_font_size_str;
 use brightfield_render::mark::parse_colour_literal;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
+use brightfield_spec::layout::collect_input_nodes;
+use brightfield_spec::support::exception_for;
 use brightfield_spec::vocab::is_colour_literal;
-use brightfield_spec::{ImplStatus, InputKind, ParseWarning};
+use brightfield_spec::{InputKind, ParseWarning};
+use brightfield_sql::ir::ScalarValue;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
@@ -100,7 +106,7 @@ pub fn encoding(
             }
             mark(
                 &format!("{plot}, mark {} ({})", m + 1, ours.kind),
-                &in_view(theirs, scales_of),
+                &over_its_scales(in_view(theirs, scales_of), scales_of),
                 &ours,
                 warnings,
                 &mut out,
@@ -120,7 +126,7 @@ pub fn encoding(
             scales(&plot, theirs, &ours, &mut out);
         }
     }
-    tables(mosaic, &mut out);
+    tables(Some(dash), mosaic, &mut out);
     out
 }
 
@@ -174,6 +180,21 @@ fn in_view(mark: &Mark, scales: &IndexMap<String, Scale>) -> Mark {
     mark
 }
 
+/// The mark with the ends of its grid filled in. The capture writes none for a
+/// dense line, which covers the plot's scales, and with no ends its cells could
+/// not be compared (`a_dense_lines_cells_are_held_to_the_plots_scales`).
+fn over_its_scales(mut mark: Mark, scales: &IndexMap<String, Scale>) -> Mark {
+    let ends = |axis: &str| match scales.get(axis)?.domain.as_slice() {
+        [lo, hi] => Some([lo.as_f64()?, hi.as_f64()?]),
+        _ => None,
+    };
+    if let Some(grid) = mark.grid.as_mut() {
+        grid.x = grid.x.or_else(|| ends("x"));
+        grid.y = grid.y.or_else(|| ends("y"));
+    }
+    mark
+}
+
 /// An example Brightfield composes no page for because it holds no mark: what
 /// Mosaic made of it, none of which Brightfield drew.
 pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
@@ -187,7 +208,7 @@ pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
             ));
         }
     }
-    tables(mosaic, out);
+    tables(None, mosaic, out);
     let actions = mosaic
         .actions
         .iter()
@@ -203,12 +224,100 @@ pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
     }
 }
 
-/// The window draws no table widget: `InputKind::Table` is unimplemented.
-fn tables(mosaic: &Output, out: &mut Vec<Difference>) {
-    for (i, input) in mosaic.inputs.iter().enumerate() {
-        if input.kind == "table" && InputKind::Table.status() != ImplStatus::Implemented {
-            let at = format!("input {} (table)", i + 1);
+/// Compare captured `input: table` widgets against Brightfield's live
+/// [`PageTableModel`] load (`tables_comparison_catches_mismatched_values_and_row_counts`).
+fn tables(dash: Option<&LiveDashboard>, mosaic: &Output, out: &mut Vec<Difference>) {
+    let nodes = dash
+        .map(|d| collect_input_nodes(d.spec()))
+        .unwrap_or_default();
+    for (i, captured) in mosaic.inputs.iter().enumerate() {
+        if captured.kind != "table" {
+            continue;
+        }
+        let at = format!("input {} (table)", i + 1);
+        let Some(dash) = dash else {
             out.push(Difference::new(3, at, "drawn", "not drawn"));
+            continue;
+        };
+        let Some((path, inp)) = nodes.get(i).filter(|(_, n)| n.kind == InputKind::Table) else {
+            out.push(Difference::new(3, at, "drawn", "missing input node"));
+            continue;
+        };
+        let Some(mut model) = PageTableModel::from_input(dash.spec(), path, inp) else {
+            out.push(Difference::new(
+                3,
+                at,
+                "drawn",
+                "failed to build table model",
+            ));
+            continue;
+        };
+        if let Err(err) = model.refresh(dash.session()) {
+            out.push(Difference::new(3, at, "loaded", format!("error: {err}")));
+            continue;
+        }
+        let Some(theirs) = captured.data.as_ref() else {
+            continue;
+        };
+        if model.rows.len() != theirs.rows {
+            out.push(Difference::new(
+                3,
+                format!("{at}, rows"),
+                theirs.rows.to_string(),
+                model.rows.len().to_string(),
+            ));
+            continue;
+        }
+        let mut ours_cols: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (col_idx, col) in model.columns.iter().enumerate() {
+            let vals: Vec<Value> = model
+                .rows
+                .iter()
+                .map(|row| {
+                    row.values
+                        .get(col_idx)
+                        .and_then(|v| v.as_ref())
+                        .map_or(Value::Null, scalar_to_json)
+                })
+                .collect();
+            ours_cols.insert(col.name.clone(), vals);
+        }
+        for col_name in theirs.columns.keys() {
+            let Some(kept) = theirs.column(col_name) else {
+                continue;
+            };
+            match ours_cols.get(col_name) {
+                Some(values) if kept.holds(values) => {}
+                Some(values) => out.push(Difference::new(
+                    3,
+                    format!("{at}, column {col_name}"),
+                    kept.describe(),
+                    describe(values),
+                )),
+                None => out.push(Difference::new(
+                    3,
+                    format!("{at}, column {col_name}"),
+                    kept.describe(),
+                    "missing",
+                )),
+            }
+        }
+    }
+}
+
+fn scalar_to_json(v: &ScalarValue) -> Value {
+    match v {
+        ScalarValue::Float(f) => json!(*f),
+        ScalarValue::Int(i) => json!(*i),
+        ScalarValue::RawNumber(s) => s
+            .parse::<i64>()
+            .map(|i| json!(i))
+            .or_else(|_| s.parse::<f64>().map(|f| json!(f)))
+            .unwrap_or_else(|_| json!(s)),
+        ScalarValue::Text(s) => json!(s),
+        ScalarValue::Bool(b) => json!(*b),
+        ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => {
+            json!((*us as f64) / 1_000.0)
         }
     }
 }
@@ -314,7 +423,12 @@ fn constant(
         let written = text(theirs);
         let same = same_value(theirs, mine)
             || parse_colour_literal(&written)
-                .is_some_and(|c| json!(encode::hex(c.components)) == *mine);
+                .is_some_and(|c| json!(encode::hex(c.components)) == *mine)
+            || (channel == "fontSize"
+                && theirs
+                    .as_str()
+                    .and_then(parse_font_size_str)
+                    .is_some_and(|px| same_value(&json!(f64::from(px)), mine)));
         return (!same).then(|| (written, text(mine)));
     }
     if let Some(column) = aliased(&ours.columns, channel) {
@@ -326,7 +440,7 @@ fn constant(
         ParseWarning::UnconsumedMarkOption { mark, key } => *mark == ours.kind && key == channel,
         ParseWarning::UnconsumedSort { mark } => *mark == ours.kind && channel == "sort",
         _ => false,
-    });
+    }) || exception_for(channel).is_some();
     // A sort that is read puts the names of a band scale in order, and the
     // order of those names is compared with the scale.
     if channel == "sort" && !ignored {
@@ -559,7 +673,25 @@ pub fn same_scale(a: &Scale, b: &Scale) -> bool {
         && a.domain
             .iter()
             .zip(&b.domain)
-            .all(|(a, b)| same_value(a, b))
+            .all(|(a, b)| same_value(a, b) || same_day(a, b) || same_number(a, b))
+}
+
+/// Whether Brightfield's name for a category is the day Mosaic holds as an
+/// instant: a band scale of dates is written in text here.
+fn same_day(theirs: &Value, ours: &Value) -> bool {
+    let (Some(ms), Some(written)) = (theirs.as_i64(), ours.as_str()) else {
+        return false;
+    };
+    string_to_timestamp_nanos(written).is_ok_and(|ns| ns / 1_000_000 == ms)
+}
+
+/// Whether Brightfield's name for a category is the number Mosaic holds: a band
+/// scale of numbers is written in text here.
+fn same_number(theirs: &Value, ours: &Value) -> bool {
+    let (Some(number), Some(written)) = (theirs.as_f64(), ours.as_str()) else {
+        return false;
+    };
+    written.parse::<f64>().is_ok_and(|ours| ours == number)
 }
 
 fn described(s: &Scale) -> String {
@@ -630,8 +762,142 @@ mod tests {
         assert_eq!(grid_with([1.0, 2.0, 4.0], true), ["a mark, total"]);
     }
 
+    /// Mosaic's dense line has three cells a side over scales from 0 to 3, and
+    /// ours has its cells' middles at `x`, on the same y.
+    fn dense_line_at(x: [f64; 3]) -> Vec<String> {
+        let cells = json!({ "type": "value", "values": [0.0, 1.0, 2.0] });
+        let theirs: Mark = serde_json::from_value(json!({
+            "type": "image",
+            "channels": {},
+            "grid": { "counts": true, "bins": [3, 3] },
+            "data": { "rows": 3, "columns": { "cell_x": cells, "cell_y": cells, "value": cells } },
+        }))
+        .expect("a mark reads");
+        let scale = Scale {
+            kind: "linear".to_string(),
+            domain: vec![json!(0.0), json!(3.0)],
+        };
+        let scales = IndexMap::from([("x".to_string(), scale.clone()), ("y".to_string(), scale)]);
+        let ours = Encoded {
+            kind: "denseLine".to_string(),
+            rows: 3,
+            columns: BTreeMap::from([
+                ("x".to_string(), x.map(|v| json!(v)).to_vec()),
+                ("y".to_string(), [0.5, 1.5, 2.5].map(|v| json!(v)).to_vec()),
+            ]),
+            ..Encoded::default()
+        };
+        let mut out = Vec::new();
+        let theirs = over_its_scales(theirs, &scales);
+        mark("a mark", &theirs, &ours, &[], &mut out);
+        out.into_iter().map(|d| d.at).collect()
+    }
+
+    #[test]
+    fn a_dense_lines_cells_are_held_to_the_plots_scales() {
+        let none: [&str; 0] = [];
+        assert_eq!(dense_line_at([0.5, 1.5, 2.5]), none);
+        assert_eq!(dense_line_at([1.5, 2.5, 3.5]), ["a mark, x cells"]);
+        assert_eq!(dense_line_at([0.25, 0.75, 1.25]), ["a mark, x cells"]);
+    }
+
+    #[test]
+    fn a_band_of_dates_is_the_days_mosaic_holds() {
+        let band = |domain| Scale {
+            kind: "band".to_string(),
+            domain,
+        };
+        let theirs = band(vec![json!(1_325_376_000_000_i64)]);
+        assert!(same_scale(&theirs, &band(vec![json!("2012-01-01")])));
+        assert!(!same_scale(&theirs, &band(vec![json!("2012-02-01")])));
+        assert!(!same_scale(&theirs, &band(vec![json!("January")])));
+    }
+
+    #[test]
+    fn a_band_of_numbers_is_the_numbers_mosaic_holds() {
+        let band = |domain| Scale {
+            kind: "band".to_string(),
+            domain,
+        };
+        let theirs = band(vec![json!(1950), json!(1955.5)]);
+        assert!(same_scale(
+            &theirs,
+            &band(vec![json!("1950"), json!("1955.5")])
+        ));
+        assert!(!same_scale(
+            &theirs,
+            &band(vec![json!("1955.5"), json!("1950")])
+        ));
+        assert!(!same_scale(
+            &theirs,
+            &band(vec![json!("1950"), json!("1956")])
+        ));
+        assert!(!same_scale(
+            &theirs,
+            &band(vec![json!("1950"), json!("late")])
+        ));
+    }
+
     #[test]
     fn a_grid_of_another_aggregate_is_not_held_to_a_count() {
         assert!(grid_with([9.0, 9.0, 9.0], false).is_empty());
+    }
+
+    #[test]
+    fn tables_comparison_catches_mismatched_values_and_row_counts() {
+        let yaml = r#"
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+input: table
+from: t
+columns: [a, b]
+"#;
+        let dash = LiveDashboard::load_str(yaml, None).expect("loads");
+        let matching: Output = serde_json::from_value(json!({
+            "example": "t",
+            "mosaic": "0.36.0",
+            "plots": [],
+            "inputs": [{
+                "kind": "table",
+                "as": null,
+                "data": {
+                    "rows": 2,
+                    "columns": {
+                        "a": { "type": "value", "values": [1, 2] },
+                        "b": { "type": "value", "values": [10, 20] }
+                    }
+                }
+            }],
+            "actions": []
+        }))
+        .expect("matching output");
+        let mut diffs = Vec::new();
+        tables(Some(&dash), &matching, &mut diffs);
+        assert!(diffs.is_empty(), "matching table has 0 diffs: {diffs:?}");
+
+        let mismatched: Output = serde_json::from_value(json!({
+            "example": "t",
+            "mosaic": "0.36.0",
+            "plots": [],
+            "inputs": [{
+                "kind": "table",
+                "as": null,
+                "data": {
+                    "rows": 2,
+                    "columns": {
+                        "a": { "type": "value", "values": [1, 999] },
+                        "b": { "type": "value", "values": [10, 20] }
+                    }
+                }
+            }],
+            "actions": []
+        }))
+        .expect("mismatched output");
+        let mut bad = Vec::new();
+        tables(Some(&dash), &mismatched, &mut bad);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0].at, "input 1 (table), column a");
     }
 }

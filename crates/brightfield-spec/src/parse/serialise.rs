@@ -134,6 +134,15 @@ impl Serialize for SerDataSource<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match &self.0.kind {
             DataSourceKind::Shorthand(x) => s.serialize_str(x),
+            DataSourceKind::InlineRows(items) if !self.0.extras.is_empty() => {
+                let mut map = s.serialize_map(None)?;
+                let rows: Vec<SerSpecValue<'_>> = items.iter().map(SerSpecValue).collect();
+                map.serialize_entry("data", &rows)?;
+                for (k, v) in &self.0.extras {
+                    map.serialize_entry(k, &SerSpecValue(v))?;
+                }
+                map.end()
+            }
             DataSourceKind::InlineRows(items) => {
                 let mut seq = s.serialize_seq(Some(items.len()))?;
                 for v in items {
@@ -226,6 +235,7 @@ impl Serialize for SerSpecValue<'_> {
             }
             SpecValue::Param(r) => s.serialize_str(&r.to_wire()),
             SpecValue::Expression(e) => s.serialize_str(&e.to_wire()),
+            SpecValue::Transform(t) => SerSpecValue(&t.written).serialize(s),
             // Re-serialise the aggregate transform to its single-key map form:
             // `{count: null}` / `{avg: "col"}`, so parse → serialise → parse is
             // idempotent.

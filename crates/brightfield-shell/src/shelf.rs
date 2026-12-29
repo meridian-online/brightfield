@@ -9,6 +9,11 @@
 //! `the_band_reads_the_same_over_the_map_and_over_the_dot_plot_it_becomes`
 //! holds both.
 //!
+//! **A label and a size have a cell while the mark can use one**: a `text`
+//! mark's band ends in a label cell and a `dot`'s in a size cell
+//! ([`ShelfChannels::cells`]), and their keys, `t` and `s`, answer while the
+//! cell is drawn. A preview of another mark leaves the cells as they are.
+//!
 //! **This module draws the band and answers it; it does not place it.** A
 //! caller hands [`ShelfBand::show`] a `Ui` the band's width and gets back the
 //! rectangles it drew and whether a cell was clicked. The window carves the
@@ -23,7 +28,10 @@
 //! the word while the column or mark is a preview, and a channel with no column reads
 //! *add a column*. A column's name longer than the room it has ends in an ellipsis,
 //! and the cell keeps its width, which [`channel::cell_widths`] takes from the
-//! band's width alone.
+//! band's width and how many cells it has. A label or a size cell with nothing
+//! on it and its list closed is a small one, its key and its word alone, so the
+//! columns on the other cells keep the room; it takes a full share as its list
+//! opens, and keeps it once a column is chosen.
 //!
 //! **A cell marks what is set on its channel.** A dot follows the word while any
 //! one of the channel's settings rows is the analyst's, and the scale's name
@@ -35,17 +43,18 @@
 //!
 //! # Colour
 //!
-//! Each cell's ground is its channel's hue at the design system's tint
-//! strength, and the open cell adds a bar in that hue along its foot. Every label
-//! is in a text ink: a hue marks a kind of data, and a hue on the lettering
-//! would be a second mark for the same thing. Which hue a channel takes is
-//! [`channel::hue`]'s.
+//! Channel names carry no hue: cells sit on the neutral header surface, the
+//! open cell adds a bar along its foot in the design system's focus/tab ink
+//! (`tabs.active_bar`), and each cell bound to a column displays that column's
+//! shared [`crate::column_mark::ColumnMark`] chip (glyph, name, and kind
+//! colours).
 //!
 //! # Keys
 //!
 //! The keys are the registry's, in its Shelf context: `m` `x` `y` `c` go to a
-//! cell, `h` `l` (and the arrows) move to the cell beside and stop at the
-//! mark's cell on the left and at colour on the right, `Tab` turns a cell's
+//! cell, as `t` and `s` do where the mark has a label or a size cell, `h` `l`
+//! (and the arrows) move to the cell beside and stop at the mark's cell on the
+//! left and at the last cell on the right, `Tab` turns a cell's
 //! list between its columns or marks, its settings and what is set on the chart,
 //! as a click on one of those words does, and `Esc` leaves the open cell.
 //! The keycap a cell prints is read from the registry's binding for
@@ -79,7 +88,8 @@
 //! written as the mark's `r`, and is muted with its reason on any other mark;
 //! opacity is written as the mark's `opacity`. Both are options of the marks the
 //! cell stands for, so on a chart of several layers they are the open layer's,
-//! and a ghost layer takes them with the layer highlighted over it. A size or
+//! and a ghost layer takes them with the layer highlighted over it. A size of one
+//! column is the size cell's, and the row says so. Any other size or
 //! opacity the file binds to a column or a `$param` reads as the file's own and
 //! is left as written.
 //!
@@ -123,9 +133,9 @@
 //! The legend row places the legend at the right (a legend item in the plot),
 //! below it (a `vconcat` of the plot and a `legend: color`), or nowhere, and
 //! reads the placement the file holds; a file with no legend node draws none.
-//! While colour's list is open, a ring in colour's hue is drawn round the
-//! legend, cut back so it stays out of the plot's data area. The legend is a
-//! block, so it gets a ring where an axis gets a bar.
+//! While colour's list is open, a focus ring is drawn round the legend, cut
+//! back so it stays out of the plot's data area. The legend is a block, so it
+//! gets a ring where an axis gets a bar.
 
 mod card;
 mod list;
@@ -138,20 +148,22 @@ use brightfield_keys::dispatch::{resolution_table, DispatchContext, ResolutionTa
 use brightfield_keys::registry::{keymap_bindings, registry, BindingContext};
 use brightfield_spec::ast::{AggregateFunc, Mark, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::ScaleType;
-use brightfield_spec::vocab::is_colour_literal;
+use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 use brightfield_workbench::channel::{self, ShelfChannel, BAND_HEIGHT};
 use brightfield_workbench::chrome;
 use meridian_design::{control, semantic, spacing, typography};
 use meridian_egui::{icons, key_chip};
 
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint, MarkShape};
 use crate::design::Mode;
 use crate::protocol::ui_font;
 use crate::shelf_edit::{
-    column_of, marks_of, positioned_mark, primary_mark, reads_selection, shelf_layers, summary_word,
+    column_of, mark_cell_marks, marks_of, positioned_mark, primary_mark, reads_selection,
+    shelf_layers, summary_word, LABEL_KEY, SIZE_KEY,
 };
 pub use crate::shelf_edit::{
     default_marks, offer_marks, offer_marks_for_layer, ListMark, ShelfLayer,
-    UNIMPLEMENTED_MARK_REASON,
+    DRAWN_FROM_A_FILE_REASON, UNIMPLEMENTED_MARK_REASON,
 };
 use crate::text_ink;
 pub use card::{
@@ -165,17 +177,20 @@ pub use list_ui::{
     TabsDrawn, MARK_QUERY_PLACEHOLDER, NOTHING_SET, NOW_TAG, QUERY_PLACEHOLDER,
 };
 use list_ui::{warning_ink, MARKER_RADIUS, WARNING_BOX};
-pub(crate) use settings::mark_option_is_the_files;
 pub use settings::{
     auto_pivot, diverging_strip, end_number, end_text, format_preset, format_specifier,
     opacity_number, own_colour_range, pivot_number, pivot_text, row_default, row_key, scheme_strip,
     size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, ColourScaleWrite,
-    Ends, FormatFacts, Number, RangeFacts, RowEdit, RowStep, SettingKind, SettingRow, SettingValue,
-    AUTO, BAND_SCALE, COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE, DEFAULT_FORMAT, DOMAIN_ROW,
-    FIXED_DOMAIN, FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW, LEGEND_STEPS, LOG_CANNOT,
-    MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW, RANGE_ROW, REVERSE_ROW,
-    SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW, TICKS_ROW, TIME_SCALE,
-    TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
+    Ends, FormatFacts, FormatPreferenceOffer, Number, RangeFacts, RowEdit, RowStep, SettingKind,
+    SettingRow, SettingValue, AUTO, BAND_SCALE, COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE,
+    DEFAULT_FORMAT, DOMAIN_ROW, FIXED_DOMAIN, FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW,
+    LEGEND_STEPS, LOG_CANNOT, MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW,
+    RANGE_ROW, REVERSE_ROW, SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW,
+    TICKS_ROW, TIME_SCALE, TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
+};
+pub(crate) use settings::{
+    coloured_marks_of, drawn_colour_range, log_refusal, mark_option_is_the_files,
+    mark_reads_colour_data,
 };
 
 /// What a channel with no column reads.
@@ -259,6 +274,9 @@ pub struct ShelfChannels {
     pub y: Binding,
     /// What colour, written `fill`, is bound to.
     pub colour: Binding,
+    /// The channel the mark's kind has to itself, and what it is bound to: a
+    /// `text` mark's label, a `dot`'s size, and none on any other kind.
+    pub own: Option<(ShelfChannel, Binding)>,
 }
 
 impl ShelfChannels {
@@ -315,6 +333,7 @@ impl ShelfChannels {
                 x: axis("x", &marks),
                 y: axis("y", &marks),
                 colour: bound(COLOUR_KEY, painted),
+                own: own_channel(plot, layer_index),
             });
         }
         let layer = layers.get(layer_index).or_else(|| layers.first())?;
@@ -341,7 +360,19 @@ impl ShelfChannels {
             x: axis("x", &layer_marks),
             y: axis("y", &layer_marks),
             colour: bound(COLOUR_KEY, painted),
+            own: own_channel(plot, layer_index),
         })
+    }
+
+    /// The channels the band has a cell for, in the order it draws them: the
+    /// four every mark has, and the one this mark has to itself. The one list
+    /// the band's cells, its keys and the open list's keys are read from.
+    #[must_use]
+    pub fn cells(&self) -> Vec<ShelfChannel> {
+        ShelfChannel::STANDING
+            .into_iter()
+            .chain(self.own.as_ref().map(|(channel, _)| *channel))
+            .collect()
     }
 
     /// What `channel`'s cell names, as the band words it with no preview up:
@@ -351,6 +382,7 @@ impl ShelfChannels {
     #[must_use]
     pub fn says(&self, channel: ShelfChannel) -> (String, bool) {
         match self.binding(channel) {
+            None if channel != ShelfChannel::Mark => (ADD_A_COLUMN.to_string(), true),
             None => (self.mark.clone(), false),
             Some(Binding::Column(name)) => (name.clone(), false),
             Some(Binding::Summary { func, column }) => (
@@ -374,8 +406,42 @@ impl ShelfChannels {
             ShelfChannel::X => Some(&self.x),
             ShelfChannel::Y => Some(&self.y),
             ShelfChannel::Colour => Some(&self.colour),
+            ShelfChannel::Label | ShelfChannel::Size => self
+                .own
+                .as_ref()
+                .filter(|(own, _)| *own == channel)
+                .map(|(_, binding)| binding),
         }
     }
+}
+
+/// The channel the mark of `layer_index` on `plot` has to itself, and what it is
+/// bound to, read from the mark highlighted over a ghost where there is one. A
+/// size of one number is the mark's setting and not a column, so the cell reads
+/// as empty.
+fn own_channel(plot: &PlotNode, layer_index: usize) -> Option<(ShelfChannel, Binding)> {
+    let (kind, ordinals) = mark_cell_marks(plot, layer_index)?;
+    let (channel, key) = match kind {
+        MarkKind::Text => (ShelfChannel::Label, LABEL_KEY),
+        MarkKind::Dot => (ShelfChannel::Size, SIZE_KEY),
+        _ => return None,
+    };
+    let marks = marks_of(plot);
+    let mut of_kind = ordinals
+        .iter()
+        .map(|&i| marks[i])
+        .filter(|m| m.kind == kind);
+    let first = of_kind.next()?;
+    let mark = std::iter::once(first)
+        .chain(of_kind)
+        .find(|m| reads_selection(m))
+        .unwrap_or(first);
+    let bound = if channel == ShelfChannel::Size && !mark_option_is_the_files(mark, key) {
+        Binding::Unset
+    } else {
+        binding(mark, key)
+    };
+    Some((channel, bound))
 }
 
 /// How `mark` binds `channel`: a plain column name, or something else.
@@ -406,7 +472,7 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
 }
 
 /// Height in logical points of the shelf's layer strip drawn above the
-/// four-cell channel band when a chart has multiple layers or can add one.
+/// channel band when a chart has multiple layers or can add one.
 pub const LAYER_STRIP_HEIGHT: f32 = 26.0;
 
 /// What the shelf's layer strip drew in one frame.
@@ -644,13 +710,20 @@ pub fn draw_layer_strip(
 pub struct BandDrawn {
     /// The whole band.
     pub rect: egui::Rect,
-    /// Each cell, in [`ShelfChannel::ALL`] order.
-    pub cells: [egui::Rect; 4],
+    /// The channel of each cell, in the order drawn ([`ShelfChannels::cells`]).
+    pub channels: Vec<ShelfChannel>,
+    /// Each cell, in the order of `channels`, which is by
+    /// [`ShelfChannel::index`].
+    pub cells: Vec<egui::Rect>,
     /// The cell a click landed on this frame, which is also the cell now open.
     pub clicked: Option<ShelfChannel>,
-    /// Where each cell drew the warning triangle, in [`ShelfChannel::ALL`]
-    /// order: on a cell one of whose rows warns, where its word leaves the room.
-    pub warnings: [Option<egui::Rect>; 4],
+    /// Where each cell drew the warning triangle, in the order of `channels`:
+    /// on a cell one of whose rows warns, where its word leaves the room.
+    pub warnings: Vec<Option<egui::Rect>>,
+    /// The shared column mark painted inside each cell, in the order of
+    /// `channels` (`None` for the mark cell, empty channels, expressions, or
+    /// columns absent from the band's mark index).
+    pub column_marks: Vec<Option<ColumnMarkDrawn>>,
 }
 
 /// The band's state: what the plot's mark takes, which cell is open and which
@@ -666,6 +739,10 @@ pub struct ShelfBand {
     /// any of its channel's rows is set, and the scale's name while it is not
     /// linear.
     settings: ChannelSettings,
+    /// Shared column marks for the layer's table, used to paint bound and
+    /// previewed columns with the same glyph, colour, and chip shape as the
+    /// grid and Column Explorer.
+    column_marks: ColumnMarkIndex,
 }
 
 impl ShelfBand {
@@ -678,7 +755,14 @@ impl ShelfBand {
             active: None,
             preview: None,
             settings: ChannelSettings::default(),
+            column_marks: ColumnMarkIndex::new(),
         }
+    }
+
+    /// Hand the band the table's [`ColumnMarkIndex`] so cells holding a column
+    /// paint its shared glyph, kind colour, and chip shape.
+    pub fn set_column_marks(&mut self, marks: ColumnMarkIndex) {
+        self.column_marks = marks;
     }
 
     /// Hand the band what the settings of the mark, x, y and colour read, as the
@@ -696,9 +780,16 @@ impl ShelfBand {
     }
 
     /// Replace what the plot's mark takes, as the plot's spec changes, and keep
-    /// the open cell and the preview where they are.
+    /// the open cell and the preview where they are. A cell the mark no longer
+    /// has cannot stay open, so the mark's opens in its place.
     pub fn set_channels(&mut self, channels: ShelfChannels) {
         self.channels = channels;
+        if self
+            .active
+            .is_some_and(|open| !self.channels.cells().contains(&open))
+        {
+            self.activate(ShelfChannel::Mark);
+        }
     }
 
     /// The open cell, if any.
@@ -742,9 +833,10 @@ impl ShelfBand {
     /// Answer the registry's Shelf-context verb `verb`, and say whether the band
     /// answers it.
     ///
-    /// The four `go-to-…-cell` verbs open a cell. `move-shelf-left` and
+    /// The `go-to-…-cell` verbs open a cell the band draws, and do nothing for
+    /// one it does not. `move-shelf-left` and
     /// `move-shelf-right` open the cell beside the open one, and stop at the
-    /// mark's cell and at colour; with no cell open they open none.
+    /// mark's cell and at the last; with no cell open they open none.
     /// `back-out-of-shelf` leaves the open cell. The list's verbs are not the
     /// band's and return `false`.
     ///
@@ -757,6 +849,8 @@ impl ShelfBand {
             "go-to-x-cell" => self.activate(ShelfChannel::X),
             "go-to-y-cell" => self.activate(ShelfChannel::Y),
             "go-to-colour-cell" => self.activate(ShelfChannel::Colour),
+            "go-to-label-cell" => return self.open(ShelfChannel::Label),
+            "go-to-size-cell" => return self.open(ShelfChannel::Size),
             "move-shelf-left" => self.step(-1),
             "move-shelf-right" => self.step(1),
             "back-out-of-shelf" => self.leave(),
@@ -765,12 +859,21 @@ impl ShelfBand {
         true
     }
 
+    /// Open `channel`'s cell where the band draws one, and say whether it does.
+    fn open(&mut self, channel: ShelfChannel) -> bool {
+        let drawn = self.channels.cells().contains(&channel);
+        if drawn {
+            self.activate(channel);
+        }
+        drawn
+    }
+
     /// Open the cell `by` places from the open one, where there is one.
     fn step(&mut self, by: isize) {
         let Some(open) = self.active else { return };
         let to = open.index().checked_add_signed(by);
-        if let Some(next) = to.and_then(|i| ShelfChannel::ALL.get(i)) {
-            self.activate(*next);
+        if let Some(next) = to.and_then(|i| self.channels.cells().get(i).copied()) {
+            self.activate(next);
         }
     }
 
@@ -900,24 +1003,34 @@ impl ShelfBand {
             egui::vec2(ui.available_width(), BAND_HEIGHT),
             egui::Sense::hover(),
         );
-        let widths = channel::cell_widths(band.width());
+        let channels = self.channels.cells();
         let mut left = band.left();
-        let mut cells = [band; 4];
-        for (slot, width) in cells.iter_mut().zip(widths) {
-            *slot = egui::Rect::from_min_max(
-                egui::pos2(left, band.top()),
-                egui::pos2(left + width, band.bottom()),
-            );
-            left += width;
-        }
+        // Opened, the cell is full before its list previews a column, so the
+        // cells stand still while the list's cursor moves.
+        let last_small = self
+            .channels
+            .own
+            .as_ref()
+            .is_some_and(|(own, on)| *on == Binding::Unset && self.active != Some(*own));
+        let cells: Vec<egui::Rect> = channel::cell_widths(band.width(), channels.len(), last_small)
+            .into_iter()
+            .map(|width| {
+                let cell = egui::Rect::from_min_max(
+                    egui::pos2(left, band.top()),
+                    egui::pos2(left + width, band.bottom()),
+                );
+                left += width;
+                cell
+            })
+            .collect();
 
         let painter = ui.painter().clone();
         painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
 
         let mut clicked = None;
-        let mut warnings = [None; 4];
-        for channel in ShelfChannel::ALL {
-            let cell = cells[channel.index()];
+        let mut warnings = Vec::with_capacity(cells.len());
+        let mut column_marks = Vec::with_capacity(cells.len());
+        for (&channel, &cell) in channels.iter().zip(&cells) {
             let response = ui.interact(
                 cell,
                 ui.id().with(("shelf-cell", channel.index())),
@@ -941,7 +1054,6 @@ impl ShelfBand {
             if response.hovered() {
                 painter.rect_filled(cell, 0.0, chrome::colour(sem.rows.hover_background));
             }
-            painter.rect_filled(cell, 0.0, chrome::colour(channel::tint(channel, mode)));
             if channel.index() > 0 {
                 painter.line_segment(
                     [
@@ -951,7 +1063,17 @@ impl ShelfBand {
                     egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
                 );
             }
-            warnings[channel.index()] = paint_words(ui, &painter, cell, channel, &words, mode);
+            if last_small && channel.index() + 1 == channels.len() {
+                paint_small(ui, &painter, cell, channel, words.word, mode);
+                warnings.push(None);
+                column_marks.push(None);
+            } else {
+                let bound_mark = self.cell_column_mark(channel, &words);
+                let (warn, drawn_mark) =
+                    paint_words(ui, &painter, cell, channel, &words, bound_mark, mode);
+                warnings.push(warn);
+                column_marks.push(drawn_mark);
+            }
         }
 
         // The hairline under the band, and over it the bar of the open cell, so
@@ -966,21 +1088,47 @@ impl ShelfBand {
         if let Some(channel) = clicked {
             self.activate(channel);
         }
-        if let Some(open) = self.active {
-            let cell = cells[open.index()];
+        if let Some((_open, cell)) = self
+            .active
+            .and_then(|open| Some((open, cells.get(open.index())?)))
+        {
             let bar = egui::Rect::from_min_max(
                 egui::pos2(cell.left(), cell.bottom() - control::TAB_BAR_WIDTH),
                 cell.right_bottom(),
             );
-            painter.rect_filled(bar, 0.0, chrome::colour(channel::hue(open, mode)));
+            painter.rect_filled(bar, 0.0, chrome::colour(sem.tabs.active_bar));
         }
 
         BandDrawn {
             rect: band,
+            channels,
             cells,
             clicked,
             warnings,
+            column_marks,
         }
+    }
+
+    /// Resolve the [`ColumnMark`] for the column displayed in `channel`'s cell,
+    /// if `channel` holds or previews a column known to [`Self::column_marks`].
+    fn cell_column_mark(&self, channel: ShelfChannel, words: &CellWords) -> Option<&ColumnMark> {
+        if channel == ShelfChannel::Mark || words.empty {
+            return None;
+        }
+        let col_name = if words.previewed {
+            if let Some((on, col)) = &self.preview {
+                if *on == channel && !col.is_empty() {
+                    Some(col.as_str())
+                } else {
+                    self.channels.binding(channel).and_then(Binding::column)
+                }
+            } else {
+                self.channels.binding(channel).and_then(Binding::column)
+            }
+        } else {
+            self.channels.binding(channel).and_then(Binding::column)
+        }?;
+        self.column_marks.get(col_name)
     }
 }
 
@@ -1004,8 +1152,33 @@ struct CellWords {
     scale: Option<String>,
 }
 
+/// Paint a cell with nothing on it that gives its room to the others: its keycap
+/// and the channel's word, on the band's midline.
+fn paint_small(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    cell: egui::Rect,
+    channel: ShelfChannel,
+    word: &str,
+    mode: Mode,
+) {
+    let muted = chrome::colour(semantic(mode.is_dark()).text.muted);
+    let mut keycap = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(cell.shrink2(egui::vec2(PAD, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let left = key_chip(&mut keycap, cell_key(channel)).rect.right() + KEY_GAP;
+    let font = egui::FontId::monospace(typography::UI_SIZE - 2.5);
+    let room = (cell.right() - PAD / 2.0 - left).max(0.0);
+    let said = text_ink::fit(painter, word, font, room, muted);
+    let top = cell.center().y - said.size().y / 2.0;
+    painter.galley(egui::pos2(left, top), said, muted);
+}
+
 /// Paint one cell's contents: the keycap, the channel's word over the column's
-/// or mark's name, the chevron on the word's line and, where it fits, *preview*. The word
+/// or mark's name, the chevron on the word's line and *preview*, beside the word or in its place
+/// where only one of them fits. The word
 /// reads `x · log` while the scale is not linear, and a dot follows it while a
 /// value of the channel is set, or the warning triangle while one of its rows
 /// warns. Answers where the triangle was drawn.
@@ -1015,8 +1188,9 @@ fn paint_words(
     cell: egui::Rect,
     channel: ShelfChannel,
     words: &CellWords,
+    column_mark: Option<&ColumnMark>,
     mode: Mode,
-) -> Option<egui::Rect> {
+) -> (Option<egui::Rect>, Option<ColumnMarkDrawn>) {
     let sem = semantic(mode.is_dark());
     let muted = chrome::colour(sem.text.muted);
     let value_ink = chrome::colour(if words.empty {
@@ -1080,10 +1254,24 @@ fn paint_words(
         0.0
     };
     let room = available - reserved;
-    let said = match &words.scale {
+    // *preview* takes the word's place where the cell has room for only one of
+    // them: the keycap says which cell this is, and nothing else says the column
+    // is not kept.
+    let width_of = |said: &str| {
+        painter
+            .layout_no_wrap(said.to_owned(), label_font.clone(), muted)
+            .size()
+            .x
+    };
+    let preview_width = width_of(PREVIEW);
+    let heading = match &words.scale {
         Some(scale) => format!("{} \u{b7} {scale}", words.word),
         None => words.word.to_owned(),
     };
+    let instead = words.previewed
+        && preview_width <= room
+        && width_of(&heading) + spacing::SPACE_3 + preview_width > room;
+    let said = if instead { PREVIEW.to_owned() } else { heading };
     // A word with no room for even its ellipsis is left out, so the mark is not
     // drawn over it.
     let ellipsis = painter
@@ -1124,7 +1312,7 @@ fn paint_words(
     }
 
     // *preview*, where the word and the dot leave the room for it.
-    if words.previewed {
+    if words.previewed && !instead {
         let preview = painter.layout_no_wrap(PREVIEW.to_owned(), label_font, muted);
         let at = label_right - preview.size().x;
         if at >= label_used + spacing::SPACE_3 {
@@ -1133,30 +1321,64 @@ fn paint_words(
     }
 
     // The column's name, cut with an ellipsis where the cell has no more room,
-    // and the summary after it, which gives up its own letters last.
+    // and the summary after it, which gives up its own letters last. When the
+    // cell holds a known column, paint it through the shared ColumnMark chip.
     let room = (cell.right() - PAD - text_left).max(0.0);
     let value_top = block_top + label_h + LINE_GAP;
-    let (name, summary) = words.value.split_at(words.value.len() - words.tail);
+    let (name, summary_str) = words.value.split_at(words.value.len() - words.tail);
     let fit = |said: &str, room: f32| {
         text_ink::fit(painter, said, value_font.clone(), room.max(0.0), value_ink)
     };
-    let mut summary = (!summary.is_empty()).then(|| (summary, fit(summary, room)));
+    let mut summary = (!summary_str.is_empty()).then(|| (summary_str, fit(summary_str, room)));
     let kept = summary.as_ref().map_or(0.0, |(_, g)| g.size().x);
-    let mut name = fit(name, room - kept);
-    // Where even the name's ellipsis would push the summary off the cell, the
-    // summary stands alone, without the comma that joined them.
-    if let Some((said, galley)) = &mut summary {
-        if name.size().x + kept > room {
-            name = fit("", room);
-            *galley = fit(said.trim_start_matches(", "), room);
+    let mut drawn_mark = None;
+    if let Some(mark) = column_mark {
+        let chip_room = (room - kept).max(0.0);
+        let min_chip = ColumnMark::min_chip_width(painter, &value_font, control::ICON_XS);
+        if let Some((said, galley)) = &mut summary {
+            if chip_room < min_chip {
+                *galley = fit(said.trim_start_matches(", "), room);
+                painter.galley(egui::pos2(text_left, value_top), galley.clone(), value_ink);
+                return (warning, None);
+            }
+        }
+        let row_h = value_h.max(control::ICON_XS) + 2.0;
+        let slot = egui::Rect::from_min_size(
+            egui::pos2(text_left, value_top + value_h / 2.0 - row_h / 2.0),
+            egui::vec2(chip_room, row_h),
+        );
+        let mut paint_params =
+            MarkPaint::new(value_font.clone(), control::ICON_XS, MarkShape::Chip, mode);
+        if words.previewed {
+            paint_params.text_override = Some(value_ink);
+        }
+        let rendered = mark.paint(painter, slot, &paint_params);
+        let summary_left = rendered.rect.right();
+        drawn_mark = Some(rendered);
+        if let Some((_, summary_galley)) = summary {
+            painter.galley(
+                egui::pos2(summary_left, value_top),
+                summary_galley,
+                value_ink,
+            );
+        }
+    } else {
+        let mut name = fit(name, room - kept);
+        // Where even the name's ellipsis would push the summary off the cell, the
+        // summary stands alone, without the comma that joined them.
+        if let Some((said, galley)) = &mut summary {
+            if name.size().x + kept > room {
+                name = fit("", room);
+                *galley = fit(said.trim_start_matches(", "), room);
+            }
+        }
+        let summary_left = text_left + name.size().x;
+        painter.galley(egui::pos2(text_left, value_top), name, value_ink);
+        if let Some((_, summary)) = summary {
+            painter.galley(egui::pos2(summary_left, value_top), summary, value_ink);
         }
     }
-    let summary_left = text_left + name.size().x;
-    painter.galley(egui::pos2(text_left, value_top), name, value_ink);
-    if let Some((_, summary)) = summary {
-        painter.galley(egui::pos2(summary_left, value_top), summary, value_ink);
-    }
-    warning
+    (warning, drawn_mark)
 }
 
 /// The key a cell prints: the registry's binding, in its Shelf context, for the
@@ -1168,6 +1390,8 @@ pub fn cell_key(channel: ShelfChannel) -> &'static str {
         ShelfChannel::X => "go-to-x-cell",
         ShelfChannel::Y => "go-to-y-cell",
         ShelfChannel::Colour => "go-to-colour-cell",
+        ShelfChannel::Label => "go-to-label-cell",
+        ShelfChannel::Size => "go-to-size-cell",
     };
     shelf_keys()
         .rows()
@@ -1221,6 +1445,8 @@ fn key_token(key: egui::Key) -> Option<&'static str> {
         Key::X => "x",
         Key::Y => "y",
         Key::C => "c",
+        Key::S => "s",
+        Key::T => "t",
         Key::H => "h",
         Key::J => "j",
         Key::K => "k",
@@ -1313,7 +1539,16 @@ mod paint_words_tests {
                 warns,
                 scale: scale.map(str::to_owned),
             };
-            triangle = paint_words(ui, &painter, cell, ShelfChannel::Colour, &words, Mode::Dark);
+            triangle = paint_words(
+                ui,
+                &painter,
+                cell,
+                ShelfChannel::Colour,
+                &words,
+                None,
+                Mode::Dark,
+            )
+            .0;
         });
         if warns {
             return triangle.is_some();
@@ -1369,58 +1604,17 @@ mod paint_words_tests {
     /// what is cut where the cell has no room for both.
     #[test]
     fn a_long_column_name_is_cut_and_its_summary_is_not() {
-        let ctx = egui::Context::default();
-        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(170.0, 40.0));
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let painter = ui.painter().clone();
-            let summary = ", average";
-            let words = CellWords {
-                word: "y",
-                value: format!("a_very_long_column_name_that_never_fits{summary}"),
-                tail: summary.len(),
-                previewed: false,
-                empty: false,
-                set: false,
-                warns: false,
-                scale: None,
-            };
-            let _ = paint_words(ui, &painter, cell, ShelfChannel::Y, &words, Mode::Dark);
-        });
-        let drawn = |start: &str| {
-            out.shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
-                        Some((text.galley.elided, text.pos.x, text.galley.size().x))
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{start} is not drawn"))
-        };
-        let (name_cut, name_left, name_width) = drawn("a_very");
-        let (summary_cut, left, width) = drawn(", average");
-        assert!(name_cut, "the name fits, so this tests nothing");
-        assert!(!summary_cut, "the summary is cut");
-        assert!(name_left + name_width <= left + 0.5, "they overlap");
-        assert!(
-            left + width <= cell.right(),
-            "the summary runs off the cell"
-        );
-    }
-
-    /// However narrow the cell, neither the name nor the summary leaves it, and
-    /// the summary is there.
-    #[test]
-    fn a_summary_stays_inside_a_cell_too_narrow_for_the_name() {
-        for width in (100..240).step_by(4) {
+        let col_mark =
+            ColumnMark::from_storage("a_very_long_column_name_that_never_fits", "DOUBLE");
+        for mark_opt in [None, Some(&col_mark)] {
             let ctx = egui::Context::default();
-            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0));
-            let summary = ", average";
+            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(170.0, 40.0));
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let painter = ui.painter().clone();
+                let summary = ", average";
                 let words = CellWords {
                     word: "y",
-                    value: format!("wind{summary}"),
+                    value: format!("a_very_long_column_name_that_never_fits{summary}"),
                     tail: summary.len(),
                     previewed: false,
                     empty: false,
@@ -1428,21 +1622,135 @@ mod paint_words_tests {
                     warns: false,
                     scale: None,
                 };
-                let _ = paint_words(ui, &painter, cell, ShelfChannel::Y, &words, Mode::Dark);
+                let _ = paint_words(
+                    ui,
+                    &painter,
+                    cell,
+                    ShelfChannel::Y,
+                    &words,
+                    mark_opt,
+                    Mode::Dark,
+                );
             });
-            let mut said = String::new();
-            for clipped in &out.shapes {
-                if let egui::Shape::Text(text) = &clipped.shape {
-                    let right = text.pos.x + text.galley.size().x;
-                    assert!(
-                        right <= cell.right() - PAD + 0.5 || text.galley.text().is_empty(),
-                        "{:?} runs to {right} in a cell {width} wide",
-                        text.galley.text()
-                    );
-                    said.push_str(text.galley.text());
-                }
-            }
-            assert!(said.contains("average"), "{width}: {said}");
+            let drawn = |start: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
+                            Some((text.galley.elided, text.pos.x, text.galley.size().x))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{start} is not drawn"))
+            };
+            let (name_cut, name_left, name_width) = drawn("a_very");
+            let (summary_cut, left, width) = drawn(", average");
+            assert!(name_cut, "the name fits, so this tests nothing");
+            assert!(!summary_cut, "the summary is cut");
+            assert!(name_left + name_width <= left + 0.5, "they overlap");
+            assert!(
+                left + width <= cell.right(),
+                "the summary runs off the cell"
+            );
         }
+    }
+
+    /// However narrow the cell, neither the name nor the summary leaves it, and
+    /// the summary is there without an orphan leading comma.
+    #[test]
+    fn a_summary_stays_inside_a_cell_too_narrow_for_the_name() {
+        let col_mark = ColumnMark::from_storage("wind", "DOUBLE");
+        for mark_opt in [None, Some(&col_mark)] {
+            for width in (100..240).step_by(4) {
+                let ctx = egui::Context::default();
+                let cell =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0));
+                let summary = ", average";
+                let mut drawn_mark = None;
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let painter = ui.painter().clone();
+                    let words = CellWords {
+                        word: "y",
+                        value: format!("wind{summary}"),
+                        tail: summary.len(),
+                        previewed: false,
+                        empty: false,
+                        set: false,
+                        warns: false,
+                        scale: None,
+                    };
+                    let (_, mark) = paint_words(
+                        ui,
+                        &painter,
+                        cell,
+                        ShelfChannel::Y,
+                        &words,
+                        mark_opt,
+                        Mode::Dark,
+                    );
+                    drawn_mark = mark;
+                });
+                let mut said = String::new();
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let right = text.pos.x + text.galley.size().x;
+                        assert!(
+                            right <= cell.right() - PAD + 0.5 || text.galley.text().is_empty(),
+                            "{:?} runs to {right} in a cell {width} wide",
+                            text.galley.text()
+                        );
+                        if drawn_mark.is_none() && mark_opt.is_some() {
+                            assert!(
+                                !text.galley.text().starts_with(", "),
+                                "orphan leading comma when chip omitted at width {width}: {:?}",
+                                text.galley.text()
+                            );
+                        }
+                        said.push_str(text.galley.text());
+                    }
+                }
+                assert!(said.contains("average"), "{width}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_previewed_column_chip_uses_muted_label_ink() {
+        let col_mark = ColumnMark::from_storage("wind", "DOUBLE");
+        let ctx = egui::Context::default();
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 40.0));
+        let mut drawn_mark = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let words = CellWords {
+                word: "y",
+                value: "wind".to_owned(),
+                tail: 0,
+                previewed: true,
+                empty: false,
+                set: false,
+                warns: false,
+                scale: None,
+            };
+            drawn_mark = paint_words(
+                ui,
+                &painter,
+                cell,
+                ShelfChannel::Y,
+                &words,
+                Some(&col_mark),
+                Mode::Light,
+            )
+            .1;
+        });
+        let drawn = drawn_mark.expect("previewed column draws a chip");
+        assert_eq!(
+            drawn.text_colour,
+            chrome::colour(semantic(false).text.secondary)
+        );
+        assert_eq!(
+            drawn.glyph_colour,
+            chrome::colour(col_mark.inks(Mode::Light).bar)
+        );
     }
 }

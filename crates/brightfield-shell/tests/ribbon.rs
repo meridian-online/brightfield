@@ -88,6 +88,42 @@ fn the_command_row_draws_under_the_title_band_at_its_declared_height() {
         "the ribbon band drew {}pt tall against the {RIBBON_BAND_HEIGHT}pt declared",
         row.height()
     );
+    let ctx = egui::Context::default();
+    meridian_egui::theme::apply(&ctx, meridian_egui::Mode::Light);
+    let mut drawn_row_height = 0.0_f32;
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 120.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            let group = [meridian_egui::Button::new("Filter")];
+            let groups: [&[meridian_egui::Button<'_>]; 1] = [&group];
+            let response = meridian_egui::ribbon_row(ui, meridian_egui::RibbonRow::new(&groups));
+            drawn_row_height = response.response.rect.height();
+        },
+    );
+    assert!(
+        (drawn_row_height - RIBBON_BAND_HEIGHT).abs() < 1e-3,
+        "meridian_egui::ribbon_row drew {drawn_row_height}pt tall against RIBBON_BAND_HEIGHT ({RIBBON_BAND_HEIGHT}pt)"
+    );
+    let tab_rects = win.app.ribbon_tab_rects();
+    assert!(!tab_rects.is_empty(), "the title band drew no ribbon tabs");
+    for (pick, rect) in tab_rects {
+        assert!(
+            (rect.height() - meridian_design::control::CHROME_MD).abs() < 1e-3,
+            "ribbon tab {pick:?} drew {}pt tall against CHROME_MD ({}pt)",
+            rect.height(),
+            meridian_design::control::CHROME_MD
+        );
+        assert!(
+            title.contains_rect(*rect),
+            "ribbon tab {pick:?} at {rect:?} left title band {title:?}"
+        );
+    }
     assert!(
         (row.top() - title.bottom()).abs() < 1e-3,
         "the ribbon band starts at {} and the title band ends at {}",
@@ -102,6 +138,14 @@ fn the_command_row_draws_under_the_title_band_at_its_declared_height() {
         assert!(
             row.contains_rect(*rect),
             "{longname} at {rect:?} left {row:?}"
+        );
+        // The row is the band's whole height, so a command stands at the band's middle. A
+        // margin round the row would lower every command by it.
+        assert!(
+            (rect.center().y - row.center().y).abs() < 1.0,
+            "{longname} stands at {} in a band whose middle is {}",
+            rect.center().y,
+            row.center().y
         );
     }
 }

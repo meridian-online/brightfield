@@ -502,7 +502,12 @@ fn five_view_airports_dashboard_layout_at_1440x900_and_narrow_width() {
         for (tag, size, require_all_eight) in [
             ("1440x900", egui::vec2(1440.0, 900.0), Some(8)),
             ("1040x760_chart_820", egui::vec2(1040.0, 760.0), Some(8)),
-            ("820x700_squeezed", egui::vec2(820.0, 700.0), None),
+            // The smallest window: the country bars may drop rows there, and still name one.
+            (
+                "960x640_smallest",
+                egui::Vec2::from(brightfield_workbench::MIN_WINDOW_SIZE),
+                None,
+            ),
         ] {
             let boot = Boot::open(spec_str, Flow::Vertical, None).expect("open airports spec");
             let harness = harness_over(boot, mode, size);

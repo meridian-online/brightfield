@@ -959,6 +959,15 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened no sheet"
                 );
             }
+            "fit-graph" => {
+                let mut at = Window::crosswalk();
+                assert!(!at.app.protocol_model().fits_graph());
+                at.confirm(verb);
+                assert!(
+                    at.app.protocol_model().fits_graph(),
+                    "{verb} fitted no graph"
+                );
+            }
             "yank-address" => {
                 let mut at = Window::crosswalk();
                 at.jump_to(1);
@@ -1040,6 +1049,33 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     Some(want),
                     "{verb} opened the console on the wrong tab"
                 );
+            }
+            "paste-table" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                // What the platform hands back once the clipboard is asked for.
+                at.run(vec![egui::Event::Paste("id\tname\n1\tAda\n".to_owned())]);
+                at.settle();
+                assert_eq!(
+                    at.app.open_overlay(),
+                    Some("paste-table"),
+                    "{verb} showed no table"
+                );
+            }
+            "open-protocol-versions" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                at.settle();
+                assert_eq!(
+                    at.app
+                        .rail_pane_title(brightfield_workbench::arrangement::LEDGER_RAIL)
+                        .as_deref(),
+                    Some("Versions"),
+                    "{verb} opened the console on the wrong tab"
+                );
+                assert!(at.app.chart_doc().versions().protocol_asked());
             }
             "open-home" => {
                 let mut at = Window::crosswalk();
@@ -1178,6 +1214,31 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                         brightfield_shell::share_door::door_url(want)
                     ))],
                     "{verb} did not open its door URL"
+                );
+            }
+            // A built operator's verb opens its form, or says on the status
+            // band what it waits on or why it cannot start in this window,
+            // which was started without arc.
+            verb if brightfield_shell::operator_ui::by_verb(verb).is_some() => {
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                at.settle();
+                assert!(
+                    at.app.making_operator().is_some()
+                        || at.app.spine_pick().is_some()
+                        || at.app.operation_said().is_some(),
+                    "{verb} started no operator and said nothing"
+                );
+            }
+            "add-command-step" => {
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                assert!(at.app.making_command().is_none());
+                at.confirm(verb);
+                assert!(
+                    at.app.making_command().is_some(),
+                    "{verb} opened no command form"
                 );
             }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {

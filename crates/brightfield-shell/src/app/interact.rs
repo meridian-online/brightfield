@@ -173,6 +173,40 @@ impl ChartDoc {
         self.live.as_ref()?.held_clause(name, contributor).cloned()
     }
 
+    /// Keep the rectangle a region was drawn as with the session that holds its
+    /// clause.
+    pub(crate) fn keep_region(&mut self, region: crate::chart_item::RegionDrawn) {
+        if let Some(live) = self.live.as_mut() {
+            live.keep_region(region);
+        }
+    }
+
+    /// The rectangles of the regions drawn on this document's session.
+    pub(crate) fn regions_drawn(&self) -> &[crate::chart_item::RegionDrawn] {
+        self.live.as_ref().map_or(&[], |live| live.regions_drawn())
+    }
+
+    /// The clause a click on `contributor`'s marks adds to or takes from, see
+    /// [`LiveDashboard::standing_clause`].
+    #[must_use]
+    pub fn standing_clause(
+        &self,
+        name: &str,
+        contributor: &ComponentPath,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        self.live
+            .as_ref()?
+            .standing_clause(name, contributor)
+            .cloned()
+    }
+
+    /// What the plain value `name` is set to now, or `None` with no live
+    /// session.
+    #[must_use]
+    pub fn param_value(&self, name: &str) -> Option<&brightfield_spec::ast::SpecValue> {
+        self.live.as_ref()?.param_value(name)
+    }
+
     /// The selection a click at raster-local `p` on plot `plot` makes on a
     /// region drawn there, or `None` off the regions — see
     /// [`crate::regions::region_clause_at`]. `None` on a document with no live
@@ -307,8 +341,8 @@ impl ChartDoc {
         }
         match held.as_slice() {
             [] => None,
-            [clause] => Some(clause.to_string()),
-            _ => Some(brightfield_engine::SqlPredicate::And(held).to_string()),
+            [clause] => Some(live.clause_sql(clause)),
+            _ => Some(live.clause_sql(&brightfield_engine::SqlPredicate::And(held))),
         }
     }
 
@@ -327,8 +361,54 @@ impl ChartDoc {
         // The explorer's condition is one of the gestures retired here.
         self.explorer_filter.clear();
         for (name, contributor) in to_clear {
+            self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
+    }
+
+    /// Reconcile a retracted selection slider's UI handle back to its resting
+    /// default without arming a fresh dispatch.
+    fn reconcile_retracted_slider(&mut self, contributor: &ComponentPath) {
+        if let Some(model) = self
+            .page_inputs
+            .sliders
+            .values_mut()
+            .find(|m| &m.contributor == contributor)
+        {
+            let resting = model.resting_default();
+            model.value = resting;
+            self.interval_drags.seed_settled(model.key(), resting);
+        } else if let Some(ctrl) = self
+            .composed
+            .intervals
+            .iter()
+            .find(|c| &c.contributor == contributor)
+        {
+            self.interval_drags
+                .seed_settled(ctrl.key(), ctrl.resting_default());
+        }
+    }
+
+    /// Dispatch a framework-free [`brightfield_model::inputs::InputAction`]
+    /// emitted by a page input widget through the coordinator seam.
+    pub fn apply_input_action(&mut self, action: brightfield_model::inputs::InputAction) -> bool {
+        use brightfield_model::inputs::InputAction;
+        let interaction = match action {
+            InputAction::SetParam { name, value } => Interaction::SetParam { name, value },
+            InputAction::Select {
+                name,
+                contributor,
+                predicate,
+            } => Interaction::Select {
+                name,
+                contributor,
+                predicate,
+            },
+            InputAction::ClearSelect { name, contributor } => {
+                Interaction::ClearSelect { name, contributor }
+            }
+        };
+        self.apply_interaction(interaction)
     }
 
     /// Push one interaction through the coordinator seam and present the
@@ -373,6 +453,12 @@ impl ChartDoc {
             Ok(composed) => {
                 self.composed = composed;
                 self.canvas.invalidate();
+                // Under a `single` selection this clause replaced the others.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
                 // A gesture that lands clears the last one that did not: the
                 // fault describes the picture on screen, and this is a new one.
                 self.interaction_fault = None;
@@ -437,6 +523,7 @@ impl ChartDoc {
         self.active_selections = grid;
         self.explorer_filter.clear();
         for (name, contributor) in gestures {
+            self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
     }
@@ -458,6 +545,24 @@ impl ChartDoc {
     /// stopped by the next. The first frame it is `false` again asks once.
     pub fn set_input_dragging(&mut self, dragging: bool) {
         self.input_dragging = dragging;
+    }
+
+    /// Whether an input widget (controls rail or on-page slider) is currently
+    /// being dragged.
+    #[must_use]
+    pub fn is_input_dragging(&self) -> bool {
+        self.input_dragging || self.page_inputs.dragging
+    }
+
+    /// Surface a chart-level interaction diagnostic banner.
+    pub(crate) fn set_interaction_fault(&mut self, fault: crate::app::ChartFault) {
+        self.interaction_fault = Some(fault);
+    }
+
+    /// Current chart-level interaction diagnostic, if any.
+    #[must_use]
+    pub fn interaction_fault(&self) -> Option<&crate::app::ChartFault> {
+        self.interaction_fault.as_ref()
     }
 
     /// Dispatch at most one owed value per interval slider, newest only.

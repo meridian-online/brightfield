@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Rect};
-use peniko::{Color, Fill};
+use kurbo::Rect;
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap, LabelForm};
+use crate::paint::Paint;
 use crate::scale::ScaleSet;
 use crate::text::{draw_text, TextAnchor};
 
+use super::outline::{is_filled, outline_stroke, Outline};
 use super::{
-    apply_highlight, column_as_f64, inset_rect, position_keys, remainder_ink, selected_counts,
+    apply_highlight, column_as_f64, draw_rect_inked, draw_rect_shape, inset_rect_sides,
+    mark_side_insets, position_keys, rect_radii, remainder_ink, selected_counts,
     selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
 };
 
@@ -67,11 +70,11 @@ pub struct BarRenderer {
 /// Where one row of a bar's batch is drawn along the value axis, in the value's
 /// own units.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct BarSpan {
+pub(super) struct BarSpan {
     /// The end nearer the baseline: zero for a row that is not stacked.
-    from: f64,
+    pub(super) from: f64,
     /// The end away from it.
-    to: f64,
+    pub(super) to: f64,
     /// Whether this is the outermost row of its stack, which is where the
     /// stack's label goes.
     outermost: bool,
@@ -83,7 +86,7 @@ struct BarSpan {
 /// order the batch holds them, those below zero downwards from the baseline and
 /// the rest upwards, as Observable Plot's `stackY` lays them. Without it each
 /// row runs from zero.
-fn bar_spans(
+pub(super) fn bar_spans(
     bands: &[Option<String>],
     values: &[Option<f64>],
     stacked: bool,
@@ -117,7 +120,7 @@ fn bar_spans(
 
 /// The lowest and highest ends of the stacks `channel_map`'s bar draws from
 /// `batch`, or `None` for a mark that does not stack or a band axis that is not
-/// a band. On a plot split into small multiples a stack starts again in each
+/// a band. A waffle with no categories is one stack. On a plot split into small multiples a stack starts again in each
 /// panel, and the ends are over every panel's stacks.
 pub(crate) fn stacked_extent(
     batch: &RecordBatch,
@@ -125,9 +128,15 @@ pub(crate) fn stacked_extent(
     scales: &ScaleSet,
 ) -> Option<(f64, f64)> {
     let stack = channel_map.bar_stack()?;
-    let band_scale = scales.get(stack.band)?;
-    band_scale.band_width()?;
-    let mut bands = position_keys(batch, channel_map.get(stack.band)?, band_scale)?;
+    let mut bands = match channel_map.get(stack.band) {
+        Some(column) => {
+            let band_scale = scales.get(stack.band)?;
+            band_scale.band_width()?;
+            position_keys(batch, column, band_scale)?
+        }
+        None if stack.whole => vec![Some(String::new()); batch.num_rows()],
+        None => return None,
+    };
     if !channel_map.facets().is_empty() {
         let panels = crate::facet::row_panels(batch, channel_map.facets());
         for (band, panel) in bands.iter_mut().zip(panels) {
@@ -152,7 +161,10 @@ struct BarRun {
     centre: f64,
     from: f64,
     to: f64,
-    colour: Color,
+    /// The fill, or `None` for a bar drawn as an outline.
+    colour: Option<Color>,
+    /// The outline and its width.
+    line: Option<(Color, f64)>,
 }
 
 /// Padding between an in-bar label and the bar's tip, in logical pixels.
@@ -224,6 +236,26 @@ pub fn plan_bar_x_labels(
     let Some(label_form) = channel_map.label() else {
         return Vec::new();
     };
+    let (filtered_batch, held_cm, remapped_highlight);
+    let (batch, channel_map, highlight) = match super::filter_rows_for_mark(batch, channel_map) {
+        super::MarkFilterRows::Unfiltered => (batch, channel_map, highlight),
+        super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
+        super::MarkFilterRows::Filtered { batch: kept, rows } => {
+            if rows.is_empty() {
+                return Vec::new();
+            }
+            held_cm = super::hold_opacity_ranges(channel_map, batch);
+            filtered_batch = kept;
+            remapped_highlight = highlight.map(|held| {
+                let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
+                HighlightState {
+                    predicate: Box::new(move |i| lit.get(i).copied().unwrap_or(true)),
+                    otherwise: held.otherwise.clone(),
+                }
+            });
+            (&filtered_batch, &held_cm, remapped_highlight.as_ref())
+        }
+    };
     let (Some(band_col), Some(value_col)) =
         (channel_map.get(Channel::Y), channel_map.get(Channel::X))
     else {
@@ -294,8 +326,8 @@ pub fn plan_bar_x_labels(
             scales.ink().on_solid
         };
         let placed = place_bar_label(width, baseline, tip, ink, knockout);
-        let x = placed.at;
-        let y = centre + centre_offset;
+        let x = placed.at + channel_map.style().dx;
+        let y = centre + centre_offset + channel_map.style().dy;
         let (x0, x1) = match placed.anchor {
             TextAnchor::Start => (x, x + width),
             TextAnchor::Middle => (x - width / 2.0, x + width / 2.0),
@@ -529,8 +561,11 @@ impl MarkRenderer for BarRenderer {
         let label_form = channel_map.label();
         let drawn_total = (label_form == Some(LabelForm::Percent))
             .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
-        let inset = channel_map.inset().unwrap_or(0.0);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let insets = mark_side_insets(channel_map);
+        let radii = rect_radii(channel_map);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         let spans = bar_spans(&band_str, &value_f64, channel_map.bar_stack().is_some());
@@ -539,15 +574,15 @@ impl MarkRenderer for BarRenderer {
         let mut growing: HashMap<(&str, bool), usize> = HashMap::new();
         // The labels of vertical bars, drawn over every bar.
         let mut labels: Vec<(String, f64, f64, Color)> = Vec::new();
-        // `inset_rect` orders both axes, so a bar below zero draws from its tip
-        // to where it starts.
+        // `inset_rect_sides` orders both axes, so a bar below zero draws from
+        // its tip to where it starts.
         let bar_rect = |centre: f64, from: f64, to: f64| {
             let (band_lo, band_hi) = (centre - band_width / 2.0, centre + band_width / 2.0);
             let (a, b) = (value_scale.map_f64(from), value_scale.map_f64(to));
             let (val_lo, val_hi) = (a.min(b), a.max(b));
             match self.axis {
-                BarAxis::Y => inset_rect(band_lo, val_lo, band_hi, val_hi, inset),
-                BarAxis::X => inset_rect(val_lo, band_lo, val_hi, band_hi, inset),
+                BarAxis::Y => inset_rect_sides(band_lo, val_lo, band_hi, val_hi, insets),
+                BarAxis::X => inset_rect_sides(val_lo, band_lo, val_hi, band_hi, insets),
             }
         };
 
@@ -573,27 +608,39 @@ impl MarkRenderer for BarRenderer {
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before. Identical to
             // `RectRenderer`'s choice, through the same two helpers.
-            let colour = opacity.apply(
+            let muted = |ink| {
                 if counts.is_some() {
                     remainder_ink(ink, i, highlight)
                 } else {
                     apply_highlight(ink, i, highlight)
-                },
-                i,
-            );
+                }
+            };
+            let line = outline.as_ref().map(|stroke| stroke.colour(i));
             // A bar with a selected part has it drawn over the whole straight
             // away. Any other row joins the run its stack is growing when it
             // is drawn alike, and the runs are drawn below.
             let whole = if counts.is_some() {
                 let whole = bar_rect(centre, span.from, span.to);
                 if let Some(rect) = whole {
-                    scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &rect);
+                    draw_rect_shape(
+                        &paint,
+                        scene,
+                        i,
+                        rect,
+                        radii,
+                        (filled.then(|| muted(ink)), line.map(muted)),
+                    );
                 }
                 whole
             } else {
+                let colour = filled.then(|| paint.fill_colour(muted(ink), i));
+                let line = line.map(|line| (paint.stroke_colour(muted(line), i), paint.width(i)));
                 let side = (cat, value < 0.0);
                 match growing.get(&side).map(|&run| &mut runs[run]) {
-                    Some(run) if run.to == span.from && run.colour == colour => run.to = span.to,
+                    // An outlined row keeps an outline of its own.
+                    Some(run) if run.to == span.from && run.colour == colour && line.is_none() => {
+                        run.to = span.to;
+                    }
                     _ => {
                         growing.insert(side, runs.len());
                         runs.push(BarRun {
@@ -601,6 +648,7 @@ impl MarkRenderer for BarRenderer {
                             from: span.from,
                             to: span.to,
                             colour,
+                            line,
                         });
                     }
                 }
@@ -630,12 +678,13 @@ impl MarkRenderer for BarRenderer {
                         }
                     };
                     if let Some(part) = part {
-                        scene.fill(
-                            Fill::NonZero,
-                            Affine::IDENTITY,
-                            opacity.apply(ink, i),
-                            None,
-                            &part,
+                        draw_rect_shape(
+                            &paint,
+                            scene,
+                            i,
+                            part,
+                            radii,
+                            (filled.then_some(ink), line),
                         );
                     }
                 }
@@ -669,9 +718,9 @@ impl MarkRenderer for BarRenderer {
                     let placed = place_bar_label(needed, baseline, tip, ink, knockout);
                     labels.push((
                         text,
-                        centre,
-                        placed.at + centre_offset,
-                        opacity.apply(placed.colour, i),
+                        centre + channel_map.style().dx,
+                        placed.at + centre_offset + channel_map.style().dy,
+                        paint.marker_colour(placed.colour, i),
                     ));
                 }
             }
@@ -679,7 +728,7 @@ impl MarkRenderer for BarRenderer {
 
         for run in &runs {
             if let Some(rect) = bar_rect(run.centre, run.from, run.to) {
-                scene.fill(Fill::NonZero, Affine::IDENTITY, run.colour, None, &rect);
+                draw_rect_inked(&paint, scene, rect, radii, run.colour, run.line);
             }
         }
         for (text, x, y, colour) in &labels {
@@ -1381,6 +1430,29 @@ mod tests {
         }
     }
 
+    /// A horizontal bar's label moves with the bar, and stays solid when only
+    /// the bar's fill is faded.
+    #[test]
+    fn a_label_moves_with_its_bar_and_is_not_faded_with_its_fill() {
+        use brightfield_spec::layout::{MarkStyle, NumberOrColumn};
+        let (mut cm, batch) = stacked_bar("barX", &[("a", Some(4.0)), ("b", Some(9.0))]);
+        cm.set_label(LabelForm::Count);
+        let scales = infer_scales(&batch, &cm, (110.0, 240.0), (140.0, 44.0));
+        let before = super::plan_bar_x_labels(&batch, &cm, &scales, None);
+        cm.set_style(MarkStyle {
+            dx: 5.0,
+            dy: -3.0,
+            fill_opacity: Some(NumberOrColumn::Number(0.2)),
+            ..MarkStyle::default()
+        });
+        let after = super::plan_bar_x_labels(&batch, &cm, &scales, None);
+        assert_eq!(before.len(), 2);
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!((b.x - a.x, b.y - a.y), (5.0, -3.0));
+            assert_eq!(b.colour, a.colour);
+        }
+    }
+
     // --- rows that share a category ---
 
     /// A `mark` over category `k` and value `v`, as a spec file writes it, and
@@ -1471,5 +1543,37 @@ mod tests {
             .collect();
         texts.sort();
         assert_eq!(texts, ["5", "7"]);
+    }
+
+    #[test]
+    fn bar_x_labels_exclude_filtered_out_rows() {
+        use arrow::array::{BooleanArray, Float64Array, StringArray};
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, false),
+            Field::new("val", DataType::Float64, false),
+            Field::new("keep", DataType::Boolean, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec!["a", "b", "c"])),
+                Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])),
+                Arc::new(BooleanArray::from(vec![true, false, true])),
+            ],
+        )
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Y, "cat".to_string());
+        cm.insert(Channel::X, "val".to_string());
+        cm.set_wants_band(Channel::Y);
+        cm.set_label(LabelForm::Count);
+        cm.set_filter_column("keep".to_string());
+        let scales = infer_scales(&batch, &cm, (0.0, 400.0), (400.0, 0.0));
+        let mut texts: Vec<String> = super::plan_bar_x_labels(&batch, &cm, &scales, None)
+            .into_iter()
+            .map(|label| label.text)
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["10", "30"]);
     }
 }

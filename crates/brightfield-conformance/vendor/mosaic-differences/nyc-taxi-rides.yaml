@@ -1,20 +1,30 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: |
-    not drawn: engine error: DDL failed for source 'trips': Binder Error: Referenced column "datetime" not found in FROM clause!
-    Candidate bindings: "dropoff_latitude"
-
-    LINE 2:   (HOUR(datetime) + MINUTE(datetime)/60) AS time,
-                    ^^^^^^^^
-      SQL: CREATE OR REPLACE VIEW "trips" AS SELECT
-      (HOUR(datetime) + MINUTE(datetime)/60) AS time,
-      ST_X(pick) AS px, ST_Y(pick) AS py,
-      ST_X(drop) AS dx, ST_Y(drop) AS dy
-    FROM rides
-  cause: data-file-options
-- layer: 4
-  at: example
-  mosaic: 3 actions
-  brightfield: not drawn
-  cause: data-file-options
+  at: plot 1, mark 1 (raster), x cells
+  mosaic: 89.5522 wide
+  brightfield: 300 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (raster), y cells
+  mosaic: 90.9091 wide
+  brightfield: 500 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, color scale
+  mosaic: symlog 0 to 21
+  brightfield: linear 1 to 103
+  cause: grid-colours
+- layer: 3
+  at: plot 2, mark 1 (raster), x cells
+  mosaic: 89.5522 wide
+  brightfield: 300 wide
+  cause: cell-size
+- layer: 3
+  at: plot 2, mark 1 (raster), y cells
+  mosaic: 90.9091 wide
+  brightfield: 500 wide
+  cause: cell-size
+- layer: 3
+  at: plot 2, color scale
+  mosaic: symlog 0 to 29
+  brightfield: linear 1 to 135
+  cause: grid-colours

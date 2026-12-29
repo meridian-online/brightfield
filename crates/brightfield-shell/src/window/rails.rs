@@ -94,6 +94,28 @@ pub(super) fn console_tab_of(verb: &str) -> Option<ItemId> {
 /// Build the left `Panel` for the navigator rail at `width`, with a distinct
 /// panel id per width so `List` and `Graph` each keep their dragged extent.
 pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    navigator_panel_sized(navigator, width).show_separator_line(false)
+}
+
+/// The navigator rail's panel on the front door. At list width it has an id
+/// and a default of its own ([`super::front_door::DOOR_NAVIGATOR_WIDTH`]): the
+/// door's rail gives width to the door's row of cards, and a width dragged
+/// over a document is not narrowed by a visit to the door.
+pub(super) fn door_navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    match width {
+        crate::spine::SpineWidth::List => Panel::left(panel_id(navigator, "door"))
+            .default_size(super::front_door::DOOR_NAVIGATOR_WIDTH.max(rail_min(navigator)))
+            .min_size(rail_min(navigator))
+            .resizable(true)
+            .show_separator_line(false),
+        crate::spine::SpineWidth::Thin | crate::spine::SpineWidth::Graph => {
+            navigator_panel(navigator, width)
+        }
+    }
+}
+
+/// [`navigator_panel`]'s panel, by its id and size alone.
+fn navigator_panel_sized(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
     match width {
         crate::spine::SpineWidth::Thin => Panel::left(panel_id(navigator, width.panel_state()))
             .resizable(false)
@@ -106,6 +128,26 @@ pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidt
             .default_size(arrangement::NAVIGATOR_GRAPH_WIDTH)
             .min_size(rail_min(navigator))
             .resizable(true),
+    }
+}
+
+/// The frame a rail's panel is drawn in.
+///
+/// Open, it is the region's declared frame with the margin its sheet leaves:
+/// half the gap towards a neighbour, and the whole gap on a side `at` names as
+/// the window's own edge. Collapsed, a side rail is its stub or its thin
+/// column of step marks, drawn straight on the window's frame, so it takes the
+/// frame tone with no margin.
+pub(super) fn rail_frame_at(
+    region: &Region,
+    collapsed: bool,
+    at: chrome::WindowSides,
+    mode: crate::design::Mode,
+) -> egui::Frame {
+    if collapsed {
+        chrome::ground_frame(mode)
+    } else {
+        chrome::region_frame(region.frame, mode).inner_margin(chrome::sheet_margin(at))
     }
 }
 
@@ -156,10 +198,10 @@ pub(super) fn rail_collapse(
     region: &arrangement::Region,
     collapsed: bool,
 ) -> chrome::Collapse<'static> {
-    chrome::Collapse {
-        caret: collapse_caret(region.edge, collapsed),
-        hint: collapse_hint(region.id, collapsed),
-    }
+    chrome::Collapse::caret(
+        collapse_caret(region.edge, collapsed),
+        collapse_hint(region.id, collapsed),
+    )
 }
 
 /// What hovering each collapsible rail's caret says, open and collapsed — the
@@ -181,8 +223,8 @@ const COLLAPSE_HINTS: [(arrangement::RegionId, &str, &str); 3] = [
     ),
     (
         arrangement::LEDGER_RAIL,
-        "Hide the ledger",
-        "Show the ledger",
+        super::status::CLOSE_CONSOLE_CONTROL_NAME,
+        super::status::OPEN_CONSOLE_CONTROL_NAME,
     ),
 ];
 
@@ -286,7 +328,7 @@ pub(super) fn draw_inspector_sections(
     // What one closed section below takes: its header and the gap the column
     // leaves before it. An open one also keeps its body's inset above and
     // below, however little room its body is left.
-    let header_step = meridian_design::control::HEIGHT_MD + column.spacing().item_spacing.y;
+    let header_step = meridian_design::control::CHROME_MD + column.spacing().item_spacing.y;
     let body_inset = spacing::SPACE_2 + spacing::SPACE_5;
     charts.inspector_sections.begin();
     for (index, (section, open)) in sections.iter().enumerate() {
@@ -306,6 +348,20 @@ pub(super) fn draw_inspector_sections(
                 && sections[index + 1..].iter().any(|(_, open)| *open)
             {
                 room /= 2.0;
+            }
+            // A click on a chart also picks the column it draws, so what the
+            // chart could become leaves half the room to that column.
+            if *section == Section::Change
+                && sections[index + 1..].contains(&(Section::Column, true))
+            {
+                room /= 2.0;
+            }
+            // The Change section keeps its search box above its own scroll.
+            if *section == Section::Change {
+                if let Some(change) = charts.change.as_mut() {
+                    change.show(ui, room, mode, charts.doc.canvas_host());
+                }
+                return;
             }
             // While the body scrolls its bar keeps its own strip, so it never
             // covers the right-hand ends of a row; the body's own widgets keep
@@ -407,13 +463,13 @@ pub(super) fn pane_labels(labels: &[String]) -> Vec<&str> {
 }
 
 impl MeridianApp {
-    /// Whether this window's ledger rail **opens closed to its strip**.
+    /// Whether this window's ledger rail **opens put away**.
     ///
     /// A Protocol of one step, which is what a data file opens as: the rail's
     /// declared 180 points would hold a list of one row, so the rail reads as
-    /// ceremony under the data rather than as the spine. Collapsed, it is its
-    /// strip — the step named at that strip's trailing end by
-    /// [`Self::latest_log_entry`], and the way back in one click.
+    /// ceremony under the data rather than as the spine. Put away, it draws
+    /// nothing, and the status band's run status is the way back in one
+    /// click.
     ///
     /// A property of the document, so it is re-derived when a document is
     /// adopted rather than decided once at construction: opening a Protocol of
@@ -702,8 +758,9 @@ impl MeridianApp {
     }
 
     /// Where the keycap of rail `id`'s strip drew in the last frame this
-    /// window drew, or `None` on a frame that strip was given no keycap: the
-    /// console's key, drawn where its command is available.
+    /// window drew, or `None` on a frame that strip was given no keycap. No
+    /// rail's strip is given one: the console's key is named on the hover of
+    /// the control that closes it.
     #[must_use]
     pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
         self.strips
@@ -855,18 +912,21 @@ impl MeridianApp {
     }
 
     /// Whether anything still holds the rail an ask opened: a field asking at
-    /// the grid's foot, an operation's form, the check form, the by-example
-    /// form, or Retype's picker.
+    /// the grid's foot, an operation's form, the check form, the command form,
+    /// the by-example form, an operator's form, a step's settings, Retype's
+    /// picker, or the Change section.
     fn rail_still_asked(&self) -> bool {
         self.charts.doc.foot_asking().is_some()
             || self.charts.doc.making().is_some_and(|making| {
                 making.form().is_some() && making.spec.long_name != "join-tables"
             })
             || self.charts.doc.making_check().is_some()
+            || self.charts.doc.making_command().is_some()
             || self.charts.doc.making_by_example().is_some()
             || self.charts.doc.making_operator().is_some()
             || self.charts.doc.making_settings().is_some()
             || self.charts.inspector_retype.picker().is_some()
+            || self.charts.change.is_some()
     }
 
     /// **Open the Inspector rail on its Operation section**, for a key that
@@ -1037,6 +1097,15 @@ impl MeridianApp {
             self.step_values_mirrored = None;
             return;
         };
+        // A kept step is in no file yet, so arc would answer that the Protocol
+        // has no step of that name: it is not asked, and the pane draws the
+        // step the window holds
+        // (`a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+        if self.protocol.doc.model.is_typed(&step) {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        }
         let Some(dir) = self.step_values_dir() else {
             self.protocol.doc.step_values = None;
             self.step_values_mirrored = None;
@@ -1083,8 +1152,8 @@ impl MeridianApp {
         self.protocol.doc.step_values = Some(view);
     }
 
-    /// Open the console, or collapse it to its one line, where its verb is
-    /// available, over an open Protocol. Answers whether the console moved.
+    /// Open the console, or put it away, where its verb is available, over an
+    /// open Protocol. Answers whether the console moved.
     pub(super) fn toggle_console(&mut self, ctx: &egui::Context) -> bool {
         if !matches!(
             self.availability_of(TOGGLE_CONSOLE),

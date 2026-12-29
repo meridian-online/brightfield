@@ -208,9 +208,9 @@ impl Window {
             std::fs::read_to_string(self.folder.join("arcform.yaml")).expect("manifest reads");
         brightfield_protocol::parse_manifest_str(&manifest)
             .expect("manifest parses")
-            .steps
-            .into_iter()
-            .map(|s| s.name)
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.clone())
             .collect()
     }
 
@@ -220,7 +220,7 @@ impl Window {
         let manifest =
             brightfield_protocol::parse_manifest_str(&manifest_text).expect("manifest parses");
         let step = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("no step {name} in {:?}", self.steps()));
@@ -1067,13 +1067,13 @@ fn a_map_brush_reads_short_and_the_full_width_grid_offers_clear_selection() {
     let trailing = rail
         .rects
         .iter()
-        .filter(|(id, _)| *id == "chart-idle")
+        .filter(|(id, _)| *id == brightfield_shell::window::RUN_STATUS_ID)
         .map(|(_, r)| *r)
         .next()
-        .expect("the row count is in the status band");
+        .expect("the run status is in the status band");
     assert!(
         readout_rect.right() < trailing.left(),
-        "the condition {readout_rect:?} runs into the row count {trailing:?}"
+        "the condition {readout_rect:?} runs into the run status {trailing:?}"
     );
 
     let foot = win

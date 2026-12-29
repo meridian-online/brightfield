@@ -71,7 +71,7 @@ fn unique(stem: &str) -> String {
 /// single-window tests that do not invoke an operation do not wait on it.
 static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
 
-fn runner() -> Runner {
+pub fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
@@ -286,9 +286,25 @@ impl Window {
         self.settle();
     }
 
+    /// Open the console where it is put away, by its key.
+    pub fn open_console(&mut self) {
+        super::harness::open_console(self, |w| &w.app, |w, e| w.run(vec![e]));
+    }
+
+    /// Put the console on `tab`, opened first where it is put away.
+    pub fn console_tab(&mut self, tab: super::harness::ConsoleTab) {
+        super::harness::open_console_tab(self, tab, |w| &w.app, |w, e| w.run(vec![e]));
+    }
+
     /// Two frames with no input.
     pub fn settle(&mut self) {
         self.run(vec![Vec::new(), Vec::new()]);
+    }
+
+    /// Let `secs` pass, as for a toast to expire, and settle.
+    pub fn wait(&mut self, secs: f64) {
+        self.time += secs;
+        self.settle();
     }
 
     /// Press `key`, then a frame for what it did.
@@ -351,16 +367,16 @@ impl Window {
     }
 
     /// Ask the window's queue to open `path`, run the frames that take it, and
-    /// close the sources browser if the open left it over the window.
+    /// confirm the Add sources sheet if opening a multi-file folder raised it.
     pub fn open_path(&mut self, path: &Path) {
         self.app
             .open_queue()
             .push(OpenRequest::Path(path.to_path_buf()));
         self.settle();
-        self.settle();
         if self.app.sources_browser().is_some() {
-            self.key(egui::Key::Escape);
+            self.key(egui::Key::Enter);
         }
+        self.settle();
     }
 
     /// What the window raised and toasted, for a failed assertion to quote.
@@ -538,12 +554,23 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::GraphFilterDrawn => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ChartToPlace => save_a_chart(win),
+            Condition::RowsMarked => mark_a_row(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
             }
         },
     }
+}
+
+/// Mark the row under the grid's cursor, so the table holds a mark.
+fn mark_a_row(win: &mut Window) -> bool {
+    if win.app.chart_doc().row_marks().here().is_empty() {
+        click_a_grid_cell(win);
+        win.app.open_queue().ask_verb("mark-row-flagged");
+        win.settle();
+    }
+    !win.app.chart_doc().row_marks().here().is_empty()
 }
 
 /// Open a new chart over the table or view in focus, as New chart does, so
@@ -626,7 +653,7 @@ fn select_a_column(win: &mut Window) -> bool {
 
 /// Click a cell of the grid's first drawn row, which puts the cursor on it and
 /// gives the grid the keys.
-fn click_a_grid_cell(win: &mut Window) -> bool {
+pub fn click_a_grid_cell(win: &mut Window) -> bool {
     if win.app.front_door_is_live() {
         return false;
     }
@@ -1028,11 +1055,17 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         }
         // The Shelf's: the hero focused, `e` for the band, `x` for the list of
         // x's columns, and the list turned to its settings for the verb that
-        // acts on a settings row.
+        // acts on a settings row. A label's cell is drawn for a text mark and
+        // a size's for a dot, so their keys are pressed over that mark.
         BindingContext::Shelf => {
             show_chart(win);
             win.app.focus_pane(PaneKey::new(CHART));
             win.settle();
+            match longname {
+                "go-to-label-cell" => chart_a_column_by_city(win, "text"),
+                "go-to-size-cell" => chart_a_column_by_city(win, "dot"),
+                _ => {}
+            }
             win.press("e");
             win.press("x");
             if longname == "set-shelf-setting-to-auto" {
@@ -1043,14 +1076,12 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         BindingContext::Grid => {
             click_a_grid_cell(win);
         }
-        // The Versions panel's: a version saved, the ledger turned to the
+        // The Versions panel's: a version saved, the console opened on the
         // panel, a press inside it, and its cursor on a row.
         BindingContext::Versions => {
             keep_a_column(win);
             win.press("cmd-s");
-            if let Some(name) = win.app.rail_name_rect(LEDGER_RAIL, VERSIONS_AT) {
-                win.click(name.center());
-            }
+            win.console_tab(super::harness::ConsoleTab::Versions);
             if let Some(rail) = win.app.region_rect(LEDGER_RAIL) {
                 win.click(rail.center());
             }
@@ -1068,11 +1099,9 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         // pick's own tests (`tests/spine_pick.rs`,
         // `every_spine_pick_key_is_answered`).
         BindingContext::SpinePick => {}
-        // The Editor's: the ledger turned to the editor and a click in its text.
+        // The Editor's: the console opened on the editor and a click in its text.
         BindingContext::Editor => {
-            if let Some(name) = win.app.rail_name_rect(LEDGER_RAIL, EDITOR_AT) {
-                win.click(name.center());
-            }
+            win.console_tab(super::harness::ConsoleTab::Editor);
             win.app
                 .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR));
             win.settle();
@@ -1081,6 +1110,23 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
                 // Past the gutter's line numbers, which pass no click to a widget.
                 win.click(egui::pos2(rail.left() + 150.0, body_top + 32.0));
             }
+        }
+    }
+}
+
+/// Put [`data_file_with_nulls`]'s city on x and its house age on y, from the
+/// shelf, and make the chart's mark `mark`.
+fn chart_a_column_by_city(win: &mut Window, mark: &str) {
+    for (key, word) in [("x", "city"), ("y", "house_age"), ("m", mark)] {
+        win.press("e");
+        win.press(key);
+        win.press("/");
+        win.type_text(word);
+        win.settle();
+        win.press("enter");
+        win.settle();
+        while win.app.shelf_holds_keys() {
+            win.press("escape");
         }
     }
 }
@@ -1100,10 +1146,6 @@ fn type_in_the_editor(win: &mut Window) -> bool {
     win.settle();
     win.app.chart_doc().editor_buffer().is_some()
 }
-
-/// Where the ledger strip names the editor and the Versions panel.
-const EDITOR_AT: usize = 3;
-const VERSIONS_AT: usize = 2;
 
 /// The front door: nothing open.
 pub fn door() -> Window {

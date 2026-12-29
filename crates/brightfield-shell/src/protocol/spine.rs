@@ -204,9 +204,10 @@ pub struct SpineRow {
     /// What the row is, in words: `file`, `table`, `dashboard`,
     /// `sql · not run`, `stage`, `group`, `drawer`.
     pub kind: String,
-    /// Indentation level: `0` for a stage header, `1` for top-level members or
+    /// Nesting level: `0` for a stage header, `1` for top-level members or
     /// group headers inside a stage, `2+` for group members, multi-output child
-    /// assets, drawers, and expanded drawer steps.
+    /// assets (which share their section's gutter origin with their parent
+    /// step), drawers, and expanded drawer steps (which inset from `depth`).
     pub depth: u8,
     /// The marker at the row's leading end.
     pub marker: SpineMarker,
@@ -391,12 +392,45 @@ pub(super) fn rows_output(n: u64) -> String {
 }
 
 /// Fill in the gutter's lanes for `rows`, mapping `full`'s edges through
-/// `folded.full_to_visible` so gutter lines connect only visible rows and
-/// never dangle.
+/// `folded.full_to_visible` so gutter lines connect only visible rows within
+/// the same stage or group section and close cleanly above every
+/// [`SpineRole::StageHeader`] and [`SpineRole::GroupHeader`] row
+/// (`stage_header_leaves_no_dangling_vertical_lane`).
 fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
+    // Identify hidden tables revealed inside an open plumbing drawer (during
+    // `SpinePick`) so they pass enclosing section lanes straight through in
+    // `lanes.through` rather than opening cross-indent edges.
+    let mut in_open_drawer: Vec<bool> = Vec::with_capacity(rows.len());
+    let mut open_drawer_depth: Option<u8> = None;
+    for row in rows.iter() {
+        let nested = match row.role {
+            SpineRole::PlumbingDrawer => {
+                open_drawer_depth = row
+                    .fold
+                    .as_ref()
+                    .is_some_and(|f| !f.folded)
+                    .then_some(row.depth);
+                false
+            }
+            SpineRole::DrawerStep => false,
+            SpineRole::Asset | SpineRole::Step | SpineRole::Model => {
+                let inside = open_drawer_depth.is_some_and(|d| row.depth > d);
+                if !inside {
+                    open_drawer_depth = None;
+                }
+                inside
+            }
+            _ => {
+                open_drawer_depth = None;
+                false
+            }
+        };
+        in_open_drawer.push(nested);
+    }
+
     let mut visible_row: BTreeMap<&AssetId, usize> = BTreeMap::new();
     for (at, row) in rows.iter().enumerate() {
-        if row.role == SpineRole::Asset {
+        if row.role == SpineRole::Asset && !in_open_drawer[at] {
             if let Some(id) = &row.id {
                 if folded.graph.nodes.contains_key(id) {
                     visible_row.entry(id).or_insert(at);
@@ -412,6 +446,7 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
             SpineRole::Step => {
                 current_parent = Some((at, row.depth));
             }
+            SpineRole::Asset if in_open_drawer[at] => {}
             SpineRole::Asset => {
                 if let Some((step_idx, step_depth)) = current_parent {
                     if row.depth == step_depth.saturating_add(1) && row.step.is_none() {
@@ -428,9 +463,44 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
         }
     }
 
+    // Partition rows into contiguous lane sections broken by section headers
+    // (`StageHeader`, `GroupHeader`, `Caption`) and by exiting a group back to
+    // stage depth (`depth <= 1`) so gutter edges stay inside one section
+    // without crossing headers or indentation boundaries
+    // (`stage_header_leaves_no_dangling_vertical_lane`).
+    let mut section_of: Vec<usize> = Vec::with_capacity(rows.len());
+    let mut section = 0usize;
+    let mut in_group = false;
+    for row in rows.iter() {
+        match row.role {
+            SpineRole::StageHeader | SpineRole::Caption => {
+                section += 1;
+                in_group = false;
+                section_of.push(section);
+                section += 1;
+            }
+            SpineRole::GroupHeader => {
+                section += 1;
+                in_group = true;
+                section_of.push(section);
+                section += 1;
+            }
+            SpineRole::Asset | SpineRole::Step | SpineRole::Model => {
+                if in_group && row.depth <= 1 {
+                    section += 1;
+                    in_group = false;
+                }
+                section_of.push(section);
+            }
+            SpineRole::PlumbingDrawer | SpineRole::DrawerStep | SpineRole::Pending => {
+                section_of.push(section);
+            }
+        }
+    }
+
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for (&child_at, &step_at) in &parent_step_of {
-        if child_at > step_at {
+        if child_at > step_at && section_of[step_at] == section_of[child_at] {
             edges.push((step_at, child_at));
         }
     }
@@ -445,7 +515,7 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
             continue;
         };
         let target = parent_step_of.get(&to_at).copied().unwrap_or(to_at);
-        if target > from_at {
+        if target > from_at && section_of[from_at] == section_of[target] {
             edges.push((from_at, target));
         }
     }
@@ -454,10 +524,11 @@ fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
         .iter()
         .enumerate()
         .map(|(at, row)| {
-            matches!(
-                row.role,
-                SpineRole::Asset | SpineRole::Step | SpineRole::Model
-            )
+            (!in_open_drawer[at]
+                && matches!(
+                    row.role,
+                    SpineRole::Asset | SpineRole::Step | SpineRole::Model
+                ))
             .then_some(at)
         })
         .collect();
@@ -536,6 +607,9 @@ pub(crate) fn with_pending_step(
                 spine.rows[after].lanes.through.push(parent_lane);
             }
             after += 1;
+        }
+        if after > idx + 1 && !spine.rows[idx].lanes.to_below.contains(&parent_lane) {
+            spine.rows[idx].lanes.to_below.push(parent_lane);
         }
         after
     } else {
@@ -867,7 +941,7 @@ impl ProtocolModel {
 
     /// **The spine**: uniform left stage headers in topological band order,
     /// authored group headers, merged 1:1 `(Step, Asset)` rows, multi-output
-    /// parent step + indented assets, and collapsible plumbing drawers.
+    /// parent step + child assets, and collapsible plumbing drawers.
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
@@ -1182,12 +1256,12 @@ impl ProtocolModel {
         if self.filter.kind.is_some() {
             return false;
         }
-        let q = self.filter.query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        let stage_label = ResolvedStage::Model.display_label().to_ascii_lowercase();
-        MODEL_STEP.contains(&q) || stage_label.contains(&q)
+        let stage_label = ResolvedStage::Model.display_label();
+        brightfield_protocol::selector::matches_synthetic_step(
+            &self.filter.query,
+            MODEL_STEP,
+            &stage_label,
+        )
     }
 
     fn push_synthetic_model_band(&self, rows: &mut Vec<SpineRow>) {
@@ -1297,7 +1371,7 @@ impl ProtocolModel {
 
         // Count visible non-source outputs per producing step within this band
         // so multi-output steps (>= 2 assets, e.g. `load.sql`) render as parent
-        // step + indented child assets, while 1:1 pairs merge into one row.
+        // step + child assets, while 1:1 pairs merge into one row.
         let step_outputs = self.visible_outputs_by_step(&visible_band_nodes);
 
         let mut emitted_groups: BTreeSet<usize> = BTreeSet::new();
@@ -1491,7 +1565,8 @@ impl ProtocolModel {
         }
 
         // Multi-output step (`>= 2` non-plumbing produced assets): render as a
-        // parent `SpineRole::Step` row followed by indented child `Asset` rows.
+        // parent `SpineRole::Step` row followed by child `Asset` rows sharing
+        // the section's gutter origin.
         if let Some(step) = producer {
             if let Some(outputs) = step_outputs.get(step) {
                 if outputs.len() >= 2 && !ctx.emitted_steps.contains(step) {
@@ -1841,6 +1916,9 @@ impl ProtocolModel {
                         .assets
                         .get(node_id)
                         .is_some_and(|meta| meta.materialized || meta.in_place)
+                    || producer.is_some_and(|step| {
+                        self.step_produced_output_exists(step) && self.is_sink_step(step)
+                    })
             }
         };
         let (kind, marker) = match typed {
@@ -2860,6 +2938,118 @@ steps:
     }
 
     #[test]
+    fn synthetic_model_row_matches_structured_selectors() {
+        let yaml = r"
+name: multi_src
+steps:
+  - name: load_orders
+    stage: shape
+    sql: models/orders.sql
+  - name: load_customers
+    stage: shape
+    sql: models/customers.sql
+";
+        let sql = [
+            (
+                "models/orders.sql",
+                "CREATE TABLE orders AS SELECT 1 AS id;",
+            ),
+            (
+                "models/customers.sql",
+                "CREATE TABLE customers AS SELECT 1 AS id;",
+            ),
+        ];
+        let mut inputs =
+            crate::protocol::load_protocol_str(yaml, &sql).expect("load multi_src protocol");
+        inputs.model_joins = Some(super::ModelJoins {
+            tables: vec!["orders".to_string(), "customers".to_string()],
+            joins: vec![("orders".to_string(), "customers".to_string())],
+        });
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        let model_row_dimmed = |m: &ProtocolModel| {
+            m.spine()
+                .into_iter()
+                .find(|r| r.role == SpineRole::Model)
+                .expect("synthetic model row")
+                .dimmed
+        };
+        let model_header_dimmed = |m: &ProtocolModel| {
+            m.spine()
+                .into_iter()
+                .find(|r| r.role == SpineRole::StageHeader && r.label == "Model")
+                .expect("synthetic Model stage header")
+                .dimmed
+        };
+
+        for matching in [
+            "model",
+            "stage:model",
+            "step:model",
+            "model*",
+            "model orders",
+        ] {
+            model.set_filter_query(matching.to_string());
+            assert!(
+                !model_row_dimmed(&model),
+                "synthetic model row must stay undimmed under {matching:?}"
+            );
+            assert!(
+                !model_header_dimmed(&model),
+                "synthetic Model stage header must stay undimmed under {matching:?}"
+            );
+            assert_eq!(
+                model.filter_matches.selector_issue, None,
+                "matching synthetic model query {matching:?} must not emit an unresolved warning"
+            );
+        }
+
+        for non_matching in [
+            "stage:shape",
+            "op:splink",
+            "+model",
+            "stage:model,stage:shape",
+            "unknown:foo",
+        ] {
+            model.set_filter_query(non_matching.to_string());
+            assert!(
+                model_row_dimmed(&model),
+                "synthetic model row must dim under {non_matching:?}"
+            );
+            assert!(
+                model_header_dimmed(&model),
+                "synthetic Model stage header must dim under {non_matching:?}"
+            );
+        }
+
+        model.set_filter_query("model +no_such_table+".to_string());
+        assert!(!model_row_dimmed(&model));
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Unresolved { .. })
+            ),
+            "partial union with missing term must still report unresolved"
+        );
+        model.set_filter_query("stage:model,stage:shape".to_string());
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Unresolved { .. })
+            ),
+            "empty intersection with synthetic model must still report unresolved"
+        );
+        model.set_filter_query("unknown:foo".to_string());
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Invalid { .. })
+            ),
+            "syntax error must remain SelectorIssue::Invalid"
+        );
+    }
+
+    #[test]
     fn open_asset_row_surfaces_node_issue_as_warn_badge_and_hover_mark() {
         use std::collections::BTreeMap;
 
@@ -2948,6 +3138,7 @@ steps:
             graph,
             &std::collections::BTreeMap::new(),
             Some(reading),
+            Some(&manifest),
         );
         ProtocolModel::new(inputs, Flow::Vertical)
     }
@@ -3465,6 +3656,9 @@ steps:
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         };
         // The operator, the issue beside it and the join; then, once the
         // table holds rows, those.
@@ -3568,5 +3762,303 @@ steps:
             Some("1 step failed"),
             "failed nodeless publish gate must show '1 step failed' on Dataset anchor while drawer is closed"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_protocol::layout::Flow;
+
+    use super::{ProtocolModel, SpineRole, SpineRow};
+
+    #[test]
+    fn stage_header_leaves_no_dangling_vertical_lane() {
+        use crate::protocol::load_protocol_offline;
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+        let inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        let assert_clean_headers = |label: &str, rows: &[SpineRow]| {
+            for (idx, row) in rows.iter().enumerate() {
+                if !matches!(row.role, SpineRole::StageHeader | SpineRole::GroupHeader) {
+                    continue;
+                }
+                assert!(
+                    row.lanes.node.is_none()
+                        && row.lanes.through.is_empty()
+                        && row.lanes.from_above.is_empty()
+                        && row.lanes.to_below.is_empty(),
+                    "{label}: header {:?} at row {idx} must carry no vertical lanes: {:?}",
+                    row.label,
+                    row.lanes
+                );
+                if let Some(prev) = idx.checked_sub(1).and_then(|i| rows.get(i)) {
+                    assert!(
+                        prev.lanes.through.is_empty() && prev.lanes.to_below.is_empty(),
+                        "{label}: row {:?} above header {:?} leaves dangling vertical lane: {:?}",
+                        prev.label,
+                        row.label,
+                        prev.lanes
+                    );
+                }
+                if let Some(next) = rows.get(idx + 1) {
+                    assert!(
+                        next.lanes.through.is_empty() && next.lanes.from_above.is_empty(),
+                        "{label}: row {:?} below header {:?} opens orphan vertical lane: {:?}",
+                        next.label,
+                        row.label,
+                        next.lanes
+                    );
+                }
+            }
+        };
+
+        // 1. Resting compact fold on `edgar_gleif`: no dangling stub above `Model`,
+        //    `Join`, or `Publish`, while intra-stage connectors stay intact.
+        let compact = model.spine();
+        assert_clean_headers("compact", &compact);
+
+        fn find<'a>(rows: &'a [SpineRow], label: &str) -> &'a SpineRow {
+            rows.iter()
+                .find(|r| {
+                    !matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader)
+                        && r.label == label
+                })
+                .unwrap_or_else(|| panic!("expected spine row {label:?}"))
+        }
+        assert_eq!(find(&compact, "tier").lanes.to_below, [0, 1]);
+        assert_eq!(find(&compact, "authoritative").lanes.from_above, [0]);
+        assert_eq!(find(&compact, "authoritative").lanes.through, [1]);
+        assert_eq!(find(&compact, "authoritative_d").lanes.from_above, [1]);
+        assert!(find(&compact, "authoritative_d").lanes.through.is_empty());
+        assert!(find(&compact, "authoritative_d").lanes.to_below.is_empty());
+        let resolved = find(&compact, "build/resolved.parquet");
+        assert_eq!(resolved.lanes.node, Some(0));
+        assert!(resolved.lanes.through.is_empty());
+        assert!(resolved.lanes.from_above.is_empty());
+        assert!(resolved.lanes.to_below.is_empty());
+        assert_eq!(find(&compact, "probabilistic").lanes.to_below, [0]);
+        assert_eq!(find(&compact, "crosswalk_edges").lanes.from_above, [0]);
+        assert_eq!(find(&compact, "edgar_gleif_out").lanes.to_below, [0]);
+        assert_eq!(
+            find(&compact, "build/edgar_gleif.parquet").lanes.from_above,
+            [0]
+        );
+
+        // 2. Expanded fold: `GroupHeader` boundaries (`sec_entities`, etc.) also
+        //    close cleanly while intra-stage (`load`) and intra-group
+        //    (`sec_entities -> build/sec_entities.parquet`) connectors stay intact.
+        model.expand_all_folds();
+        let expanded = model.spine();
+        assert_clean_headers("expanded", &expanded);
+        assert!(
+            !find(&expanded, "load").lanes.to_below.is_empty(),
+            "multi-output step inside Shape still connects to its outputs"
+        );
+        assert_eq!(
+            find(&expanded, "sec_entities").lanes.to_below,
+            [0],
+            "intra-group dataflow edge still leaves sec_entities"
+        );
+        assert_eq!(
+            find(&expanded, "build/sec_entities.parquet")
+                .lanes
+                .from_above,
+            [0],
+            "intra-group dataflow edge still connects to build/sec_entities.parquet"
+        );
+
+        // 3. Group-exit indentation boundary inside one stage: when a grouped
+        //    step feeds an ungrouped step in the same stage (with no header
+        //    between them), lanes close cleanly at the group exit so no edge
+        //    crosses from the indented group gutter into the unindented stage
+        //    gutter.
+        let mut group_exit_sql = std::collections::BTreeMap::new();
+        group_exit_sql.insert(
+            "prep_step".to_string(),
+            Ok("CREATE TABLE grouped_out AS SELECT 1 AS id;".to_string()),
+        );
+        group_exit_sql.insert(
+            "stage_step".to_string(),
+            Ok("CREATE TABLE ungrouped_out AS SELECT * FROM grouped_out;".to_string()),
+        );
+        let group_exit_manifest = brightfield_protocol::manifest::parse_manifest_str(
+            r"
+name: group_exit_demo
+steps:
+  - name: prep_step
+    stage: shape
+    group: prep
+    sql: models/prep_step.sql
+  - name: stage_step
+    stage: shape
+    sql: models/stage_step.sql
+",
+        )
+        .expect("parse group-exit manifest");
+        let group_exit_graph =
+            brightfield_protocol::graph::build_graph(&group_exit_manifest, &group_exit_sql);
+        let group_exit_inputs = crate::protocol::ProtocolInputs {
+            protocol: "group_exit_demo".to_string(),
+            graph_full: group_exit_graph,
+            sql_sources: group_exit_sql
+                .into_iter()
+                .filter_map(|(k, v)| v.ok().map(|sql| (k, sql)))
+                .collect(),
+            ..crate::protocol::ProtocolInputs::empty()
+        };
+        let mut group_exit_model = ProtocolModel::new(group_exit_inputs, Flow::Vertical);
+        group_exit_model.expand_all_folds();
+        let exit_rows = group_exit_model.spine();
+        assert_clean_headers("group_exit", &exit_rows);
+        let grouped_idx = exit_rows
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == "grouped_out")
+            .expect("grouped_out row");
+        let ungrouped_idx = exit_rows
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == "ungrouped_out")
+            .expect("ungrouped_out row");
+        assert_eq!(
+            ungrouped_idx,
+            grouped_idx + 1,
+            "ungrouped_out must directly follow grouped_out with no header between them: {exit_rows:#?}"
+        );
+        assert_eq!(exit_rows[grouped_idx].depth, 2);
+        assert_eq!(exit_rows[ungrouped_idx].depth, 1);
+        assert!(
+            exit_rows[grouped_idx].lanes.through.is_empty()
+                && exit_rows[grouped_idx].lanes.to_below.is_empty(),
+            "grouped_out must close lanes cleanly at the group exit: {:?}",
+            exit_rows[grouped_idx].lanes
+        );
+        assert!(
+            exit_rows[ungrouped_idx].lanes.through.is_empty()
+                && exit_rows[ungrouped_idx].lanes.from_above.is_empty(),
+            "ungrouped_out must not receive a cross-indentation lane from grouped_out: {:?}",
+            exit_rows[ungrouped_idx].lanes
+        );
+    }
+
+    #[test]
+    fn with_pending_step_connects_parent_through_intervening_plumbing_drawer() {
+        use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker};
+        use crate::spine::{PendingSpineStep, PendingStepKind};
+
+        let mut parent = SpineRow::plain(PlainSpineRow {
+            label: "orders".to_string(),
+            kind: "table".to_string(),
+            depth: 1,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.demo.orders".to_string()),
+            struck: false,
+        });
+        parent.lanes.node = Some(0);
+        let drawer = SpineRow::plain(PlainSpineRow {
+            label: "2 ingest steps".to_string(),
+            kind: "drawer".to_string(),
+            depth: 2,
+            marker: SpineMarker::None,
+            role: SpineRole::PlumbingDrawer,
+            selected: false,
+            id: Some("asset.demo.orders".to_string()),
+            struck: false,
+        });
+        let spine = Spine {
+            rows: vec![parent, drawer],
+        };
+        let pending = PendingSpineStep {
+            kind: PendingStepKind::Filter,
+            summary: "filter total > 0".to_string(),
+            parent_table: "orders".to_string(),
+        };
+        let next = with_pending_step(spine, &pending);
+        assert_eq!(next.rows.len(), 3);
+        assert_eq!(
+            next.rows[0].lanes.to_below,
+            vec![0],
+            "parent table must extend lane 0 downward to meet its drawer's through lane"
+        );
+        assert_eq!(next.rows[1].lanes.through, vec![0]);
+        assert_eq!(next.rows[2].role, SpineRole::Pending);
+        assert_eq!(next.rows[2].lanes.from_above, vec![0]);
+    }
+
+    #[test]
+    fn spine_revealing_tables_passes_section_lane_through_revealed_drawer_table() {
+        let mut sql = std::collections::BTreeMap::new();
+        sql.insert(
+            "load_orders".to_string(),
+            Ok("CREATE TABLE raw_orders AS SELECT 1 AS id;".to_string()),
+        );
+        sql.insert(
+            "silver_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT * FROM raw_orders;".to_string()),
+        );
+        sql.insert(
+            "orders_summary".to_string(),
+            Ok("CREATE TABLE orders_summary AS SELECT * FROM orders;".to_string()),
+        );
+        let manifest = brightfield_protocol::manifest::parse_manifest_str(
+            r"
+name: drawer_reveal_lanes
+steps:
+  - name: load_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/load_orders.sql
+  - name: silver_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/silver_orders.sql
+  - name: orders_summary
+    stage: acquire
+    sql: models/orders_summary.sql
+",
+        )
+        .expect("parse drawer_reveal_lanes manifest");
+        let graph = brightfield_protocol::graph::build_graph(&manifest, &sql);
+        let inputs = crate::protocol::ProtocolInputs {
+            protocol: "drawer_reveal_lanes".to_string(),
+            graph_full: graph,
+            sql_sources: sql
+                .into_iter()
+                .filter_map(|(k, v)| v.ok().map(|s| (k, s)))
+                .collect(),
+            ..crate::protocol::ProtocolInputs::empty()
+        };
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let revealed = model.spine_revealing_tables(&["raw_orders"]);
+        let rows = &revealed.rows;
+        let find = |role: SpineRole, label: &str| {
+            rows.iter()
+                .find(|r| r.role == role && r.label == label)
+                .unwrap_or_else(|| panic!("expected {role:?} {label:?} in {rows:#?}"))
+        };
+        let orders = find(SpineRole::Asset, "orders");
+        let drawer = rows
+            .iter()
+            .find(|r| r.role == SpineRole::PlumbingDrawer)
+            .expect("open plumbing drawer");
+        let raw_orders = find(SpineRole::Asset, "raw_orders");
+        let summary = find(SpineRole::Asset, "orders_summary");
+
+        assert_eq!(orders.lanes.node, Some(0));
+        assert_eq!(orders.lanes.to_below, vec![0]);
+        assert_eq!(drawer.lanes.through, vec![0]);
+        assert_eq!(raw_orders.lanes.node, None);
+        assert_eq!(raw_orders.lanes.through, vec![0]);
+        assert!(raw_orders.lanes.from_above.is_empty());
+        assert!(raw_orders.lanes.to_below.is_empty());
+        assert_eq!(summary.lanes.node, Some(0));
+        assert_eq!(summary.lanes.from_above, vec![0]);
     }
 }

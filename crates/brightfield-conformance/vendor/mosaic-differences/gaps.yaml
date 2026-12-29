@@ -1,48 +1,34 @@
-# What Brightfield does not do yet, each cited as the cause of recorded
-# differences. A gap is work still to do. A difference that is meant is a
+# What Brightfield does not do yet, or the check cannot compare yet, each cited
+# as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: common-marks
-  missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
-- id: specialist-marks
-  missing: The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn.
+  missing: The marks errorbarX, textX, gridX, gridY, axisX, axisY and axisFy (and dataless ruleX and ruleY) are not drawn, and an axis does not reach over them.
+- id: density-curves
+  missing: The marks densityX and densityY are not drawn.
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
-  missing: An option written on the mark is not read, such as an opacity, a curve, a tip or a link.
+  missing: An option written on the mark is not read, such as a title, a tip, a clip or the `y1` and `y2` of an area.
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
 - id: written-labels
-  missing: 'Labels listed in the spec itself, as `text: [''2019'']`, are not drawn.'
-- id: channel-expressions
-  missing: A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated.
-- id: parameter-columns
-  missing: A channel whose column is named by a parameter is not read.
-- id: data-file-options
-  missing: A data file's `where` and `select` are not read, so every row and column loads.
-- id: failing-queries
-  missing: 'The mark''s query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time.'
-- id: inputs
-  missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
+  missing: 'Labels listed in the spec itself as `text: [''2019'']` are not drawn.'
 - id: interactions
-  missing: Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing.
-- id: one-gesture-per-plot
-  missing: A plot keeps one brush or click, and any other selects nothing.
-- id: gesture-columns
-  missing: A brush takes its columns from the plot's first mark, so it does nothing when that mark has none.
+  missing: Brushing a split plot selects nothing.
 - id: legends
-  missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing.
+  missing: A plot that draws no mark draws its legends but makes no scale to compare. A legend over a channel worked out in the spec, as the wind map's colour is, selects nothing.
 - id: cell-size
-  missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
+  missing: Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's.
 - id: hexagons
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
-  missing: 'The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for.'
+  missing: 'The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for.'
 - id: grouping-column
-  missing: The column `z` that splits a line, or `null` to keep it whole, is not read.
+  missing: The column `z` that splits a line or a stack, or `null` to keep it whole, is not read.
 - id: scale-options
-  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
+  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. A colour scale does not start at zero for `colorZero`.
 - id: scale-types
-  missing: No size, opacity or symbol scale is made for the mark, because its channel is not read.
+  missing: No size or symbol scale is made for the mark, because its channel is not read.
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection
@@ -57,3 +43,5 @@
   missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
 - id: shared-counts
   missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.
+- id: rows-past-a-limit
+  missing: The check cannot compare a chart sorted to its top few after a brush, or click a bar in it that is not drawn. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.

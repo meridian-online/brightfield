@@ -32,7 +32,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_workbench::arrangement;
-use brightfield_workbench::channel::{self, ShelfChannel};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use brightfield_workbench::PaneKey;
 use egui::epaint::{ClippedShape, RectShape, Shape};
@@ -678,9 +678,9 @@ fn paths(shapes: &[ClippedShape]) -> Vec<egui::epaint::PathShape> {
 fn every_shelf_cell_draws_its_chevron() {
     for mode in [Mode::Light, Mode::Dark] {
         let win = Window::rail_shut(mode);
-        let cells = win.app.shelf_drawn().expect("the band drew").cells;
+        let cells = &win.app.shelf_drawn().expect("the band drew").cells;
         let paths = paths(&win.shapes);
-        for channel in ShelfChannel::ALL {
+        for channel in ShelfChannel::STANDING {
             let cell = cells[channel.index()];
             // The chevron is a stroked path inside the cell's trailing 20 points.
             let drawn = paths
@@ -728,12 +728,13 @@ fn a_card_taller_than_the_room_under_its_cell_stops_at_the_window_and_scrolls() 
 // The floating card's frame.
 // ---------------------------------------------------------------------------
 
-/// The card is drawn as the design system's floating card: a rule one
-/// pixel wide in the default border ink round the card, and under it the
-/// overlay elevation's shadow, offset as the token says and with no blur. Read
-/// off the shapes the frame painted, against the tokens, in both modes.
+/// The card is drawn as the design system's floating card: a `0.5 px` warm
+/// surface ring (`elevation::SURFACE_RING`) round the panel-radius card, and
+/// under it the overlay elevation's diffused shadow, offset and blurred as the
+/// token says. Read off the shapes the frame painted, against the tokens, in
+/// both modes.
 #[test]
-fn the_card_is_drawn_with_a_one_pixel_rule_and_a_shadow_with_no_blur() {
+fn the_card_is_drawn_with_the_surface_ring_and_diffused_overlay_shadow() {
     for mode in [Mode::Light, Mode::Dark] {
         let dark = mode.is_dark();
         let mut win = Window::rail_shut(mode);
@@ -741,7 +742,7 @@ fn the_card_is_drawn_with_a_one_pixel_rule_and_a_shadow_with_no_blur() {
         let card = win.card().rect;
         let painted = rects(&win.shapes);
 
-        let rule = chrome::colour(semantic(dark).borders.default_);
+        let ring = chrome::colour(meridian_design::elevation::overlay(dark).ring);
         let ruled: Vec<&RectShape> = painted
             .iter()
             .filter(|r| {
@@ -753,12 +754,19 @@ fn the_card_is_drawn_with_a_one_pixel_rule_and_a_shadow_with_no_blur() {
             })
             .collect();
         assert!(
+            ruled.iter().any(|r| {
+                r.stroke.width == meridian_design::elevation::SURFACE_RING
+                    && r.stroke.color == ring
+                    && r.corner_radius
+                        == egui::CornerRadius::same(meridian_design::radius::PANEL as u8)
+            }),
+            "{mode:?}: no rectangle round the card {card:?} carries the {} surface ring in the \
+             overlay ring ink at panel radius; the ruled ones are {:?}",
+            meridian_design::elevation::SURFACE_RING,
             ruled
                 .iter()
-                .any(|r| r.stroke.width == 1.0 && r.stroke.color == rule),
-            "{mode:?}: no rectangle round the card {card:?} is ruled one pixel wide in the \
-             default border ink; the ruled ones are {:?}",
-            ruled.iter().map(|r| r.stroke).collect::<Vec<_>>()
+                .map(|r| (r.stroke, r.corner_radius))
+                .collect::<Vec<_>>()
         );
 
         let shadow = Elevation::Overlay
@@ -777,8 +785,9 @@ fn the_card_is_drawn_with_a_one_pixel_rule_and_a_shadow_with_no_blur() {
             )
         });
         assert_eq!(
-            cast.blur_width, 0.0,
-            "{mode:?}: the card's shadow is blurred"
+            cast.blur_width,
+            shadow.blur.round(),
+            "{mode:?}: the card's shadow blur does not match the diffused overlay token"
         );
     }
 }
@@ -1043,7 +1052,6 @@ fn rightmost_mark(win: &Window) -> egui::Pos2 {
     let scales = &win.app.chart_doc().composed.plots[0].scales;
     let x = scales.get(Channel::X).expect("an x scale");
     let y = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     sample_marks()
         .into_iter()
         .map(|(lon, lat)| {
@@ -1119,7 +1127,6 @@ fn marks_on_screen(win: &Window) -> Vec<egui::Pos2> {
     let scales = &win.app.chart_doc().composed.plots[0].scales;
     let x = scales.get(Channel::X).expect("an x scale");
     let y = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     sample_marks()
         .into_iter()
         .map(|(lon, lat)| {
@@ -1397,6 +1404,7 @@ fn card_list(attrs: &str) -> ColumnList {
         x: Binding::Column("population".to_string()),
         y: Binding::Column("latitude".to_string()),
         colour: Binding::Column("median_income".to_string()),
+        own: None,
     };
     let settings = settings_of(attrs, &channels);
     let mut list = ColumnList::new(ColumnListRequest {
@@ -1433,15 +1441,10 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList) {
             );
             ui.painter()
                 .rect_filled(cell, 0.0, chrome::colour(sem.surfaces.header));
-            ui.painter().rect_filled(
-                cell,
-                0.0,
-                chrome::colour(channel::tint(ShelfChannel::X, mode)),
-            );
             list.show_card(ui.ctx(), cell, ui.ctx().content_rect(), mode);
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(SnapshotOptions::default(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &SnapshotOptions::default());
 }
 
 #[test]

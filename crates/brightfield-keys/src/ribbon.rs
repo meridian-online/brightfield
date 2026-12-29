@@ -132,10 +132,12 @@ const fn entry(longname: &'static str, icon: &'static str) -> RibbonEntry {
 const CONNECT: &[Group] = &[&[
     entry("open", "folder"),
     entry("open-sources-browser", "database"),
+    entry("paste-table", "file-import"),
 ]];
 const SHAPE: &[Group] = &[&[
     entry("derive-by-example", "code-dots"),
     entry("add-check", "check"),
+    entry("add-command-step", "braces"),
 ]];
 const MODEL: &[Group] = &[&[
     entry("organise-joins", "hierarchy"),
@@ -159,10 +161,24 @@ const PUBLISH: &[Group] = &[
 
 const GRID: &[Group] = &[
     &[entry("show-stored-values", "code")],
+    &[
+        entry("copy-cell", "copy"),
+        entry("copy-row", "copy"),
+        entry("copy-column", "copy"),
+        entry("copy-rows", "copy"),
+    ],
+    &[
+        entry("mark-row-selected", "checkbox"),
+        entry("mark-row-flagged", "bookmark"),
+        entry("mark-row-starred", "bookmark"),
+        entry("mark-rows-shown", "list-details"),
+        entry("show-marked-rows", "filter"),
+    ],
     &[entry("step-back", "chevron-left")],
 ];
 const CHART: &[Group] = &[
     &[
+        entry("change-chart", "chart-dots"),
         entry("set-channel", "adjustments"),
         entry("put-column-on-x", "axis-x"),
         entry("put-column-on-y", "axis-y"),
@@ -197,6 +213,7 @@ const GRAPH: &[Group] = &[
     &[
         entry("toggle-fold", "fold"),
         entry("open-steps-sheet", "list"),
+        entry("fit-graph", "maximize"),
     ],
     &[entry("yank-address", "copy"), entry("remove-step", "trash")],
 ];

@@ -1,0 +1,49 @@
+# Linked pan and zoom: four plots sharing axis selections `$xs`, `$ys`, `$ws`
+# and `$zs`.
+#
+#   cargo run -p brightfield-shell -- examples/pan-zoom.yaml
+#
+# - Drag inside any plot to pan it, or turn the wheel to zoom.
+# - When the gesture settles, sibling plots sharing the moved axis selection
+#   follow to the same range.
+# - Press 0 or click Reset view to return every plot to full extent and clear
+#   the published axis selections.
+#
+# (Interaction is live-window only; a headless PNG shows the resting page.)
+data:
+  readings:
+    - { temp: 10, pressure: 100, flow: 20, power: 50, group: A }
+    - { temp: 15, pressure: 110, flow: 28, power: 62, group: A }
+    - { temp: 20, pressure: 125, flow: 35, power: 75, group: A }
+    - { temp: 25, pressure: 132, flow: 42, power: 84, group: B }
+    - { temp: 30, pressure: 145, flow: 50, power: 96, group: B }
+    - { temp: 35, pressure: 158, flow: 61, power: 110, group: B }
+    - { temp: 40, pressure: 170, flow: 72, power: 122, group: C }
+    - { temp: 45, pressure: 185, flow: 80, power: 135, group: C }
+    - { temp: 50, pressure: 195, flow: 92, power: 148, group: C }
+hconcat:
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: readings }, x: temp, y: pressure, r: 4 }
+          - { select: panZoom, x: $xs, y: $ys }
+        width: 300
+        height: 220
+      - vspace: 10
+      - plot:
+          - { mark: dot, data: { from: readings }, x: temp, y: flow, r: 4 }
+          - { select: panZoom, x: $xs, y: $zs }
+        width: 300
+        height: 220
+  - hspace: 10
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: readings }, x: power, y: pressure, r: 4 }
+          - { select: panZoom, x: $ws, y: $ys }
+        width: 300
+        height: 220
+      - vspace: 10
+      - plot:
+          - { mark: dot, data: { from: readings }, x: power, y: flow, r: 4 }
+          - { select: panZoom, x: $ws, y: $zs }
+        width: 300
+        height: 220

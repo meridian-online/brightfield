@@ -1,15 +1,17 @@
 //! Hexbin mark renderer (`hexbin` pointy-top hexagonal density bins).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath};
-use peniko::{Color, Fill};
+use kurbo::BezPath;
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, HexLattice, Scale, ScaleSet, SequentialScheme};
 
-use super::raster::RASTER_MIN_T;
-use super::{column_as_f64, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL};
+use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
+use super::raster::{merge_measured_ramp, RASTER_MIN_T};
+use super::{column_as_f64, FillColour, HighlightState, MarkRenderer};
 
 /// Reserved in-band geometry columns the hexbin lowerer emits (constant per
 /// row): the hexagon half-width and half-height in DATA units. The six
@@ -36,16 +38,15 @@ pub(super) const HEX_Y1_COL: &str = "__bf_hex_y1";
 /// half-extents `__bf_hex_dx`/`__bf_hex_dy`. This maps each centre through the
 /// shared scales and draws the six vertices from the half-extents.
 ///
-/// A count fill ramps the configured Sequential scheme zero-anchored `[0,max]`
-/// (with the private `RASTER_MIN_T` visibility floor so the sparsest hex stays
-/// visible); an avg fill follows the cell anchoring rule. A stepped
-/// (`Quantized`, `Quantile`), `Diverging` or `LogSequential` fill scale maps
-/// each value directly through `map_continuous` so each hex matches its legend
-/// without the count floor shifting values across step edges
+/// A numeric fill (whether count or column aggregate) ramps the configured
+/// [`Scale::Sequential`] from the lowest drawn value to the highest `[min, max]`,
+/// as [`super::DotRenderer`] does, and maps each value directly through
+/// [`Scale::map_continuous`], as do stepped (`Quantized`, `Quantile`),
+/// `Diverging` and `LogSequential` fill scales, so every hex matches its legend
 /// (`count_and_avg_fills_under_quantized_scale_paint_exact_step_colours`). The
-/// scheme rides
-/// `MarkInput::renderer_override` (live-rebuild parity). A missing or
-/// non-continuous Fill scale falls back to alpha-on-default-blue.
+/// scheme rides `MarkInput::renderer_override` (live-rebuild parity). A missing
+/// or non-continuous Fill scale falls back to alpha-on-default-blue (floored at
+/// `RASTER_MIN_T` so the sparsest hex stays visible).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HexbinRenderer {
     /// The continuous colour scheme (default viridis).
@@ -68,6 +69,10 @@ impl HexbinRenderer {
 }
 
 impl MarkRenderer for HexbinRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -93,9 +98,7 @@ impl MarkRenderer for HexbinRenderer {
             return;
         };
 
-        // Fill values + whether this is a count fill (zero-anchored, floored).
         let fill_col = channel_map.get(Channel::Fill);
-        let is_count = fill_col == Some(DENSITY_COUNT_COL);
         let fill_vals = fill_col.and_then(|c| column_as_f64(batch, c));
         let max_fill = fill_vals
             .as_ref()
@@ -112,7 +115,10 @@ impl MarkRenderer for HexbinRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
+        let categories = FillColour::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(dx), Some(dy)) =
@@ -145,16 +151,6 @@ impl MarkRenderer for HexbinRenderer {
 
             let value = fill_vals.as_ref().and_then(|v| v[i]);
             let colour = match (fill_ramp, value) {
-                (Some(ramp @ Scale::Sequential { .. }), Some(v)) if is_count => {
-                    // Zero-anchored count ramp, floored so the sparsest hex
-                    // stays visible (raster's RASTER_MIN_T precedent).
-                    let dmax = ramp
-                        .domain_max()
-                        .filter(|d| *d > 0.0)
-                        .unwrap_or(max_fill.max(1.0));
-                    let pos = (v / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
-                    Color::new(ramp.map_continuous(pos * dmax))
-                }
                 (Some(ramp), Some(v)) => Color::new(ramp.map_continuous(v)),
                 // Fallback: single-hue with fill-proportional alpha.
                 (None, Some(v)) if max_fill > 0.0 => {
@@ -163,20 +159,22 @@ impl MarkRenderer for HexbinRenderer {
                 }
                 // A bound numeric fill whose value is NULL at this row is
                 // genuinely NULL — NULL ink, never the default colour (which
-                // reads as a data value). Other fallthroughs (no fill channel,
-                // an all-zero fill) keep the default.
+                // reads as a data value). A category (`fill: { mode: kind }`)
+                // has its own colour. Other fallthroughs (no fill channel, an
+                // all-zero fill) keep the default.
                 (_, None) if fill_vals.is_some() => scales.ink().null,
+                (_, None) => categories.resolve(i),
                 _ => scales.ink().mark_default,
             };
-            let colour = opacity.apply(colour, i);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
+            let outline = outline.as_ref().map(|stroke| stroke.colour(i));
+            paint.draw(scene, i, &path, filled.then_some(colour), outline);
         }
     }
 
     /// Widen the linear x/y domains by half a hex so the outermost hexes fit
     /// inside the plot area, and build the fill → colour ramp under
-    /// [`Channel::Fill`]. A count fill is zero-anchored `[0, max]`; an avg fill
-    /// is `[0, max]` when `min >= 0`, else `[min, max]`.
+    /// [`Channel::Fill`] running `[min, max]` of the rows drawn, as
+    /// [`super::DotRenderer`] and [`super::CellRenderer`] do.
     /// Merge-not-clobber mirrors raster/cell: a co-rendered Sequential unions
     /// its domain (keeping the first's stops); a sibling's categorical Colour
     /// Fill survives untouched.
@@ -188,6 +186,7 @@ impl MarkRenderer for HexbinRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         // Widen each positional scale by one constant half-hex, RAW-ANCHORED:
         // domain = [raw_min - dx, raw_max + dx], where raw_min/raw_max are the
         // lowerer's binning extent carried in-band (__bf_hex_x0/x1/y0/y1) and dx
@@ -277,7 +276,8 @@ impl MarkRenderer for HexbinRenderer {
             }
         }
 
-        // Fill → colour ramp. Count is zero-anchored; avg is [0, max] when min >= 0, else [min, max].
+        // Fill → colour ramp over the rows' own ends [min, max], as a dot's
+        // number fill runs.
         let Some(fill_col) = channel_map.get(Channel::Fill) else {
             return;
         };
@@ -293,34 +293,7 @@ impl MarkRenderer for HexbinRenderer {
         if !(lo.is_finite() && hi.is_finite()) {
             return;
         }
-        let is_count = fill_col == DENSITY_COUNT_COL;
-        // Count: [0, max] (counts are ≥ 0). Avg: [0, max] iff min ≥ 0 else [min, max].
-        let (d0, d1) = if is_count || lo >= 0.0 {
-            (0.0, hi)
-        } else {
-            (lo, hi)
-        };
-
-        let merged = match scales.get(Channel::Fill) {
-            Some(Scale::Sequential {
-                domain_min,
-                domain_max,
-                stops,
-            }) => Some(Scale::Sequential {
-                domain_min: domain_min.min(d0),
-                domain_max: domain_max.max(d1),
-                stops: stops.clone(),
-            }),
-            Some(Scale::Colour { .. }) => None, // categorical fill wins
-            _ => Some(Scale::Sequential {
-                domain_min: d0,
-                domain_max: d1,
-                stops: self.scheme.stops(),
-            }),
-        };
-        if let Some(scale) = merged {
-            scales.insert(Channel::Fill, scale);
-        }
+        merge_measured_ramp(scales, lo, hi, self.scheme);
     }
 }
 
@@ -337,7 +310,6 @@ mod tests {
     use crate::channel::{Channel, ChannelMap};
     use crate::scale::{infer_scales, Scale, ScaleSet, SequentialScheme};
 
-    use super::super::raster::RASTER_MIN_T;
     use super::super::tests::packed;
     use super::super::{configured_renderer, count_scene_paths, DENSITY_COUNT_COL};
     use super::{HexbinRenderer, MarkRenderer, HEX_DX_COL, HEX_DY_COL};
@@ -373,13 +345,40 @@ mod tests {
         cm
     }
 
-    /// a COUNT fill ramps through the zero-anchored Sequential (with
-    /// the RASTER_MIN_T floor), and the colours ACTUALLY encoded into the scene
-    /// are those ramp samples — probed via draw_data, not re-derived. One filled
-    /// hexagon per row.
+    #[test]
+    fn a_category_measured_for_each_hexagon_colours_it() {
+        let numbers =
+            |v: [f64; 2]| Arc::new(Float64Array::from(v.to_vec())) as Arc<dyn arrow::array::Array>;
+        let batch = RecordBatch::try_from_iter([
+            ("x", numbers([0.0, 10.0])),
+            ("y", numbers([0.0, 10.0])),
+            (
+                "__bf_ch_fill",
+                Arc::new(arrow::array::StringArray::from(vec!["a", "b"])),
+            ),
+            (HEX_DX_COL, numbers([2.0, 2.0])),
+            (HEX_DY_COL, numbers([2.0, 2.0])),
+        ])
+        .expect("a batch");
+        let cm = hexbin_cm("__bf_ch_fill");
+        let (x, y) = ((0.0, 100.0), (100.0, 0.0));
+        let mut scales = infer_scales(&batch, &cm, x, y);
+        HexbinRenderer::default().augment_scales(&mut scales, &batch, &cm, x, y);
+        let mut scene = Scene::new();
+        HexbinRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        let fill = scales.get(Channel::Fill).expect("a fill scale");
+        let of = |name: &str| packed(fill.map_colour(name).expect(name));
+        assert_ne!(of("a"), of("b"));
+        assert_eq!(scene.encoding().draw_data, [of("a"), of("b")]);
+    }
+
+    /// A count fill ramps through the `[min, max]` Sequential scale built from
+    /// the counts drawn, and the colours ACTUALLY encoded into the scene are
+    /// those direct ramp samples — probed via `draw_data`, not re-derived. One
+    /// filled hexagon per row.
     #[test]
     fn count_fills_ramp_through_sequential() {
-        let batch = hexbin_batch(DENSITY_COUNT_COL, vec![1.0, 100.0]);
+        let batch = hexbin_batch(DENSITY_COUNT_COL, vec![40.0, 90.0]);
         let cm = hexbin_cm(DENSITY_COUNT_COL);
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         HexbinRenderer::default().augment_scales(
@@ -392,30 +391,29 @@ mod tests {
 
         let ramp = scales.get(Channel::Fill).expect("count ramp built");
         assert_eq!(
-            ramp.domain_max(),
-            Some(100.0),
-            "count ramp zero-anchored [0,max]"
+            (ramp.domain_min(), ramp.domain_max()),
+            (Some(40.0), Some(90.0)),
+            "count ramp spans the drawn counts [min, max], not [0, max]"
         );
-        let dmax = ramp.domain_max().unwrap();
-        let sample = |count: f64| {
-            let pos = (count / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
-            ramp.map_continuous(pos * dmax)
-        };
 
         let mut scene = Scene::new();
         HexbinRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
         assert_eq!(count_scene_paths(&scene), 2, "one hexagon fill per row");
         let drawn: std::collections::HashSet<u32> =
             scene.encoding().draw_data.iter().copied().collect();
+        let stops = SequentialScheme::default().stops();
         assert_eq!(
             drawn,
-            std::collections::HashSet::from([packed(sample(1.0)), packed(sample(100.0))]),
-            "hex fills are the zero-anchored ramp samples"
+            std::collections::HashSet::from([
+                packed(*stops.first().expect("stops")),
+                packed(*stops.last().expect("stops")),
+            ]),
+            "the lowest and highest drawn counts map directly to the ramp's first and last stops"
         );
     }
 
-    /// an AVG fill follows the cell anchoring rule and maps through
-    /// the ramp WITHOUT the count floor.
+    /// An avg fill runs `[min, max]` of the rows drawn, matching cell and dot
+    /// anchoring, and maps directly through `map_continuous`.
     #[test]
     fn avg_fills_follow_cell_anchoring() {
         let batch = hexbin_batch("v", vec![15.0, 100.0]);
@@ -429,13 +427,14 @@ mod tests {
             (450.0, 20.0),
         );
         let ramp = scales.get(Channel::Fill).expect("avg ramp built");
-        // min ≥ 0 ⇒ [0, max].
-        assert_eq!(ramp.domain_max(), Some(100.0));
+        assert_eq!(
+            (ramp.domain_min(), ramp.domain_max()),
+            (Some(15.0), Some(100.0))
+        );
         let mut scene = Scene::new();
         HexbinRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
         let drawn: std::collections::HashSet<u32> =
             scene.encoding().draw_data.iter().copied().collect();
-        // No RASTER_MIN_T floor for avg — direct map_continuous.
         assert_eq!(
             drawn,
             std::collections::HashSet::from([

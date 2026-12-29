@@ -48,7 +48,7 @@ use brightfield_spec::edit::{self, plot_at_path, ChartEdit};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::is_colour_literal;
-use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::channel::{ShelfChannel, EMPTY_CELL_WIDTH};
 use brightfield_workbench::chrome;
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::{Harness, SnapshotOptions};
@@ -128,6 +128,7 @@ fn map_channels() -> ShelfChannels {
         x: Binding::Column("longitude".to_string()),
         y: Binding::Column("latitude".to_string()),
         colour: Binding::Unset,
+        own: None,
     }
 }
 
@@ -325,7 +326,11 @@ fn categorical(mode: Mode, slot: usize) -> meridian_design::Rgba {
 #[test]
 fn the_band_reads_the_generated_map_as_a_dot_of_longitude_by_latitude_with_no_colour() {
     let opened = open();
-    assert_eq!(channels_of(&opened.spec, &opened.hero), map_channels());
+    let expected = ShelfChannels {
+        own: Some((ShelfChannel::Size, Binding::Unset)),
+        ..map_channels()
+    };
+    assert_eq!(channels_of(&opened.spec, &opened.hero), expected);
 }
 
 #[test]
@@ -353,7 +358,7 @@ fn the_band_reads_the_same_over_the_map_and_over_the_dot_plot_it_becomes() {
     let stage = Stage::new(Mode::Light, WIDTH);
     let mut band = ShelfBand::new(after);
     let frame = stage.draw(&mut band);
-    for channel in ShelfChannel::ALL {
+    for channel in ShelfChannel::STANDING {
         assert!(
             has_text(&frame, channel, channel.word()),
             "the dot plot's band has no {:?} cell",
@@ -455,12 +460,12 @@ fn a_colour_written_as_a_literal_is_no_column_and_reads_as_empty() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn drawn_578_wide_over_the_generated_map_the_band_is_44_high_with_four_cells_in_order() {
+fn drawn_578_wide_over_the_generated_map_the_band_is_44_high_with_five_cells_in_order() {
     let opened = open();
     let stage = Stage::new(Mode::Light, WIDTH);
     let mut band = ShelfBand::new(channels_of(&opened.spec, &opened.hero));
     let frame = stage.draw(&mut band);
-    let cells = frame.drawn.cells;
+    let cells = frame.drawn.cells.clone();
 
     // The band itself, as the ground it painted.
     let ground = paint(semantic(false).surfaces.header);
@@ -477,23 +482,26 @@ fn drawn_578_wide_over_the_generated_map_the_band_is_44_high_with_four_cells_in_
     assert_eq!(painted[0].min, ORIGIN);
     assert_eq!(frame.drawn.rect, painted[0]);
 
-    // Four cells side by side across it, the mark's 88 wide and the other three
-    // a third of the rest.
+    // Five cells side by side across it: the mark's 88 wide, the size's small
+    // while nothing sizes the dots, and the other three a third of the rest.
     assert!(near(cells[0].width(), 88.0), "{cells:?}");
-    for cell in &cells[1..] {
-        assert!(near(cell.width(), (578.0 - 88.0) / 3.0), "{cells:?}");
+    assert_eq!(cells.len(), 5, "{cells:?}");
+    assert!(near(cells[4].width(), EMPTY_CELL_WIDTH), "{cells:?}");
+    for cell in &cells[1..4] {
+        let third = (578.0 - 88.0 - EMPTY_CELL_WIDTH) / 3.0;
+        assert!(near(cell.width(), third), "{cells:?}");
     }
     assert!(near(cells[0].left(), painted[0].left()));
     for pair in cells.windows(2) {
         assert!(near(pair[0].right(), pair[1].left()), "{cells:?}");
     }
-    assert!(near(cells[3].right(), painted[0].right()));
+    assert!(near(cells[4].right(), painted[0].right()));
     for cell in &cells {
         assert!(near(cell.height(), 44.0), "{cells:?}");
     }
 
-    // In the order mark, x axis, y axis, colour: the word each cell says.
-    let said: Vec<&str> = ["mark", "x axis", "y axis", "colour"].to_vec();
+    // In the order mark, x axis, y axis, colour, size: the word each cell says.
+    let said: Vec<&str> = ["mark", "x axis", "y axis", "colour", "size"].to_vec();
     for (cell, word) in cells.iter().zip(said) {
         assert!(
             texts_in(&frame, *cell).iter().any(|t| t.text == word),
@@ -626,7 +634,7 @@ fn the_word_preview_stands_beside_a_column_being_previewed_and_nowhere_else() {
     let mut band = ShelfBand::new(map_channels());
 
     let rest = stage.draw(&mut band);
-    for channel in ShelfChannel::ALL {
+    for channel in ShelfChannel::STANDING {
         assert!(!has_text(&rest, channel, PREVIEW), "{channel:?} at rest");
     }
 
@@ -685,45 +693,39 @@ fn colour_with_no_column_reads_add_a_column_and_with_one_reads_its_name() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn each_cell_is_tinted_in_its_channels_hue_at_the_design_systems_strength() {
+fn cells_sit_on_neutral_chrome_with_no_channel_tint() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode, WIDTH);
         let frame = stage.draw(&mut ShelfBand::new(map_channels()));
         let painted = fills(&frame);
-        let mut seen = Vec::new();
         for (channel, slot) in SLOTS {
-            let expected = paint(viz::chrome_tint(categorical(mode, slot), mode.is_dark()));
+            let retired_tint = paint(viz::chrome_tint(categorical(mode, slot), mode.is_dark()));
             let cell = frame.drawn.cells[channel.index()];
             assert!(
-                painted.contains(&(cell, expected)),
-                "{mode:?} {channel:?}: no fill of {expected:?} over {cell:?}"
+                !painted.contains(&(cell, retired_tint)),
+                "{mode:?} {channel:?}: retired channel tint {retired_tint:?} must not paint over {cell:?}"
             );
-            assert!(
-                !seen.contains(&expected),
-                "{mode:?}: two cells share a tint"
-            );
-            seen.push(expected);
         }
     }
 }
 
 #[test]
-fn the_open_cell_adds_a_bar_in_its_hue_along_its_foot_and_no_other_cell_does() {
+fn the_open_cell_adds_a_focus_bar_along_its_foot_and_no_other_cell_does() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode, WIDTH);
-        for (open, slot) in SLOTS {
+        let active_bar = paint(semantic(mode.is_dark()).tabs.active_bar);
+        for (open, _slot) in SLOTS {
             let mut band = ShelfBand::new(map_channels());
             band.activate(open);
             let frame = stage.draw(&mut band);
             let painted = fills(&frame);
 
-            // The hue at its own strength, which only the bar takes: the tint is
-            // the same hue at a fraction of it.
-            let hue = paint(categorical(mode, slot));
             let cell = frame.drawn.cells[open.index()];
             let bars: Vec<egui::Rect> = painted
                 .iter()
-                .filter(|(_, fill)| *fill == hue)
+                .filter(|(rect, fill)| {
+                    *fill == active_bar && near(rect.height(), control::TAB_BAR_WIDTH)
+                })
                 .map(|(rect, _)| *rect)
                 .collect();
             assert_eq!(bars.len(), 1, "{mode:?} {open:?}: bars {bars:?}");
@@ -741,32 +743,16 @@ fn the_open_cell_adds_a_bar_in_its_hue_along_its_foot_and_no_other_cell_does() {
                 near(bar.height(), control::TAB_BAR_WIDTH),
                 "{mode:?} {open:?}: {bar:?}"
             );
-
-            // It adds to the tint and does not replace it.
-            let tint = paint(viz::chrome_tint(categorical(mode, slot), mode.is_dark()));
-            assert!(painted.contains(&(cell, tint)), "{mode:?} {open:?}");
-
-            // No other channel's hue is drawn at full strength.
-            for (other, other_slot) in SLOTS {
-                if other != open {
-                    let other_hue = paint(categorical(mode, other_slot));
-                    assert!(
-                        !painted.iter().any(|(_, fill)| *fill == other_hue),
-                        "{mode:?} {open:?} open: {other:?}'s hue is drawn as a bar"
-                    );
-                }
-            }
         }
 
-        // With no cell open there is no bar.
+        // With no cell open there is no active bar.
         let frame = stage.draw(&mut ShelfBand::new(map_channels()));
-        for (channel, slot) in SLOTS {
-            let hue = paint(categorical(mode, slot));
-            assert!(
-                !fills(&frame).iter().any(|(_, fill)| *fill == hue),
-                "{mode:?}: {channel:?}'s hue is drawn with no cell open"
-            );
-        }
+        assert!(
+            !fills(&frame).iter().any(|(rect, fill)| {
+                *fill == active_bar && near(rect.height(), control::TAB_BAR_WIDTH)
+            }),
+            "{mode:?}: active bar drawn with no cell open"
+        );
     }
 }
 
@@ -1025,11 +1011,11 @@ fn a_click_on_a_cell_opens_it() {
         assert_eq!(released.drawn.clicked, Some(channel), "{channel:?}");
         assert_eq!(band.active(), Some(channel), "{channel:?}");
 
-        // The bar is under the cell that was clicked.
-        let hue = paint(categorical(Mode::Light, SLOTS[channel.index()].1));
+        // The bar is under the cell that was clicked, in the focus/tab ink.
+        let active_bar = paint(semantic(false).tabs.active_bar);
         let bar = fills(&released)
             .into_iter()
-            .find(|(_, fill)| *fill == hue)
+            .find(|(rect, fill)| *fill == active_bar && near(rect.height(), control::TAB_BAR_WIDTH))
             .map(|(rect, _)| rect)
             .expect("the open cell's bar");
         assert!(
@@ -1076,7 +1062,7 @@ fn baseline(name: &str, mode: Mode, open: Option<(ShelfChannel, &'static str)>) 
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 #[test]
@@ -1197,7 +1183,7 @@ fn a_cell_carries_a_dot_while_any_one_of_its_channels_rows_is_set_and_no_other_c
             let attrs = format!("{letter}{key}");
             let mut band = band_with(&attrs);
             let frame = stage.draw(&mut band);
-            for other in ShelfChannel::ALL {
+            for other in ShelfChannel::STANDING {
                 let dots = dots_in(&frame, frame.drawn.cells[other.index()]);
                 if other != channel {
                     assert!(
@@ -1347,7 +1333,7 @@ fn the_cell_of_an_axis_of_names_or_dates_carries_band_or_time_and_no_dot() {
                 .collect::<Vec<_>>()
         );
     }
-    for channel in ShelfChannel::ALL {
+    for channel in ShelfChannel::STANDING {
         let dots = dots_in(&frame, frame.drawn.cells[channel.index()]);
         assert!(
             dots.is_empty(),
@@ -1401,13 +1387,14 @@ fn a_previewed_cell_with_a_dot_and_a_scale_reads_word_dot_and_preview_in_order()
 }
 
 /// **The word *preview* stands clear of the dot at each width the cell takes**:
-/// the preview is drawn where the word and the dot leave it the room, and left
-/// out where they do not, so that it is never drawn over the dot. The widths are
-/// scanned in steps finer than the dot and its gap, and the scan has to meet
-/// both a width that holds the preview and one that does not.
+/// the preview is drawn after the word and the dot where they leave it the room,
+/// in the word's place where the cell holds only one of the two, and left out
+/// where it holds neither whole, so that it is never drawn over the dot. The
+/// widths are scanned in steps finer than the dot and its gap, and the scan has
+/// to meet all three.
 #[test]
 fn a_previewed_cell_keeps_the_word_preview_clear_of_the_dot_at_each_width() {
-    let (mut drawn_at, mut left_out_at) = (0, 0);
+    let (mut beside_at, mut instead_at, mut left_out_at) = (0, 0, 0);
     for width in (400..=1100).step_by(6) {
         let stage = Stage::new(Mode::Light, width as f32);
         let mut band = band_with("xScale: log");
@@ -1419,21 +1406,39 @@ fn a_previewed_cell_keeps_the_word_preview_clear_of_the_dot_at_each_width() {
             .into_iter()
             .find(|t| t.text == PREVIEW)
         else {
+            assert_eq!(
+                beside_at + instead_at,
+                0,
+                "at {width} the word preview went, though a narrower band had it"
+            );
             left_out_at += 1;
             continue;
         };
-        drawn_at += 1;
+        let word = ShelfChannel::X.word();
+        let instead = !texts_in(&frame, cell)
+            .iter()
+            .any(|t| t.text.starts_with(word));
+        if instead {
+            instead_at += 1;
+        } else {
+            beside_at += 1;
+        }
         for (centre, radius, _) in dots_in(&frame, cell) {
+            let clear = if instead {
+                preview.ink.right() < centre.x - radius
+            } else {
+                centre.x + radius < preview.ink.left()
+            };
             assert!(
-                centre.x + radius < preview.ink.left(),
+                clear,
                 "at {width} the word preview ({:?}) is over the dot ({centre:?})",
                 preview.ink
             );
         }
     }
     assert!(
-        drawn_at > 0 && left_out_at > 0,
-        "the scan met {drawn_at} widths with the preview and {left_out_at} without"
+        beside_at > 0 && instead_at > 0 && left_out_at > 0,
+        "the scan met {beside_at} widths with the preview beside the word, {instead_at} with it in the word's place and {left_out_at} without it"
     );
 }
 
@@ -1458,7 +1463,7 @@ fn marked_baseline(name: &str, mode: Mode) {
             );
         });
     harness.run();
-    harness.snapshot_options(name, &gpu_jitter::options(options(), 0));
+    gpu_jitter::harness_snapshot_options(&mut harness, name, &options());
 }
 
 #[test]
@@ -1499,7 +1504,7 @@ fn a_cell_carries_the_warning_triangle_while_a_row_warns_and_putting_the_scale_b
         ),
     ] {
         let frame = stage.draw(&mut band);
-        for channel in ShelfChannel::ALL {
+        for channel in ShelfChannel::STANDING {
             let mark = frame.drawn.warnings[channel.index()];
             if channel.index() == y {
                 let mark = mark.unwrap_or_else(|| panic!("{what} marks the y cell"));

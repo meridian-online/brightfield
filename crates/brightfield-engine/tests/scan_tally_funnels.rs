@@ -1,5 +1,5 @@
-//! Each funnel the `record_scan` rustdoc enumerates is driven here, and its
-//! contribution to the tally is read back.
+//! The ten funnels the `record_scan` rustdoc enumerates are driven here, and
+//! their contributions to the tally are read back.
 //!
 //! **The tally is only as complete as the set of places that call into it**,
 //! and a funnel that stopped counting would report a smaller number rather
@@ -15,7 +15,7 @@
 //! One test per funnel, each asserting that the statement that funnel issues
 //! is present in the tally, matched on a fragment of its own SQL rather than
 //! on the total. A total moves when any funnel moves and so pins none of them.
-//! Removing `record_scan` from any one of the nine reddens the test that
+//! Removing `record_scan` from any one of the ten reddens the test that
 //! names it and no other, which is the measurement this file is for.
 //!
 //! # What this does not cover
@@ -23,6 +23,9 @@
 //! A funnel added after this file was written. The set below is the set named
 //! in the rustdoc, checked against it by hand, and a further place that
 //! handed a statement to the connection would go unnoticed here.
+//!
+//! The read of a split column's values for small multiples calls `record_scan`
+//! and is not driven here, as the rustdoc says beside its list.
 //!
 //! `FinetypeBundle` reads a column per label from inside the profile pass and
 //! is deliberately outside `record_scan` — that gap is stated on the rustdoc.
@@ -168,6 +171,25 @@ fn the_unsampled_facts_and_both_category_funnels_count() {
     });
     counted(&tally, "unsampled band order", |sql| {
         sql.contains("__bf_band")
+    });
+}
+
+/// **The colour ramp's extent read counts.** It runs for a colour channel whose
+/// column is a number, which the categorical fixture has none of.
+#[test]
+fn the_colour_ramp_extent_funnel_counts() {
+    let mut live = session(&CATEGORICAL.replace("fill: kind", "fill: value"));
+    live.set_sample(Some(
+        SampleRate::from_exponent(1).expect("a rate of one in two"),
+    ));
+    live.begin_scan_tally();
+    let facts = live
+        .unsampled_mark_facts(0)
+        .expect("a sampled non-aggregating mark has facts");
+    facts.expect("the facts query runs");
+    let tally = live.take_scan_tally();
+    counted(&tally, "unsampled colour ramp extent", |sql| {
+        sql.contains("__bf_ramp")
     });
 }
 

@@ -22,10 +22,6 @@ use brightfield_shell::protocol::{SpineRole, SpineRowDrawn};
 use brightfield_shell::run::Runner;
 use brightfield_shell::versions::{Listing, CLOSED_UNSAVED};
 use brightfield_shell::window::{Boot, MeridianApp, RUN_PROTOCOL, UNSAVED_MARK};
-use brightfield_workbench::arrangement::LEDGER_RAIL;
-
-/// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 2;
 
 /// The close question's overlay name.
 const QUESTION: &str = "close-question";
@@ -129,9 +125,9 @@ impl Window {
     fn manifest_steps(&self) -> Vec<String> {
         brightfield_protocol::parse_manifest_str(&self.manifest())
             .expect("the manifest parses")
-            .steps
-            .into_iter()
-            .map(|s| s.name)
+            .top_level_steps()
+            .iter()
+            .map(|s| s.name.clone())
             .collect()
     }
 
@@ -140,7 +136,7 @@ impl Window {
         let manifest = brightfield_protocol::parse_manifest_str(&self.manifest())
             .expect("the manifest parses");
         let step = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("no step {name} in the manifest"));
@@ -412,12 +408,12 @@ impl Window {
     }
 
     fn versions_listed(&mut self) -> Listing {
-        let name = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(name);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         self.app.chart_doc().versions().listing().clone()
     }
@@ -812,9 +808,6 @@ fn injecting_with(dir: &Path, inject: &Path, first: &str, after: &str) -> Runner
     Runner::at(script)
 }
 
-/// The agent's write after arc's edit: a comment line, so the file is no longer what arc wrote.
-const AGAIN: &str = "  echo '# the agent again' >> arcform.yaml\n";
-
 #[cfg(unix)]
 #[test]
 fn a_removal_is_not_applied_when_the_manifest_changes_under_it() {
@@ -1087,7 +1080,9 @@ fn a_wrong_step_removed_that_cannot_be_put_back_claims_nothing_missing() {
     let shims = scratch().join("shims").join("again");
     std::fs::create_dir_all(&shims).expect("a shim folder");
     let inject = shims.join("agent.yaml");
-    let mut win = Window::opened_with("remove_again", injecting(&shims, &inject, AGAIN));
+    let after_file = shims.join("after.yaml");
+    let after = format!("  cp '{}' arcform.yaml\n", after_file.display());
+    let mut win = Window::opened_with("remove_again", injecting(&shims, &inject, &after));
     let step = win.saved_grouping();
     let model = win.model_file(&step);
     let changed = with_step_before(
@@ -1096,6 +1091,10 @@ fn a_wrong_step_removed_that_cannot_be_put_back_claims_nothing_missing() {
         &["name: agent_note", "command: echo agent"],
     );
     std::fs::write(&inject, &changed).expect("the agent's manifest writes");
+    // After arc's delete, the agent writes its version back (holding every step from before plus
+    // its own), so restore cannot run and no step from before is missing.
+    std::fs::write(&after_file, format!("{changed}# the agent again\n"))
+        .expect("the agent's follow-up manifest writes");
     win.select_made_by(&step);
     win.d_d();
 
@@ -1105,8 +1104,6 @@ fn a_wrong_step_removed_that_cannot_be_put_back_claims_nothing_missing() {
     let said = win
         .banner(brightfield_shell::window::REMOVAL_NOT_PUT_BACK)
         .unwrap_or_else(|| panic!("no banner said it was not put back: {}", win.said()));
-    // arc took out the agent's step, which the read before the delete never held, so no step of
-    // that read is missing, and the banner says so rather than naming anyone's step.
     assert!(
         said.contains("No step that was in it before is missing now."),
         "{said}"
@@ -1256,8 +1253,9 @@ fn another_arc_edit_meanwhile_is_not_put_back_when_the_history_is_full() {
         .unwrap_or_else(|| panic!("no banner said it was not put back: {}", win.said()));
     assert!(said.contains("could not be put back"), "{said}");
     assert!(
-        !win.manifest_steps().contains(&"agent_note".to_string()),
-        "the manifest is left as arc's delete wrote it: {:?}",
+        win.manifest_steps().contains(&"agent_note".to_string())
+            && !win.manifest_steps().contains(&step),
+        "the manifest is left as arc's delete by name wrote it (keeping the agent's step): {:?}",
         win.manifest_steps()
     );
     assert!(model.is_file(), "no SQL file is deleted");

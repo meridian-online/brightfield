@@ -1,6 +1,6 @@
 [package]
 name = "brightfield-shell"
-version = "0.1.11"
+version = "0.1.13"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -57,6 +57,9 @@ kurbo = { workspace = true }
 peniko = { workspace = true }
 pollster = { workspace = true }
 image = "0.25"
+# An `image` mark's SVG pictures and `data:` addresses.
+resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+data-url = "0.3"
 # RecordBatch + batch concat for the mark-execution pipeline.
 arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.
@@ -100,7 +103,7 @@ brightfield-ossie = { workspace = true }
 # What `cli` adds to the build is clap; `http-fetch`, the other half of it, was
 # already on. The rev is on `arc` in the workspace root's `[workspace.dependencies]`,
 # and BUMPING is README §"The arcform dependency".
-arc = { workspace = true, features = ["cli", "opendal"] }
+arc = { workspace = true, features = ["cli", "opendal", "libpostal"] }
 # The own-files discoverer, `crate::discovery`. Its `cli_main` is dovetail's binary entry point:
 # it reads the calling process's argv, which the window's process has its own use for, so nothing
 # here calls it on a thread of the window. `main` hands a child process of this same binary to it, started with
@@ -183,6 +186,15 @@ uuid = { version = "1", features = ["serde", "v4", "v7"] }
 # Wipes resolved secret buffers on drop in `crate::secrets` and `crate::run` (`--secrets-stdin`).
 # Apache-2.0 OR MIT, and already in Cargo.lock on the 1.x line.
 zeroize = "1"
+# Reads the gzip-compressed reference-dataset discovery index (`crate::reference_joins::index`).
+# Already in the workspace and Cargo.lock on the 1.x line; MIT OR Apache-2.0.
+flate2 = { workspace = true }
+# Decodes base64-encoded Bloom filters inside the reference-dataset discovery index
+# (`crate::reference_joins::index`). Already in Cargo.lock on the 0.22 line; MIT OR Apache-2.0.
+base64 = "0.22"
+# Matches reference-dataset key constraints patterns locally (`crate::reference_joins::match_engine`).
+# Already in Cargo.lock on the 1.x line; MIT OR Apache-2.0.
+regex = "1"
 
 # Lets a discovery child send itself SIGKILL from safe code (`crate::discovery`). Not a new crate in
 # the graph: tempfile and arc's tar already resolve the same 1.x line. 1.1.6 is the first release past

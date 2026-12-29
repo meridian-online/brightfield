@@ -1074,3 +1074,273 @@ fn a_bar_past_the_ceiling_ends_at_the_total_of_all_its_rows() {
     };
     assert!(sampled > ink_in_band(&png), "the notice is the dots' alone");
 }
+
+/// A dot scatter coloured by the number `heat`, which holds one row far below
+/// the others and one far above them, so a sample that drops either would run
+/// the ramp between other ends.
+fn heat_scatter(rows: u64, plot_keys: &str) -> String {
+    format!(
+        "data:
+  points:
+    query: |
+      SELECT
+        (i * 2654435761 % 100003) / 1000.0            AS spread,
+        ((i * 40503 + 12345) % 100019) / 1000.0       AS depth,
+        CASE i WHEN 11 THEN 0.001 WHEN 12 THEN 5000.0 ELSE 1 + i % 90 END::DOUBLE AS heat
+      FROM range({rows}) AS t(i)
+plot:
+  - mark: dot
+    data: {{ from: points }}
+    x: spread
+    y: depth
+    fill: heat
+{plot_keys}width: {W}
+height: {H}
+"
+    )
+}
+
+/// A plot's fill scale.
+fn fill_scale(composed: &Composed) -> &Scale {
+    composed.plots[0]
+        .scales
+        .get(Channel::Fill)
+        .expect("the plot has a fill scale")
+}
+
+/// **A sampled ramp gives each value the colour the complete render gives it.**
+///
+/// A linear ramp, the steps cut from one and a logarithmic ramp, each composed
+/// complete and at one row in 64. The scale is what the marks and the legend
+/// take their colours from, so equal scales are equal colours.
+#[test]
+fn a_sampled_colour_ramp_and_its_steps_are_the_complete_renders() {
+    for (tag, keys) in [
+        ("linear", ""),
+        ("steps", "colorScale: quantize\ncolorN: 4\n"),
+        ("log", "colorScale: log\n"),
+    ] {
+        let (dir, spec) = fixture(&format!("ramp-{tag}"), &heat_scatter(6_400, keys));
+        let path = spec.to_str().expect("utf-8 path");
+        let complete = compose_spec_sampled(path, None).expect("compose complete");
+        assert!(complete.plots[0].sample.is_none(), "{tag}: fixture check");
+        let sampled = compose_spec_sampled(path, SampleRate::from_modulus(64))
+            .unwrap_or_else(|e| panic!("{tag}: a measured ramp composes under a sample: {e}"));
+        assert!(sampled.plots[0].sample.is_some(), "{tag}: fixture check");
+
+        let scale = fill_scale(&complete);
+        match (tag, scale) {
+            ("linear", Scale::Sequential { .. })
+            | ("steps", Scale::Quantized { .. })
+            | ("log", Scale::LogSequential { .. }) => {}
+            (_, other) => panic!("{tag}: fixture check, got {other:?}"),
+        }
+        assert_eq!(scale.domain_max(), Some(5000.0), "{tag}: fixture check");
+        assert_eq!(
+            format!("{:?}", fill_scale(&sampled)),
+            format!("{scale:?}"),
+            "{tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// **A sampled outline has the complete render's ramp too**, beside a fill on a
+/// ramp of its own.
+#[test]
+fn a_sampled_dots_outline_ramp_is_the_complete_renders() {
+    let both =
+        heat_scatter(6_400, "").replace("    fill: heat\n", "    fill: spread\n    stroke: heat\n");
+    let (dir, spec) = fixture("ramp-outline", &both);
+    let path = spec.to_str().expect("utf-8 path");
+    let complete = compose_spec_sampled(path, None).expect("compose complete");
+    let sampled =
+        compose_spec_sampled(path, SampleRate::from_modulus(64)).expect("compose sampled");
+    assert!(sampled.plots[0].sample.is_some(), "fixture check");
+    for channel in [Channel::Fill, Channel::Stroke] {
+        let ramp = |composed: &Composed| format!("{:?}", composed.plots[0].scales.get(channel));
+        assert!(
+            ramp(&complete).contains("Sequential"),
+            "{}",
+            ramp(&complete)
+        );
+        assert_eq!(ramp(&sampled), ramp(&complete), "{channel:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A thinned dot layer beside a hexbin coloured by its counts opens**, and
+/// the counts' ramp is the one the hexbin draws alone: the hexbin counts every
+/// row, and the dots, which have no fill column, do not feed it.
+#[test]
+fn a_sampled_dot_layer_beside_a_hexbin_opens_with_the_hexbins_own_ramp() {
+    let dots = scatter(MEASURED_INKED_MAX + 1);
+    let hexbin = "  - mark: hexbin
+    data: { from: points }
+    x: spread
+    y: depth
+    fill: { count: }
+";
+    let both = dots.replace("plot:\n", &format!("plot:\n{hexbin}"));
+    let (dir, spec) = fixture("hexbin-dots", &both);
+    let path = spec.to_str().expect("utf-8 path");
+    let boot = Boot::open(path, Flow::Vertical, None).expect("the chart opens with no flag");
+    assert!(!boot.is_empty(), "the spec loaded no document");
+    let composed = compose_unflagged(&spec);
+    assert!(
+        composed.plots[0].sample.is_some(),
+        "the dots are past the ceiling and must be sampled"
+    );
+
+    let start = dots.find("  - mark: dot").expect("the dot layer");
+    let end = dots.find("width:").expect("the plot's keys");
+    let alone = format!("{}{hexbin}{}", &dots[..start], &dots[end..]);
+    let (alone_dir, alone_spec) = fixture("hexbin-alone", &alone);
+    let alone = compose_unflagged(&alone_spec);
+    assert!(alone.plots[0].sample.is_none(), "fixture check");
+    assert!(
+        matches!(fill_scale(&alone), Scale::Sequential { .. }),
+        "fixture check: the counts are on a ramp"
+    );
+    assert_eq!(
+        format!("{:?}", fill_scale(&composed)),
+        format!("{:?}", fill_scale(&alone))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&alone_dir);
+}
+
+/// **Sampled dots move only a ramp they are drawn on.** A hexbin keeps its own
+/// linear ramp under `colorScale: log`: dots listed after it leave that ramp
+/// alone, and dots listed before it have theirs replaced. On a linear scale the
+/// two share one ramp, which holds the dots' ends as well as the counts.
+#[test]
+fn sampled_dots_beside_a_hexbin_leave_the_ramp_the_complete_render_draws() {
+    let hexbin = "  - mark: hexbin
+    data: { from: points }
+    x: spread
+    y: depth
+    fill: { count: }
+";
+    for (tag, keys, hexbin_first, shares) in [
+        ("log-after", "colorScale: log\n", true, false),
+        ("log-before", "colorScale: log\n", false, false),
+        ("linear-after", "", true, true),
+        ("linear-before", "", false, true),
+    ] {
+        let dots = heat_scatter(6_400, keys);
+        let source = if hexbin_first {
+            dots.replace("plot:\n", &format!("plot:\n{hexbin}"))
+        } else {
+            dots.replace("    fill: heat\n", &format!("    fill: heat\n{hexbin}"))
+        };
+        let (dir, spec) = fixture(&format!("shared-{tag}"), &source);
+        let path = spec.to_str().expect("utf-8 path");
+        let complete = compose_spec_sampled(path, None).expect("compose complete");
+        assert!(
+            matches!(fill_scale(&complete), Scale::Sequential { .. })
+                && (fill_scale(&complete).domain_max() == Some(5000.0)) == shares,
+            "{tag}: fixture check, got {:?}",
+            fill_scale(&complete)
+        );
+        let sampled = compose_spec_sampled(path, SampleRate::from_modulus(64))
+            .unwrap_or_else(|e| panic!("{tag}: the sampled plot must open: {e}"));
+        assert_eq!(
+            format!("{:?}", fill_scale(&sampled)),
+            format!("{:?}", fill_scale(&complete)),
+            "{tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// **A layer coloured by text or by true and false does not disturb the ramp
+/// beside it.** Neither column is numbers, so the first layer's ends stand
+/// alone: an unmeasured layer would refuse the plot, and a boolean read as 0
+/// and 1 would start the ramp at 0, below its smallest value.
+#[test]
+fn a_sampled_layer_with_no_numbers_leaves_its_siblings_ramp_alone() {
+    for (tag, second) in [
+        ("text", "CASE WHEN heat > 60 THEN 'warm' ELSE 'cool' END"),
+        ("boolean", "heat > 60"),
+    ] {
+        let source = heat_scatter(6_400, "")
+            .replace("0.001", "10.0")
+            .replace("ELSE 1 +", "ELSE 11 +")
+            .replace(
+                "      SELECT\n",
+                &format!("      SELECT *, {second} AS other FROM (SELECT\n"),
+            )
+            .replace("AS t(i)\n", "AS t(i))\n")
+            .replace(
+                "    fill: heat\n",
+                "    fill: heat
+  - mark: dot
+    data: { from: points }
+    x: spread
+    y: depth
+    fill: other
+",
+            );
+        let (dir, spec) = fixture(&format!("beside-{tag}"), &source);
+        let path = spec.to_str().expect("utf-8 path");
+        let complete = compose_spec_sampled(path, None).expect("compose complete");
+        assert!(
+            matches!(
+                fill_scale(&complete),
+                Scale::Sequential { domain_min, domain_max, .. }
+                    if (*domain_min, *domain_max) == (10.0, 5000.0)
+            ),
+            "{tag}: fixture check, got {:?}",
+            fill_scale(&complete)
+        );
+        let sampled = compose_spec_sampled(path, SampleRate::from_modulus(64))
+            .unwrap_or_else(|e| panic!("{tag}: the sampled plot must open: {e}"));
+        assert_eq!(
+            format!("{:?}", fill_scale(&sampled)),
+            format!("{:?}", fill_scale(&complete)),
+            "{tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// **A ramp that cannot be put back is still refused, by its channel's name.**
+/// A column holding an infinite value has no pair of ends, so the complete
+/// render draws no ramp, and a sample that dropped that row would draw one; and
+/// a quantile scale's cuts are not in its ends.
+#[test]
+fn a_sampled_ramp_that_cannot_be_put_back_is_refused_by_name() {
+    let finite = heat_scatter(6_400, "colorScale: quantile\n");
+    let infinite = heat_scatter(6_400, "").replace("5000.0", "'infinity'::DOUBLE");
+    assert!(infinite.contains("infinity"), "fixture check");
+    let has_no_ramp = |scale: &Scale| matches!(scale, Scale::Linear { .. });
+    let is_quantile = |scale: &Scale| matches!(scale, Scale::Quantile { .. });
+    for (tag, source, complete_is, reason) in [
+        (
+            "infinite",
+            infinite,
+            &has_no_ramp as &dyn Fn(&Scale) -> bool,
+            "extent was not measured",
+        ),
+        ("quantile", finite, &is_quantile, "quantile"),
+    ] {
+        let (dir, spec) = fixture(&format!("refused-{tag}"), &source);
+        let path = spec.to_str().expect("utf-8 path");
+        let complete = compose_spec_sampled(path, None).expect("compose complete");
+        assert!(
+            complete_is(fill_scale(&complete)),
+            "{tag}: fixture check, got {:?}",
+            fill_scale(&complete)
+        );
+        let refusal = compose_spec_sampled(path, SampleRate::from_modulus(64))
+            .err()
+            .unwrap_or_else(|| panic!("{tag}: the sampled plot must be refused"));
+        assert!(
+            refusal.contains("fill is") && refusal.contains(reason),
+            "{tag}: {refusal}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

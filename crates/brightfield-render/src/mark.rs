@@ -4,63 +4,100 @@
 //! Each renderer consumes a `RecordBatch` + `ChannelMap` + `ScaleSet` and
 //! produces Vello scene fragments (fill/stroke operations).
 
-use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray};
+use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray, UInt32Array};
+use arrow::compute::take_record_batch;
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::NumberOrColumn;
 use brightfield_spec::vocab::MarkKind;
 use kurbo::{Line, Rect};
 use peniko::Color;
 use vello::Scene;
 
-use crate::channel::{Channel, ChannelMap};
+use crate::channel::{Channel, ChannelMap, OpacityRanges};
 use crate::ink::ChartInk;
+use crate::layout::Insets;
 use crate::scale::{
     apply_colour_override, ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 
 mod area;
+mod arrow_mark;
 mod bar;
 mod cell;
 mod contour;
+mod delaunay;
 mod density;
 mod dot;
+mod drawn;
+mod frame;
 mod geo;
+mod globe;
 mod heatmap;
 mod hexbin;
 mod hexgrid;
+mod image;
 mod line;
+mod link;
+mod outline;
+mod pixel_grid;
 mod projection;
 mod raster;
 mod rect;
 mod regression;
 mod rule;
+mod series;
+mod specialist;
 mod text;
+mod tick;
+mod vector;
+mod waffle;
 
+pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
+pub use arrow_mark::ArrowRenderer;
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
-pub use cell::CellRenderer;
+pub use brightfield_spec::vocab::is_picture_address;
+pub use cell::{CellAxis, CellRenderer};
 pub use contour::ContourRenderer;
+pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::DotRenderer;
+pub use drawn::{band_keys, elements, row_points};
+pub use frame::FrameRenderer;
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
 };
+pub(crate) use globe::fit_globe;
+pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer};
 pub use heatmap::HeatmapRenderer;
 pub use hexbin::HexbinRenderer;
 pub use hexgrid::HexgridRenderer;
+pub use image::{picture_sources, Fit, ImageRenderer, Picture, Pictures};
 pub use line::{LineAxis, LineRenderer};
+pub use link::LinkRenderer;
+pub(crate) use pixel_grid::grid_end_field;
+pub use pixel_grid::{density_grids, DensityGrid, PixelGridRenderer};
 pub use projection::{Projection, MERCATOR_CLIP_LAT};
 pub use raster::RasterRenderer;
 pub use rect::{RectKind, RectRenderer};
 pub use regression::RegressionRenderer;
 pub use rule::{RuleAxis, RuleRenderer};
+pub use specialist::{is_specialist, Colouring, SpecialistOptions};
 pub use text::TextRenderer;
+pub use tick::{TickAxis, TickRenderer};
+pub use vector::{
+    hexagon, length_unit, vector_placement, HexagonRenderer, VectorRenderer, VectorShape,
+};
+pub use waffle::{waffle_outline, WaffleGrid, WaffleRenderer};
 
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
 use hexgrid::DEFAULT_HEX_BIN_WIDTH;
+pub use outline::mark_is_filled;
+use outline::RampedStroke;
 pub(crate) use text::{column_as_labels, number_labels};
 
 /// The `otherwise` override a highlight applies to its NON-matching
@@ -413,6 +450,26 @@ pub trait MarkRenderer {
         None
     }
 
+    /// The colour channels this mark builds a ramp under when the channel names
+    /// a number column: `stroke` for a line, and `fill` and `stroke` for a dot or a
+    /// vector. Empty for a mark that takes no ramp from its own columns, whose
+    /// numbers therefore do not move the ends of a ramp it shares a plot with.
+    ///
+    /// A sampled plot asks it to know which ramps its sampled marks feed
+    /// ([`crate::scene::complete_ramps`]).
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[]
+    }
+
+    /// How far, in pixels, this mark's drawing reaches past the place its row
+    /// stands at, on each side it is moved towards. The plot's inset keeps that
+    /// room at each end of a continuous axis, so the figure over the tallest bar
+    /// is inside the frame the marks are clipped at. Zero for a mark drawn where
+    /// its row stands, which the default inset has room for.
+    fn reach(&self, _batch: &RecordBatch, _channel_map: &ChannelMap) -> Insets {
+        Insets::default()
+    }
+
     /// Contribute positional scales this mark needs but that generic column
     /// inference can't supply from the executed batch. The scene builders call
     /// this once per mark after `infer_scales`/`infer_scales_multi`, before
@@ -450,6 +507,30 @@ pub trait MarkRenderer {
     fn suppresses_frame(&self, _channel_map: &ChannelMap) -> bool {
         false
     }
+
+    /// Whether this mark's geometry is clipped to the plot's inner area.
+    /// Defaults to `true`. `FrameRenderer` returns `false` so its border along
+    /// the plot edges is not cut in half by the mark clip.
+    fn clips_to_plot(&self) -> bool {
+        true
+    }
+
+    /// Which part of the globe this mark draws, for the two that draw one. The
+    /// plot that holds it shows the projection's whole frame
+    /// ([`globe_frame`]), and a [`GlobeMark::Graticule`] takes the place of the
+    /// graticule a projected plot draws by itself.
+    fn globe(&self) -> Option<GlobeMark> {
+        None
+    }
+}
+
+/// The marks drawn from a projection alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobeMark {
+    /// `sphere`: the outline of the globe.
+    Outline,
+    /// `graticule`: its lines of longitude and latitude.
+    Graticule,
 }
 
 /// The channel whose value-axis domain must include zero for `kind`
@@ -461,8 +542,8 @@ pub trait MarkRenderer {
 #[must_use]
 pub fn zero_baseline_channel_for(kind: MarkKind) -> Option<Channel> {
     match kind {
-        MarkKind::BarY | MarkKind::AreaY | MarkKind::RectY => Some(Channel::Y),
-        MarkKind::BarX | MarkKind::AreaX | MarkKind::RectX => Some(Channel::X),
+        MarkKind::BarY | MarkKind::WaffleY | MarkKind::AreaY | MarkKind::RectY => Some(Channel::Y),
+        MarkKind::BarX | MarkKind::WaffleX | MarkKind::AreaX | MarkKind::RectX => Some(Channel::X),
         _ => None,
     }
 }
@@ -614,6 +695,13 @@ const DENSITY_COUNT_COL: &str = "__bf_count";
 pub(crate) fn column_as_f64(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<f64>>> {
     let idx = batch.schema().index_of(col_name).ok()?;
     array_as_f64(batch.column(idx).as_ref())
+}
+
+/// Whether a mark can build a colour ramp from this column: the renderer reads
+/// it as numbers, so a text or boolean column is `false` and feeds no ramp.
+#[must_use]
+pub fn feeds_colour_ramp(batch: &RecordBatch, col_name: &str) -> bool {
+    column_as_f64(batch, col_name).is_some()
 }
 
 /// [`column_as_f64`] over an array already in hand.
@@ -1023,8 +1111,7 @@ impl<'a> FillColour<'a> {
 /// `fill`, then [`ChartInk::mark_default`].
 ///
 /// This is the *whole* colour story for the marks that draw one shape in one
-/// colour and have no per-row colour path at all: line, rule, contour, the 1-D
-/// density band. Each of those hard-coded [`ChartInk::mark_default`] before, which is
+/// colour and have no per-row colour path at all: line, rule and contour. Each of those hard-coded [`ChartInk::mark_default`] before, which is
 /// correct only for a spec that names no colour — and silently wrong for one
 /// that does.
 ///
@@ -1090,7 +1177,7 @@ fn deemphasise(colour: Color, style: &HighlightStyle) -> Color {
 }
 
 /// Multiply a colour's alpha channel by `factor` (clamped to `[0, 1]`).
-fn scale_alpha(colour: Color, factor: f32) -> Color {
+pub(crate) fn scale_alpha(colour: Color, factor: f32) -> Color {
     let [r, g, b, a] = colour.components;
     Color::new([r, g, b, a * factor.clamp(0.0, 1.0)])
 }
@@ -1113,42 +1200,388 @@ fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
     })
 }
 
-/// `channel_map` with the range of its opacity column over `batch` held, for a
-/// layer whose rows are drawn a panel at a time.
-pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
-    let mut held = channel_map.clone();
-    if let Some(range) = channel_map
-        .opacity_column()
-        .and_then(|col| column_as_f64(batch, col))
-        .and_then(|raw| opacity_range(&raw))
-    {
-        held.set_opacity_range(range);
+/// The two values a column of opacities is clear and solid at on a plot whose
+/// opacity scale is `scale` and writes no `opacityDomain`, read from `raw`, the
+/// column's values: [`opacity_range`], and for a scale that runs along the
+/// logarithm the smallest value above zero and the largest, as a colour scale
+/// on the logarithm reads its ends. With no value above zero there is no
+/// logarithm to run along, and the ends are [`opacity_range`]'s.
+fn opacity_ends(scale: &crate::opacity::OpacityScale, raw: &[Option<f64>]) -> Option<(f64, f64)> {
+    if scale.is_log() {
+        let positive = raw
+            .iter()
+            .flatten()
+            .filter(|v| v.is_finite() && **v > 0.0)
+            .fold(None, |held: Option<(f64, f64)>, &v| {
+                let (min, max) = held.unwrap_or((v, v));
+                Some((min.min(v), max.max(v)))
+            });
+        if positive.is_some() {
+            return positive;
+        }
     }
+    opacity_range(raw)
+}
+
+/// `channel_map` with the range of each opacity column over `batch` held, for a
+/// layer whose rows are drawn a panel at a time or narrowed by a mark filter.
+/// Preserves any range already held on `channel_map` (such as a faceted plot's
+/// full-batch range when filtering a single panel).
+pub(crate) fn hold_opacity_ranges(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
+    let range = |column: Option<&str>| {
+        opacity_ends(channel_map.opacity_scale(), &column_as_f64(batch, column?)?)
+    };
+    let option = |option: &Option<NumberOrColumn>| range(option.as_ref()?.column());
+    let style = channel_map.style();
+    let held = channel_map.opacity_ranges();
+    let ranges = OpacityRanges {
+        all: held.all.or_else(|| range(channel_map.opacity_column())),
+        fill: held.fill.or_else(|| option(&style.fill_opacity)),
+        stroke: held.stroke.or_else(|| option(&style.stroke_opacity)),
+    };
+    let mut held = channel_map.clone();
+    held.set_opacity_ranges(ranges);
+    held.specialist_mut().hold_length(batch);
     held
+}
+
+/// The column a legend over the opacity of `channel_map`'s mark reads, with the
+/// range the map holds for it: the mark's `opacity:` column, or failing one its
+/// `fillOpacity:` column, or failing that its `strokeOpacity:` column. The
+/// three are drawn through the plot's one opacity scale.
+#[must_use]
+pub fn opacity_legend_column(channel_map: &ChannelMap) -> Option<(&str, Option<(f64, f64)>)> {
+    let style = channel_map.style();
+    let held = channel_map.opacity_ranges();
+    let fill = style.fill_opacity.as_ref().and_then(NumberOrColumn::column);
+    let stroke = style
+        .stroke_opacity
+        .as_ref()
+        .and_then(NumberOrColumn::column);
+    None.or_else(|| Some((channel_map.opacity_column()?, held.all)))
+        .or_else(|| Some((fill?, held.fill)))
+        .or_else(|| Some((stroke?, held.stroke)))
+}
+
+/// The two values the opacity column of `channel_map`
+/// ([`opacity_legend_column`]) is clear and solid at over `batch`, as a mark
+/// drawn from them reads it: the range the map holds, or the one its rows
+/// give. `None` for a mark with no opacity column, or one that holds no
+/// number. What a legend over the plot's opacity shows.
+#[must_use]
+pub fn opacity_extent(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<(f64, f64)> {
+    let (column, held) = opacity_legend_column(channel_map)?;
+    held.or_else(|| {
+        column_as_f64(batch, column).and_then(|raw| opacity_ends(channel_map.opacity_scale(), &raw))
+    })
+}
+
+/// How solid each row of `batch` is drawn by the opacity column of
+/// `channel_map` ([`opacity_legend_column`]), 0 to 1: the factor a renderer
+/// multiplies a row's alpha by. A row with no number has `None` and is drawn
+/// clear. `None` for a mark with no opacity column, or one that does not read
+/// as numbers.
+#[must_use]
+pub fn opacity_alphas(channel_map: &ChannelMap, batch: &RecordBatch) -> Option<Vec<Option<f32>>> {
+    let (column, held) = opacity_legend_column(channel_map)?;
+    match MarkOpacity::of_column(column, held, channel_map.opacity_scale(), batch) {
+        MarkOpacity::Column(alphas) => Some(alphas),
+        MarkOpacity::None | MarkOpacity::Constant(_) => None,
+    }
+}
+
+/// The different values `column` holds over `batch`, as text. Text, and true
+/// or false written as `true` and `false`, is in the order a colour scale
+/// lists its categories ([`crate::scale::order_categories`]), dates are oldest
+/// first, and numbers are lowest first, each written as a `symbolDomain` entry
+/// of that value is (`4` for a whole number, `4.5` otherwise). `None` when the
+/// batch has no such column, or the column is of another kind.
+///
+/// A column of text is read in place, so a name is copied once however many
+/// rows hold it.
+#[must_use]
+pub fn distinct_categories(batch: &RecordBatch, column: &str) -> Option<Vec<String>> {
+    use std::collections::BTreeSet;
+    let col = batch.column(batch.schema().index_of(column).ok()?);
+    match col.data_type() {
+        DataType::Utf8 => {
+            let text = col.as_any().downcast_ref::<StringArray>()?;
+            let distinct: BTreeSet<&str> = text.iter().flatten().collect();
+            let mut names: Vec<String> = distinct.into_iter().map(str::to_string).collect();
+            crate::scale::order_categories(&mut names);
+            Some(names)
+        }
+        DataType::Boolean => {
+            let flags = col.as_any().downcast_ref::<arrow::array::BooleanArray>()?;
+            let distinct: BTreeSet<bool> = flags.iter().flatten().collect();
+            let mut names: Vec<String> = distinct.into_iter().map(|b| b.to_string()).collect();
+            crate::scale::order_categories(&mut names);
+            Some(names)
+        }
+        DataType::Date32 => {
+            let days = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+            let distinct: BTreeSet<i32> = days.iter().flatten().collect();
+            Some(crate::scale::sorted_day_categories(distinct))
+        }
+        _ => {
+            // Adding zero folds a negative zero into zero.
+            let mut values: Vec<f64> = array_as_f64(col.as_ref())?
+                .into_iter()
+                .flatten()
+                .filter(|v| v.is_finite())
+                .map(|v| v + 0.0)
+                .collect();
+            values.sort_by(f64::total_cmp);
+            values.dedup();
+            Some(values.into_iter().map(|v| v.to_string()).collect())
+        }
+    }
+}
+
+/// Outcome of applying a mark's own `filter:` column to a batch before drawing.
+pub(crate) enum MarkFilterRows<'a> {
+    /// No `filter:` option (or every row passed); draw `batch` as-is.
+    Unfiltered,
+    /// The `filter:` column is absent from `batch`; draw nothing.
+    MissingColumn(&'a str),
+    /// Subset of rows where the `filter:` column is truthy, paired with each
+    /// kept row's original index in `batch`.
+    Filtered {
+        batch: RecordBatch,
+        rows: Vec<usize>,
+    },
+}
+
+/// Per-row Observable Plot truthiness of `column` in `batch`, or `None` when
+/// `batch` has no column by that name.
+///
+/// Matches JavaScript `Boolean(v)` semantics used by Observable Plot's `filter`
+/// channel: `null`, `false`, `0`, `-0.0`, `NaN`, and `""` are falsy; all other
+/// non-null values are truthy.
+pub(crate) fn row_filter_mask(batch: &RecordBatch, column: &str) -> Option<Vec<bool>> {
+    let idx = batch.schema().index_of(column).ok()?;
+    Some(array_truthiness(batch.column(idx).as_ref()))
+}
+
+fn array_truthiness(col: &dyn Array) -> Vec<bool> {
+    use arrow::array::{
+        BooleanArray, Decimal128Array, Decimal256Array, Float32Array, Int16Array, Int32Array,
+        Int64Array, Int8Array, LargeStringArray, StringViewArray, UInt16Array, UInt32Array,
+        UInt64Array, UInt8Array,
+    };
+
+    let len = col.len();
+    macro_rules! truthy {
+        ($ty:ty, $pred:expr) => {{
+            if let Some(arr) = col.as_any().downcast_ref::<$ty>() {
+                return (0..len)
+                    .map(|i| !arr.is_null(i) && ($pred)(arr.value(i)))
+                    .collect();
+            }
+        }};
+    }
+    match col.data_type() {
+        DataType::Null => vec![false; len],
+        DataType::Boolean => {
+            truthy!(BooleanArray, |v: bool| v);
+            vec![false; len]
+        }
+        DataType::Int8 => {
+            truthy!(Int8Array, |v: i8| v != 0);
+            vec![false; len]
+        }
+        DataType::Int16 => {
+            truthy!(Int16Array, |v: i16| v != 0);
+            vec![false; len]
+        }
+        DataType::Int32 => {
+            truthy!(Int32Array, |v: i32| v != 0);
+            vec![false; len]
+        }
+        DataType::Int64 => {
+            truthy!(Int64Array, |v: i64| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt8 => {
+            truthy!(UInt8Array, |v: u8| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt16 => {
+            truthy!(UInt16Array, |v: u16| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt32 => {
+            truthy!(UInt32Array, |v: u32| v != 0);
+            vec![false; len]
+        }
+        DataType::UInt64 => {
+            truthy!(UInt64Array, |v: u64| v != 0);
+            vec![false; len]
+        }
+        DataType::Float16 => {
+            if let Ok(casted) = arrow::compute::cast(col, &DataType::Float64) {
+                array_truthiness(casted.as_ref())
+            } else {
+                (0..len).map(|i| !col.is_null(i)).collect()
+            }
+        }
+        DataType::Float32 => {
+            truthy!(Float32Array, |v: f32| v != 0.0 && !v.is_nan());
+            vec![false; len]
+        }
+        DataType::Float64 => {
+            truthy!(Float64Array, |v: f64| v != 0.0 && !v.is_nan());
+            vec![false; len]
+        }
+        DataType::Decimal128(_, _) => {
+            truthy!(Decimal128Array, |v: i128| v != 0);
+            vec![false; len]
+        }
+        DataType::Decimal256(_, _) => {
+            truthy!(Decimal256Array, |v: arrow::datatypes::i256| {
+                v != arrow::datatypes::i256::ZERO
+            });
+            vec![false; len]
+        }
+        DataType::Utf8 => {
+            truthy!(StringArray, |v: &str| !v.is_empty());
+            vec![false; len]
+        }
+        DataType::LargeUtf8 => {
+            truthy!(LargeStringArray, |v: &str| !v.is_empty());
+            vec![false; len]
+        }
+        DataType::Utf8View => {
+            truthy!(StringViewArray, |v: &str| !v.is_empty());
+            vec![false; len]
+        }
+        DataType::Dictionary(_, value_type) => {
+            if let Ok(casted) = arrow::compute::cast(col, value_type) {
+                array_truthiness(casted.as_ref())
+            } else {
+                (0..len).map(|i| !col.is_null(i)).collect()
+            }
+        }
+        _ => (0..len).map(|i| !col.is_null(i)).collect(),
+    }
+}
+
+/// Whether `batch` has at least one row that passes `channel_map`'s own
+/// `filter:` option (using the same predicate `render_entry` draws with).
+/// Returns `false` for an empty batch, a missing filter column, or a filter
+/// that evaluates falsy on every row.
+#[must_use]
+pub fn mark_draws_any_row(batch: &RecordBatch, channel_map: &ChannelMap) -> bool {
+    if batch.num_rows() == 0 {
+        return false;
+    }
+    match filter_rows_for_mark(batch, channel_map) {
+        MarkFilterRows::Unfiltered => true,
+        MarkFilterRows::MissingColumn(_) => false,
+        MarkFilterRows::Filtered { rows, .. } => !rows.is_empty(),
+    }
+}
+
+/// Filter `batch` to the rows passing `channel_map`'s own `filter:` column,
+/// keeping the original row indices for highlight remapping and element picking.
+pub(crate) fn filter_rows_for_mark<'a>(
+    batch: &'a RecordBatch,
+    channel_map: &'a ChannelMap,
+) -> MarkFilterRows<'a> {
+    let Some(col) = channel_map.filter_column() else {
+        return MarkFilterRows::Unfiltered;
+    };
+    let Some(mask) = row_filter_mask(batch, col) else {
+        return MarkFilterRows::MissingColumn(col);
+    };
+    let rows: Vec<usize> = mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &keep)| keep.then_some(i))
+        .collect();
+    if rows.len() == batch.num_rows() {
+        return MarkFilterRows::Unfiltered;
+    }
+    if rows.is_empty() {
+        return MarkFilterRows::Filtered {
+            batch: RecordBatch::new_empty(batch.schema()),
+            rows,
+        };
+    }
+    let indices = UInt32Array::from_iter_values(rows.iter().map(|&i| i as u32));
+    match take_record_batch(batch, &indices) {
+        Ok(filtered) => MarkFilterRows::Filtered {
+            batch: filtered,
+            rows,
+        },
+        Err(_) => MarkFilterRows::MissingColumn(col),
+    }
 }
 
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
 /// per-row numeric data column mapped to `[0, 1]`.
-enum MarkOpacity {
+pub(crate) enum MarkOpacity {
     None,
     Constant(f32),
     Column(Vec<Option<f32>>),
 }
 
 impl MarkOpacity {
-    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(crate) fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         if let Some(op) = channel_map.opacity() {
             return Self::Constant(op.clamp(0.0, 1.0) as f32);
         }
-        let Some(col) = channel_map.opacity_column() else {
-            return Self::None;
-        };
+        channel_map.opacity_column().map_or(Self::None, |col| {
+            Self::of_column(
+                col,
+                channel_map.opacity_ranges().all,
+                channel_map.opacity_scale(),
+                batch,
+            )
+        })
+    }
+
+    /// [`Self::of`] for `fillOpacity:` or `strokeOpacity:`. `range` is the one
+    /// its column is held to, if it is held to one, and `scale` the plot's
+    /// opacity scale, which the three options share.
+    pub(crate) fn of_option(
+        option: Option<&NumberOrColumn>,
+        range: Option<(f64, f64)>,
+        scale: &crate::opacity::OpacityScale,
+        batch: &RecordBatch,
+    ) -> Self {
+        match option {
+            None => Self::None,
+            Some(NumberOrColumn::Number(op)) => Self::Constant(op.clamp(0.0, 1.0) as f32),
+            Some(NumberOrColumn::Column(col)) => Self::of_column(col, range, scale, batch),
+        }
+    }
+
+    fn of_column(
+        col: &str,
+        range: Option<(f64, f64)>,
+        written: &crate::opacity::OpacityScale,
+        batch: &RecordBatch,
+    ) -> Self {
         let Some(raw) = column_as_f64(batch, col) else {
             return Self::None;
         };
-        let Some((lo, hi)) = channel_map.opacity_range().or_else(|| opacity_range(&raw)) else {
+        let Some((lo, hi)) = range.or_else(|| opacity_ends(written, &raw)) else {
             return Self::Column(vec![None; raw.len()]);
         };
+        // A plot that writes opacities or a form of its own for the scale is
+        // read through that scale, which its legend is drawn from too.
+        if !written.is_plain() {
+            let scale = written.over((lo, hi), [0.0, 0.0, 0.0, 1.0]);
+            return Self::Column(
+                raw.into_iter()
+                    .map(|v| {
+                        v.filter(|x| x.is_finite())
+                            .map(|x| scale.map_continuous(x)[3])
+                    })
+                    .collect(),
+            );
+        }
         let span = hi - lo;
         Self::Column(
             raw.into_iter()
@@ -1165,7 +1598,7 @@ impl MarkOpacity {
         )
     }
 
-    fn apply(&self, colour: Color, row: usize) -> Color {
+    pub(crate) fn apply(&self, colour: Color, row: usize) -> Color {
         match self {
             Self::None => colour,
             Self::Constant(op) => scale_alpha(colour, *op),
@@ -1175,30 +1608,128 @@ impl MarkOpacity {
             }
         }
     }
-
-    fn apply_uniform(&self, colour: Color) -> Color {
-        match self {
-            Self::None => colour,
-            Self::Constant(op) => scale_alpha(colour, *op),
-            Self::Column(vals) => {
-                let op = vals.first().copied().flatten().unwrap_or(1.0);
-                scale_alpha(colour, op)
-            }
-        }
-    }
 }
 
-/// Order a rectangle's edges and apply `inset` pixels on every side (shrinking
-/// for positive inset, expanding for negative). Returns `None` when either
-/// dimension collapses to non-positive extent.
+/// Resolve `(left, top, right, bottom)` pixel insets from `channel_map`.
+pub(super) fn mark_side_insets(channel_map: &ChannelMap) -> (f64, f64, f64, f64) {
+    channel_map
+        .style()
+        .side_insets(channel_map.inset().unwrap_or(0.0))
+}
+
+/// Resolve `(rx, ry)` corner radii from `channel_map`.
+pub(super) fn rect_radii(channel_map: &ChannelMap) -> (Option<f64>, Option<f64>) {
+    let style = channel_map.style();
+    (style.rx, style.ry)
+}
+
+/// Order a rectangle's edges and apply `(left, top, right, bottom)` pixel
+/// insets (shrinking for positive inset, expanding for negative). Returns
+/// `None` when either dimension collapses to non-positive extent.
 #[allow(clippy::float_equality_without_abs)]
-fn inset_rect(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64) -> Option<Rect> {
-    let (left, right) = (x0.min(x1) + inset, x0.max(x1) - inset);
-    let (top, bottom) = (y0.min(y1) + inset, y0.max(y1) - inset);
+pub(super) fn inset_rect_sides(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    (left_in, top_in, right_in, bottom_in): (f64, f64, f64, f64),
+) -> Option<Rect> {
+    let (left, right) = (x0.min(x1) + left_in, x0.max(x1) - right_in);
+    let (top, bottom) = (y0.min(y1) + top_in, y0.max(y1) - bottom_in);
     if (right - left) < f64::EPSILON || (bottom - top) < f64::EPSILON {
         return None;
     }
     Some(Rect::new(left, top, right, bottom))
+}
+
+/// Resolve SVG-style `(rx, ry)` corner radii clamped to `rect`'s half-extents.
+/// Returns `None` when no positive rounding applies.
+fn resolved_radii(rect: Rect, rx: Option<f64>, ry: Option<f64>) -> Option<(f64, f64)> {
+    let (rx, ry) = match (rx, ry) {
+        (None, None) => return None,
+        (Some(r), None) | (None, Some(r)) => (r, r),
+        (Some(rx), Some(ry)) => (rx, ry),
+    };
+    let rx = rx.clamp(0.0, rect.width() / 2.0);
+    let ry = ry.clamp(0.0, rect.height() / 2.0);
+    (rx > 0.0 && ry > 0.0).then_some((rx, ry))
+}
+
+/// Build an elliptical rounded-rectangle path when `rx != ry`.
+fn elliptical_rounded_rect(rect: Rect, rx: f64, ry: f64) -> kurbo::BezPath {
+    use kurbo::{Affine, RoundedRect, RoundedRectRadii, Shape};
+    let stretch = ry / rx;
+    let flat = Rect::new(rect.x0, rect.y0 / stretch, rect.x1, rect.y1 / stretch);
+    let round = RoundedRect::from_rect(flat, RoundedRectRadii::from_single_radius(rx));
+    Affine::scale_non_uniform(1.0, stretch) * round.to_path(0.05)
+}
+
+/// Paint `rect` through `paint.draw`, applying corner rounding when `rx`/`ry`
+/// are positive and painting `rect` directly otherwise.
+pub(super) fn draw_rect_shape(
+    paint: &crate::paint::Paint,
+    scene: &mut Scene,
+    row: usize,
+    rect: Rect,
+    (rx, ry): (Option<f64>, Option<f64>),
+    (fill, stroke): (Option<Color>, Option<Color>),
+) {
+    match resolved_radii(rect, rx, ry) {
+        None => paint.draw(scene, row, &rect, fill, stroke),
+        Some((rx, ry)) if (rx - ry).abs() < 1e-9 => {
+            let round = kurbo::RoundedRect::from_rect(
+                rect,
+                kurbo::RoundedRectRadii::from_single_radius(rx),
+            );
+            paint.draw(scene, row, &round, fill, stroke);
+        }
+        Some((rx, ry)) => {
+            let path = elliptical_rounded_rect(rect, rx, ry);
+            paint.draw(scene, row, &path, fill, stroke);
+        }
+    }
+}
+
+/// Paint `rect` through `paint.draw_inked`, applying corner rounding when
+/// `rx`/`ry` are positive and painting `rect` directly otherwise.
+pub(super) fn draw_rect_inked(
+    paint: &crate::paint::Paint,
+    scene: &mut Scene,
+    rect: Rect,
+    (rx, ry): (Option<f64>, Option<f64>),
+    fill: Option<Color>,
+    stroke: Option<(Color, f64)>,
+) {
+    match resolved_radii(rect, rx, ry) {
+        None => paint.draw_inked(scene, &rect, fill, stroke),
+        Some((rx, ry)) if (rx - ry).abs() < 1e-9 => {
+            let round = kurbo::RoundedRect::from_rect(
+                rect,
+                kurbo::RoundedRectRadii::from_single_radius(rx),
+            );
+            paint.draw_inked(scene, &round, fill, stroke);
+        }
+        Some((rx, ry)) => {
+            let path = elliptical_rounded_rect(rect, rx, ry);
+            paint.draw_inked(scene, &path, fill, stroke);
+        }
+    }
+}
+
+/// Outline of `rect` for pointer picking, matching [`draw_rect_shape`].
+pub(super) fn rounded_rect_outline(
+    rect: Rect,
+    (rx, ry): (Option<f64>, Option<f64>),
+) -> crate::pick::Outline {
+    match resolved_radii(rect, rx, ry) {
+        None => crate::pick::Outline::Box(rect),
+        Some((rx, ry)) if (rx - ry).abs() < 1e-9 => {
+            use kurbo::{RoundedRect, RoundedRectRadii, Shape};
+            let round = RoundedRect::from_rect(rect, RoundedRectRadii::from_single_radius(rx));
+            crate::pick::Outline::Filled(round.to_path(0.05))
+        }
+        Some((rx, ry)) => crate::pick::Outline::Filled(elliptical_rounded_rect(rect, rx, ry)),
+    }
 }
 
 /// Resolved `stroke` colour source for one batch — checks the `stroke` channel
@@ -1275,13 +1806,11 @@ impl<'a> StrokeColour<'a> {
 /// TODO(card-runtime-reactivity): downstream registry will own per-mark
 /// lifecycle and re-render policy; for now this is a stateless lookup.
 pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
-    vec![
+    let mut renderers: Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> = vec![
         (MarkKind::Dot, Box::new(DotRenderer::default())),
         (MarkKind::DotX, Box::new(DotRenderer::default())),
         (MarkKind::DotY, Box::new(DotRenderer::default())),
         (MarkKind::Circle, Box::new(DotRenderer::default())),
-        (MarkKind::BarX, Box::new(BarRenderer { axis: BarAxis::X })),
-        (MarkKind::BarY, Box::new(BarRenderer { axis: BarAxis::Y })),
         (
             MarkKind::Line,
             Box::new(LineRenderer {
@@ -1303,34 +1832,6 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
                 scheme: Default::default(),
             }),
         ),
-        (
-            MarkKind::AreaY,
-            Box::new(AreaRenderer { axis: AreaAxis::Y }),
-        ),
-        (
-            MarkKind::AreaX,
-            Box::new(AreaRenderer { axis: AreaAxis::X }),
-        ),
-        (
-            MarkKind::RuleX,
-            Box::new(RuleRenderer { axis: RuleAxis::X }),
-        ),
-        (
-            MarkKind::RuleY,
-            Box::new(RuleRenderer { axis: RuleAxis::Y }),
-        ),
-        (
-            MarkKind::Rect,
-            Box::new(RectRenderer { kind: RectKind::Xy }),
-        ),
-        (
-            MarkKind::RectX,
-            Box::new(RectRenderer { kind: RectKind::X }),
-        ),
-        (
-            MarkKind::RectY,
-            Box::new(RectRenderer { kind: RectKind::Y }),
-        ),
         (MarkKind::Text, Box::new(TextRenderer)),
         (
             MarkKind::DensityX,
@@ -1348,9 +1849,24 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         (MarkKind::Raster, Box::new(RasterRenderer::default())),
         (MarkKind::Heatmap, Box::new(HeatmapRenderer::default())),
         (MarkKind::Cell, Box::new(CellRenderer::default())),
+        (
+            MarkKind::CellX,
+            Box::new(CellRenderer {
+                axis: CellAxis::X,
+                scheme: Default::default(),
+            }),
+        ),
+        (
+            MarkKind::CellY,
+            Box::new(CellRenderer {
+                axis: CellAxis::Y,
+                scheme: Default::default(),
+            }),
+        ),
         (MarkKind::Contour, Box::new(ContourRenderer::default())),
         (MarkKind::Hexbin, Box::new(HexbinRenderer::default())),
         (MarkKind::Hexgrid, Box::new(HexgridRenderer::default())),
+        (MarkKind::Frame, Box::new(FrameRenderer)),
         (
             MarkKind::RegressionY,
             Box::new(RegressionRenderer::default()),
@@ -1363,7 +1879,108 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         // the mark's `ChannelMap`, so the registry default carries that
         // behaviour and the colour scheme is what `configured_renderer` adds.
         (MarkKind::Geo, Box::new(GeoRenderer::default())),
-    ]
+    ];
+    renderers.extend(SHAPES.into_iter().filter_map(|kind| {
+        shape_renderer(kind, SequentialScheme::default()).map(|renderer| (kind, renderer))
+    }));
+    renderers.extend(specialist_renderers(Colouring::default()));
+    renderers
+}
+
+/// The specialist marks' renderers, in the plot's colours.
+fn specialist_renderers(
+    colouring: Colouring,
+) -> impl Iterator<Item = (MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
+    MarkKind::all()
+        .iter()
+        .filter_map(move |&kind| Some((kind, specialist_renderer(kind, colouring)?)))
+}
+
+/// The renderer of a specialist mark, or `None` for any other kind.
+fn specialist_renderer(
+    kind: MarkKind,
+    colouring: Colouring,
+) -> Option<Box<dyn MarkRenderer + Send + Sync>> {
+    let delaunay = |kind| {
+        Some(Box::new(DelaunayRenderer { kind, colouring }) as Box<dyn MarkRenderer + Send + Sync>)
+    };
+    match kind {
+        MarkKind::WaffleX => Some(Box::new(WaffleRenderer {
+            axis: BarAxis::X,
+            colouring,
+        })),
+        MarkKind::WaffleY => Some(Box::new(WaffleRenderer {
+            axis: BarAxis::Y,
+            colouring,
+        })),
+        MarkKind::Vector | MarkKind::VectorX | MarkKind::VectorY | MarkKind::Spike => {
+            Some(Box::new(VectorRenderer {
+                spike: kind == MarkKind::Spike,
+                colouring,
+            }))
+        }
+        MarkKind::Hexagon => Some(Box::new(HexagonRenderer { colouring })),
+        MarkKind::Image => Some(Box::new(ImageRenderer)),
+        MarkKind::Sphere | MarkKind::Graticule => Some(Box::new(GlobeRenderer {
+            graticule: kind == MarkKind::Graticule,
+        })),
+        MarkKind::DenseLine | MarkKind::RasterTile => {
+            Some(Box::new(PixelGridRenderer { colouring }))
+        }
+        MarkKind::Voronoi => delaunay(DelaunayKind::Voronoi),
+        MarkKind::VoronoiMesh => delaunay(DelaunayKind::VoronoiMesh),
+        MarkKind::DelaunayMesh => delaunay(DelaunayKind::DelaunayMesh),
+        MarkKind::DelaunayLink => delaunay(DelaunayKind::DelaunayLink),
+        MarkKind::Hull => delaunay(DelaunayKind::Hull),
+        _ => None,
+    }
+}
+
+/// The marks [`shape_renderer`] draws.
+const SHAPES: [MarkKind; 13] = [
+    MarkKind::BarX,
+    MarkKind::BarY,
+    MarkKind::AreaY,
+    MarkKind::AreaX,
+    MarkKind::RuleX,
+    MarkKind::RuleY,
+    MarkKind::TickX,
+    MarkKind::TickY,
+    MarkKind::Link,
+    MarkKind::Arrow,
+    MarkKind::Rect,
+    MarkKind::RectX,
+    MarkKind::RectY,
+];
+
+/// The renderer of a bar, an area, a rule, a tick, a link, an arrow or a rect,
+/// whose number `stroke` column is coloured on a ramp in `scheme`. `None` for
+/// any other mark.
+fn shape_renderer(
+    kind: MarkKind,
+    scheme: SequentialScheme,
+) -> Option<Box<dyn MarkRenderer + Send + Sync>> {
+    let bar = |axis| RampedStroke::boxed(BarRenderer { axis }, scheme);
+    let area = |axis| RampedStroke::boxed(AreaRenderer { axis }, scheme);
+    let rule = |axis| RampedStroke::boxed(RuleRenderer { axis }, scheme);
+    let tick = |axis| RampedStroke::boxed(TickRenderer { axis }, scheme);
+    let rect = |kind| RampedStroke::boxed(RectRenderer { kind }, scheme);
+    Some(match kind {
+        MarkKind::BarX => bar(BarAxis::X),
+        MarkKind::BarY => bar(BarAxis::Y),
+        MarkKind::AreaY => area(AreaAxis::Y),
+        MarkKind::AreaX => area(AreaAxis::X),
+        MarkKind::RuleX => rule(RuleAxis::X),
+        MarkKind::RuleY => rule(RuleAxis::Y),
+        MarkKind::TickX => tick(TickAxis::X),
+        MarkKind::TickY => tick(TickAxis::Y),
+        MarkKind::Link => RampedStroke::boxed(LinkRenderer, scheme),
+        MarkKind::Arrow => RampedStroke::boxed(ArrowRenderer, scheme),
+        MarkKind::Rect => rect(RectKind::Xy),
+        MarkKind::RectX => rect(RectKind::X),
+        MarkKind::RectY => rect(RectKind::Y),
+        _ => return None,
+    })
 }
 
 /// Build the scheme/attribute-configured renderer for a ramp-fill or contour
@@ -1372,8 +1989,8 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
 ///
 /// The ONE construction site both the app's first render and the cross-filter
 /// coordinator's live rebuild dispatch through (renderer seam):
-/// raster/heatmap/cell/hexbin and the dot family carry the plot's
-/// `colorScheme`, heatmap/contour
+/// raster/heatmap/cell/hexbin, the dot and line families, and the
+/// bars, areas, rules and rects carry the plot's `colorScheme`, heatmap/contour
 /// carry the mark's `bandwidth`, contour carries its iso-level `thresholds`,
 /// hexgrid carries its `binWidth`, and geo carries the `colorScheme` for a
 /// choropleth ramp. A mark rebuilt through the same configured renderer its
@@ -1412,7 +2029,18 @@ pub fn configured_renderer(
         })),
         MarkKind::Raster => Some(Box::new(RasterRenderer { scheme })),
         MarkKind::Heatmap => Some(Box::new(HeatmapRenderer { scheme, bandwidth })),
-        MarkKind::Cell => Some(Box::new(CellRenderer { scheme })),
+        MarkKind::Cell => Some(Box::new(CellRenderer {
+            axis: CellAxis::Both,
+            scheme,
+        })),
+        MarkKind::CellX => Some(Box::new(CellRenderer {
+            axis: CellAxis::X,
+            scheme,
+        })),
+        MarkKind::CellY => Some(Box::new(CellRenderer {
+            axis: CellAxis::Y,
+            scheme,
+        })),
         MarkKind::Hexbin => Some(Box::new(HexbinRenderer { scheme })),
         MarkKind::Hexgrid => Some(Box::new(HexgridRenderer {
             bin_width: bin_width.unwrap_or(DEFAULT_HEX_BIN_WIDTH),
@@ -1425,7 +2053,15 @@ pub fn configured_renderer(
             scheme,
             colour_scale: ColourScale::Linear,
         })),
-        _ => None,
+        _ => shape_renderer(kind, scheme).or_else(|| {
+            specialist_renderer(
+                kind,
+                Colouring {
+                    scheme,
+                    colour_scale: ColourScale::default(),
+                },
+            )
+        }),
     }
 }
 
@@ -1456,7 +2092,7 @@ pub fn default_renderers_at(
 /// plot wrote, which [`ColourScale::Diverging`] carries.
 ///
 /// A plot that draws `Linear` gets what [`default_renderers_at`] gives, byte for
-/// byte. Only the dot kinds and a choropleth read the scale: a raster, a heatmap,
+/// byte. Only the dot kinds, a choropleth and the specialist marks read the scale: a raster, a heatmap,
 /// a cell and a hexbin keep the ramp they draw today under a diverging, log or
 /// quantile scale, and a choropleth reads the log and the quantile scale only.
 #[must_use]
@@ -1480,7 +2116,15 @@ pub fn default_renderers_scaled(
                     scheme,
                     colour_scale,
                 }),
-                _ => configured_renderer(kind, scheme, None, None, None).unwrap_or(default),
+                _ => specialist_renderer(
+                    kind,
+                    Colouring {
+                        scheme,
+                        colour_scale,
+                    },
+                )
+                .or_else(|| configured_renderer(kind, scheme, None, None, None))
+                .unwrap_or(default),
             };
             (kind, renderer)
         })
@@ -1542,6 +2186,14 @@ impl MarkRenderer for ColourOverrideRenderer {
         self.inner.zero_baseline_channel()
     }
 
+    fn ramp_channels(&self) -> &'static [Channel] {
+        self.inner.ramp_channels()
+    }
+
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        self.inner.reach(batch, channel_map)
+    }
+
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -1557,6 +2209,14 @@ impl MarkRenderer for ColourOverrideRenderer {
 
     fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
         self.inner.suppresses_frame(channel_map)
+    }
+
+    fn clips_to_plot(&self) -> bool {
+        self.inner.clips_to_plot()
+    }
+
+    fn globe(&self) -> Option<GlobeMark> {
+        self.inner.globe()
     }
 }
 
@@ -1732,7 +2392,7 @@ mod tests {
             scheme: Default::default(),
         };
         let (n, got) = draw(&line_y, &date_batch, &cm_y, (0.0, 500.0), (200.0, 0.0));
-        assert_eq!(n, 3);
+        assert_eq!(n, 1);
         assert_eq!(
             got,
             draw(&line_y, &proportional, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
@@ -1766,7 +2426,7 @@ mod tests {
             scheme: Default::default(),
         };
         let (n, got) = draw(&line_x, &date_batch, &cm_x, (0.0, 200.0), (500.0, 0.0));
-        assert_eq!(n, 3);
+        assert_eq!(n, 1);
         assert_eq!(
             got,
             draw(&line_x, &proportional, &cm_x, (0.0, 200.0), (500.0, 0.0)).1
@@ -1832,6 +2492,59 @@ mod tests {
         let [r, g, b, a] = out.components;
         assert!((r - 0.3).abs() < 1e-6 && (g - 0.5).abs() < 1e-6 && (b - 0.7).abs() < 1e-6);
         assert!((a - 0.2).abs() < 1e-6, "default deemphasis is alpha × 0.2");
+    }
+
+    /// The different values of a column are listed once each: numbers lowest
+    /// first and written as a `symbolDomain` entry is, text in the order a
+    /// colour scale lists it, with a null left out.
+    #[test]
+    fn distinct_categories_lists_numbers_as_well_as_text() {
+        use arrow::array::{BooleanArray, Int32Array};
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("cylinders", DataType::Int32, true),
+                Field::new("ratio", DataType::Float64, true),
+                Field::new("origin", DataType::Utf8, true),
+                Field::new("sold", DataType::Boolean, true),
+            ])),
+            vec![
+                Arc::new(Int32Array::from(vec![
+                    Some(8),
+                    Some(4),
+                    None,
+                    Some(10),
+                    Some(4),
+                ])),
+                Arc::new(Float64Array::from(vec![
+                    Some(2.5),
+                    Some(-1.0),
+                    Some(2.5),
+                    None,
+                    Some(4.0),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some("USA"),
+                    Some("Europe"),
+                    Some("USA"),
+                    None,
+                    Some("Japan"),
+                ])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(false),
+                    Some(true),
+                    None,
+                    Some(true),
+                ])),
+            ],
+        )
+        .unwrap();
+        let listed = |column: &str| distinct_categories(&batch, column);
+        assert_eq!(listed("cylinders").unwrap(), ["4", "8", "10"]);
+        assert_eq!(listed("ratio").unwrap(), ["-1", "2.5", "4"]);
+        assert_eq!(listed("origin").unwrap(), ["Europe", "Japan", "USA"]);
+        assert_eq!(listed("sold").unwrap(), ["false", "true"]);
+        assert_eq!(listed("absent"), None);
     }
 
     /// `opacity` scales the resolved alpha (splom's `opacity: 0.1`).
@@ -2219,9 +2932,45 @@ mod tests {
         assert!(find_renderer(&registry, MarkKind::Hexbin).is_some());
         // Geo is registered as of the geo mark.
         assert!(find_renderer(&registry, MarkKind::Geo).is_some());
-        // Unimplemented kinds should return None (no silent fallback). Voronoi is
+        // Unimplemented kinds should return None (no silent fallback). Rule is
         // the always-unimplemented census stand-in (geo's former role).
-        assert!(find_renderer(&registry, MarkKind::Voronoi).is_none());
+        assert!(find_renderer(&registry, MarkKind::Rule).is_none());
+    }
+
+    /// Every renderer that turns a number column into a ramp says so, and no
+    /// other does: a sampled plot restores and judges ramps by the answer, so a
+    /// mark left out would draw colours a sample had moved.
+    #[test]
+    fn a_renderer_names_the_channels_it_builds_a_ramp_under() {
+        let schema = Arc::new(Schema::new(
+            ["x", "y", "v"]
+                .map(|name| Field::new(name, DataType::Float64, false))
+                .to_vec(),
+        ));
+        let column = || Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])) as _;
+        let batch = RecordBatch::try_new(schema, vec![column(), column(), column()]).unwrap();
+        let mut named = 0;
+        for (kind, renderer) in default_renderers() {
+            for channel in [Channel::Fill, Channel::Stroke] {
+                let mut cm = ChannelMap::new();
+                cm.insert(Channel::X, "x".to_string());
+                cm.insert(Channel::Y, "y".to_string());
+                cm.insert(channel, "v".to_string());
+                let mut scales = infer_scales(&batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                renderer.augment_scales(&mut scales, &batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                let built = matches!(scales.get(channel), Some(Scale::Sequential { .. }));
+                assert_eq!(
+                    built,
+                    renderer.ramp_channels().contains(&channel),
+                    "{kind:?} on {channel:?}"
+                );
+                named += usize::from(built);
+            }
+        }
+        assert!(
+            named > 0,
+            "no renderer built a ramp, so nothing was compared"
+        );
     }
 
     #[test]
@@ -2685,5 +3434,235 @@ mod tests {
         let interp_drawn: std::collections::HashSet<u32> =
             interp_scene.encoding().draw_data.iter().copied().collect();
         assert_eq!(interp_drawn, expected_colours);
+    }
+
+    #[test]
+    fn row_filter_mask_follows_observable_plot_truthiness() {
+        use arrow::array::{
+            BooleanArray, Decimal128Array, Float64Array, Int64Array, NullArray, StringArray,
+        };
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("b", DataType::Boolean, true),
+            Field::new("i", DataType::Int64, true),
+            Field::new("f", DataType::Float64, true),
+            Field::new("s", DataType::Utf8, true),
+            Field::new("d", DataType::Decimal128(10, 2), true),
+            Field::new("n", DataType::Null, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(false),
+                    None,
+                    Some(true),
+                    Some(false),
+                ])),
+                Arc::new(Int64Array::from(vec![
+                    Some(1),
+                    Some(0),
+                    None,
+                    Some(-3),
+                    Some(0),
+                ])),
+                Arc::new(Float64Array::from(vec![
+                    Some(1.5),
+                    Some(0.0),
+                    Some(-0.0),
+                    Some(f64::NAN),
+                    Some(f64::INFINITY),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some("ok"),
+                    Some(""),
+                    None,
+                    Some("0"),
+                    Some(" "),
+                ])),
+                Arc::new(
+                    Decimal128Array::from(vec![Some(100), Some(0), None, Some(-1), Some(0)])
+                        .with_precision_and_scale(10, 2)
+                        .expect("decimal"),
+                ),
+                Arc::new(NullArray::new(5)),
+            ],
+        )
+        .expect("batch");
+
+        assert_eq!(
+            row_filter_mask(&batch, "b"),
+            Some(vec![true, false, false, true, false])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "i"),
+            Some(vec![true, false, false, true, false])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "f"),
+            Some(vec![true, false, false, false, true])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "s"),
+            Some(vec![true, false, false, true, true])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "d"),
+            Some(vec![true, false, false, true, false])
+        );
+        assert_eq!(
+            row_filter_mask(&batch, "n"),
+            Some(vec![false, false, false, false, false])
+        );
+        assert_eq!(row_filter_mask(&batch, "missing"), None);
+    }
+
+    #[test]
+    fn mark_filter_draws_only_matching_rows_while_scales_cover_every_row() {
+        use crate::layout::ChartLayout;
+        use crate::scene::{
+            build_chart_scene, layer_has_rows_to_draw, why_drew_nothing, ChartData,
+        };
+        use arrow::array::{BooleanArray, Float64Array, StringArray};
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new("label", DataType::Utf8, false),
+            Field::new("keep", DataType::Boolean, true),
+        ]));
+        // Row 0 (x=0, y=0) and row 3 (x=100, y=50) are filtered out; only row 1 ("AA")
+        // and row 2 ("BBB") pass. Axes must still cover [0, 100] and [0, 50].
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 25.0, 75.0, 100.0])),
+                Arc::new(Float64Array::from(vec![0.0, 10.0, 40.0, 50.0])),
+                Arc::new(StringArray::from(vec!["SKIP1", "AA", "BBB", "SKIP2"])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(false),
+                    Some(true),
+                    Some(true),
+                    None,
+                ])),
+            ],
+        )
+        .expect("batch");
+
+        let mut unfiltered_cm = ChannelMap::new();
+        unfiltered_cm.insert(Channel::X, "x".to_string());
+        unfiltered_cm.insert(Channel::Y, "y".to_string());
+        unfiltered_cm.insert(Channel::Text, "label".to_string());
+
+        let mut filtered_cm = unfiltered_cm.clone();
+        filtered_cm.set_filter_column("keep".to_string());
+
+        let layout = ChartLayout::new(400.0, 300.0);
+        fn make_entry<'a>(
+            batch: &'a RecordBatch,
+            cm: &'a ChannelMap,
+            layout: ChartLayout,
+        ) -> ChartData<'a> {
+            ChartData {
+                batch,
+                channel_map: cm,
+                renderer: &TextRenderer,
+                layout,
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            }
+        }
+
+        let (unfiltered_scene, unfiltered_scales) =
+            build_chart_scene(&make_entry(&batch, &unfiltered_cm, layout), ChartInk::LIGHT);
+        let (filtered_scene, filtered_scales) =
+            build_chart_scene(&make_entry(&batch, &filtered_cm, layout), ChartInk::LIGHT);
+
+        // Scales still cover the full [0, 100] x [0, 50] range of every row.
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_min),
+            Some(0.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_max),
+            Some(100.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::Y).and_then(Scale::domain_min),
+            Some(0.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::Y).and_then(Scale::domain_max),
+            Some(50.0)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_min),
+            unfiltered_scales
+                .get(Channel::X)
+                .and_then(Scale::domain_min)
+        );
+        assert_eq!(
+            filtered_scales.get(Channel::X).and_then(Scale::domain_max),
+            unfiltered_scales
+                .get(Channel::X)
+                .and_then(Scale::domain_max)
+        );
+
+        // Unfiltered drew "SKIP1"+"AA"+"BBB"+"SKIP2" = 15 label glyphs (plus axis glyphs);
+        // filtered drops "SKIP1"+"SKIP2" = 10 glyphs, leaving exact difference of 10.
+        let unfiltered_glyphs = count_scene_glyphs(&unfiltered_scene);
+        let filtered_glyphs = count_scene_glyphs(&filtered_scene);
+        assert_eq!(
+            unfiltered_glyphs - filtered_glyphs,
+            10,
+            "filtered-out labels SKIP1 and SKIP2 must not be drawn"
+        );
+
+        // Pickable elements and nearest points keep only rows 1 and 2, with original row indices.
+        let elems = elements(MarkKind::Text, &batch, &filtered_cm, &filtered_scales);
+        let elem_rows: Vec<usize> = elems.iter().map(|e| e.row).collect();
+        assert_eq!(elem_rows, vec![1, 2]);
+        let points = row_points(&batch, &filtered_cm, &filtered_scales);
+        assert!(points[0].is_none());
+        assert!(points[1].is_some());
+        assert!(points[2].is_some());
+        assert!(points[3].is_none());
+
+        // Missing filter column fails closed and reports itself.
+        let mut missing_cm = unfiltered_cm.clone();
+        missing_cm.set_filter_column("nonexistent".to_string());
+        let missing_entry = make_entry(&batch, &missing_cm, layout);
+        assert!(layer_has_rows_to_draw(&missing_entry));
+        assert!(
+            why_drew_nothing(&missing_entry, &filtered_scales, MarkKind::Text)
+                .contains("nonexistent")
+        );
+        assert!(elements(MarkKind::Text, &batch, &missing_cm, &filtered_scales).is_empty());
+
+        // Valid filter that matches zero rows draws nothing and does not warn as blank.
+        let all_false = RecordBatch::try_new(
+            batch.schema(),
+            vec![
+                batch.column(0).clone(),
+                batch.column(1).clone(),
+                batch.column(2).clone(),
+                Arc::new(BooleanArray::from(vec![false, false, false, false])),
+            ],
+        )
+        .expect("all_false");
+        let empty_entry = ChartData {
+            batch: &all_false,
+            channel_map: &filtered_cm,
+            renderer: &TextRenderer,
+            layout,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        assert!(!layer_has_rows_to_draw(&empty_entry));
+        assert!(elements(MarkKind::Text, &all_false, &filtered_cm, &filtered_scales).is_empty());
     }
 }

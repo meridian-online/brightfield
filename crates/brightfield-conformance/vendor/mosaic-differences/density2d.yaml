@@ -1,9 +1,4 @@
 - layer: 3
-  at: plot 1, mark 1 (density), fillOpacity
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 1 (density), x cells
   mosaic: 1.375 wide
   brightfield: 0.275 wide
@@ -13,6 +8,11 @@
   mosaic: 0.42 wide
   brightfield: 0.084 wide
   cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (density), total
+  mosaic: '339.286'
+  brightfield: '342'
+  cause: shared-counts
 - layer: 3
   at: plot 1, mark 1 (density), fill
   mosaic: '287 values, 3 different: Adelie x112, Gentoo x89, Chinstrap x86 (#f2f92afe)'
@@ -33,11 +33,6 @@
   mosaic: pow 0 to 7.4966
   brightfield: none
   cause: grid-colours
-- layer: 3
-  at: plot 1, mark 1 (density), total
-  mosaic: '339.286'
-  brightfield: '342'
-  cause: shared-counts
 - layer: 4
   at: input 2 (slider), move to, plot 1 mark 1 (density)
   mosaic: changed

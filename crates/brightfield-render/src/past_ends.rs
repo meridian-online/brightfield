@@ -214,13 +214,26 @@ fn count_axis(entries: &[&ChartData<'_>], scale: &Scale, channel: Channel) -> En
     };
     let mut counts = EndCounts::default();
     for entry in entries {
+        let filter_mask = match entry.channel_map.filter_column() {
+            Some(col) => match crate::mark::row_filter_mask(entry.batch, col) {
+                Some(mask) => Some(mask),
+                None => continue,
+            },
+            None => None,
+        };
         let Some(column) = entry.channel_map.get(channel) else {
             continue;
         };
         let Some(values) = column_as_f64(entry.batch, column) else {
             continue;
         };
-        for value in values.into_iter().flatten() {
+        for (i, value) in values.into_iter().enumerate() {
+            if filter_mask.as_ref().is_some_and(|m| !m[i]) {
+                continue;
+            }
+            let Some(value) = value else {
+                continue;
+            };
             if value < lo {
                 counts.low += 1;
             } else if value > hi {
@@ -474,5 +487,69 @@ mod tests {
         let past = count_rows_past(&[&entry], &scales, FixedEnds { x: true, y: false });
         assert_eq!(past.x, EndCounts { low: 1, high: 1 });
         assert_eq!(past.y, EndCounts::default());
+    }
+
+    #[test]
+    fn filtered_out_rows_are_not_counted_past_fixed_ends() {
+        use crate::channel::ChannelMap;
+        use crate::layout::ChartLayout;
+        use crate::mark::DotRenderer;
+        use arrow::array::{BooleanArray, Float64Array};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use std::sync::Arc;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new("keep", DataType::Boolean, false),
+        ]));
+        // Row 0 (-10) is filtered out; row 2 (200) is kept.
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![-10.0, 50.0, 200.0])),
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])),
+                Arc::new(BooleanArray::from(vec![false, true, true])),
+            ],
+        )
+        .expect("batch");
+        let mut map = ChannelMap::new();
+        map.insert(Channel::X, "x".to_string());
+        map.insert(Channel::Y, "y".to_string());
+        map.set_filter_column("keep".to_string());
+        let renderer = DotRenderer::default();
+        let entry = ChartData {
+            batch: &batch,
+            channel_map: &map,
+            renderer: &renderer,
+            layout: ChartLayout::new(400.0, 300.0),
+            highlight: None,
+            view_extent: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 300.0,
+            },
+        );
+        let past = count_rows_past(&[&entry], &scales, FixedEnds { x: true, y: false });
+        assert_eq!(past.x, EndCounts { low: 0, high: 1 });
+
+        // Missing filter column draws nothing and counts nothing.
+        let mut missing = map.clone();
+        missing.set_filter_column("absent".to_string());
+        let missing_entry = ChartData {
+            channel_map: &missing,
+            ..entry
+        };
+        let past_missing =
+            count_rows_past(&[&missing_entry], &scales, FixedEnds { x: true, y: false });
+        assert_eq!(past_missing.x, EndCounts::default());
     }
 }

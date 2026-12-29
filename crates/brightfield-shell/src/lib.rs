@@ -45,6 +45,8 @@
 //!   reading the SAME step materialisation through the engine's windowed
 //!   rows seam — and the one Meridian table chrome the Steps sheet renders
 //!   through as well.
+//! - [`database_session`] — client for `arc database serve`, sending settings
+//!   and secrets over stdin and owning a per-session sample folder.
 //! - [`editor`] — the YAML spec editor: the highlighted code surface, its
 //!   read-only treatment, and the `EditorPane` item over the
 //!   `brightfield-model` save intelligence.
@@ -135,6 +137,7 @@ pub mod brand;
 pub mod by_example;
 pub mod canvas;
 pub mod capture;
+pub mod change_pane;
 pub mod chart_files;
 pub mod chart_item;
 pub mod chart_kinds;
@@ -145,15 +148,18 @@ pub mod clip;
 pub mod column_explorer;
 pub mod column_format;
 pub mod column_header;
+pub mod column_mark;
 pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
+pub mod command_form;
 pub mod credentials_sheet;
 pub mod dashboard;
 pub mod dashboard_file;
 pub mod dashboard_place;
 pub mod data_file;
 pub mod data_grid;
+pub mod database_session;
 pub mod default_app;
 pub mod destination_picker;
 pub mod devtools;
@@ -175,10 +181,12 @@ pub mod four_square;
 pub mod gallery;
 pub mod generated;
 pub mod grants;
+pub mod grid_copy;
 pub mod grid_foot;
 pub mod grid_scale;
 pub mod grid_shading;
 pub mod housing;
+pub mod inputs;
 pub mod inspector;
 pub mod interval_drag;
 pub mod join_profile_ui;
@@ -221,12 +229,17 @@ pub mod operator_form;
 pub mod operator_ui;
 pub mod organise_joins;
 pub mod organise_joins_view;
+pub mod outcomes;
 pub mod overlays;
 pub mod own_files;
 pub mod palette_history;
 pub mod panel_tiles;
+pub mod paste_table;
+pub mod pick;
+pub mod pictures;
 pub mod pipeline;
 pub mod preferences;
+pub mod preview_connections;
 pub mod preview_writes;
 pub mod protocol;
 pub mod protocol_archive;
@@ -234,6 +247,7 @@ pub mod protocol_panels;
 pub mod protocols_dir;
 pub mod ranked_bars;
 pub mod receipt;
+pub mod reference_joins;
 pub mod refusal;
 pub mod region_names;
 pub mod regions;
@@ -244,6 +258,7 @@ pub mod representation;
 pub mod resample;
 pub mod ribbon;
 pub mod rosetta;
+pub mod row_marks;
 pub mod run;
 pub mod run_lock;
 pub mod run_params;
@@ -258,11 +273,13 @@ pub mod share_menu;
 pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;
+pub mod sink_secret;
 pub mod sources_browser;
 pub mod sources_browser_view;
 pub mod spine;
 pub mod spine_pick;
 mod sql_ident;
+pub mod sql_reading;
 pub mod starts;
 pub mod startup;
 pub mod startup_trace;

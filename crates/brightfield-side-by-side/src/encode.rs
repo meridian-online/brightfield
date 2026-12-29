@@ -11,10 +11,15 @@ use brightfield_engine::RecordBatch;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
-use brightfield_spec::ast::{SpecValue, ValueOrParamRef};
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::{paint_option_reads, MarkStyle, NumberOrColumn, Series};
+use brightfield_spec::vocab::{
+    mark_option_is_consumed_by, MarkKind, LINE_OPTION_KEYS, PAINT_OPTION_KEYS,
+};
 use brightfield_spec::Spec;
+use brightfield_sql::pixel_grid::{GRID_CELL, GRID_SIZE, GRID_X_ENDS, GRID_Y_ENDS};
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
+use indexmap::IndexMap;
 use serde_json::{json, Value};
 
 use crate::output::Scale;
@@ -84,8 +89,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
         ..Encoded::default()
     };
     if matches!(kind, MarkKind::Hexbin | MarkKind::Hexgrid) {
-        // Both read a number written here and use twenty for anything else.
+        // Both use twenty for want of a number. A hexgrid takes one from a
+        // parameter too.
         let width = match marks[index].options.get("binWidth") {
+            _ if kind == MarkKind::Hexgrid => map.style().bin_width.unwrap_or(20.0),
             Some(ValueOrParamRef::Value(SpecValue::Integer(i))) => *i as f64,
             Some(ValueOrParamRef::Value(SpecValue::Float(f))) => *f,
             _ => 20.0,
@@ -97,6 +104,7 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
         return out;
     }
     constants(&map, &mut out);
+    painted(marks[index], &spec.params, &mut out);
     let batches = match dash.coordinator().chart_rows(index) {
         Ok(b) => b,
         Err(e) => {
@@ -131,6 +139,15 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
             .map(|c| ("opacity".to_string(), c.to_string())),
     );
     names.extend(
+        painted_columns(kind, map.style())
+            .into_iter()
+            .map(|(option, column)| (option.to_string(), column.to_string())),
+    );
+    names.extend(
+        map.filter_column()
+            .map(|c| ("filter".to_string(), c.to_string())),
+    );
+    names.extend(
         map.facets()
             .fx
             .iter()
@@ -148,6 +165,15 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     if kind.wire_name().starts_with("regression") {
         names.extend(FIT.map(|(theirs, ours)| (theirs.to_string(), ours.to_string())));
     }
+    // A specialist mark names some of its columns in options of its own.
+    names.extend(
+        map.specialist()
+            .written()
+            .filter_map(|(key, value)| match value {
+                SpecValue::String(column) => Some((key.to_string(), column.clone())),
+                _ => None,
+            }),
+    );
     let held = |column: &str| -> Vec<Value> {
         batches
             .iter()
@@ -157,13 +183,64 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     };
     for (channel, column) in names {
         if out.returned.contains(&column) {
+            out.constants.remove(&channel);
             out.columns.insert(channel, held(&column));
+        }
+    }
+    // A segment of a stack is drawn between two running totals. Mosaic returns
+    // its length and leaves the stacking to Plot, so its length is compared.
+    for (axis, column) in [("x", "__bf_stack_x2"), ("y", "__bf_stack_y2")] {
+        let (low, high) = (format!("{axis}1"), format!("{axis}2"));
+        let stacks = out.returned.iter().any(|c| c == column)
+            && out.columns.get(axis) == out.columns.get(&high);
+        if let (true, Some(lows), Some(highs)) =
+            (stacks, out.columns.get(&low), out.columns.get(&high))
+        {
+            let lengths = highs
+                .iter()
+                .zip(lows)
+                .map(|(high, low)| match (high.as_f64(), low.as_f64()) {
+                    (Some(high), Some(low)) => json!(high - low),
+                    _ => Value::Null,
+                })
+                .collect();
+            out.columns.insert(axis.to_string(), lengths);
+        }
+    }
+    // A pixel grid's query numbers its cells, and the capture places them.
+    for (at, (axis, ends)) in [("x", GRID_X_ENDS), ("y", GRID_Y_ENDS)]
+        .into_iter()
+        .enumerate()
+    {
+        if out.returned.iter().any(|c| c == GRID_CELL[at]) {
+            let centres = cell_centres(
+                &held(GRID_CELL[at]),
+                &held(GRID_SIZE[at]),
+                [&held(ends[0]), &held(ends[1])],
+            );
+            out.columns.insert(axis.to_string(), centres);
         }
     }
     if out.returned.iter().any(|c| c == COUNT) {
         out.counts = Some(held(COUNT));
     }
     out
+}
+
+/// Where the middle of each cell is, from which cell it is, how many there are
+/// and the two ends of the axis.
+fn cell_centres(cells: &[Value], sizes: &[Value], ends: [&[Value]; 2]) -> Vec<Value> {
+    let number = |held: &[Value], row: usize| held.get(row).and_then(Value::as_f64);
+    (0..cells.len())
+        .map(|row| {
+            let middle = || {
+                let (lo, hi) = (number(ends[0], row)?, number(ends[1], row)?);
+                let of = number(sizes, row).filter(|n| *n > 0.0)?;
+                Some(lo + (number(cells, row)? + 0.5) * (hi - lo) / of)
+            };
+            json!(middle())
+        })
+        .collect()
 }
 
 pub(crate) fn first_line(said: &str) -> String {
@@ -183,8 +260,17 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
             );
         }
     }
+    for (key, value) in map.specialist().written() {
+        let held = match value {
+            SpecValue::Integer(i) => json!(i),
+            SpecValue::Float(f) => json!(f),
+            SpecValue::Bool(b) => json!(b),
+            SpecValue::String(s) => json!(s),
+            _ => continue,
+        };
+        out.constants.insert(key.to_string(), held);
+    }
     let options = [
-        ("strokeWidth", map.stroke_width()),
         ("dx", map.dx()),
         ("dy", map.dy()),
         ("fontSize", map.font_size().map(f64::from)),
@@ -196,6 +282,121 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
             out.constants.insert(name.to_string(), json!(v));
         }
     }
+    if let Some(anchor) = map.frame_anchor() {
+        out.constants.insert(
+            "frameAnchor".to_string(),
+            Value::String(anchor.wire_name().to_string()),
+        );
+    }
+}
+
+/// Shape, inset and arrow options resolved through `MarkStyle`.
+const SHAPE_OPTION_KEYS: &[&str] = &[
+    "insetTop",
+    "insetRight",
+    "insetBottom",
+    "insetLeft",
+    "insetStart",
+    "insetEnd",
+    "bend",
+    "sweep",
+    "headAngle",
+    "headLength",
+];
+
+/// The paint, line and shape options `mark` sets to one value, where its
+/// renderer reads them. `brightfield-render`'s option probe holds each to
+/// changing what is drawn, so what is reported here is the value the mark was
+/// given.
+fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded) {
+    let resolve = |key: &str| match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        Some(ValueOrParamRef::Param(param)) => match params.get(&param.0) {
+            Some(ParamNode::Value(value)) => Some(value),
+            _ => None,
+        },
+        None => None,
+    };
+    for key in PAINT_OPTION_KEYS
+        .iter()
+        .chain(LINE_OPTION_KEYS)
+        .chain(SHAPE_OPTION_KEYS)
+    {
+        let Some(written) = resolve(key) else {
+            continue;
+        };
+        if !mark_option_is_consumed_by(mark.kind.wire_name(), key)
+            || paint_option_reads(key, written) != Some(true)
+        {
+            continue;
+        }
+        let takes_a_column = matches!(*key, "fillOpacity" | "strokeOpacity" | "strokeWidth");
+        let value = match written {
+            _ if takes_a_column => match NumberOrColumn::read(written) {
+                Some(NumberOrColumn::Number(number)) => json!(number),
+                _ => continue,
+            },
+            SpecValue::Null => Value::Null,
+            SpecValue::Bool(on) => json!(on),
+            SpecValue::Integer(number) => json!(number),
+            SpecValue::Float(number) => json!(number),
+            // A word after `z` is a column.
+            SpecValue::String(word) if *key != "z" => json!(word),
+            _ => continue,
+        };
+        out.constants.insert((*key).to_string(), value);
+    }
+    for key in ["rx", "ry"] {
+        if !mark_option_is_consumed_by(mark.kind.wire_name(), key) {
+            continue;
+        }
+        match resolve(key) {
+            Some(SpecValue::Integer(n)) if *n >= 0 => {
+                out.constants.insert(key.to_string(), json!(n));
+            }
+            Some(SpecValue::Float(f)) if f.is_finite() && *f >= 0.0 => {
+                out.constants.insert(key.to_string(), json!(f));
+            }
+            _ => {}
+        }
+    }
+    if mark.kind == MarkKind::Frame {
+        if let Some(SpecValue::String(word)) = resolve("anchor") {
+            if brightfield_spec::layout::FrameEdge::from_wire(word).is_some() {
+                out.constants.insert("anchor".to_string(), json!(word));
+            }
+        }
+    }
+}
+
+/// The paint and line options read from a column, with the column.
+fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str)> {
+    let series = match &style.series {
+        Series::Column(column) => Some(column.as_str()),
+        _ => None,
+    };
+    [
+        (
+            "fillOpacity",
+            style.fill_opacity.as_ref().and_then(NumberOrColumn::column),
+        ),
+        (
+            "strokeOpacity",
+            style
+                .stroke_opacity
+                .as_ref()
+                .and_then(NumberOrColumn::column),
+        ),
+        (
+            "strokeWidth",
+            style.stroke_width.as_ref().and_then(NumberOrColumn::column),
+        ),
+        ("z", series),
+    ]
+    .into_iter()
+    .filter(|(option, _)| mark_option_is_consumed_by(kind.wire_name(), option))
+    .filter_map(|(option, column)| Some((option, column?)))
+    .collect()
 }
 
 /// A colour as `#rrggbb`, with its opacity when it is not solid.
@@ -460,5 +661,24 @@ fn scale(s: &Drawn) -> Scale {
     Scale {
         kind: kind.to_string(),
         domain,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_cell_is_placed_at_its_middle() {
+        let row = |v: f64| vec![json!(v), json!(v)];
+        let cells = [json!(0), json!(3)];
+        assert_eq!(
+            cell_centres(&cells, &row(4.0), [&row(10.0), &row(18.0)]),
+            [json!(11.0), json!(17.0)]
+        );
+        assert_eq!(
+            cell_centres(&cells, &row(0.0), [&row(10.0), &row(18.0)]),
+            [Value::Null, Value::Null]
+        );
     }
 }

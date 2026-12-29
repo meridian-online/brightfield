@@ -411,7 +411,7 @@ impl MeridianApp {
     /// would have nothing to list.
     pub(super) fn tab_seen_now(&self) -> TabSeen {
         let grid = !self.graph_on_canvas()
-            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(super::ModelDoc::shown)
             && (self.canvas_holds.view() == Some(NodeView::Grid)
                 || self.model_behind_grid()
                 || self.split_partner().is_some());
@@ -541,7 +541,7 @@ impl MeridianApp {
                 _ => ExplorerTable::Typed(0),
             };
             let feed = match &self.typed_profile_in_grid {
-                Some(profile @ TypedProfile::Read(facts, profiles)) => {
+                Some(profile @ TypedProfile::Read(facts, profiles, _)) => {
                     let serial = match &self.explorer.typed_answer {
                         Some((held, serial)) if Arc::ptr_eq(held, facts) => *serial,
                         held => {
@@ -554,9 +554,9 @@ impl MeridianApp {
                     if !inputs.draws {
                         return (table, ExplorerFeed::Counted(profiles.len()));
                     }
-                    // The band's own facts for these rows: a column the loaded
-                    // table also has keeps its type and invalid rate, as the
-                    // grid's header band draws it.
+                    // The band's own facts for these rows: a column taken from
+                    // one of the loaded table's keeps its type and invalid
+                    // rate, as the grid's header band draws it.
                     let band = crate::data_grid::PreviewStatistics::of(
                         profile,
                         &self.charts.doc.column_facts(),
@@ -686,8 +686,11 @@ impl MeridianApp {
             state: doc.explorer_filter().clone(),
             refusal: doc.explorer_filter_refusal(),
             // A selection that does not narrow the grid's rows, a highlight
-            // say, is not one the bar's controls keep or clear.
-            chart_selection: doc.chart_brush_sql().is_some(),
+            // say, is not one the bar's controls keep or clear, and nor is one
+            // that holds no clause.
+            chart_selection: doc
+                .live_dashboard()
+                .is_some_and(crate::pipeline::LiveDashboard::rows_selected_on_a_chart),
             status,
             own: Vec::new(),
             keep_refusal: doc.explorer_keep_refusal(),
@@ -830,6 +833,11 @@ impl MeridianApp {
             }
             ExplorerAction::KeepFilter => self.keep_selection_as_filter(ctx),
             ExplorerAction::ClearFilter => self.charts.doc.clear_selection(),
+            ExplorerAction::AcceptReferenceJoin(req) => {
+                if let Some(dir) = self.active_reference_protocol_dir() {
+                    self.request_reference_join(ctx, dir, *req);
+                }
+            }
             ExplorerAction::ExpandMiniMap => {
                 let dispatch = self.dispatch_context();
                 if self.canvas_splits() {
@@ -878,6 +886,12 @@ pub(super) struct ColumnsTabInputs<'a> {
     pub(super) mini_map: Option<MiniMapDraw<'a>>,
     pub(super) mode: Mode,
     pub(super) takes_keys: bool,
+    pub(super) reference_joins: Option<
+        &'a std::collections::BTreeMap<
+            String,
+            Vec<crate::reference_joins::ReferenceSuggestionItem>,
+        >,
+    >,
 }
 
 /// Draw the Columns tab into `body`: an optional pinned auto-chart mini-map
@@ -896,13 +910,9 @@ pub(super) fn draw_columns_tab(
         mini_map,
         mode,
         takes_keys,
+        reference_joins,
     } = inputs;
     let sem = semantic(mode.is_dark());
-    let ground = if mode.is_dark() {
-        meridian_design::chrome::INK_DARK.page
-    } else {
-        meridian_design::chrome::INK_LIGHT.page
-    };
     match feed {
         ExplorerFeed::Columns {
             profiles,
@@ -1019,6 +1029,7 @@ pub(super) fn draw_columns_tab(
                 rebin_of: &rebin_of,
                 filter: explorer_filter,
                 takes_keys,
+                reference_joins,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
             let action = mini_action.or_else(|| drawn.action.clone());
@@ -1038,9 +1049,7 @@ pub(super) fn draw_columns_tab(
             said: None,
         },
         ExplorerFeed::Reading(line) => {
-            ui.painter()
-                .with_clip_rect(body)
-                .rect_filled(body, 0.0, chrome::colour(ground));
+            chrome::sheet_foot(&ui.painter().with_clip_rect(body), body, mode);
             let inner = body.shrink(spacing::SPACE_4);
             if inner.is_positive() {
                 let painter = ui.painter().with_clip_rect(inner);
@@ -1065,9 +1074,7 @@ pub(super) fn draw_columns_tab(
             headline,
             body: why,
         } => {
-            ui.painter()
-                .with_clip_rect(body)
-                .rect_filled(body, 0.0, chrome::colour(ground));
+            chrome::sheet_foot(&ui.painter().with_clip_rect(body), body, mode);
             let mut inside = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(body.shrink(spacing::SPACE_4))

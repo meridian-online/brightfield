@@ -3,17 +3,18 @@
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
 use kurbo::{Affine, BezPath};
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
+use crate::pick::{self, Element};
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::number_ramp_for;
+use super::outline::{augment_stroke_ramp, Outline};
 use super::projection::Projection;
-use super::{
-    column_as_f64, column_as_string, FillColour, HighlightState, MarkOpacity, MarkRenderer,
-};
+use super::{column_as_f64, column_as_string, FillColour, HighlightState, MarkRenderer};
 
 /// The geographic rectangle a projected mark is showing, in DEGREES.
 ///
@@ -221,11 +222,9 @@ fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
 /// included.
 fn samples(lo: f64, hi: f64) -> Vec<f64> {
     let n = GRATICULE_SAMPLES;
-    #[allow(clippy::cast_precision_loss)]
     let last = (n - 1) as f64;
     (0..n)
         .map(|i| {
-            #[allow(clippy::cast_precision_loss)]
             let t = i as f64 / last;
             lo + (hi - lo) * t
         })
@@ -425,6 +424,18 @@ impl PlotGraticule {
         })
     }
 
+    /// This graticule with 10 degrees between its lines: the lines a `graticule` mark
+    /// draws, so the labels at the plot's edges name them.
+    #[must_use]
+    pub fn every_ten(self, projection: Projection) -> Self {
+        let step = 10.0;
+        Self {
+            step,
+            lines: graticule_at(projection, self.extent, step, step),
+            ..self
+        }
+    }
+
     /// Stroke every line through the plot's scales in `ink`, clipped to the
     /// plot area.
     pub fn stroke(&self, scene: &mut Scene, ink: Color) {
@@ -524,7 +535,10 @@ pub fn graticule_label(degrees: f64, step: f64) -> String {
 
 /// Split a pixel polyline into the runs that lie inside `rect`, interpolating a
 /// crossing segment to the boundary. Liang–Barsky per segment.
-fn clip_polyline(points: &[(f64, f64)], rect: (f64, f64, f64, f64)) -> Vec<Vec<(f64, f64)>> {
+pub(super) fn clip_polyline(
+    points: &[(f64, f64)],
+    rect: (f64, f64, f64, f64),
+) -> Vec<Vec<(f64, f64)>> {
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut run: Vec<(f64, f64)> = Vec::new();
     for pair in points.windows(2) {
@@ -683,6 +697,10 @@ pub(crate) fn geo_projected_bbox(
 }
 
 impl MarkRenderer for GeoRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -711,7 +729,7 @@ impl MarkRenderer for GeoRenderer {
         // A `stroke:` colour outlines each feature, over its fill when it has
         // one, at the mark's `strokeWidth:`: a countries backdrop stroked in
         // the page's own colour reads its borders as gaps.
-        let outline = channel_map.colour_in(Channel::Stroke, scales.ink());
+        let outline = Outline::of(scales, channel_map, batch);
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
@@ -723,8 +741,7 @@ impl MarkRenderer for GeoRenderer {
             ) => Some(scale),
             _ => None,
         };
-        let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(GEO_STROKE_WIDTH));
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for (row, geom) in geoms.iter().enumerate() {
@@ -743,25 +760,17 @@ impl MarkRenderer for GeoRenderer {
                     (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                     _ => fill_colour.resolve(row),
                 };
-                let colour = opacity.apply(colour, row);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
-                if let Some(outline) = outline {
-                    scene.stroke(
-                        &stroke,
-                        Affine::IDENTITY,
-                        opacity.apply(outline, row),
-                        None,
-                        &path,
-                    );
-                }
+                let outline = outline.as_ref().map(|stroke| stroke.colour(row));
+                paint.draw(scene, row, &path, Some(colour), outline);
             } else {
-                scene.stroke(
-                    &stroke,
-                    Affine::IDENTITY,
-                    opacity.apply(outline.unwrap_or(scales.ink().geo_stroke), row),
-                    None,
-                    &path,
-                );
+                // `stroke: none` is a stroke that paints nothing, and keeps the
+                // basemap's own line off.
+                let colour = outline
+                    .as_ref()
+                    .map(|stroke| stroke.colour(row))
+                    .or_else(|| channel_map.colour_in(Channel::Stroke, scales.ink()))
+                    .unwrap_or(scales.ink().geo_stroke);
+                paint.stroke(scene, row, &path, colour);
             }
         }
     }
@@ -808,6 +817,7 @@ impl MarkRenderer for GeoRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         if !channel_map.draws_in_plot_scales() {
             let projection = channel_map.projection().unwrap_or_default();
             let unprojected = channel_map.mark_projection().on_the_plot().is_none();
@@ -959,6 +969,13 @@ impl GeoFeatures {
     /// when the plot has no positional scales or the batch no geometry.
     #[must_use]
     pub fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
+        let filter_mask = match channel_map.filter_column() {
+            Some(col) => match super::row_filter_mask(batch, col) {
+                Some(mask) => Some(mask),
+                None => return Self::default(),
+            },
+            None => None,
+        };
         let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
             return Self::default();
@@ -967,12 +984,19 @@ impl GeoFeatures {
             return Self::default();
         };
         let projection = channel_map.projection().unwrap_or_default();
+        let moved = Affine::translate((channel_map.style().dx, channel_map.style().dy));
         let paths = geoms
             .iter()
             .enumerate()
             .filter_map(|(row, geom)| {
+                if filter_mask.as_ref().is_some_and(|m| !m[row]) {
+                    return None;
+                }
                 let text = geom.as_deref()?;
-                Some((row, feature_path(text, projection, x_scale, y_scale)?))
+                Some((
+                    row,
+                    moved * feature_path(text, projection, x_scale, y_scale)?,
+                ))
             })
             .collect();
         Self { paths }
@@ -990,6 +1014,18 @@ impl GeoFeatures {
             .rev()
             .find(|(_, path)| path.winding(px) != 0)
             .map(|(row, _)| *row)
+    }
+
+    /// The features as shapes to pick from ([`crate::pick`]).
+    #[must_use]
+    pub fn into_elements(self) -> Vec<Element> {
+        self.paths
+            .into_iter()
+            .map(|(row, path)| Element {
+                row,
+                outline: pick::Outline::Filled(path),
+            })
+            .collect()
     }
 
     /// How many features were drawn.
@@ -1200,6 +1236,16 @@ mod tests {
         assert_eq!(features.geo_feature_at(px(22.0, 5.0)), Some(1));
         assert_eq!(features.geo_feature_at(px(25.0, 5.0)), None, "the hole");
         assert_eq!(features.geo_feature_at(px(15.0, 5.0)), None, "between");
+
+        // `dx` moves the shapes drawn, and what a click lands on with them.
+        let mut moved = cm;
+        moved.set_style(brightfield_spec::layout::MarkStyle {
+            dx: px(10.0, 0.0).x - px(0.0, 0.0).x,
+            ..Default::default()
+        });
+        let features = GeoFeatures::of(&batch, &moved, &scales);
+        assert_eq!(features.geo_feature_at(px(5.0, 5.0)), None);
+        assert_eq!(features.geo_feature_at(px(15.0, 5.0)), Some(0));
     }
 
     #[test]
@@ -1611,5 +1657,51 @@ mod tests {
         };
         assert_eq!(ramp("f"), (-0.5, 999.99), "fixture check");
         assert_eq!(ramp("d"), ramp("f"));
+    }
+
+    #[test]
+    fn geo_features_skip_filtered_out_rows_and_preserve_original_row_indices() {
+        use super::DEFAULT_GEOMETRY_COLUMN;
+        use arrow::array::{BooleanArray, StringArray};
+        let left_sq = r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}"#;
+        let right_sq =
+            r#"{"type":"Polygon","coordinates":[[[20,0],[30,0],[30,10],[20,10],[20,0]]]}"#;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(DEFAULT_GEOMETRY_COLUMN, DataType::Utf8, false),
+            Field::new("keep", DataType::Boolean, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![left_sq, right_sq])),
+                Arc::new(BooleanArray::from(vec![false, true])),
+            ],
+        )
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.set_projection(crate::channel::MarkProjection::PlateCarree);
+        cm.set_filter_column("keep".to_string());
+        let mut scales = ScaleSet::new();
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, (0.0, 300.0), (100.0, 0.0));
+        let features = GeoFeatures::of(&batch, &cm, &scales);
+        let xs = scales.get(Channel::X).expect("x scale");
+        let ys = scales.get(Channel::Y).expect("y scale");
+        let left_centre = kurbo::Point::new(xs.map_f64(5.0), ys.map_f64(5.0));
+        let right_centre = kurbo::Point::new(xs.map_f64(25.0), ys.map_f64(5.0));
+        assert_eq!(
+            features.geo_feature_at(left_centre),
+            None,
+            "filtered-out polygon must not be hit"
+        );
+        assert_eq!(
+            features.geo_feature_at(right_centre),
+            Some(1),
+            "kept polygon retains its original row index"
+        );
+
+        let mut missing_cm = cm;
+        missing_cm.set_filter_column("nonexistent".to_string());
+        let missing = GeoFeatures::of(&batch, &missing_cm, &scales);
+        assert_eq!(missing.geo_feature_at(right_centre), None);
     }
 }

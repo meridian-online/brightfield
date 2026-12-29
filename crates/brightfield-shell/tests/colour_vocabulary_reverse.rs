@@ -321,7 +321,7 @@ fn a_string_fill_gives_the_first_category_the_colour_the_last_wore() {
     };
     let listed: Vec<(&str, [f32; 4])> = entries
         .iter()
-        .map(|LegendEntry { label, colour }| (label.as_str(), *colour))
+        .map(|LegendEntry { label, colour, .. }| (label.as_str(), *colour))
         .collect();
     assert_eq!(
         listed,

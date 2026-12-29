@@ -54,13 +54,14 @@ const INHERITED_CHANNELS: &[&str] = &["x", "y", "x1", "x2", "y1", "y2"];
 /// [`ChartEdit::AddColourLegend`] and [`ChartEdit::RemoveColourLegend`] put a
 /// legend into the plot's list of items and take it out, and
 /// [`ChartEdit::PlaceColourLegend`] moves it between the plot's items, a
-/// `vconcat` under the plot, and out of the file. [`ChartEdit::AddMark`]
+/// `vconcat` under the plot, and out of the file.
+/// [`ChartEdit::TurnSelections`] targets the plot's interactors. [`ChartEdit::AddMark`]
 /// and [`ChartEdit::RemoveMark`] are count-CHANGING; [`ChartEdit::ChangeMarkType`],
 /// [`ChartEdit::SetChannel`], [`ChartEdit::SetPlotAttribute`],
 /// [`ChartEdit::RemovePlotAttribute`], [`ChartEdit::SetMarkOption`],
 /// [`ChartEdit::RemoveMarkOption`], [`ChartEdit::AddColourLegend`],
-/// [`ChartEdit::RemoveColourLegend`] and [`ChartEdit::PlaceColourLegend`] are
-/// count-STABLE. The transient apply
+/// [`ChartEdit::RemoveColourLegend`], [`ChartEdit::PlaceColourLegend`] and
+/// [`ChartEdit::TurnSelections`] are count-STABLE. The transient apply
 /// treats the two groups differently (the coordinator flat-index rebuild). The
 /// count is the plot's marks: a legend is not one.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,9 +107,13 @@ pub enum ChartEdit {
         mark_ordinal: usize,
     },
     /// Put `mark` into the focused plot so it is the plot's mark at
-    /// `mark_ordinal`, ahead of the mark that held that ordinal, or after the
-    /// last mark when the ordinal is the mark count. Count-CHANGING. The edit
-    /// that puts back a mark [`ChartEdit::RemoveMark`] took out.
+    /// `mark_ordinal`, ahead of the mark that held that ordinal, or at the end
+    /// of the plot's items when the ordinal is the mark count (after any
+    /// existing brush or other interactor, so an appended layer leaves earlier
+    /// interactors on their marks:
+    /// `appending_a_mark_leaves_an_existing_brush_on_the_earlier_mark`).
+    /// Count-CHANGING. The edit that puts back a mark [`ChartEdit::RemoveMark`]
+    /// took out.
     InsertMark {
         /// Plot-node path of the focused plot.
         plot: ComponentPath,
@@ -257,6 +262,19 @@ pub enum ChartEdit {
         /// Where the plot's colour legend goes.
         at: LegendPlacement,
     },
+    /// Give each interactor of the focused plot that reads one axis the same
+    /// kind on the other: `select: toggleX` becomes `toggleY`, and `intervalY`
+    /// becomes `intervalX`. One that names its channels, as a `toggle` or a
+    /// `region` does, has each `x` and `y` among them changed for the other.
+    /// Count-stable, and targets no mark. The edit that
+    /// goes with a plot whose x and y change places, so a click or a sweep
+    /// still picks out the column it did. An interactor on neither axis alone,
+    /// such as `highlight`, stays as it is, and the same edit twice leaves the
+    /// spec equal.
+    TurnSelections {
+        /// Plot-node path of the focused plot.
+        plot: ComponentPath,
+    },
 }
 
 /// Where a plot's colour legend is drawn, as the legend row's three values
@@ -311,6 +329,7 @@ impl ChartEdit {
             | ChartEdit::RemoveMarkOption { plot, .. }
             | ChartEdit::AddColourLegend { plot }
             | ChartEdit::RemoveColourLegend { plot }
+            | ChartEdit::TurnSelections { plot }
             | ChartEdit::PlaceColourLegend { plot, .. } => plot.0.as_str(),
         }
     }
@@ -329,6 +348,7 @@ impl ChartEdit {
             | ChartEdit::RemoveMarkOption { plot, .. }
             | ChartEdit::AddColourLegend { plot }
             | ChartEdit::RemoveColourLegend { plot }
+            | ChartEdit::TurnSelections { plot }
             | ChartEdit::PlaceColourLegend { plot, .. } => plot,
         }
     }
@@ -351,6 +371,7 @@ impl ChartEdit {
             ChartEdit::AddColourLegend { .. } => "add-colour-legend",
             ChartEdit::RemoveColourLegend { .. } => "remove-colour-legend",
             ChartEdit::PlaceColourLegend { .. } => "place-colour-legend",
+            ChartEdit::TurnSelections { .. } => "turn-selections",
         }
     }
 
@@ -383,6 +404,7 @@ impl ChartEdit {
             | ChartEdit::RemovePlotAttribute { .. }
             | ChartEdit::AddColourLegend { .. }
             | ChartEdit::RemoveColourLegend { .. }
+            | ChartEdit::TurnSelections { .. }
             | ChartEdit::PlaceColourLegend { .. } => 0,
         }
     }
@@ -405,7 +427,8 @@ impl ChartEdit {
             }
             ChartEdit::RemoveMark { .. }
             | ChartEdit::AddColourLegend { .. }
-            | ChartEdit::RemoveColourLegend { .. } => kind.to_string(),
+            | ChartEdit::RemoveColourLegend { .. }
+            | ChartEdit::TurnSelections { .. } => kind.to_string(),
             ChartEdit::SetPlotAttribute { key, value, .. }
             | ChartEdit::SetMarkOption { key, value, .. } => match value {
                 SpecValue::String(s) => format!("{kind}: {key} -> {s}"),
@@ -632,14 +655,20 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
         ChartEdit::InsertMark {
             mark_ordinal, mark, ..
         } => {
-            // Ahead of the mark at the ordinal, or just after the last mark.
-            let at = nth_mark_item_index(p, *mark_ordinal).unwrap_or_else(|| {
-                p.items
-                    .iter()
-                    .rposition(|c| matches!(c, Component::Mark(_)))
-                    .map_or(p.items.len(), |last| last + 1)
-            });
+            // Ahead of the mark at the ordinal, or at the end of the plot's
+            // items so an appended layer lands after any existing brush or
+            // other interactor and leaves its columns alone.
+            let at = nth_mark_item_index(p, *mark_ordinal).unwrap_or(p.items.len());
             p.items.insert(at, Component::Mark((**mark).clone()));
+        }
+        ChartEdit::TurnSelections { .. } => {
+            for item in &mut p.items {
+                if let Component::Interactor(i) = item {
+                    if let Some(turned) = i.turned() {
+                        *i = turned;
+                    }
+                }
+            }
         }
         // Placed above, before the plot is looked up: the edit reaches past
         // the plot into the tree it sits in.
@@ -815,8 +844,12 @@ fn kind_carries_colour_scale(kind: MarkKind) -> bool {
         MarkKind::Raster
             | MarkKind::Heatmap
             | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
             | MarkKind::Hexbin
             | MarkKind::Contour
+            | MarkKind::DenseLine
+            | MarkKind::RasterTile
     )
 }
 
@@ -1557,7 +1590,9 @@ fn resolve_derived_title(
 fn derived_axis_column(plot: &PlotNode, channel_key: &str) -> Option<String> {
     plot.items.iter().find_map(|c| match c {
         Component::Mark(m) => match m.options.get(channel_key) {
-            Some(ValueOrParamRef::Value(SpecValue::String(col))) => Some(col.clone()),
+            Some(ValueOrParamRef::Value(SpecValue::String(_) | SpecValue::Transform(_))) => {
+                crate::transform::channel_output(m, channel_key).map(|output| output.label)
+            }
             _ => None,
         },
         _ => None,
@@ -3121,5 +3156,103 @@ vconcat:
             vec!["root/vconcat[1]".to_string()],
             "wrapping plot 0 in a vconcat leaves sibling 1 at its own path"
         );
+    }
+
+    #[test]
+    fn appending_a_mark_leaves_an_existing_brush_on_the_earlier_mark() {
+        const DASHBOARD: &str = "\
+params:
+  brush: { select: crossfilter }
+data:
+  stores:
+    - { revenue: 10, margin: 1 }
+    - { revenue: 50, margin: 5 }
+  targets:
+    - { period: 10, goal: 2 }
+    - { period: 50, goal: 4 }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: stores, filterBy: $brush }
+        x: revenue
+        y: margin
+      - select: intervalX
+        as: $brush
+  - plot:
+      - mark: dot
+        data: { from: stores, filterBy: $brush }
+        x: revenue
+        y: margin
+";
+        let mut spec = parse(DASHBOARD);
+        let plot = ComponentPath("root/hconcat[0]".to_string());
+        let mut target_mark = Mark {
+            kind: MarkKind::Dot,
+            status: MarkKind::Dot.status(),
+            data: Some(crate::ast::MarkData::From {
+                source: "targets".to_string(),
+                filter_by: None,
+                extras: Default::default(),
+            }),
+            options: Default::default(),
+        };
+        target_mark.options.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("period".to_string())),
+        );
+        target_mark.options.insert(
+            "y".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("goal".to_string())),
+        );
+        apply_for_fresh_load(
+            &mut spec,
+            &ChartEdit::InsertMark {
+                plot: plot.clone(),
+                mark_ordinal: 1,
+                mark: Box::new(target_mark),
+            },
+        )
+        .expect("appends mark");
+
+        let p = plot_at_path(&spec, &plot.0).expect("plot 0");
+        assert!(
+            matches!(p.items.get(1), Some(Component::Interactor(_)))
+                && matches!(p.items.get(2), Some(Component::Mark(_))),
+            "appended mark lands after the existing interactor: {:?}",
+            p.items
+        );
+        let analysis = crate::analysis::analyse_spec(&spec)
+            .expect("sibling over stores still cross-filters without error");
+        assert_eq!(
+            analysis.brushable_bindings[0]
+                .channels
+                .x
+                .as_ref()
+                .and_then(crate::analysis::ChannelField::column),
+            Some("revenue"),
+            "existing brush keeps the earlier mark's column"
+        );
+
+        // Inserting at ordinal 0 still places a backdrop ahead of the first mark.
+        let backdrop = Mark {
+            kind: MarkKind::Frame,
+            status: MarkKind::Frame.status(),
+            data: None,
+            options: Default::default(),
+        };
+        apply_for_fresh_load(
+            &mut spec,
+            &ChartEdit::InsertMark {
+                plot: plot.clone(),
+                mark_ordinal: 0,
+                mark: Box::new(backdrop),
+            },
+        )
+        .expect("prepends mark");
+        let p = plot_at_path(&spec, &plot.0).expect("plot 0");
+        assert!(matches!(
+            p.items.first(),
+            Some(Component::Mark(m)) if m.kind == MarkKind::Frame
+        ));
     }
 }

@@ -382,7 +382,6 @@ pub fn timings(times: &BTreeMap<String, StepTimes>) -> BTreeMap<String, Timing> 
             let span = t.start_ms.filter(|_| span_ms > 0).map(|start| {
                 // Milliseconds within a run are drawn as fractions, where an
                 // f32's precision is far finer than a pixel.
-                #[allow(clippy::cast_precision_loss)]
                 let fraction = |ms: u64| (ms as f64 / span_ms as f64) as f32;
                 (fraction(start), fraction(start.saturating_add(duration)))
             });

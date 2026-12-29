@@ -98,7 +98,7 @@
 //! `examples/protocol/`, and it is the most legible thing this product
 //! renders: a ten-file fan-in, a parameterised fetch-and-extract family, a
 //! long-running operator step, a validation gate and one terminal sink. It
-//! also loads with no run behind it and no engine — `build_graph` reads the
+//! also loads with no run behind it and no engine: arc's reading derives the
 //! declared steps, so the `https://` inputs in the manifest are graph nodes
 //! that are never fetched.
 //!
@@ -1653,6 +1653,14 @@ pub fn fetch_steps(manifest: &str) -> Vec<FetchStep> {
         .and_then(serde_yaml::Value::as_sequence)
         .into_iter()
         .flatten()
+        .flat_map(|step| {
+            let inner = step
+                .get("steps")
+                .and_then(serde_yaml::Value::as_sequence)
+                .into_iter()
+                .flatten();
+            std::iter::once(step).chain(inner)
+        })
         .filter(|step| {
             step.get("op")
                 .and_then(serde_yaml::Value::as_str)

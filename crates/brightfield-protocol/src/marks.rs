@@ -15,9 +15,9 @@
 //! second step that creates the same asset does, since it throws away what
 //! the first made and leaves "where did this come from" with two answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use arc::spec::{Declared, ProtocolReading, StepKind, StepReading};
+use arc::spec::{Declared, Manifest, ProtocolReading, StepKind, StepReading};
 
 /// One thing a step lacks against the open standard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +113,17 @@ impl StepMark {
 /// meets the standard is absent.
 #[must_use]
 pub fn step_marks(reading: &ProtocolReading) -> BTreeMap<String, Vec<StepMark>> {
+    step_marks_for(reading, None)
+}
+
+/// [`step_marks`], using `manifest` when available to recognise tables created
+/// in distinct conditional blocks (`only_if:`), which do not raise
+/// [`StepMark::SecondCreator`].
+#[must_use]
+pub fn step_marks_for(
+    reading: &ProtocolReading,
+    manifest: Option<&Manifest>,
+) -> BTreeMap<String, Vec<StepMark>> {
     let steps: Vec<&StepReading> = reading
         .steps
         .iter()
@@ -176,7 +187,7 @@ pub fn step_marks(reading: &ProtocolReading) -> BTreeMap<String, Vec<StepMark>> 
         let mut creators: Vec<&str> = asset.created_by.iter().map(String::as_str).collect();
         creators.sort_by_key(|c| position.get(c).copied().unwrap_or(usize::MAX));
         creators.dedup();
-        if creators.len() > 1 {
+        if creators.len() > 1 && !all_in_distinct_conditional_blocks(&creators, manifest) {
             for creator in &creators {
                 mark(
                     creator,
@@ -208,6 +219,24 @@ pub fn step_marks(reading: &ProtocolReading) -> BTreeMap<String, Vec<StepMark>> 
         }
     }
     marks
+}
+
+/// Whether every step in `creators` sits inside its own distinct conditional
+/// block (`only_if:`), which arc allows to make the same table or file.
+fn all_in_distinct_conditional_blocks(creators: &[&str], manifest: Option<&Manifest>) -> bool {
+    let Some(manifest) = manifest else {
+        return false;
+    };
+    let mut blocks = BTreeSet::new();
+    for creator in creators {
+        let Some(block) = manifest.block_of(creator) else {
+            return false;
+        };
+        if block.only_if.is_none() || !blocks.insert(block.name.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether `declared` lists `asset`, whatever its case and with or without

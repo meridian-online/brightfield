@@ -7,7 +7,7 @@ than the table — and how large that answer is depends on the mark. An
 aggregating mark returns its bins; a row-level mark returns a row per drawn
 point, which at ten million rows is the whole column set. The `Arrow held`
 column of
-[`benchmarks/results/2026-08-07-apple-m1-pro.md`](../benchmarks/results/2026-08-07-apple-m1-pro.md)
+[`benchmarks/results/2026-12-28-apple-m5-max.md`](../benchmarks/results/2026-12-28-apple-m5-max.md)
 has both figures; that file is the prose summary of the same run the table below
 is read from.
 
@@ -36,9 +36,9 @@ has as many rows as the source and buys nothing.
 
 ## Measured
 
-Ten million rows, on an Apple M1 Pro, median with the 95th percentile beside it.
+Ten million rows, on an Apple M5 Max, median with the 95th percentile beside it.
 Every cell below is read from
-[`benchmarks/results/2026-08-07-apple-m1-pro.json`](../benchmarks/results/2026-08-07-apple-m1-pro.json),
+[`benchmarks/results/2026-12-28-apple-m5-max.json`](../benchmarks/results/2026-12-28-apple-m5-max.json),
 which carries the methodology beside the numbers.
 `scripts/check-measured-figures.py` reads that record on every pull request and
 fails if this table disagrees with it: a wrong digit, a row it cannot resolve to
@@ -55,11 +55,13 @@ sampled-brush ratio and query/compose split claim here and in
 
 | chart | gesture | with a cube | without |
 |---|---|---|---|
-| binned density | zoom | **0.6 ms** (0.7) | 65.7 ms (76.9) |
-| density | zoom | **2.6 ms** (3.4) | 80.6 ms (88.8) |
-| density | brush | **5.1 ms** (5.8) | 82.0 ms (91.2) |
-| binned density | brush | **0.7 ms** (0.8) | 74.2 ms (87.3) |
-| raw scatter, two views | zoom | *no cube possible* | 167.0 ms (238.9) |
+| binned density | zoom | **0.6 ms** (0.6) | 23.8 ms (25.4) |
+| density | zoom | **1.4 ms** (1.6) | 25.9 ms (27.3) |
+| density | brush | **1.8 ms** (2.0) | 26.2 ms (27.8) |
+| binned density | brush | **0.7 ms** (0.9) | 25.6 ms (29.4) |
+| raw scatter, two views | zoom | *no cube possible* | 178.2 ms (190.9) |
+
+On the sampled raw-scatter path (`crossfilter-dots`), a ten-million-row brush is 12.6x the 100,000-row median and 6.3x the 1,000,000-row median (against the 10x bound), split into 139.4 ms DuckDB query and 4.2 ms compose (settled zoom: 160.6 ms DuckDB query and 5.0 ms compose).
 
 Both columns are measured in the same run, so the comparison is not confounded
 by how busy the machine was on a given day.

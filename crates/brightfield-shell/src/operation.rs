@@ -785,7 +785,32 @@ pub fn record_step_with_metadata(
     request: &StepRequest,
     metadata: &StepMetadata<'_>,
 ) -> Result<Recorded, String> {
-    record_step_with_history_and_metadata(runner, dir, name, request, None, metadata)
+    record_step_with_history_and_metadata(runner, dir, name, request, None, metadata, &[])
+}
+
+/// [`record_step`], naming each top-level secret the step reads when it runs
+/// (`--secret <name>`), which arc writes on the step under `secrets:`. arc
+/// refuses a name the Protocol file does not declare under its own `secrets:`.
+///
+/// # Errors
+///
+/// As [`record_step`].
+pub fn record_step_with_secrets(
+    runner: &Runner,
+    dir: &Path,
+    name: &str,
+    request: &StepRequest,
+    secrets: &[String],
+) -> Result<Recorded, String> {
+    record_step_with_history_and_metadata(
+        runner,
+        dir,
+        name,
+        request,
+        None,
+        &StepMetadata::default(),
+        secrets,
+    )
 }
 
 /// The variable arc reads the folder of its history snapshots from, in place
@@ -817,6 +842,7 @@ pub fn record_step_with_history(
         request,
         history,
         &StepMetadata::default(),
+        &[],
     )
 }
 
@@ -827,6 +853,7 @@ fn record_step_with_history_and_metadata(
     request: &StepRequest,
     history: Option<&Path>,
     metadata: &StepMetadata<'_>,
+    secrets: &[String],
 ) -> Result<Recorded, String> {
     let reads: Vec<String> = request
         .reads
@@ -854,11 +881,20 @@ fn record_step_with_history_and_metadata(
         argv.push(pair);
     }
     metadata.push_args(&mut argv);
+    for secret in secrets {
+        argv.push("--secret");
+        argv.push(secret);
+    }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     // No `--dir`: the child stands in `dir`, and arc's default is its working
     // directory. Passing `dir` too would resolve a relative one twice.
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -926,8 +962,13 @@ pub fn record_sql_with_metadata(
     metadata.push_args(&mut argv);
     argv.push("--");
     argv.push(sql);
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = arc_with_args(runner, dir, &argv);
     if out.succeeded {
+        snap.finish();
         Ok(out.stdout.trim().to_string())
     } else {
         Err(refusal(&out.stderr))
@@ -973,12 +1014,17 @@ pub fn reorder_step_before(
 ) -> Result<String, String> {
     let from = format!("name={step}");
     let to = format!("before={before}");
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = arc_with_args(
         runner,
         dir,
         &["edit-protocol", "reorder", "steps", &from, &to],
     );
     if out.succeeded {
+        snap.finish();
         Ok(out.stdout.trim().to_string())
     } else {
         Err(refusal(&out.stderr))
@@ -1028,9 +1074,14 @@ pub fn record_operator_with_history(
         argv.push("--description");
         argv.push(desc);
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1098,9 +1149,14 @@ pub fn update_operator_with_history(
             argv.push("--clear-description");
         }
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1110,11 +1166,145 @@ pub fn update_operator_with_history(
     }
 }
 
+/// What [`update_step`] does with the `secrets:` of the step it rewrites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretsUpdate<'a> {
+    /// Leave the step's `secrets:` as they are.
+    Keep,
+    /// Name these top-level secrets in place of any the step names
+    /// (`--secret`).
+    Set(&'a [String]),
+    /// Name none (`--clear-secrets`). The Protocol file's own `secrets:` are
+    /// left as they are, since another step may read them.
+    Clear,
+}
+
+/// Rewrite the saved step `step`, one an operation made, as `request` asks:
+/// `arc operation update --step <step> --operation <long name> [--on <table>]
+/// [--read <role>=<table>]… [--arg <key>=<value>]…`. The step keeps its name,
+/// its place in the Protocol file and its model's file, and the comments
+/// round it are kept. Naming the operation makes `request` the whole of what
+/// the step records, so a value `request` leaves out is one the step no longer
+/// holds. arc runs nothing.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses, with the folder
+/// untouched: a step whose SQL is no longer what arc wrote for it is one, or
+/// why the runner could not be started.
+pub fn update_step(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    request: &StepRequest,
+    secrets: SecretsUpdate<'_>,
+) -> Result<Recorded, String> {
+    update_step_with_history(runner, dir, step, request, secrets, None)
+}
+
+/// [`update_step`], directing arc's history snapshots into `history` when
+/// given.
+///
+/// # Errors
+///
+/// As [`update_step`].
+#[doc(hidden)]
+pub fn update_step_with_history(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    request: &StepRequest,
+    secrets: SecretsUpdate<'_>,
+    history: Option<&Path>,
+) -> Result<Recorded, String> {
+    let reads: Vec<String> = request
+        .reads
+        .iter()
+        .map(|(role, table)| format!("{role}={table}"))
+        .collect();
+    let pairs: Vec<String> = request
+        .args
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let mut argv: Vec<&str> = vec![
+        "operation",
+        "update",
+        "--step",
+        step,
+        "--operation",
+        &request.long_name,
+    ];
+    if let Some(on) = &request.on {
+        argv.push("--on");
+        argv.push(on);
+    }
+    for read in &reads {
+        argv.push("--read");
+        argv.push(read);
+    }
+    for pair in &pairs {
+        argv.push("--arg");
+        argv.push(pair);
+    }
+    match secrets {
+        SecretsUpdate::Keep => {}
+        SecretsUpdate::Set(names) => {
+            for name in names {
+                argv.push("--secret");
+                argv.push(name);
+            }
+        }
+        SecretsUpdate::Clear => argv.push("--clear-secrets"),
+    }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
+    let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
+    let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
+    if out.succeeded {
+        snap.finish();
+        Ok(Recorded {
+            said: out.stdout.trim().to_string(),
+            notes: notes_in(&out.stderr),
+        })
+    } else {
+        Err(refusal(&out.stderr))
+    }
+}
+
+/// Format `text` as a double-quoted single-line YAML scalar, escaping control
+/// characters and Unicode line separators so the value round-trips verbatim on
+/// one line.
+fn yaml_double_quoted(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Format `text` as a safe single-line YAML scalar: bare when it starts with
 /// an ASCII letter or underscore, uses plain identifier/path bytes, and is not
-/// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
-/// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
-/// deserialising as numbers.
+/// a YAML boolean or null keyword; double-quoted with escapes when it contains
+/// a control character or line separator; single-quoted otherwise so
+/// numeric-looking strings such as `2024`, `1.5`, `0x10`, or `1e3` stay
+/// strings rather than deserialising as numbers.
 pub(crate) fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
@@ -1132,6 +1322,11 @@ pub(crate) fn yaml_scalar(text: &str) -> String {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
     if plain {
         text.to_string()
+    } else if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        yaml_double_quoted(text)
     } else {
         format!("'{}'", text.replace('\'', "''"))
     }
@@ -1256,7 +1451,12 @@ pub fn record_check(
         item.push_str(&format!("{indent}  severity: warn\n"));
     }
 
-    let out = if manifest.steps.is_empty() {
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
+    // top level: a new check step appends to the top-level step list (replacing an empty list).
+    let out = if manifest.top_level_steps().is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
             runner,
@@ -1267,6 +1467,7 @@ pub fn record_check(
         arc_with_args(runner, dir, &["edit-protocol", "append", "steps", &item])
     };
     if out.succeeded {
+        snap.finish();
         Ok(rel_path)
     } else {
         let _ = std::fs::remove_file(&full_path);
@@ -1302,15 +1503,69 @@ pub enum StepRemoval {
 /// take out exactly the step it was asked for, and the manifest was put back as arc found it.
 pub const CHANGED_MEANWHILE: &str = "The Protocol changed while the step was being removed, so it was not removed. Save again to remove it from the Protocol as it is now.";
 
+/// The `SpecEdit` path to the step (or block) named `step` in `manifest`:
+/// `steps[name=<step>]` for a top-level entry, and
+/// `steps[name=<block>].steps[name=<step>]` for a step inside a block.
+/// `None` when `manifest` holds no such step.
+#[must_use]
+pub fn step_path(manifest: &arc::spec::Manifest, step: &str) -> Option<Vec<arc::spec::PathPart>> {
+    if let Some(block) = manifest.block_of(step) {
+        return Some(vec![
+            arc::spec::PathPart::from("steps"),
+            arc::spec::PathPart::Named(block.name.clone()),
+            arc::spec::PathPart::from("steps"),
+            arc::spec::PathPart::Named(step.to_string()),
+        ]);
+    }
+    // top level: checks whether `step` is a top-level step or block after checking nested steps.
+    manifest
+        .top_level_steps()
+        .iter()
+        .any(|s| s.name == step)
+        .then(|| {
+            vec![
+                arc::spec::PathPart::from("steps"),
+                arc::spec::PathPart::Named(step.to_string()),
+            ]
+        })
+}
+
+/// Format a `PathPart` slice as the `arc edit-protocol` CLI path string.
+fn cli_path(parts: &[arc::spec::PathPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            arc::spec::PathPart::Key(k) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(k);
+            }
+            arc::spec::PathPart::Index(i) => {
+                out.push('[');
+                out.push_str(&i.to_string());
+                out.push(']');
+            }
+            arc::spec::PathPart::Named(name) => {
+                out.push_str("[name=");
+                out.push_str(name);
+                out.push(']');
+            }
+        }
+    }
+    out
+}
+
 /// **Remove the step `name` from the Protocol in `dir`, through arc**: `arc edit-protocol delete
-/// steps[<i>]`, which takes the step's entry out of `arcform.yaml` with the comment flush above it,
+/// steps[name=<name>]` (or `steps[name=<block>].steps[name=<name>]` for a step inside a block),
+/// which takes the step's entry out of `arcform.yaml` with the comment flush above it,
 /// leaves every other byte as it was, checks the result still loads before it writes, and keeps the
 /// state it replaces in the Protocol's history. arc refuses a result a later step's `depends_on`
 /// breaks, and the folder is then left as it was.
 ///
-/// arc deletes by position, and an agent may write `arcform.yaml` between the read that finds the
-/// step's position and arc's own read, or after arc's write. So the manifest is read immediately
-/// before arc is asked, and read again after, and there are three outcomes:
+/// An agent may write `arcform.yaml` between our read and arc's own read, or after arc's write.
+/// So the manifest is read immediately before arc is asked, and read again after, and there are
+/// three outcomes:
 ///
 /// - **Removed.** The steps read after are exactly the steps read before, in order, less `name`:
 ///   [`StepRemoval::Removed`] (`removing_a_typed_sql_step_is_a_draft_until_save`). The SQL file
@@ -1339,47 +1594,88 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
             .map_err(|e| format!("{}: {e}", manifest_path.display()))
     };
     let before = read()?;
-    let Some(at) = before.steps.iter().position(|s| s.name == name) else {
+    // Removing a block removes the block and its inner steps; removing the sole
+    // step inside a block deletes the enclosing block entry so arc does not
+    // refuse an empty block.
+    let (target_name, removed_names) = crate::protocol::removal_scope_from_manifest(
+        &before,
+        name,
+        &std::collections::BTreeSet::new(),
+    );
+    let Some(parts) = step_path(&before, &target_name) else {
         return Ok(StepRemoval::Gone);
     };
+    let before_steps = before.in_run_order();
     // The history as it stands, so the entries arc's delete adds are known for its own.
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let history_before = history_ids(runner, dir);
-    let path = format!("steps[{at}]");
+    let path = cli_path(&parts);
     let out = arc_with_args(runner, dir, &["edit-protocol", "delete", &path]);
     if !out.succeeded {
+        // Another writer may have removed or renamed the step between our read
+        // and arc's delete by name; report the concurrent edit plainly.
+        if read()
+            .ok()
+            .is_some_and(|now| step_path(&now, name).is_none())
+        {
+            return Err(CHANGED_MEANWHILE.to_string());
+        }
         return Err(refusal(&out.stderr));
     }
     let after = read().ok();
-    let expected: Vec<&str> = before
-        .steps
+    let expected: Vec<&str> = before_steps
         .iter()
         .map(|s| s.name.as_str())
-        .filter(|n| *n != name)
+        .filter(|n| !removed_names.contains(*n))
         .collect();
     if let Some(after) = &after {
-        let left: Vec<&str> = after.steps.iter().map(|s| s.name.as_str()).collect();
-        if left == expected {
-            let model = before.steps[at]
-                .sql
-                .as_deref()
-                .or(before.steps[at].check.as_deref());
-            let still_named = after
-                .steps
+        let after_steps = after.in_run_order();
+        let left: Vec<&str> = after_steps.iter().map(|s| s.name.as_str()).collect();
+        let block_unchanged = target_name == name
+            || block_still_held_sole_step(
+                runner,
+                dir,
+                history_before.as_deref(),
+                &target_name,
+                name,
+            );
+        if left == expected && block_unchanged {
+            let mut left_behind = None;
+            for step in before_steps
                 .iter()
-                .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
-            return Ok(StepRemoval::Removed {
-                left_behind: delete_model(dir, model.filter(|_| !still_named)),
-            });
+                .filter(|s| removed_names.contains(s.name.as_str()))
+            {
+                let model = step
+                    .sql
+                    .as_deref()
+                    .or(step.check.as_deref())
+                    .or(step.measure.as_deref());
+                let still_named = after_steps.iter().any(|s| {
+                    s.sql.as_deref() == model
+                        || s.check.as_deref() == model
+                        || s.measure.as_deref() == model
+                });
+                if let Some(why) = delete_model(dir, model.filter(|_| !still_named)) {
+                    if left_behind.is_none() {
+                        left_behind = Some(why);
+                    }
+                }
+            }
+            snap.finish();
+            return Ok(StepRemoval::Removed { left_behind });
         }
     }
     if restore_before_delete(runner, dir, history_before.as_deref()) {
         return Err(CHANGED_MEANWHILE.to_string());
     }
     let missing = after.map(|after| {
-        before
-            .steps
+        let after_steps = after.in_run_order();
+        before_steps
             .iter()
-            .filter(|s| !after.steps.iter().any(|a| a.name == s.name))
+            .filter(|s| !after_steps.iter().any(|a| a.name == s.name))
             .map(|s| s.name.clone())
             .collect::<Vec<_>>()
     });
@@ -1416,6 +1712,40 @@ fn history_ids(runner: &Runner, dir: &Path) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// Verify from arc's pre-delete history checkpoint that deleting `block` on behalf
+/// of removing its sole inner step `step` did not also sweep away another inner step
+/// added concurrently between our read and arc's delete.
+fn block_still_held_sole_step(
+    runner: &Runner,
+    dir: &Path,
+    before: Option<&[String]>,
+    block: &str,
+    step: &str,
+) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    let Some(ids) = history_ids(runner, dir) else {
+        return false;
+    };
+    let Some(checkpoint) = delete_checkpoint(before, &ids) else {
+        return false;
+    };
+    let shown = arc_with_args(runner, dir, &["history", "show", checkpoint]);
+    if !shown.succeeded {
+        return false;
+    }
+    let Ok(manifest) = brightfield_protocol::parse_manifest_str(&shown.stdout) else {
+        return false;
+    };
+    let sole = manifest
+        .blocks()
+        .find(|b| b.name == block)
+        .and_then(|b| b.steps.as_deref())
+        .is_some_and(|inner| inner.len() == 1 && inner[0].name == step);
+    sole
 }
 
 /// **Put `arcform.yaml` back as arc found it before the delete**, through `arc history restore`,
@@ -1460,6 +1790,27 @@ fn delete_entries<'a>(before: &[String], ids: &'a [String]) -> Option<(&'a str, 
     };
     let new = |id: &String| !before.contains(id);
     (new(older) && new(newer) && before.ends_with(kept)).then_some((older, newer))
+}
+
+/// The pre-delete history checkpoint id for a single `arc edit-protocol delete`
+/// (`delete_checkpoint_handles_deduplicated_checkpoint`).
+///
+/// Normally `arc` records two new entries (checkpoint then save, [`delete_entries`]).
+/// When `arcform.yaml` already matched the newest history entry before the delete,
+/// `arc` skips the duplicate checkpoint and records a single new save entry; in that
+/// case the entry right before the save (the newest entry of `before`) holds the
+/// text `arc` read.
+fn delete_checkpoint<'a>(before: &[String], ids: &'a [String]) -> Option<&'a str> {
+    if let Some((checkpoint, _)) = delete_entries(before, ids) {
+        return Some(checkpoint);
+    }
+    let [kept @ .., save] = ids else {
+        return None;
+    };
+    let is_new = !before.contains(save);
+    (is_new && !kept.is_empty() && before.ends_with(kept))
+        .then(|| kept.last().map(String::as_str))
+        .flatten()
 }
 
 /// The file `relative` names inside `dir`, when it is a path inside it written relative to it:
@@ -2273,6 +2624,37 @@ mod removal_tests {
             None
         );
     }
+
+    #[test]
+    fn delete_checkpoint_handles_deduplicated_checkpoint() {
+        let before = ids(&["a", "b", "c", "d"]);
+        // Two new entries: checkpoint then save.
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "x", "y"])),
+            Some("x")
+        );
+        // Deduplicated checkpoint: one new save entry, without and with pruning.
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "y"])),
+            Some("d")
+        );
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["b", "c", "d", "y"])),
+            Some("d")
+        );
+        // Empty prior history cannot deduplicate a checkpoint.
+        assert_eq!(delete_checkpoint(&[], &ids(&["y"])), None);
+        // Nothing new, extra edits, or an entry gone from the middle are refused.
+        assert_eq!(delete_checkpoint(&before, &before), None);
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "b", "c", "d", "p", "q", "y"])),
+            None
+        );
+        assert_eq!(
+            delete_checkpoint(&before, &ids(&["a", "c", "d", "y"])),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2564,6 +2946,19 @@ mod step_values_tests {
             yaml_scalar("don't drop rows: check"),
             "'don''t drop rows: check'"
         );
+        for raw in [
+            "test -f a\ntest -f b",
+            "a\tb\rc\\\"d",
+            "line\u{2028}sep\u{0007}",
+        ] {
+            let encoded = yaml_scalar(raw);
+            assert!(
+                !encoded.contains('\n') && !encoded.contains('\r'),
+                "single-line YAML scalar: {encoded:?}"
+            );
+            let decoded: String = serde_yaml::from_str(&encoded).expect("valid YAML scalar");
+            assert_eq!(decoded, raw, "round-trips {encoded:?}");
+        }
     }
 
     #[test]

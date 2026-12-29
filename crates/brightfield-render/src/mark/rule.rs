@@ -1,14 +1,16 @@
 //! Rule mark renderer (`ruleX` and `ruleY`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Line};
+use kurbo::Line;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::ScaleSet;
 
+use super::outline::Outline;
 use super::{
-    column_as_f64, constant_ink, HighlightState, MarkOpacity, MarkRenderer, LINE_STROKE_WIDTH,
+    column_as_f64, constant_ink, mark_side_insets, HighlightState, MarkRenderer, LINE_STROKE_WIDTH,
 };
 
 /// Which axis a rule is positioned on.
@@ -33,6 +35,7 @@ pub struct RuleRenderer {
 }
 
 impl MarkRenderer for RuleRenderer {
+    #[allow(clippy::float_equality_without_abs)]
     fn render(
         &self,
         scene: &mut Scene,
@@ -54,17 +57,37 @@ impl MarkRenderer for RuleRenderer {
             Some(s) => s,
             None => return,
         };
-        let (span0, span1) = (span_scale.range_start(), span_scale.range_end());
+        let (raw0, raw1) = (span_scale.range_start(), span_scale.range_end());
+        let (il, it, ir, ib) = mark_side_insets(channel_map);
+        let (span0, span1) = match self.axis {
+            RuleAxis::X if it == 0.0 && ib == 0.0 => (raw0, raw1),
+            RuleAxis::Y if il == 0.0 && ir == 0.0 => (raw0, raw1),
+            RuleAxis::X => {
+                let (lo, hi) = (raw0.min(raw1) + it, raw0.max(raw1) - ib);
+                if (hi - lo) < f64::EPSILON {
+                    return;
+                }
+                (lo, hi)
+            }
+            RuleAxis::Y => {
+                let (lo, hi) = (raw0.min(raw1) + il, raw0.max(raw1) - ir);
+                if (hi - lo) < f64::EPSILON {
+                    return;
+                }
+                (lo, hi)
+            }
+        };
 
         // Positions in pixels: a literal constant (one rule) or a column value
         // per row (one rule each).
-        let positions: Vec<f64> = if let Some(literal) = channel_map.literal(pos_channel) {
-            vec![pos_scale.map_f64(literal)]
+        let positions: Vec<(usize, f64)> = if let Some(literal) = channel_map.literal(pos_channel) {
+            vec![(0, pos_scale.map_f64(literal))]
         } else if let Some(col) = channel_map.get(pos_channel) {
             match column_as_f64(batch, col) {
                 Some(vals) => vals
                     .iter()
-                    .filter_map(|v| v.map(|x| pos_scale.map_f64(x)))
+                    .enumerate()
+                    .filter_map(|(row, v)| v.map(|x| (row, pos_scale.map_f64(x))))
                     .collect(),
                 None => return,
             }
@@ -72,15 +95,20 @@ impl MarkRenderer for RuleRenderer {
             return;
         };
 
-        let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let colour = opacity.apply_uniform(constant_ink(channel_map, scales.ink()));
-        for p in positions {
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(LINE_STROKE_WIDTH));
+        let by_row = channel_map
+            .has(Channel::Stroke)
+            .then(|| Outline::or_fill(scales, channel_map, batch));
+        for (row, p) in positions {
+            let colour = by_row.as_ref().map_or_else(
+                || constant_ink(channel_map, scales.ink()),
+                |stroke| stroke.colour(row),
+            );
             let line = match self.axis {
                 RuleAxis::X => Line::new((p, span0), (p, span1)),
                 RuleAxis::Y => Line::new((span0, p), (span1, p)),
             };
-            scene.stroke(&stroke, Affine::IDENTITY, colour, None, &line);
+            paint.stroke(scene, row, &line, colour);
         }
     }
 }

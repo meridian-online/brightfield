@@ -163,13 +163,20 @@ impl MeridianApp {
     /// Refuse a Save while sources are being added, whose worker is rewriting the files a Save
     /// writes, and say so. Answers why, when it refused.
     pub(super) fn refuse_save_while_adding(&mut self, ctx: &egui::Context) -> Option<String> {
-        if !self
+        let adding = self
             .open_protocol_dir()
-            .is_some_and(|dir| self.adding_to(&dir))
-        {
+            .is_some_and(|dir| self.adding_to(&dir));
+        let ref_preview = self
+            .active_reference_protocol_dir()
+            .is_some_and(|dir| self.reference_joins.preview_runs_in(&dir));
+        if !adding && !ref_preview {
             return None;
         }
-        let why = "Sources are still being added to this Protocol. Save again once they are in.";
+        let why = if adding {
+            "Sources are still being added to this Protocol. Save again once they are in."
+        } else {
+            "A reference-join preview is running in this Protocol. Save again once it finishes."
+        };
         self.notifications.raise(
             Notification::new(
                 NotificationId::new("save-protocol"),
@@ -194,7 +201,13 @@ impl MeridianApp {
         // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
         // and the rest is saved.
         if self.charts.doc.making().is_some() {
-            if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+            if self.charts.doc.making().is_some_and(|m| m.edits.is_some()) {
+                // A saved step open in its form is written in place by arc. One that
+                // cannot be saved stays open, saying why, and nothing else is written.
+                if !self.save_sink_edit(ctx) {
+                    return;
+                }
+            } else if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
                 self.commit_pending_patch_and_keep(ctx);
                 if self.operation.pending_patch_keep.is_some() {
                     self.operation.pending_patch_save = true;
@@ -218,6 +231,9 @@ impl MeridianApp {
     pub(super) fn save_everything_after_making(&mut self, ctx: &egui::Context) {
         if self.charts.doc.making_check().is_some() {
             self.keep_check_form(ctx);
+        }
+        if self.charts.doc.making_command().is_some() {
+            self.keep_command_form(ctx);
         }
         if self.charts.doc.making_by_example().is_some() {
             self.keep_by_example_form(ctx);
@@ -441,7 +457,8 @@ impl MeridianApp {
         // What a refusal left unrecorded leads the pending work, since what
         // was made before it was recorded and left it.
         let refused_first = self.charts.doc.pending_in_order().first().cloned();
-        // Whether that work is a step an operation made, an operator step, or a check step.
+        // Whether that work is a step an operation made, an operator step, a check step, or a
+        // command step.
         let refused_operation = matches!(
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
@@ -456,6 +473,11 @@ impl MeridianApp {
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.check.is_some())
+        );
+        let refused_command = matches!(
+            &refused_first,
+            Some(crate::app::PendingWork::Typed(name))
+                if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.command.is_some())
         );
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
@@ -514,6 +536,9 @@ impl MeridianApp {
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_check => {
                             ("Could not record the check step", why)
+                        }
+                        Some(crate::app::PendingWork::Typed(_)) if refused_command => {
+                            ("Could not record the command step", why)
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_operator => {
                             ("Could not record the operator step", why)
@@ -630,6 +655,39 @@ impl MeridianApp {
         }
     }
 
+    /// Append the kept command step `command` to the steps of the Protocol in
+    /// `dir`, as one write that keeps the state it replaces in the history. A
+    /// Protocol whose `steps:` is an empty list has the list replaced, since
+    /// there is no item to append after.
+    ///
+    /// # Errors
+    ///
+    /// Why the Protocol file could not be read, or arc's refusal of the write.
+    fn record_command(
+        &self,
+        dir: &std::path::Path,
+        command: &crate::command_form::CommandDraft,
+    ) -> Result<(), String> {
+        use arc::spec::{PathPart, SpecEdit};
+        let manifest_path = dir.join("arcform.yaml");
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let manifest = brightfield_protocol::parse_manifest_str(&text)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let item = command.step_item(&crate::operation::steps_sequence_indent(&text))?;
+        let path = vec![PathPart::from("steps")];
+        // top level: a new command step appends to the top-level step list (replacing an empty list).
+        let edit = if manifest.top_level_steps().is_empty() {
+            SpecEdit::Replace {
+                path,
+                value: format!("\n{}", item.trim_end_matches('\n')),
+            }
+        } else {
+            SpecEdit::Append { path, item }
+        };
+        crate::manifest_edit::write(dir, &[edit], self.history.as_ref())
+    }
+
     /// **Record the work no file holds yet through arc, in the order it was
     /// made** ([`crate::app::ChartDoc::pending_in_order`]): the applied grid view as
     /// `Self::record_view` records it, and each kept statement as the SQL
@@ -692,6 +750,7 @@ impl MeridianApp {
                     else {
                         continue;
                     };
+                    // A command step is appended to the Protocol file's steps in one write.
                     // An operator step records through `arc operator record`; a check step
                     // writes its SQL file and appends a `check:` entry through arc; an operation
                     // step records through `arc operation record`; a SQL statement records
@@ -706,6 +765,8 @@ impl MeridianApp {
                             op.description.as_deref(),
                         )?;
                         self.apply_operator_secret_picks(&dir, &op.secret_picks);
+                    } else if let Some(command) = &step.command {
+                        self.record_command(&dir, command)?;
                     } else if let Some(check) = &step.check {
                         crate::operation::record_check(
                             &runner,
@@ -768,7 +829,46 @@ impl MeridianApp {
                             );
                         }
                     } else if let Some(request) = &step.operation {
-                        crate::operation::record_step(&runner, &dir, &step.name, request)?;
+                        let (declared, undeclared) = self.sink_secrets(&dir, &step);
+                        let secrets: Vec<String> =
+                            declared.iter().map(|entry| entry.name.clone()).collect();
+                        if let Err(why) = crate::operation::record_step_with_secrets(
+                            &runner, &dir, &step.name, request, &secrets,
+                        ) {
+                            // An entry written for a step arc then refused is taken back,
+                            // so a refused Save leaves the Protocol file as it was.
+                            if let Some(entry) = &declared {
+                                self.withdraw_sink_secret(&dir, entry);
+                            }
+                            return Err(why);
+                        }
+                        if let Some(entry) = &declared {
+                            self.say_unbound(entry);
+                        }
+                        // Said once the step is saved, since it says that it is; and a
+                        // step saved with its credentials takes its own warning down.
+                        let banner = NotificationId::new(crate::sink_secret::not_declared_banner(
+                            &step.name,
+                        ));
+                        match undeclared {
+                            Some(why) => {
+                                self.notifications.raise(
+                                    Notification::new(
+                                        banner,
+                                        Severity::Warning,
+                                        crate::sink_secret::NOT_DECLARED_TITLE,
+                                    )
+                                    .body(format!(
+                                    "{} is saved, but a run cannot sign in to where it writes: \
+                                     {why}",
+                                    step.name
+                                )),
+                                );
+                            }
+                            None => {
+                                self.notifications.dismiss(banner);
+                            }
+                        }
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
@@ -809,9 +909,10 @@ impl MeridianApp {
                         }
                     }
                     // A step this edition cannot run is recorded as authored, and said so as it is
-                    // added: the Protocol keeps it, and Brightfield Studio runs it.
+                    // added: the Protocol keeps it, and what runs it, where something does, is named.
                     let beyond = if let Some(op) = &step.operator {
-                        crate::beyond_edition::operator_step(
+                        crate::beyond_edition::operator_step_in(
+                            &dir,
                             &step.name,
                             &op.op_ref,
                             &op.with,
@@ -825,16 +926,16 @@ impl MeridianApp {
                         )
                     };
                     if let Some(beyond) = beyond {
-                        let body = if beyond.wants_newer() {
+                        let body = if beyond.full_edition_runs_it() {
+                            format!(
+                                "{} The step is kept, and Brightfield Studio runs it.",
+                                crate::beyond_edition::sentence(&beyond),
+                            )
+                        } else {
                             format!(
                                 "{} The step is kept. {}",
                                 crate::beyond_edition::sentence(&beyond),
                                 beyond.runs_it()
-                            )
-                        } else {
-                            format!(
-                                "{} The step is kept, and Brightfield Studio runs it.",
-                                crate::beyond_edition::sentence(&beyond),
                             )
                         };
                         self.notifications.raise(
@@ -866,10 +967,32 @@ impl MeridianApp {
                             self.charts.doc.typed_steps(),
                         )?,
                     };
+                    let manifest_fallback = inputs
+                        .reading
+                        .is_none()
+                        .then(|| arc::spec::Manifest::load(&dir).ok())
+                        .flatten();
+                    let scope_for = |step: &str,
+                                     already: &std::collections::BTreeSet<String>|
+                     -> std::collections::BTreeSet<String> {
+                        if let Some(reading) = inputs.reading.as_ref() {
+                            crate::protocol::removal_scope_from_reading(reading, step, already)
+                        } else if let Some(manifest) = manifest_fallback.as_ref() {
+                            crate::protocol::removal_scope_from_manifest(manifest, step, already).1
+                        } else {
+                            std::collections::BTreeSet::from([step.to_string()])
+                        }
+                    };
+                    let mut removing_all = std::collections::BTreeSet::new();
+                    for pending in self.charts.doc.removing_steps() {
+                        let expanded = scope_for(&pending, &removing_all);
+                        removing_all.extend(expanded);
+                    }
+                    let scope = scope_for(&name, &std::collections::BTreeSet::new());
                     let readers: Vec<String> =
-                        crate::protocol::readers_in(&inputs.graph_full, &name)
+                        crate::protocol::readers_of_set_in(&inputs.graph_full, &scope)
                             .into_iter()
-                            .filter(|r| !self.charts.doc.is_removing(r))
+                            .filter(|r| !removing_all.contains(r))
                             .collect();
                     if !readers.is_empty() {
                         return Err(readers_sentence(&name, &readers));
@@ -907,6 +1030,98 @@ impl MeridianApp {
         Ok(recorded)
     }
 
+    /// **The entry of the Protocol file's `secrets:` the kept step `step` names** when
+    /// it is recorded: the one its saved credential set is declared under, written
+    /// now when the file lacks one that stands for it
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and no entry for
+    /// a step with no set picked. A set that cannot be declared leaves the step to be saved
+    /// without it, with why as the second answer for a banner to say once it is saved:
+    /// the step and its destination are still the reader's work, and a run asks for
+    /// what it lacks.
+    fn sink_secrets(
+        &mut self,
+        dir: &std::path::Path,
+        step: &crate::typed_sql::TypedStep,
+    ) -> (Option<crate::sink_secret::SinkSecret>, Option<String>) {
+        let Some((entry, service)) = step.destination.as_ref().and_then(|chosen| {
+            Some((
+                chosen.credential.as_deref()?,
+                crate::destination_picker::RemoteService::of_address(&chosen.path)?,
+            ))
+        }) else {
+            return (None, None);
+        };
+        match self.declare_sink_secret(dir, entry, service) {
+            Ok(declared) => (Some(declared), None),
+            Err(why) => (None, Some(why)),
+        }
+    }
+
+    /// Declare the saved credential set `entry` in the Protocol in `dir` for a step that
+    /// writes to `service`, and answer the entry. A variable that could not be bound on this
+    /// computer is named in the answer, with the entry kept, for [`Self::say_unbound`] to
+    /// say once the step is saved.
+    ///
+    /// # Errors
+    ///
+    /// Why the set could not be declared, with the file as it was.
+    pub(super) fn declare_sink_secret(
+        &mut self,
+        dir: &std::path::Path,
+        entry: &str,
+        service: crate::destination_picker::RemoteService,
+    ) -> Result<crate::sink_secret::SinkSecret, String> {
+        if let Some(why) = self.credentials_load_error.clone() {
+            return Err(format!(
+                "your saved credentials could not be read on this computer ({why})."
+            ));
+        }
+        let declared = crate::sink_secret::ensure_remote_sink_secret_binding(
+            dir,
+            &mut self.credentials_vault,
+            entry,
+            service,
+        )?;
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
+        Ok(declared)
+    }
+
+    /// Say, once a step is saved with the entry `declared`, which of its variables
+    /// could not be bound on this computer; with each one bound, an earlier such
+    /// banner is taken down.
+    pub(super) fn say_unbound(&mut self, declared: &crate::sink_secret::SinkSecret) {
+        if declared.unbound.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER));
+        } else {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER),
+                    Severity::Warning,
+                    crate::sink_secret::NOT_BOUND_TITLE,
+                )
+                .body(format!(
+                    "The Protocol file names the credentials, but they could not be kept for \
+                     it on this computer, so a run will ask for them: {}",
+                    declared.unbound.join("; ")
+                )),
+            );
+        }
+    }
+
+    /// Take back an entry [`Self::declare_sink_secret`] wrote for a step that was then
+    /// not saved with it ([`crate::sink_secret::withdraw`]).
+    pub(super) fn withdraw_sink_secret(
+        &mut self,
+        dir: &std::path::Path,
+        declared: &crate::sink_secret::SinkSecret,
+    ) {
+        crate::sink_secret::withdraw(dir, &mut self.credentials_vault, declared);
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
+    }
+
     /// **Record the applied grid view through arc as generated steps**: the
     /// condition as `filter-rows`, then the order as `sort-rows` on the
     /// condition's table, each named by its effect
@@ -940,8 +1155,8 @@ impl MeridianApp {
         // A kept statement's name was fixed when it was kept, and it may be
         // recorded after this view, so the view's steps do not take it.
         let mut taken: std::collections::BTreeSet<String> = manifest
-            .steps
-            .iter()
+            .in_run_order()
+            .into_iter()
             .map(|s| s.name.clone())
             .chain(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()))
             .collect();
@@ -1091,12 +1306,14 @@ impl MeridianApp {
                         )
                     });
                 self.protocol.doc.open_for_reload(inputs, false);
+                self.charts.doc.versions_mut().invalidate();
                 self.restore_step_pick_after_open();
                 self.refresh_clean_step_buffers();
                 if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
                     model.invalidate_spine();
                 }
                 self.bump_step_values_revision();
+                self.sink_output_dir_cache = None;
                 self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.hold_moved_node(false);
                 if let Some((step_name, produced)) = &newest {
@@ -1159,6 +1376,7 @@ impl MeridianApp {
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Not);
+                self.say_possible_copies();
                 self.wire_chart_columns();
             }
             Err(e) => eprintln!("the saved Protocol could not be taken on: {e}"),

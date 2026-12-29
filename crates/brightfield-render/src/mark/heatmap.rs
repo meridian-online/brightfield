@@ -1,16 +1,17 @@
 //! Heatmap mark renderer (`heatmap` KDE-smoothed density ramp).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::Affine;
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::scale::{merge_linear_scale, Scale, ScaleSet, SequentialScheme};
+use crate::paint::Paint;
+use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
-use super::density::build_kde_grid;
+use super::density::{build_kde_grid_with_steps, kde_cell_steps};
+use super::outline::outline_stroke;
 use super::raster::bin_step;
-use super::{HighlightState, MarkOpacity, MarkRenderer};
+use super::{HighlightState, MarkRenderer};
 
 /// Renders the KDE-smoothed 2D density field as ramp-filled grid cells — the
 /// smoothed sibling of raster (density marks). Raster ramps the raw
@@ -51,7 +52,9 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 
@@ -72,7 +75,15 @@ impl MarkRenderer for HeatmapRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let mut paint = Paint::of(channel_map, batch, outline_stroke());
+        let plot = kurbo::Rect::new(
+            x_scale.range_start(),
+            y_scale.range_start(),
+            x_scale.range_end(),
+            y_scale.range_end(),
+        )
+        .abs();
+        let picture = paint.begin_picture(scene, plot);
         let (rows, cols) = (grid.rows(), grid.cols());
         for r in 0..rows {
             for c in 0..cols {
@@ -101,11 +112,11 @@ impl MarkRenderer for HeatmapRenderer {
                         Color::new([cr, cg, cb, t])
                     }
                 };
-                let colour = opacity.apply_uniform(colour);
                 let cell = kurbo::Rect::new(left, top, right, bottom);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
+                paint.fill(scene, 0, &cell, colour);
             }
         }
+        Paint::end_picture(scene, picture);
     }
 
     /// Widen the linear x/y domains by half a bin so the outermost cells fit
@@ -127,7 +138,9 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 
@@ -138,7 +151,7 @@ impl MarkRenderer for HeatmapRenderer {
         let draw_dy = bin_step(&grid.y_centres).unwrap_or(grid.dy);
 
         if let (Some(&x_lo), Some(&x_hi)) = (grid.x_centres.first(), grid.x_centres.last()) {
-            merge_linear_scale(
+            merge_cell_extent(
                 scales,
                 Channel::X,
                 x_lo - draw_dx / 2.0,
@@ -147,7 +160,7 @@ impl MarkRenderer for HeatmapRenderer {
             );
         }
         if let (Some(&y_lo), Some(&y_hi)) = (grid.y_centres.first(), grid.y_centres.last()) {
-            merge_linear_scale(
+            merge_cell_extent(
                 scales,
                 Channel::Y,
                 y_lo - draw_dy / 2.0,

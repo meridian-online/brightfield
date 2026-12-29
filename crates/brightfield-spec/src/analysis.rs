@@ -10,10 +10,13 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::ast::{
     AggregateFunc, BinOperand, Component, DataSource, DataSourceKind, Input, Interactor, Mark,
-    ParamNode, ParamRef, Spec, SpecValue, ValueOrParamRef,
+    ParamNode, ParamRef, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
+use crate::contributor::{contributor, Spares};
 use crate::error::ParseError;
+use crate::layout::Series;
 use crate::parse::ParseWarning;
+use crate::transform::{channel_output, ChannelExpr};
 use crate::vocab::{InputKind, InteractorKind, MarkKind};
 
 // ---------------------------------------------------------------------------
@@ -63,21 +66,71 @@ impl WidgetOutputType {
     /// One key separates the legal spec from the broken one, so one key is
     /// what the classification reads.
     ///
-    /// **Today this arm is a guard rather than a live path**, and the honest
-    /// version of that is worth writing down: `walk_component` tests `select`
-    /// *before* `input`, so a node carrying both parses as an interactor and
-    /// never reaches `Input` at all —
-    /// `input_carrying_select_parses_as_an_interactor` pins that. The guard
-    /// is here because the classification must not depend on which of two
-    /// discriminators the parser happens to check first: if that order ever
-    /// changes, this already answers correctly instead of newly mislabelling
-    /// every clause-publishing widget as a scalar.
+    /// `walk_component` tests `input` *before* `select`, so a slider carrying
+    /// `select:` parses as an `Input` (`input_carrying_select_parses_as_an_input`)
+    /// and reaches this classifier directly. Reading `select:` here is what
+    /// distinguishes a clause-publishing slider from a scalar slider.
     #[must_use]
     pub fn from_input(input: &Input) -> Self {
         if input.options.contains_key("select") {
             return WidgetOutputType::Selection;
         }
         Self::from_input_kind(input.kind)
+    }
+
+    /// Classify `input` in the context of `spec`'s declared parameters.
+    ///
+    /// Per Mosaic 0.36.0, an `input: slider` targeting a declared `Selection`
+    /// with a `field:` or `column:` defaults `select:` to `'point'` and
+    /// therefore publishes a `Selection` clause even when `select:` is omitted.
+    #[must_use]
+    pub fn from_input_for_spec(input: &Input, params: &IndexMap<String, ParamNode>) -> Self {
+        if slider_selection_mode_in(input, params).is_some() {
+            return WidgetOutputType::Selection;
+        }
+        Self::from_input(input)
+    }
+}
+
+/// Resolve whether an `input: slider` publishes a selection clause
+/// (`Some(is_point)`, where `true` = `point` and `false` = `interval`) or a
+/// scalar parameter (`None`).
+///
+/// Shared by `build_interval_sliders`, `check_param_type_mismatches`, and
+/// `PageSliderModel` so analysis, rail controls, and page widgets agree on one
+/// rule (Mosaic 0.36.0 defaults omitted `select:` to `point` whenever `as:` is
+/// a selection and `field:` or `column:` is supplied).
+#[must_use]
+pub fn slider_selection_mode(spec: &Spec, input: &Input) -> Option<bool> {
+    slider_selection_mode_in(input, &spec.params)
+}
+
+fn slider_selection_mode_in(input: &Input, params: &IndexMap<String, ParamNode>) -> Option<bool> {
+    if input.kind != InputKind::Slider {
+        return None;
+    }
+    let select_opt = match input.options.get("select") {
+        Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(s.as_str()),
+        _ => None,
+    };
+    if let Some(kind) = select_opt {
+        return match kind {
+            "interval" | "intervalX" | "intervalY" | "intervalXY" => Some(false),
+            "point" => Some(true),
+            _ => None,
+        };
+    }
+    let has_field = input.options.contains_key("field") || input.options.contains_key("column");
+    let targets_selection = match input.as_param.as_ref().and_then(|p| params.get(&p.0)) {
+        Some(ParamNode::Selection(_)) => true,
+        Some(ParamNode::Value(_)) => false,
+        // Undeclared `as: $s` with a `column:`/`field:` creates a selection in Mosaic.
+        None => input.as_param.is_some() && has_field,
+    };
+    if targets_selection && has_field {
+        Some(true)
+    } else {
+        None
     }
 }
 
@@ -106,7 +159,8 @@ impl ParamDeclaredType {
                 | SpecValue::Expression(_)
                 | SpecValue::Aggregate { .. }
                 | SpecValue::Bin { .. }
-                | SpecValue::Sort { .. } => ParamDeclaredType::ScalarString,
+                | SpecValue::Sort { .. }
+                | SpecValue::Transform(_) => ParamDeclaredType::ScalarString,
             },
             ParamNode::Selection(_) => ParamDeclaredType::Selection,
         }
@@ -132,12 +186,7 @@ impl ParamDeclaredType {
     /// rule — with `select:` read, the slider outputs a Selection and the
     /// rule passes it. Reading the widget's KIND instead classifies it
     /// ScalarNumeric, and the only way to keep it quiet is to delete the
-    /// second rule outright, which takes the genuine mismatch with it. The
-    /// second rule was deleted for exactly that reason, on the stated grounds
-    /// that it fired on the vendored `athlete-height.yaml`. It never did:
-    /// `walk_component` tests `select` before `input`, so that slider parses
-    /// as an interactor and `check_type_mismatches_in` — which visits only
-    /// `Component::Input` — never sees it.
+    /// second rule outright, which takes the genuine mismatch with it.
     pub fn is_incompatible_with(&self, widget: WidgetOutputType) -> bool {
         match (self, widget) {
             // A selection/clause-producing widget writing to a scalar param.
@@ -304,6 +353,19 @@ fn collect_subscribers(component: &Component, path: &str, graph: &mut Subscriber
                     .or_default()
                     .push(ComponentPath(format!("{path}/interactor")));
             }
+            // Pan/zoom interactors bind selections via `x:` and `y:`.
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            graph
+                                .entry(pr.0.clone())
+                                .or_default()
+                                .push(ComponentPath(format!("{path}/interactor")));
+                        }
+                    }
+                }
+            }
             // filterBy on interactor
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("filterBy") {
                 graph
@@ -315,9 +377,32 @@ fn collect_subscribers(component: &Component, path: &str, graph: &mut Subscriber
         Component::Plot(p) => {
             // A param a plot attribute names (`xTicks: $n`, `xDomain: [$lo, $hi]`)
             // is read by the plot, so it is not dead. The path is not a mark's,
-            // so the engine's mark-only dispatch leaves it alone.
+            // so the engine's mark-only dispatch leaves it alone — except for
+            // `xDomain` / `yDomain` / `xyDomain`, which bound grid marks' SQL
+            // queries and therefore also subscribe any grid mark in this plot.
             for (key, value) in &p.attributes {
                 collect_spec_value_subscribers(value, &format!("{path}/plot/{key}"), graph);
+                if matches!(key.as_str(), "xDomain" | "yDomain" | "xyDomain") {
+                    for (i, item) in p.items.iter().enumerate() {
+                        if let Component::Mark(m) = item {
+                            if matches!(
+                                m.kind,
+                                MarkKind::Density
+                                    | MarkKind::DensityX
+                                    | MarkKind::DensityY
+                                    | MarkKind::Raster
+                                    | MarkKind::Heatmap
+                                    | MarkKind::Contour
+                                    | MarkKind::DenseLine
+                                    | MarkKind::RasterTile
+                            ) {
+                                let mark_path =
+                                    format!("{path}/plot[{i}]/mark[{}]", m.kind.wire_name());
+                                collect_spec_value_subscribers(value, &mark_path, graph);
+                            }
+                        }
+                    }
+                }
             }
             for (i, item) in p.items.iter().enumerate() {
                 collect_subscribers(item, &format!("{path}/plot[{i}]"), graph);
@@ -365,9 +450,18 @@ fn collect_mark_subscribers(mark: &Mark, path: &str, graph: &mut SubscriberGraph
     // so subscribing on other extras would trigger re-executions that change
     // nothing; scope the walk to `filter`.
     if let Some(crate::ast::MarkData::From {
-        filter_by, extras, ..
+        source,
+        filter_by,
+        extras,
     }) = &mark.data
     {
+        // `from: $param`: another value is another table.
+        if let Some(name) = crate::ast::table_param(source) {
+            graph
+                .entry(name.to_string())
+                .or_default()
+                .push(ComponentPath(mark_path.clone()));
+        }
         if let Some(pr) = filter_by {
             graph
                 .entry(pr.0.clone())
@@ -376,6 +470,10 @@ fn collect_mark_subscribers(mark: &Mark, path: &str, graph: &mut SubscriberGraph
         }
         if let Some(filter) = extras.get("filter") {
             collect_spec_value_subscribers(filter, &mark_path, graph);
+        }
+    } else if let Some(crate::ast::MarkData::Inline(rows)) = &mark.data {
+        for row in rows {
+            collect_spec_value_subscribers(row, &mark_path, graph);
         }
     }
 
@@ -446,6 +544,25 @@ fn collect_spec_value_subscribers(sv: &SpecValue, path: &str, graph: &mut Subscr
             for pr in &e.params {
                 graph
                     .entry(pr.0.clone())
+                    .or_default()
+                    .push(ComponentPath(path.to_string()));
+            }
+        }
+        SpecValue::Transform(t) => t.expr.for_each_param(&mut |pr| {
+            graph
+                .entry(pr.0.clone())
+                .or_default()
+                .push(ComponentPath(path.to_string()));
+        }),
+        // The expression inside a bin is held as text, and a param in it moves
+        // the bins.
+        SpecValue::Bin {
+            operand: BinOperand::Expression(text),
+            ..
+        } => {
+            for pr in crate::expr::tokenise(text).params {
+                graph
+                    .entry(pr.0)
                     .or_default()
                     .push(ComponentPath(path.to_string()));
             }
@@ -713,7 +830,7 @@ fn check_type_mismatches_in(
                     // clause, and reading the kind alone gets one of the two
                     // scalar↔selection directions wrong whichever way it is
                     // resolved.
-                    let widget_type = WidgetOutputType::from_input(inp);
+                    let widget_type = WidgetOutputType::from_input_for_spec(inp, params);
                     let param_type = ParamDeclaredType::from_param_node(param_node);
                     if param_type.is_incompatible_with(widget_type) {
                         warnings.push(ParseWarning::ParamTypeMismatch {
@@ -744,8 +861,8 @@ fn check_type_mismatches_in(
 // ---------------------------------------------------------------------------
 
 /// Collect all param/selection names that are created by `as:` bindings
-/// on interactors and input widgets (implicit param creation in Mosaic), in
-/// the order the file binds them.
+/// on interactors, input widgets and legends (implicit param creation in
+/// Mosaic), in the order the file binds them.
 fn collect_as_bound_names(spec: &Spec) -> IndexSet<String> {
     let mut names = IndexSet::new();
     if let Some(root) = &spec.root {
@@ -760,9 +877,24 @@ fn collect_as_names(component: &Component, names: &mut IndexSet<String>) {
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
                 names.insert(pr.0.clone());
             }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            names.insert(pr.0.clone());
+                        }
+                    }
+                }
+            }
         }
         Component::Input(inp) => {
             if let Some(ref pr) = inp.as_param {
+                names.insert(pr.0.clone());
+            }
+        }
+        // A legend makes the selection it names, as an interaction does.
+        Component::Legend(l) => {
+            if let Some(ValueOrParamRef::Param(pr)) = l.options.get("as") {
                 names.insert(pr.0.clone());
             }
         }
@@ -797,24 +929,14 @@ pub fn undeclared_filter_selections(spec: &Spec) -> Vec<String> {
         .collect()
 }
 
-/// Validate that every `filterBy` reference in the component tree points to
-/// a known selection — either declared in `params:` as a Selection, or
-/// implicitly created by an interactor/input's `as:` binding.
+/// Check that no `filterBy` in the component tree names a plain value. A name
+/// `params:` does not declare is a selection the file creates by naming it, which
+/// holds nothing until something publishes to it.
 ///
-/// Returns `Err` on the first violation (missing or non-selection ref).
+/// Returns `Err` on the first `filterBy` that names a value.
 pub fn validate_filter_by_refs(spec: &Spec) -> Result<(), ParseError> {
-    // Collect all known selection names: declared selections + as:-bound names.
-    let mut known_selections: HashSet<String> = HashSet::new();
-    for (name, node) in &spec.params {
-        if matches!(node, ParamNode::Selection(_)) {
-            known_selections.insert(name.clone());
-        }
-    }
-    // Interactors and inputs create implicit params/selections via `as:`.
-    known_selections.extend(collect_as_bound_names(spec));
-
     if let Some(root) = &spec.root {
-        validate_filter_by_in(root, &spec.params, &known_selections, "root")?;
+        validate_filter_by_in(root, &spec.params, "root")?;
     }
     Ok(())
 }
@@ -822,7 +944,6 @@ pub fn validate_filter_by_refs(spec: &Spec) -> Result<(), ParseError> {
 fn validate_filter_by_in(
     component: &Component,
     params: &IndexMap<String, ParamNode>,
-    known_selections: &HashSet<String>,
     path: &str,
 ) -> Result<(), ParseError> {
     match component {
@@ -835,7 +956,6 @@ fn validate_filter_by_in(
                 check_filter_by_ref(
                     &pr.0,
                     params,
-                    known_selections,
                     &format!("{path}/mark[{}].data.filterBy", m.kind.wire_name()),
                 )?;
             }
@@ -844,7 +964,6 @@ fn validate_filter_by_in(
                 check_filter_by_ref(
                     &pr.0,
                     params,
-                    known_selections,
                     &format!("{path}/mark[{}].filterBy", m.kind.wire_name()),
                 )?;
             }
@@ -854,7 +973,6 @@ fn validate_filter_by_in(
                 check_filter_by_ref(
                     &pr.0,
                     params,
-                    known_selections,
                     &format!("{path}/input[{}].filterBy", inp.kind.wire_name()),
                 )?;
             }
@@ -864,32 +982,17 @@ fn validate_filter_by_in(
         }
         Component::Plot(p) => {
             for (i, item) in p.items.iter().enumerate() {
-                validate_filter_by_in(
-                    item,
-                    params,
-                    known_selections,
-                    &format!("{path}/plot[{i}]"),
-                )?;
+                validate_filter_by_in(item, params, &format!("{path}/plot[{i}]"))?;
             }
         }
         Component::HConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                validate_filter_by_in(
-                    item,
-                    params,
-                    known_selections,
-                    &format!("{path}/hconcat[{i}]"),
-                )?;
+                validate_filter_by_in(item, params, &format!("{path}/hconcat[{i}]"))?;
             }
         }
         Component::VConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                validate_filter_by_in(
-                    item,
-                    params,
-                    known_selections,
-                    &format!("{path}/vconcat[{i}]"),
-                )?;
+                validate_filter_by_in(item, params, &format!("{path}/vconcat[{i}]"))?;
             }
         }
         _ => {}
@@ -900,13 +1003,8 @@ fn validate_filter_by_in(
 fn check_filter_by_ref(
     name: &str,
     params: &IndexMap<String, ParamNode>,
-    known_selections: &HashSet<String>,
     path: &str,
 ) -> Result<(), ParseError> {
-    // Check if it's a known selection (declared or interactor-created).
-    if known_selections.contains(name) {
-        return Ok(());
-    }
     // If it's a declared value param, that's a type error.
     if let Some(ParamNode::Value(_)) = params.get(name) {
         return Err(ParseError::SchemaViolation {
@@ -917,12 +1015,7 @@ fn check_filter_by_ref(
             span: None,
         });
     }
-    // Not declared at all and not an interactor-created selection.
-    Err(ParseError::SchemaViolation {
-        path: path.to_string(),
-        detail: format!("filterBy references undeclared param `{name}`"),
-        span: None,
-    })
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -964,9 +1057,9 @@ struct InlineSubscriber {
 /// # Soundness
 ///
 /// The check fires only when the subscriber's source schema is fully known —
-/// i.e. an **inline** (`data: [{…}]`) source, whose columns are the first row's
-/// keys (matching the `VALUES … AS t(cols)` view the SQL layer builds). File,
-/// query, and remote sources have no statically-knowable schema, so a
+/// i.e. an **inline** (`data: [{…}]`) source, whose columns are the union of
+/// its rows' keys (matching the `VALUES … AS t(cols)` view the SQL layer
+/// builds). File, query, and remote sources have no statically-knowable schema, so a
 /// cross-filter onto them is left to the runtime binder as an honest fallback
 /// (never a false positive here).
 ///
@@ -977,6 +1070,10 @@ struct InlineSubscriber {
 /// to cross-plot contributions is both sound (a different-plot producer always
 /// contributes, under every resolution) and complete for the failure this
 /// guards.
+///
+/// A slider and a legend are the exceptions: neither spares any plot, so their
+/// columns are checked against every subscriber, the legend's own plot
+/// included.
 ///
 /// Returns `Err` on the first violation, naming the mark, the column, and the
 /// projected alternatives.
@@ -989,18 +1086,21 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
     // Producer columns per selection, from brush interactors and bound legends.
     let mut producers: HashMap<String, Vec<ProducerColumn>> = HashMap::new();
     for b in build_brushable_bindings(spec) {
-        let cols: Vec<&Option<ChannelField>> = match b.kind {
-            BrushKind::IntervalX | BrushKind::PointX => vec![&b.channels.x],
-            BrushKind::IntervalY | BrushKind::PointY => vec![&b.channels.y],
-            BrushKind::IntervalXY | BrushKind::Point => vec![&b.channels.x, &b.channels.y],
+        let cols: Vec<&ChannelField> = match (&b.pick, b.kind) {
+            // A plain value filters nothing by itself.
+            (Some(pick), _) if pick.to_value => Vec::new(),
+            (Some(pick), _) => pick.fields.iter().map(|f| &f.clause).collect(),
+            (None, BrushKind::IntervalX) => b.channels.x.iter().collect(),
+            (None, BrushKind::IntervalY) => b.channels.y.iter().collect(),
+            (None, BrushKind::IntervalXY) => b.channels.x.iter().chain(&b.channels.y).collect(),
             // The clicked shape's rows are named by a column of the model, not
             // of a channel, so there is nothing here to check.
-            BrushKind::Shape => Vec::new(),
+            (None, _) => Vec::new(),
         };
         // An expression's columns are not read out of its text, so whether a
         // subscriber exposes them is left to the runtime binder, as it is for
         // a source whose schema is not known here.
-        for col in cols.into_iter().flatten().filter_map(ChannelField::column) {
+        for col in cols.into_iter().filter_map(ChannelField::column) {
             producers
                 .entry(b.selection.clone())
                 .or_default()
@@ -1010,18 +1110,46 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
                 });
         }
     }
-    // Legend producers dispatch an equality on the `for:` plot's colour column.
+    // Legend producers publish an equality on the column their plot draws on
+    // the legend's channel. A legend spares nothing, so it is entered under its
+    // contributor name, which is no plot's path: the self-exclusion test below
+    // never drops it, and a mark of the legend's own plot is checked too.
     // `build_legend_bindings` pushes binding warnings; they are already emitted
     // by the `analyse_spec` call, so a throwaway sink is correct here.
+    //
+    // A legend over a plot with no marks compares a placeholder name no
+    // source is asked to hold, so it is left out: the file opens as it does
+    // in Mosaic, where the clause is refused only once it is published.
     let mut sink: Vec<ParseWarning> = Vec::new();
     for lb in build_legend_bindings(spec, &mut sink) {
+        if lb.is_placeholder(spec) {
+            continue;
+        }
         producers
             .entry(lb.selection.clone())
             .or_default()
             .push(ProducerColumn {
-                plot: lb.plot_path.0.clone(),
-                column: lb.colour_column.clone(),
+                plot: lb.contributor.0.clone(),
+                column: lb.column.clone(),
             });
+    }
+    // Pan/zoom producers publish interval predicates on their `x:` / `y:`
+    // selections over `xfield`/`yfield` or the prior mark's channel column.
+    for pz in build_pan_zoom_bindings(spec) {
+        for (sel, field) in [
+            (&pz.x_selection, &pz.x_field),
+            (&pz.y_selection, &pz.y_field),
+        ] {
+            if let (Some(sel), Some(col)) = (sel, field.as_ref().and_then(ChannelField::column)) {
+                producers
+                    .entry(sel.clone())
+                    .or_default()
+                    .push(ProducerColumn {
+                        plot: pz.parent_plot.0.clone(),
+                        column: col.to_string(),
+                    });
+            }
+        }
     }
     // Interval sliders dispatch an interval over their OWN `column:`, which is
     // not any plot's channel — so `build_brushable_bindings` above cannot see
@@ -1133,18 +1261,49 @@ fn collect_inline_filter_by_marks(
 /// The columns an inline-rows data source exposes, or `None` when the named
 /// source is not inline (schema not statically knowable) or is malformed.
 ///
-/// Mirrors the SQL layer's inline-view construction exactly: object rows take
-/// the FIRST row's keys (insertion order); array rows synthesise `c0, c1, …`.
-/// A scalar first row is malformed (the SQL layer errors on it) and yields
-/// `None` here — no schema to check against.
+/// Mirrors the SQL layer's inline-view construction (`inline_rows_table`):
+/// object rows take the union of keys across their rows in first-seen insertion
+/// order (`inline_crossfilter_validation_unions_keys_across_heterogeneous_rows`);
+/// array rows synthesise `c0, c1, …`. Mixed row shapes, zero-column rows, or
+/// scalar rows are malformed (the SQL layer errors on them) and yield `None`
+/// here — no schema to check against.
 fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let ds = spec.data.get(source)?;
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {
         return None;
     };
+    // A `select:` is SQL, so what it leaves is for DuckDB to say.
+    if ds.extras.contains_key("select") {
+        return None;
+    }
     match rows.first()? {
-        SpecValue::Object(first) => Some(first.keys().cloned().collect()),
-        SpecValue::Array(first) => Some((0..first.len()).map(|i| format!("c{i}")).collect()),
+        SpecValue::Object(_) => {
+            let mut cols: Vec<String> = Vec::new();
+            for row in rows {
+                let SpecValue::Object(obj) = row else {
+                    return None;
+                };
+                for k in obj.keys() {
+                    if !cols.iter().any(|existing| existing == k) {
+                        cols.push(k.clone());
+                    }
+                }
+            }
+            (!cols.is_empty()).then_some(cols)
+        }
+        SpecValue::Array(first) => {
+            let width = first.len();
+            if width == 0 {
+                return None;
+            }
+            if !rows
+                .iter()
+                .all(|r| matches!(r, SpecValue::Array(a) if a.len() == width))
+            {
+                return None;
+            }
+            Some((0..width).map(|i| format!("c{i}")).collect())
+        }
         _ => None,
     }
 }
@@ -1153,9 +1312,10 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
 // Interval sliders
 // ---------------------------------------------------------------------------
 
-/// One spec-declared **interval slider**: a node carrying BOTH `input: slider`
-/// and an interval `select:`, whose single handle pushes an interval over
-/// `column:` into the selection named by `as:`.
+/// One spec-declared **selection slider**: an `input: slider` node carrying
+/// `select: interval` (or `intervalX`/`intervalY`/`intervalXY`/`point`), whose
+/// handle pushes a clause over `field:` (or `column:`) into the selection named
+/// by `as:`.
 ///
 /// This lives here rather than in the shell because two things need the same
 /// answer and must not derive it twice. The shell builds a widget from it; the
@@ -1176,45 +1336,43 @@ pub struct IntervalSlider {
     pub path: ComponentPath,
     /// The selection it contributes to (`as: $window` → `"window"`).
     pub selection: String,
-    /// The column the pushed interval is over (`column: elapsed`).
+    /// The column the pushed clause is over (`field:` if given, else `column:`).
     pub column: String,
+    /// The source table (`from:`) when the slider's range can be read from data.
+    pub from: Option<crate::ast::TableSource>,
+    /// The column in `from:` whose min/max sets the range (`column:`).
+    pub source_column: Option<String>,
+    /// Optional `filterBy:` selection filtering the range query.
+    pub filter_by: Option<String>,
     /// The widget's `label:`, when it declared one.
     pub label: Option<String>,
-    /// The interval's FIXED end, from `min:` — a slider's value is one bound,
-    /// so the other has to come from the declared range.
-    pub min: f64,
-    /// The top of the handle's travel, from `max:`.
-    pub max: f64,
-    /// The widget's `step:` (`None` = continuous).
+    /// The interval's fixed lower bound (`min:`), or `None` when read from data.
+    pub min: Option<f64>,
+    /// The upper bound (`max:`), or `None` when read from data.
+    pub max: Option<f64>,
+    /// The widget's `step:` (`None` = continuous or 1/500th of data range).
     pub step: Option<f64>,
-    /// The handle's value as the spec declared it (`value:`, defaulting to
-    /// `max:` — the whole range admitted, which is what an untouched slider
-    /// should mean).
-    pub value: f64,
+    /// The handle's initial value as the spec declared it (`value:`).
+    pub value: Option<f64>,
+    /// `true` when `select: point` (equality clause), `false` for an interval clause.
+    pub is_point: bool,
 }
 
-/// Every interval slider the spec declares, and a warning for every node that
-/// asked for one and will not get one.
-///
-/// Everything is read off the spec and nothing is derived from data: a slider
-/// whose range came from a domain query would put a query failure on the
-/// compose path at the one moment a hand is already on the control. A range
-/// the spec did not declare is refused — and, since this function is the only
-/// place that refusal happens, refused **out loud**: the returned warnings name
-/// the node and the literals it lacks, so a dropped control never again looks
-/// like a control that was never asked for.
+/// Every selection slider the spec declares, and a warning for every node that
+/// asked for one and lacks both a literal range and a data source (`from:` +
+/// `column:`) to derive one from.
 pub fn build_interval_sliders(
     spec: &Spec,
     warnings: &mut Vec<ParseWarning>,
 ) -> Vec<IntervalSlider> {
     let mut out = Vec::new();
     if let Some(root) = &spec.root {
-        collect_interval_sliders(root, "root", &mut out, warnings);
+        collect_interval_sliders(root, &spec.params, "root", &mut out, warnings);
     }
     out
 }
 
-/// Walk `component`, appending one slider per interval slider found.
+/// Walk `component`, appending one slider per selection slider found.
 ///
 /// The path scheme is [`crate::analysis::plot_node_path`]'s address space —
 /// each container contributes `/<container>[i]` per item — so the paths this
@@ -1222,21 +1380,13 @@ pub fn build_interval_sliders(
 /// against.
 fn collect_interval_sliders(
     component: &Component,
+    params: &IndexMap<String, ParamNode>,
     path: &str,
     out: &mut Vec<IntervalSlider>,
     warnings: &mut Vec<ParseWarning>,
 ) {
     match component {
-        Component::Interactor(node) => {
-            // Only the interval kinds: a slider writes an interval, and a
-            // toggle/highlight node that happened to carry `input:` would mean
-            // something this control cannot express.
-            if !matches!(
-                node.kind,
-                InteractorKind::IntervalX | InteractorKind::IntervalY | InteractorKind::IntervalXY
-            ) {
-                return;
-            }
+        Component::Input(node) if node.kind == InputKind::Slider => {
             let literal = |key: &str| match node.options.get(key) {
                 Some(ValueOrParamRef::Value(v)) => Some(v),
                 _ => None,
@@ -1250,66 +1400,88 @@ fn collect_interval_sliders(
                 Some(SpecValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
-            if text("input").as_deref() != Some("slider") {
+            let Some(is_point) = slider_selection_mode_in(node, params) else {
+                return;
+            };
+            // Do not build a selection slider targeting a declared scalar param.
+            if let Some(ParamNode::Value(_)) = node.as_param.as_ref().and_then(|p| params.get(&p.0))
+            {
                 return;
             }
             let widget_path = ComponentPath(format!("{path}/input[slider]"));
-            let selection = match node.options.get("as") {
-                Some(ValueOrParamRef::Param(p)) => Some(p.0.clone()),
-                _ => None,
-            };
-            let (column, min, max) = (text("column"), number("min"), number("max"));
-            // One pass over the four literals, in the order they are read, so
-            // the warning itemises everything wrong rather than the first
-            // thing wrong — an author fixing `min:` only to be told about
-            // `max:` has been told half the truth twice.
+            let selection = node.as_param.as_ref().map(|p| p.0.clone());
+            let source_column = text("column");
+            let field = text("field").or_else(|| source_column.clone());
+            let min = number("min");
+            let max = number("max");
+            let from = crate::ast::TableSource::from_input(node);
+            let has_data_range = from.is_some() && source_column.is_some();
+
             let mut missing: Vec<String> = Vec::new();
             if selection.is_none() {
                 missing.push("as".to_string());
             }
-            if column.is_none() {
+            if field.is_none() {
                 missing.push("column".to_string());
             }
-            if min.is_none() {
-                missing.push("min".to_string());
+            if !has_data_range {
+                if min.is_none() {
+                    missing.push("min".to_string());
+                }
+                if max.is_none() {
+                    missing.push("max".to_string());
+                }
             }
-            if max.is_none() {
-                missing.push("max".to_string());
-            }
-            let (Some(selection), Some(column), Some(min), Some(max)) =
-                (selection, column, min, max)
-            else {
+            if !missing.is_empty() {
                 warnings.push(ParseWarning::IntervalSliderIncomplete {
                     path: widget_path.0,
                     missing,
                 });
+                return;
+            }
+            let (Some(selection), Some(column)) = (selection, field) else {
                 return;
             };
             out.push(IntervalSlider {
                 path: widget_path,
                 selection,
                 column,
+                from,
+                source_column,
+                filter_by: node.filter_by.as_ref().map(|p| p.0.clone()),
                 label: text("label"),
                 min,
                 max,
                 step: number("step"),
-                // An untouched slider admits its whole declared range.
-                value: number("value").unwrap_or(max),
+                value: number("value"),
+                is_point,
             });
         }
         Component::Plot(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/plot[{i}]"), out, warnings);
+                collect_interval_sliders(item, params, &format!("{path}/plot[{i}]"), out, warnings);
             }
         }
         Component::HConcat(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/hconcat[{i}]"), out, warnings);
+                collect_interval_sliders(
+                    item,
+                    params,
+                    &format!("{path}/hconcat[{i}]"),
+                    out,
+                    warnings,
+                );
             }
         }
         Component::VConcat(node) => {
             for (i, item) in node.items.iter().enumerate() {
-                collect_interval_sliders(item, &format!("{path}/vconcat[{i}]"), out, warnings);
+                collect_interval_sliders(
+                    item,
+                    params,
+                    &format!("{path}/vconcat[{i}]"),
+                    out,
+                    warnings,
+                );
             }
         }
         _ => {}
@@ -1347,11 +1519,35 @@ pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
                 && !spec
                     .root
                     .as_ref()
-                    .is_some_and(|root| highlight_names(root, name))
+                    .is_some_and(|root| highlight_names(root, name) || pan_zoom_names(root, name))
         }
         _ => true,
     });
     warnings
+}
+
+/// Whether a plot's pan/zoom interactor names `selection` on an active axis.
+fn pan_zoom_names(component: &Component, selection: &str) -> bool {
+    match component {
+        Component::Interactor(i) => {
+            PanAxes::from_interactor_kind(i.kind).is_some_and(|(axes, _)| {
+                [("x", axes.moves_x()), ("y", axes.moves_y())]
+                    .into_iter()
+                    .any(|(key, active)| {
+                        active
+                            && matches!(
+                                i.options.get(key),
+                                Some(ValueOrParamRef::Param(pr)) if pr.0 == selection
+                            )
+                    })
+            })
+        }
+        Component::Plot(p) => p.items.iter().any(|c| pan_zoom_names(c, selection)),
+        Component::HConcat(c) | Component::VConcat(c) => {
+            c.items.iter().any(|c| pan_zoom_names(c, selection))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a plot's `highlight` names `selection`, whether or not the plot has
@@ -1384,6 +1580,12 @@ fn validate_interactor_bindings_in(
                         warnings
                             .push(ParseWarning::InteractorBindingMissing { name: pr.0.clone() });
                     }
+                    // A nearest pick sets a plain value to what it picks.
+                    Some(ParamNode::Value(_))
+                        if matches!(
+                            BrushKind::from_interactor_kind(i.kind),
+                            Some(BrushKind::Nearest(_))
+                        ) => {}
                     Some(ParamNode::Value(_)) => {
                         warnings.push(ParseWarning::InteractorBindingNonSelection {
                             name: pr.0.clone(),
@@ -1392,8 +1594,23 @@ fn validate_interactor_bindings_in(
                     Some(ParamNode::Selection(_)) => {} // valid
                 }
             }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if !active {
+                        continue;
+                    }
+                    if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                        if matches!(params.get(&pr.0), Some(ParamNode::Value(_))) {
+                            warnings.push(ParseWarning::InteractorBindingNonSelection {
+                                name: pr.0.clone(),
+                            });
+                        }
+                    }
+                }
+            }
         }
         Component::Plot(p) => {
+            warn_missing_pick_channels(p, params, path, warnings);
             for (i, item) in p.items.iter().enumerate() {
                 validate_interactor_bindings_in(
                     item,
@@ -1573,6 +1790,19 @@ pub fn build_selection_subscriber_graph(spec: &Spec) -> SelectionSubscriberGraph
         collect_highlight_subscribers(root, "root", &known_selections, &mut graph);
     }
 
+    // A clause given to a selection reaches each one that includes it, so
+    // their subscribers are its own too.
+    let direct = graph.clone();
+    for (name, subscribers) in &mut graph {
+        for holder in crate::ast::selections_holding(&spec.params, name) {
+            for path in direct.get(&holder).into_iter().flatten() {
+                if !subscribers.contains(path) {
+                    subscribers.push(path.clone());
+                }
+            }
+        }
+    }
+
     graph
 }
 
@@ -1681,6 +1911,21 @@ fn collect_interactor_bindings(
                     selection: pr.0.clone(),
                 });
             }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            bindings.push(InteractorBinding {
+                                path: ComponentPath(format!(
+                                    "{path}/interactor[{}]",
+                                    i.kind.wire_name()
+                                )),
+                                selection: pr.0.clone(),
+                            });
+                        }
+                    }
+                }
+            }
         }
         Component::Plot(p) => {
             for (i, item) in p.items.iter().enumerate() {
@@ -1705,12 +1950,9 @@ fn collect_interactor_bindings(
 // Brushable interactor bindings
 // ---------------------------------------------------------------------------
 
-/// The kind of brush an interactor draws. Lives in brightfield-spec so
-/// `SpecAnalysis` can name brushable interactor variants.
-///
-/// `Point` is forward-compat for input-widget-driven point selections;
-/// the spec-side analysis filters it out of `brushable_bindings`
-/// because no chart-side dispatch path exists for it in v3.
+/// The kind of gesture a brush, click, hover or region interactor draws. Lives
+/// in `brightfield-spec` so [`SpecAnalysis`] can name each variant in
+/// `brushable_bindings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrushKind {
     /// X-only interval brush (intervalX).
@@ -1719,7 +1961,8 @@ pub enum BrushKind {
     IntervalY,
     /// 2D interval brush (intervalXY).
     IntervalXY,
-    /// Point selection (forward-compat — the input-widget surface).
+    /// Point selection over the channels the file names (`toggle`), or over `z`
+    /// or the colour (`toggleZ`, `toggleColor`).
     Point,
     /// X-channel point selection (toggleX): `x = <clicked value>`.
     PointX,
@@ -1729,15 +1972,30 @@ pub enum BrushKind {
     /// of the clicked shape. Which column those rows are named by is not a
     /// channel of the plot; the window reads it from the Protocol's model.
     Shape,
+    /// The row nearest a resting pointer (`nearest`, `nearestX`, `nearestY`).
+    Nearest(Along),
+    /// The drawn elements a swept rectangle touches (`region`).
+    Region,
+}
+
+/// The axis a nearest-point pick reads along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Along {
+    /// Along x: y only chooses between rows at the same place on it.
+    X,
+    /// Along y: x only chooses between rows at the same place on it.
+    Y,
+    /// Both axes alike.
+    Both,
 }
 
 impl BrushKind {
-    /// Map an `InteractorKind` to a brushable variant. Returns `None` for
-    /// non-brushable kinds (Highlight, Nearest*, Pan*, Region, etc.).
+    /// Map an `InteractorKind` to the gesture that drives it. Returns `None` for
+    /// Highlight, which reads a selection, and for Pan*.
     ///
-    /// `toggleX`/`toggleY` become the single-channel point kinds. `toggle`
-    /// (both axes) stays unmapped for now: its value-pair predicate producer
-    /// lands with the window click-gesture increment.
+    /// A `toggle` with no `channels` on a plot that draws shapes is
+    /// [`Self::Shape`] instead, which [`build_brushable_bindings`] settles from
+    /// the plot.
     #[must_use]
     pub fn from_interactor_kind(kind: InteractorKind) -> Option<Self> {
         match kind {
@@ -1746,7 +2004,331 @@ impl BrushKind {
             InteractorKind::IntervalXY => Some(Self::IntervalXY),
             InteractorKind::ToggleX => Some(Self::PointX),
             InteractorKind::ToggleY => Some(Self::PointY),
+            InteractorKind::Toggle | InteractorKind::ToggleZ | InteractorKind::ToggleColor => {
+                Some(Self::Point)
+            }
+            InteractorKind::Nearest => Some(Self::Nearest(Along::Both)),
+            InteractorKind::NearestX => Some(Self::Nearest(Along::X)),
+            InteractorKind::NearestY => Some(Self::Nearest(Along::Y)),
+            InteractorKind::Region => Some(Self::Region),
             _ => None,
+        }
+    }
+
+    /// Whether the gesture reads the elements a mark drew, so its binding
+    /// carries a [`PickSource`].
+    #[must_use]
+    pub fn picks_elements(self) -> bool {
+        matches!(
+            self,
+            Self::Point | Self::PointX | Self::PointY | Self::Nearest(_) | Self::Region
+        )
+    }
+}
+
+/// What a click, a hover or a region reads from the elements a mark drew.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickSource {
+    /// Component path of the mark it acts on: the nearest one before the
+    /// interactor in the file that has every channel it names.
+    pub mark: ComponentPath,
+    /// The earlier marks of the plot that draw the same columns on the same
+    /// channels, nearest first. A click on one of them, such as the whole bar
+    /// drawn behind its filtered part, chooses the value that `mark` would give.
+    pub behind: Vec<ComponentPath>,
+    /// What is published, one for each channel.
+    pub fields: Vec<PickField>,
+    /// How many pixels from the pointer a nearest row may lie (`maxRadius`).
+    pub max_radius: f64,
+    /// The `as:` names a plain value, which is set to what is picked. A
+    /// selection is given a clause instead.
+    pub to_value: bool,
+    /// A region's `brush:` style, as written.
+    pub brush: Option<SpecValue>,
+}
+
+/// One value a pick publishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickField {
+    /// The column of the mark's own rows the value is read from.
+    pub column: String,
+    /// What the clause compares with it: that column, or the entry of `fields:`
+    /// that takes its place.
+    pub clause: ChannelField,
+}
+
+/// How far a nearest pick reaches when the file does not say, in pixels.
+const NEAREST_REACH: f64 = 40.0;
+
+/// The options a channel name is read from, in order: `color` is either of the
+/// two channels that carry one, and an axis may be drawn as an interval.
+fn channel_options(channel: &str) -> Vec<&str> {
+    match channel {
+        "color" => vec!["color", "fill", "stroke"],
+        "x" => vec!["x", "x1", "x2"],
+        "y" => vec!["y", "y1", "y2"],
+        other => vec![other],
+    }
+}
+
+/// What `mark` draws on `channel`, or `None` where the channel is not set or is
+/// set to something a clause cannot compare. A computed channel is read from the
+/// column it is returned in and compared by its own SQL, when each row of the
+/// source has a value of it; a bin is a span and not a value, computed or not.
+fn channel_field(mark: &Mark, channel: &str) -> Option<PickField> {
+    let extra = match mark.options.get("channels") {
+        Some(ValueOrParamRef::Value(SpecValue::Object(extra))) => Some(extra),
+        _ => None,
+    };
+    channel_options(channel).into_iter().find_map(|option| {
+        let value = match mark.options.get(option) {
+            Some(ValueOrParamRef::Value(value)) => Some(value),
+            Some(ValueOrParamRef::Param(_)) => None,
+            None => extra.and_then(|extra| extra.get(option)),
+        };
+        match value? {
+            SpecValue::String(name)
+                if !(matches!(option, "color" | "fill" | "stroke")
+                    && crate::vocab::is_colour_literal(name)) =>
+            {
+                Some(PickField {
+                    column: name.clone(),
+                    clause: ChannelField::Column(name.clone()),
+                })
+            }
+            SpecValue::Transform(computed) if computed.as_bin().is_none() => {
+                let clause = match &computed.expr {
+                    ChannelExpr::Column(name) => ChannelField::Column(name.clone()),
+                    expr if expr.is_row_level() => ChannelField::Expression(expr.to_sql()?),
+                    _ => return None,
+                };
+                Some(PickField {
+                    column: crate::transform::computed_column(option),
+                    clause,
+                })
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Whether the rows `mark` is drawn from are grouped by every channel that is
+/// not an aggregate, as a mark with a computed channel and an aggregate is
+/// (`a_pick_reads_the_channels_a_computed_mark_is_grouped_by`).
+fn grouped_by_every_channel(mark: &Mark) -> bool {
+    let holds = |found: fn(&SpecValue) -> bool| {
+        mark.options
+            .values()
+            .any(|value| matches!(value, ValueOrParamRef::Value(value) if found(value)))
+    };
+    crate::transform::takes_aggregate(mark.kind, "y")
+        && holds(|v| matches!(v, SpecValue::Transform(_)))
+        && holds(|v| match v {
+            SpecValue::Aggregate { .. } => true,
+            SpecValue::Transform(computed) => computed.expr.aggregates(),
+            _ => false,
+        })
+}
+
+/// The channels whose columns the rows `mark` is drawn from are grouped by, or
+/// `None` where the rows are not grouped. Grouped rows keep those columns and
+/// drop the rest (`a_pick_reads_no_column_a_grouped_mark_leaves_out`).
+///
+/// A `geo` mark is taken to be ungrouped, because the one its shapes are
+/// grouped by is found in the data and not in the file.
+fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
+    let holds = |channel: &str, found: fn(&SpecValue) -> bool| matches!(mark.options.get(channel), Some(ValueOrParamRef::Value(value)) if found(value));
+    let summed = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Aggregate { .. }));
+    let binned = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Bin { .. }));
+    if grouped_by_every_channel(mark) {
+        return None;
+    }
+    match mark.kind {
+        // A fitted line's rows are its coefficients, and a mesh or frame has none, so
+        // none of them holds a row's place for a hover to find.
+        MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid | MarkKind::Frame => {
+            Some(&[])
+        }
+        kind if kind.draws_a_summary() => Some(&["x", "y"]),
+        MarkKind::Rect | MarkKind::RectX | MarkKind::RectY => {
+            (binned("x") || binned("y")).then_some(&["x", "y", "fill"])
+        }
+        MarkKind::Cell | MarkKind::CellX | MarkKind::CellY => summed("fill").then_some(&["x", "y"]),
+        kind => kind
+            .summary_axes()
+            .iter()
+            .any(|(value, _)| summed(value))
+            .then_some(&["x", "y"]),
+    }
+}
+
+/// What a click, hover or region reads for `channel` off a row of `mark`'s drawn
+/// rows, or `None` where those rows do not hold it.
+pub(crate) fn picked_field(mark: &Mark, channel: &str) -> Option<PickField> {
+    let field = channel_field(mark, channel)?;
+    let Some(channels) = grouping_channels(mark) else {
+        return Some(field);
+    };
+    channels
+        .iter()
+        .any(|key| {
+            crate::transform::channel_output(mark, key)
+                .is_some_and(|output| output.column == field.column)
+        })
+        .then_some(field)
+}
+
+/// The strings of a list option, or of one written as a single string.
+fn names_option(interactor: &Interactor, key: &str) -> Option<Vec<String>> {
+    match interactor.options.get(key)? {
+        ValueOrParamRef::Value(SpecValue::String(one)) => Some(vec![one.clone()]),
+        ValueOrParamRef::Value(SpecValue::Array(all)) => all
+            .iter()
+            .map(|value| match value {
+                SpecValue::String(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// The channels a pick publishes, or `None` when the file has to name them and
+/// does not.
+pub(crate) fn pick_channels(interactor: &Interactor) -> Option<Vec<String>> {
+    let fixed = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
+    match interactor.kind {
+        InteractorKind::ToggleX => fixed(&["x"]),
+        InteractorKind::ToggleY => fixed(&["y"]),
+        InteractorKind::ToggleZ => fixed(&["z"]),
+        InteractorKind::ToggleColor => fixed(&["color"]),
+        kind => names_option(interactor, "channels")
+            .filter(|names| !names.is_empty())
+            .or_else(|| match kind {
+                InteractorKind::NearestX => fixed(&["x"]),
+                InteractorKind::NearestY => fixed(&["y"]),
+                InteractorKind::Nearest => fixed(&["x", "y"]),
+                _ => None,
+            }),
+    }
+}
+
+/// What the interactor at `items[at]`, in the plot at `path`, picks from. `Err`
+/// names the channel that no mark it can pick from draws a column on.
+fn pick_source(
+    items: &[Component],
+    at: usize,
+    interactor: &Interactor,
+    path: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> Result<PickSource, String> {
+    let channels = pick_channels(interactor).ok_or_else(|| "channels".to_string())?;
+    // A nearest pick reads the rows' positions, and every other pick a drawn
+    // element, which a mark that draws a summary has none of.
+    let by_position = matches!(
+        interactor.kind,
+        InteractorKind::Nearest | InteractorKind::NearestX | InteractorKind::NearestY
+    );
+    let field = |mark: &Mark, channel: &String| {
+        picked_field(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
+    };
+    let picked = |mark: &Mark| -> Option<Vec<PickField>> {
+        channels.iter().map(|c| field(mark, c)).collect()
+    };
+    let (before, after) = items.split_at(at);
+    let near_first = before.iter().enumerate().rev().chain(
+        after
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (before.len() + i, item)),
+    );
+    let mut marks = near_first.filter_map(|(i, item)| match item {
+        Component::Mark(mark) => Some((
+            i,
+            ComponentPath(format!("{path}/plot[{i}]/mark[{}]", mark.kind.wire_name())),
+            picked(mark)?,
+        )),
+        _ => None,
+    });
+    let Some((mark_at, mark, mut picks)) = marks.next() else {
+        let drawn = |channel: &String| {
+            items
+                .iter()
+                .any(|item| matches!(item, Component::Mark(m) if field(m, channel).is_some()))
+        };
+        // Each may be drawn by some mark, and all of them by none.
+        let missing = channels.iter().find(|c| !drawn(c)).unwrap_or(&channels[0]);
+        return Err(missing.clone());
+    };
+    let behind = marks
+        .filter(|(i, _, other)| *i < mark_at && *other == picks)
+        .map(|(_, path, _)| path)
+        .collect();
+    // `fields:` takes the place of the channels' own columns in the clause.
+    if let Some(fields) =
+        names_option(interactor, "fields").filter(|fields| fields.len() == picks.len())
+    {
+        for (pick, name) in picks.iter_mut().zip(fields) {
+            pick.clause = ChannelField::Column(name);
+        }
+    }
+    Ok(PickSource {
+        mark,
+        behind,
+        fields: picks,
+        max_radius: match interactor.options.get("maxRadius") {
+            Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => *n as f64,
+            Some(ValueOrParamRef::Value(SpecValue::Float(f))) => *f,
+            _ => NEAREST_REACH,
+        },
+        to_value: matches!(
+            interactor.options.get("as"),
+            Some(ValueOrParamRef::Param(pr))
+                if matches!(params.get(&pr.0), Some(ParamNode::Value(_)))
+        ),
+        brush: match interactor.options.get("brush") {
+            Some(ValueOrParamRef::Value(style)) => Some(style.clone()),
+            _ => None,
+        },
+    })
+}
+
+/// Whether the interactor is a click on a shape: a `toggle` that names no
+/// channel, on a plot that draws a `geo` mark.
+fn is_shape_toggle(items: &[Component], interactor: &Interactor) -> bool {
+    interactor.kind == InteractorKind::Toggle
+        && !interactor.options.contains_key("channels")
+        && items
+            .iter()
+            .any(|item| matches!(item, Component::Mark(m) if m.kind == MarkKind::Geo))
+}
+
+/// A warning for each click, hover or region of `plot` that names a channel none
+/// of its marks draws a column on, since it then has nothing to publish.
+fn warn_missing_pick_channels(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    path: &str,
+    warnings: &mut Vec<ParseWarning>,
+) {
+    if crate::layout::plot_is_split(plot) {
+        return;
+    }
+    for (i, item) in plot.items.iter().enumerate() {
+        let Component::Interactor(interactor) = item else {
+            continue;
+        };
+        if is_shape_toggle(&plot.items, interactor)
+            || !BrushKind::from_interactor_kind(interactor.kind)
+                .is_some_and(BrushKind::picks_elements)
+        {
+            continue;
+        }
+        if let Err(channel) = pick_source(&plot.items, i, interactor, path, params) {
+            warnings.push(ParseWarning::InteractorChannelMissing {
+                interactor: interactor.kind.wire_name().to_string(),
+                channel,
+            });
         }
     }
 }
@@ -1816,9 +2398,11 @@ impl From<&BinOperand> for ChannelField {
 /// expression. The private `positional_column` in this module states why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelColumns {
-    /// Field for the x channel (the first child mark's `x:` slot).
+    /// Field for the x channel, from the mark nearest before the interactor
+    /// whose `x:` names one, or else from the marks after it.
     pub x: Option<ChannelField>,
-    /// Field for the y channel (the first child mark's `y:` slot).
+    /// Field for the y channel, from the mark nearest before the interactor
+    /// whose `y:` names one, or else from the marks after it.
     pub y: Option<ChannelField>,
 }
 
@@ -1826,46 +2410,64 @@ pub struct ChannelColumns {
 /// pair, carrying the metadata a host needs to commit a brush gesture
 /// (selection name, contributor path, kind, channel columns).
 ///
-/// Built by [`build_brushable_bindings`] during [`analyse_spec`]. Filters out
-/// non-brushable interactor kinds (Toggle, Pan*, Highlight, Nearest*, Region).
+/// Built by [`build_brushable_bindings`] during [`analyse_spec`]. Leaves out the
+/// kinds that publish nothing (Highlight) and Pan*.
 /// `interactor_bindings` (the v1 surface) is untouched.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BrushableBinding {
     /// Component path of the interactor (e.g. `root/plot[0]/interactor[intervalXY]`).
     pub interactor_path: ComponentPath,
     /// Component path of the parent plot (e.g. `root/plot[0]`).
-    /// This is the contributor identity used for crossfilter self-exclusion.
     pub parent_plot: ComponentPath,
+    /// The name the interactor's clause is held under. It is the interactor's
+    /// own, so two in one plot do not replace each other. Under a crossfilter it
+    /// spares the plot, or one mark for a nearest pick and for `peers: false`
+    /// ([`crate::contributor`]).
+    pub contributor: ComponentPath,
     /// Selection name the interactor writes to (`as: $brush` → `"brush"`).
     pub selection: String,
     /// Brush kind.
     pub kind: BrushKind,
-    /// Resolved x/y channel columns from the parent plot's first child mark.
+    /// The x and y columns of the marks the interactor acts on: the nearest mark
+    /// before it in the file that names one on that axis.
     pub channels: ChannelColumns,
+    /// What a click, a hover or a region reads. `None` for a brush, which reads
+    /// the axes, and for a click on a shape.
+    pub pick: Option<PickSource>,
 }
 
 /// Walk the spec tree and build the list of brushable interactor bindings.
-/// Each `(Plot, brushable Interactor)` pair produces one entry; the parent
-/// plot's first child Mark's `x:` and `y:` options become the channels.
+/// Each `(Plot, brushable Interactor)` pair produces one entry.
+///
+/// Read from the text alone, so no value is known to be a date. A session knows,
+/// and calls [`build_brushable_bindings_over`].
 pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
+    build_brushable_bindings_over(spec, &|_, _| false)
+}
+
+/// [`build_brushable_bindings`], where `is_date` says whether a value, its SQL,
+/// is a date or a time in the table a mark's `from` names. A brush over a date
+/// binned as a number compares the number the axis is drawn in.
+pub fn build_brushable_bindings_over(
+    spec: &Spec,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Vec<BrushableBinding> {
     let mut bindings = Vec::new();
     if let Some(root) = &spec.root {
-        collect_brushable_bindings(root, "root", &mut bindings);
+        collect_brushable_bindings(root, &spec.params, is_date, "root", &mut bindings);
     }
     bindings
 }
 
 fn collect_brushable_bindings(
     component: &Component,
+    params: &IndexMap<String, ParamNode>,
+    is_date: &dyn Fn(&str, &str) -> bool,
     path: &str,
     bindings: &mut Vec<BrushableBinding>,
 ) {
     match component {
         Component::Plot(p) => {
-            // Resolve channels once per plot from the first child Mark.
-            // Channels are shared across all brushable interactors in this
-            // plot — they describe the plot's data axes, not the interactor's.
-            let channels = first_mark_channels(&p.items);
             // A projection whose two axes do not invert separately gets no
             // interval brush. `axis_interval` (brightfield-shell) inverts each
             // axis's pixel independently to build `column BETWEEN lo AND hi`;
@@ -1881,24 +2483,18 @@ fn collect_brushable_bindings(
             // cannot be read back. The parser says so
             // (`ParseWarning::BrushOnSplitPlot`).
             let split = crate::layout::plot_is_split(p);
-            // A `toggle` on a plot that draws shapes is a click on a shape.
-            let draws_shapes = p
-                .items
-                .iter()
-                .any(|item| matches!(item, Component::Mark(m) if m.kind == MarkKind::Geo));
             // Mirror `collect_interactor_bindings`'s convention: each item
             // position contributes `/plot[i]` to the path, then the matched
-            // Interactor branch appends `/interactor[kind]`. The synthetic
-            // `plot[i]` segment is the parent-plot identity used elsewhere
-            // for crossfilter self-exclusion.
+            // Interactor branch appends `/interactor[kind]`.
             for (i, item) in p.items.iter().enumerate() {
                 let item_path = format!("{path}/plot[{i}]");
                 match item {
                     Component::Interactor(intc) => {
-                        let shape = draws_shapes && intc.kind == InteractorKind::Toggle;
-                        let Some(kind) = BrushKind::from_interactor_kind(intc.kind)
-                            .or(shape.then_some(BrushKind::Shape))
-                        else {
+                        let kind = if is_shape_toggle(&p.items, intc) {
+                            BrushKind::Shape
+                        } else if let Some(kind) = BrushKind::from_interactor_kind(intc.kind) {
+                            kind
+                        } else {
                             continue;
                         };
                         if split {
@@ -1915,27 +2511,40 @@ fn collect_brushable_bindings(
                         let Some(ValueOrParamRef::Param(pr)) = intc.options.get("as") else {
                             continue;
                         };
+                        // A channel no mark draws is named to the author by
+                        // `ParseWarning::InteractorChannelMissing`.
+                        let pick = if kind.picks_elements() {
+                            match pick_source(&p.items, i, intc, path, params) {
+                                Ok(pick) => Some(pick),
+                                Err(_) => continue,
+                            }
+                        } else {
+                            None
+                        };
+                        let alone = matches!(kind, BrushKind::Nearest(_))
+                            || matches!(
+                                intc.options.get("peers"),
+                                Some(ValueOrParamRef::Value(SpecValue::Bool(false)))
+                            );
+                        let spares = match &pick {
+                            Some(pick) if alone => Spares::Mark(pick.mark.clone()),
+                            _ => Spares::Plot,
+                        };
                         bindings.push(BrushableBinding {
                             interactor_path: ComponentPath(format!(
                                 "{item_path}/interactor[{}]",
                                 intc.kind.wire_name()
                             )),
-                            // The contributor identity is the plot NODE path
-                            // (`path`), not the interactor's item-index path
-                            // (`item_path`). Self-exclusion compares this
-                            // against the subscriber mark's `plot_node_path`, so
-                            // both sides must use the stable plot identity —
-                            // otherwise a plot's interactor (`…/plot[1]`) and its
-                            // mark (`…/plot[0]`) never match and the plot filters
-                            // itself.
                             parent_plot: ComponentPath(path.to_string()),
+                            contributor: contributor(&item_path, &spares),
                             selection: pr.0.clone(),
                             kind,
-                            channels: channels.clone(),
+                            channels: interactor_channels(&p.items, i, is_date),
+                            pick,
                         });
                     }
                     Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
-                        collect_brushable_bindings(item, &item_path, bindings);
+                        collect_brushable_bindings(item, params, is_date, &item_path, bindings);
                     }
                     _ => {}
                 }
@@ -1943,38 +2552,85 @@ fn collect_brushable_bindings(
         }
         Component::HConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_brushable_bindings(item, &format!("{path}/hconcat[{i}]"), bindings);
+                collect_brushable_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/hconcat[{i}]"),
+                    bindings,
+                );
             }
         }
         Component::VConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_brushable_bindings(item, &format!("{path}/vconcat[{i}]"), bindings);
+                collect_brushable_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/vconcat[{i}]"),
+                    bindings,
+                );
             }
         }
         _ => {}
     }
 }
 
-/// Inspect the first `Mark` child of a plot's items list and pull its `x:`
-/// and `y:` channel options. Skips non-mark items (interactors, legends), and
-/// `geo` marks, whose outlines carry no `x` or `y` channel: the countries drawn
-/// behind a map's points leave the brush the points' columns
+/// The x and y fields an interactor at `items[at]` reads, each from the nearest
+/// mark before it that names one. An interactor written before every mark reads
+/// the marks after it, nearest first.
+///
+/// A `geo` mark's outlines carry no `x` or `y`, so the countries drawn behind a
+/// map's points leave the brush the points' columns
 /// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
-/// Returns empty `ChannelColumns` when there is no such mark, or when neither
-/// positional channel resolves to a column (see [`positional_column`]).
-fn first_mark_channels(items: &[Component]) -> ChannelColumns {
-    for item in items {
-        if let Component::Mark(m) = item {
-            if m.kind == MarkKind::Geo {
-                continue;
-            }
-            return ChannelColumns {
-                x: positional_column(m, "x"),
-                y: positional_column(m, "y"),
-            };
-        }
+fn interactor_channels(
+    items: &[Component],
+    at: usize,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> ChannelColumns {
+    let field = |key| interactor_channel(items, at, key, is_date).map(|(_, field)| field);
+    ChannelColumns {
+        x: field("x"),
+        y: field("y"),
     }
-    ChannelColumns::default()
+}
+
+/// The mark whose `key` channel an interactor at `items[at]` reads, and the
+/// field it reads there.
+fn interactor_channel<'a>(
+    items: &'a [Component],
+    at: usize,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<(&'a Mark, ChannelField)> {
+    let (before, after) = items.split_at(at);
+    before
+        .iter()
+        .rev()
+        .chain(after)
+        .filter_map(|item| match item {
+            Component::Mark(m) if m.kind != MarkKind::Geo => Some(m),
+            _ => None,
+        })
+        .find_map(|m| Some((m, positional_column(m, key, is_date)?)))
+}
+
+/// The column of its own rows a plot draws `key` from, for the interactor at
+/// `items[at]`. A computed channel is drawn from the column it is returned in,
+/// whatever it is worked out from.
+fn drawn_column(
+    items: &[Component],
+    at: usize,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let (mark, field) = interactor_channel(items, at, key, is_date)?;
+    match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(_))) => {
+            crate::transform::channel_output(mark, key).map(|output| output.column)
+        }
+        _ => field.column().map(str::to_string),
+    }
 }
 
 /// The data field a **positional** channel's pixels invert to: the column
@@ -1998,14 +2654,57 @@ fn first_mark_channels(items: &[Component]) -> ChannelColumns {
 /// would filter rows against a number no row holds. A bin's axis carries
 /// row-level values; an aggregate's does not.
 ///
-/// A literal, a `$param` reference or an expression bound to the channel
-/// itself is not a column a `WHERE` can constrain, so each yields `None`.
-fn positional_column(mark: &Mark, key: &str) -> Option<ChannelField> {
+/// An expression or a transform on the channel is swept by its own SQL when
+/// each row has a value of it. One of a group of rows, or of the rows around a
+/// row, is left out for the reason an aggregate is: another chart's `WHERE`
+/// could not work it out. A literal or a `$param` is nothing to compare with.
+fn positional_column(
+    mark: &Mark,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<ChannelField> {
     match mark.options.get(key)? {
         ValueOrParamRef::Value(SpecValue::String(s)) => Some(ChannelField::Column(s.clone())),
         ValueOrParamRef::Value(SpecValue::Bin { operand, .. }) => Some(operand.into()),
+        ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+            if let (Some((operand, options)), Some(crate::ast::MarkData::From { source, .. })) =
+                (computed.as_bin(), &mark.data)
+            {
+                let value = operand.to_sql().filter(|_| operand.is_row_level());
+                if let Some(value) =
+                    value.filter(|value| options.counts_time(|| is_date(source, value)))
+                {
+                    return Some(ChannelField::Expression(crate::transform::time_as_number(
+                        &value,
+                    )));
+                }
+            }
+            let swept = computed
+                .as_bin()
+                .map_or(&computed.expr, |(operand, _)| operand);
+            match swept {
+                ChannelExpr::Column(name) => Some(ChannelField::Column(name.clone())),
+                expr if expr.is_row_level() => expr.to_sql().map(ChannelField::Expression),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+/// The column `mark` returns `field` in, when its `key` channel is computed from
+/// that field. `None` for a plain column, which is returned under its own name,
+/// and for a field the interactor names in place of the channel's.
+///
+/// A date cut as a number is swept as an expression no channel names here, so it
+/// is `None` too, and its axis stays one of numbers.
+#[must_use]
+pub fn computed_axis_column(mark: &Mark, key: &str, field: &ChannelField) -> Option<String> {
+    let Some(ValueOrParamRef::Value(SpecValue::Transform(_))) = mark.options.get(key) else {
+        return None;
+    };
+    (positional_column(mark, key, &|_, _| false)? == *field)
+        .then(|| crate::transform::computed_column(key))
 }
 
 /// The column named on a channel, for the channels where a name is the only
@@ -2019,145 +2718,543 @@ fn option_string(mark: &Mark, key: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Pan and zoom interactor bindings
+// ---------------------------------------------------------------------------
+
+/// Which axes a declared pan or pan-and-zoom interactor moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanAxes {
+    /// Horizontal axis (`panX`, `panZoomX`).
+    X,
+    /// Vertical axis (`panY`, `panZoomY`).
+    Y,
+    /// Both axes (`pan`, `panZoom`).
+    Both,
+}
+
+impl PanAxes {
+    /// Map an `InteractorKind` to `(axes, allows_zoom)`, or `None` for any
+    /// non-pan/zoom interactor.
+    #[must_use]
+    pub fn from_interactor_kind(kind: InteractorKind) -> Option<(Self, bool)> {
+        match kind {
+            InteractorKind::Pan => Some((Self::Both, false)),
+            InteractorKind::PanX => Some((Self::X, false)),
+            InteractorKind::PanY => Some((Self::Y, false)),
+            InteractorKind::PanZoom => Some((Self::Both, true)),
+            InteractorKind::PanZoomX => Some((Self::X, true)),
+            InteractorKind::PanZoomY => Some((Self::Y, true)),
+            _ => None,
+        }
+    }
+
+    /// Whether this interactor moves the x axis.
+    #[must_use]
+    pub fn moves_x(self) -> bool {
+        matches!(self, Self::X | Self::Both)
+    }
+
+    /// Whether this interactor moves the y axis.
+    #[must_use]
+    pub fn moves_y(self) -> bool {
+        matches!(self, Self::Y | Self::Both)
+    }
+}
+
+/// A declared pan or pan-and-zoom interactor binding — one entry per
+/// `(plot, pan/panZoom interactor)` pair.
+///
+/// Built by [`build_pan_zoom_bindings`] during [`analyse_spec`]. Split plots
+/// are excluded because their scales place only the first panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanZoomBinding {
+    /// Component path of the interactor (e.g. `root/hconcat[0]/plot[2]/interactor[panZoom]`).
+    pub interactor_path: ComponentPath,
+    /// Component path of the parent plot (e.g. `root/hconcat[0]`).
+    pub parent_plot: ComponentPath,
+    /// The contributor name this interactor publishes clauses under, sparing
+    /// its own plot under a crossfilter ([`crate::contributor`]).
+    pub contributor: ComponentPath,
+    /// Which axes this interactor moves.
+    pub axes: PanAxes,
+    /// Whether wheel zoom is enabled in addition to drag panning.
+    pub zoom: bool,
+    /// Selection name bound to `x:` (e.g. `x: $xs` → `Some("xs")`), or `None`
+    /// when omitted, inactive for `axes`, or bound to a plain scalar param.
+    pub x_selection: Option<String>,
+    /// Selection name bound to `y:` (e.g. `y: $ys` → `Some("ys")`), or `None`
+    /// when omitted, inactive for `axes`, or bound to a plain scalar param.
+    pub y_selection: Option<String>,
+    /// Field published in the `x` interval clause (`xfield:` if given, else
+    /// the nearest prior mark's `x` channel field).
+    pub x_field: Option<ChannelField>,
+    /// Field published in the `y` interval clause (`yfield:` if given, else
+    /// the nearest prior mark's `y` channel field).
+    pub y_field: Option<ChannelField>,
+    /// The plot's own drawn x column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot even when `xfield:` names
+    /// another column.
+    pub plot_x_column: Option<String>,
+    /// The plot's own drawn y column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot even when `yfield:` names
+    /// another column.
+    pub plot_y_column: Option<String>,
+}
+
+/// Walk the spec tree and build the list of declared pan/zoom interactor
+/// bindings.
+#[must_use]
+pub fn build_pan_zoom_bindings(spec: &Spec) -> Vec<PanZoomBinding> {
+    build_pan_zoom_bindings_over(spec, &|_, _| false)
+}
+
+/// [`build_pan_zoom_bindings`], where `is_date` answers as it does for
+/// [`build_brushable_bindings_over`].
+pub fn build_pan_zoom_bindings_over(
+    spec: &Spec,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Vec<PanZoomBinding> {
+    let mut bindings = Vec::new();
+    if let Some(root) = &spec.root {
+        collect_pan_zoom_bindings(root, &spec.params, is_date, "root", &mut bindings);
+    }
+    bindings
+}
+
+fn collect_pan_zoom_bindings(
+    component: &Component,
+    params: &IndexMap<String, ParamNode>,
+    is_date: &dyn Fn(&str, &str) -> bool,
+    path: &str,
+    bindings: &mut Vec<PanZoomBinding>,
+) {
+    match component {
+        Component::Plot(p) => {
+            let split = crate::layout::plot_is_split(p);
+            for (i, item) in p.items.iter().enumerate() {
+                let item_path = format!("{path}/plot[{i}]");
+                match item {
+                    Component::Interactor(intc) => {
+                        let Some((axes, zoom)) = PanAxes::from_interactor_kind(intc.kind) else {
+                            continue;
+                        };
+                        if split {
+                            continue;
+                        }
+                        let channels = interactor_channels(&p.items, i, is_date);
+                        let sel_for = |key: &str, active: bool| -> Option<String> {
+                            if !active {
+                                return None;
+                            }
+                            match intc.options.get(key) {
+                                Some(ValueOrParamRef::Param(pr))
+                                    if !matches!(params.get(&pr.0), Some(ParamNode::Value(_))) =>
+                                {
+                                    Some(pr.0.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        let field_for = |key: &str,
+                                         fallback: Option<&ChannelField>,
+                                         active: bool|
+                         -> Option<ChannelField> {
+                            if !active {
+                                return None;
+                            }
+                            match intc.options.get(key) {
+                                Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                                    Some(ChannelField::Column(s.clone()))
+                                }
+                                _ => fallback.cloned(),
+                            }
+                        };
+                        let x_field = field_for("xfield", channels.x.as_ref(), axes.moves_x());
+                        let y_field = field_for("yfield", channels.y.as_ref(), axes.moves_y());
+                        bindings.push(PanZoomBinding {
+                            interactor_path: ComponentPath(format!(
+                                "{item_path}/interactor[{}]",
+                                intc.kind.wire_name()
+                            )),
+                            parent_plot: ComponentPath(path.to_string()),
+                            contributor: contributor(&item_path, &Spares::Plot),
+                            axes,
+                            zoom,
+                            x_selection: sel_for("x", axes.moves_x()),
+                            y_selection: sel_for("y", axes.moves_y()),
+                            x_field,
+                            y_field,
+                            plot_x_column: drawn_column(&p.items, i, "x", is_date),
+                            plot_y_column: drawn_column(&p.items, i, "y", is_date),
+                        });
+                    }
+                    Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
+                        collect_pan_zoom_bindings(item, params, is_date, &item_path, bindings);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Component::HConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_pan_zoom_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/hconcat[{i}]"),
+                    bindings,
+                );
+            }
+        }
+        Component::VConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_pan_zoom_bindings(
+                    item,
+                    params,
+                    is_date,
+                    &format!("{path}/vconcat[{i}]"),
+                    bindings,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Legend producer bindings
 // ---------------------------------------------------------------------------
 
-/// A legend's producer binding to a selection — one entry per standalone
-/// `legend: color` node carrying `as: $sel`, resolved to its `for:` plot.
+/// A legend's producer binding to a selection: one entry per legend carrying
+/// `as: $sel`, whether it stands alone in the layout or sits in a plot's own
+/// list, on any of the three channels.
 ///
-/// The legend is a selection PRODUCER (clicking a swatch dispatches
-/// `column = 'category'`), so its contributor identity is the `for:` plot's
-/// node path: string-equal to `compile_selection`'s per-mark `self_source`,
-/// which gives self-exclusion by construction — the legend's own source plot
-/// never filters itself, keeping its launch-time colour scale valid.
+/// The legend is a selection PRODUCER (a click on an entry publishes
+/// `column = 'category'`). Its clause is held under the legend's own path and
+/// spares nothing, so under a crossfilter the legend's own plot is filtered
+/// with every other view of the selection.
 ///
-/// Built by [`build_legend_bindings`] during [`analyse_spec`]. Legends
-/// without `as:`, non-`color` channels, and unresolvable `for:` targets
-/// yield no binding (they stay display-only). The `as:` target must be a
-/// DECLARED selection with `crossfilter` resolution — the only resolution
-/// under which `compile_selection` self-excludes the contributor's own
-/// plot; any other target (undeclared, a value param, or a
-/// single/intersect/union selection) is skipped with a `LegendBinding*`
-/// warning, because binding it would let the legend filter its own `for:`
-/// plot and invalidate the launch-time colour-scale snapshot.
+/// Built by [`build_legend_bindings`] during [`analyse_spec`]. The `as:` target
+/// is a declared selection of any resolution, or a name `params:` does not
+/// declare, which the legend makes by naming it as an interaction does. A
+/// legend without `as:`, one whose target is a plain value, one whose plot
+/// cannot be found, and one whose plot has marks and draws no plain column on
+/// its channel yield no binding. One whose plot has no marks and sets the
+/// domain the legend shows is bound to [`LEGEND_PLACEHOLDER_COLUMN`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegendBinding {
-    /// Component path of the legend node (e.g. `root/hconcat[1]`).
+    /// Component path of the legend node: `root/hconcat[1]` for one that
+    /// stands alone, `root/hconcat[0]/plot[3]` for one in a plot's list.
     pub legend_path: ComponentPath,
-    /// Node path of the `for:` plot (e.g. `root/hconcat[0]`) — the
-    /// contributor identity used for crossfilter self-exclusion.
+    /// Node path of the legend's plot (e.g. `root/hconcat[0]`): the `for:`
+    /// plot of a legend that stands alone, the plot a legend sits in
+    /// otherwise.
     pub plot_path: ComponentPath,
+    /// The channel the legend shows.
+    pub channel: crate::vocab::LegendChannel,
     /// Selection name the legend writes to (`as: $sel` → `"sel"`).
     pub selection: String,
-    /// The colour column category predicates compare against, resolved from
-    /// the `for:` plot's first mark's `fill:` (else `stroke:`) channel.
-    pub colour_column: String,
+    /// The column the legend's clause compares, read from the first mark of
+    /// its plot that draws a plain column on the legend's channel, or
+    /// [`LEGEND_PLACEHOLDER_COLUMN`] for a plot with no marks.
+    pub column: String,
+    /// The name the legend's clause is held under. It spares nothing, so the
+    /// legend's own plot is filtered too.
+    pub contributor: ComponentPath,
 }
 
-/// The colour column of a plot's FIRST mark child: its `fill:` channel,
-/// falling back to `stroke:` (fill takes precedence, mirroring the app
-/// resolver's `colour_scale_of`). String-valued options only — a literal or
-/// param-bound colour channel is not a data column, so no binding forms.
-fn plot_colour_column(plot: &crate::ast::PlotNode) -> Option<String> {
-    for item in &plot.items {
-        if let Component::Mark(m) = item {
-            return option_string(m, "fill").or_else(|| option_string(m, "stroke"));
-        }
+/// The name the clause of a legend over a plot with no marks compares. Such a
+/// plot draws no column for the legend to read, and Mosaic publishes its
+/// clause on a field of this name (`"value" IN ('foo')`), so the same file
+/// publishes the same clause here.
+pub const LEGEND_PLACEHOLDER_COLUMN: &str = "value";
+
+impl LegendBinding {
+    /// Whether the binding is over a plot with no marks, whose clause compares
+    /// [`LEGEND_PLACEHOLDER_COLUMN`] and not a column a mark draws. `spec` is
+    /// the file the binding was built from.
+    #[must_use]
+    pub fn is_placeholder(&self, spec: &Spec) -> bool {
+        crate::edit::plot_at_path(spec, &self.plot_path.0).is_some_and(|plot| !plot_has_marks(plot))
     }
-    None
+}
+
+/// Whether `plot` holds a mark.
+fn plot_has_marks(plot: &PlotNode) -> bool {
+    plot.items
+        .iter()
+        .any(|item| matches!(item, Component::Mark(_)))
+}
+
+/// The plot attribute that sets the domain of the scale a legend on `channel`
+/// shows.
+fn legend_domain_key(channel: crate::vocab::LegendChannel) -> &'static str {
+    use crate::vocab::LegendChannel;
+    match channel {
+        LegendChannel::Color => "colorDomain",
+        LegendChannel::Opacity => "opacityDomain",
+        LegendChannel::Symbol => "symbolDomain",
+    }
+}
+
+/// The mark channels a legend channel reads, in the order they are tried on
+/// each mark.
+fn legend_mark_channels(channel: crate::vocab::LegendChannel) -> &'static [&'static str] {
+    use crate::vocab::LegendChannel;
+    match channel {
+        LegendChannel::Color => &["fill", "stroke"],
+        LegendChannel::Opacity => &["opacity", "fillOpacity", "strokeOpacity"],
+        LegendChannel::Symbol => &["symbol"],
+    }
+}
+
+/// The column a legend on `channel` filters by: that of the plot's first mark
+/// that draws a plain column on one of the channel's mark channels. A value
+/// written out (`stroke: '#ccc'`, `symbol: star`, a number), one bound to a
+/// param and one worked out in SQL or by an aggregate are not columns, so a
+/// mark with nothing else, such as a frame drawn first, is passed over.
+#[must_use]
+pub fn plot_legend_column(
+    plot: &crate::ast::PlotNode,
+    channel: crate::vocab::LegendChannel,
+) -> Option<String> {
+    use crate::vocab::LegendChannel;
+    let written_out = |name: &str| match channel {
+        LegendChannel::Color => crate::vocab::is_colour_literal(name),
+        LegendChannel::Opacity => name.trim().parse::<f64>().is_ok(),
+        LegendChannel::Symbol => crate::layout::Symbol::from_wire(name.trim()).is_some(),
+    };
+    plot.items.iter().find_map(|item| {
+        let Component::Mark(m) = item else {
+            return None;
+        };
+        legend_mark_channels(channel)
+            .iter()
+            .find_map(|key| option_string(m, key).filter(|name| !written_out(name)))
+    })
+}
+
+/// A legend of the file, where it is, and the plot whose list it sits in when
+/// it sits in one.
+struct FoundLegend<'a> {
+    /// The legend's component path. One in a plot has the item path an
+    /// interaction there would have (`<plot>/plot[<index>]`).
+    path: String,
+    node: &'a crate::ast::LegendNode,
+    /// The path and node of the plot the legend sits in.
+    own_plot: Option<(String, &'a PlotNode)>,
+}
+
+/// Every legend of the file, in file order.
+fn collect_legends<'a>(component: &'a Component, path: &str, out: &mut Vec<FoundLegend<'a>>) {
+    match component {
+        Component::Legend(node) => out.push(FoundLegend {
+            path: path.to_string(),
+            node,
+            own_plot: None,
+        }),
+        Component::Plot(plot) => {
+            for (i, item) in plot.items.iter().enumerate() {
+                if let Component::Legend(node) = item {
+                    out.push(FoundLegend {
+                        path: format!("{path}/plot[{i}]"),
+                        node,
+                        own_plot: Some((path.to_string(), plot)),
+                    });
+                }
+            }
+        }
+        Component::HConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_legends(item, &format!("{path}/hconcat[{i}]"), out);
+            }
+        }
+        Component::VConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_legends(item, &format!("{path}/vconcat[{i}]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The plot a legend reads, with its path, and the column the legend filters
+/// by when that plot draws one on the legend's channel. `own_plot` is the plot
+/// whose list the legend sits in, and `plots` the file's plots by name.
+fn legend_plot<'a>(
+    plots: &'a [(String, &'a PlotNode)],
+    node: &crate::ast::LegendNode,
+    own_plot: Option<(&'a str, &'a PlotNode)>,
+) -> (Option<(&'a str, &'a PlotNode)>, Option<String>) {
+    let channel = node.channel;
+    let has_marks = plot_has_marks;
+    match own_plot {
+        Some((path, plot)) => (Some((path, plot)), plot_legend_column(plot, channel)),
+        None => match node.options.get("for") {
+            Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
+                let named = || {
+                    plots.iter().rev().filter(|(_, plot)| {
+                        matches!(
+                            plot.attributes.get("name"),
+                            Some(SpecValue::String(n)) if n == name
+                        )
+                    })
+                };
+                // The last plot of that name that draws the channel, and
+                // failing one, the last of that name.
+                named()
+                    .find_map(|(path, plot)| {
+                        plot_legend_column(plot, channel)
+                            .map(|column| (Some((path.as_str(), *plot)), Some(column)))
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            named().next().map(|(path, plot)| (path.as_str(), *plot)),
+                            None,
+                        )
+                    })
+            }
+            None => {
+                let mut drawn = plots.iter().filter_map(|(path, plot)| {
+                    plot_legend_column(plot, channel).map(|column| (path.as_str(), *plot, column))
+                });
+                match (drawn.next(), drawn.next()) {
+                    (Some((path, plot, column)), None) => (Some((path, plot)), Some(column)),
+                    // No plot draws the channel. The window gives such a
+                    // legend to the file's one plot whose scales call for
+                    // it, so the one plot with marks is the plot it reads,
+                    // and is told that a click selects nothing.
+                    (None, _) => {
+                        let mut marked = plots.iter().filter(|(_, plot)| has_marks(plot));
+                        match (marked.next(), marked.next()) {
+                            (Some((path, plot)), None) => (Some((path.as_str(), *plot)), None),
+                            _ => (None, None),
+                        }
+                    }
+                    _ => (None, None),
+                }
+            }
+            Some(_) => (None, None),
+        },
+    }
+}
+
+/// Where one legend of a file is and which plot it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegendPlace {
+    /// The legend's component path, as [`LegendBinding::legend_path`] spells it.
+    pub legend_path: String,
+    /// The path of the plot the legend reads, when it reads one.
+    pub plot_path: Option<String>,
+    /// The channel the legend shows.
+    pub channel: crate::vocab::LegendChannel,
+}
+
+/// Every legend of `spec` with the plot it reads, whether or not it names a
+/// selection: those in a plot's own list first, in file order, then those that
+/// stand alone, in file order. It is the order Mosaic lists a plot's legends
+/// in, so the legends of one plot are numbered here as they are there.
+#[must_use]
+pub fn legend_places(spec: &Spec) -> Vec<LegendPlace> {
+    let plots = crate::layout::collect_plot_nodes(spec);
+    let mut legends = Vec::new();
+    if let Some(root) = &spec.root {
+        collect_legends(root, "root", &mut legends);
+    }
+    let place = |found: &FoundLegend<'_>| {
+        let own = found
+            .own_plot
+            .as_ref()
+            .map(|(path, plot)| (path.as_str(), *plot));
+        let (plot, _) = legend_plot(&plots, found.node, own);
+        LegendPlace {
+            legend_path: found.path.clone(),
+            plot_path: plot.map(|(path, _)| path.to_string()),
+            channel: found.node.channel,
+        }
+    };
+    let (inside, apart): (Vec<_>, Vec<_>) = legends.iter().partition(|l| l.own_plot.is_some());
+    inside.into_iter().chain(apart).map(place).collect()
 }
 
 /// Walk the spec and build the legend producer bindings.
 ///
-/// `for:`-resolution mirrors the app's legend resolver (`resolve_legends`):
-/// an explicit `for: <name>` must match a colour-encoded plot's `name`
-/// attribute (last-wins on a duplicate name, matching the resolver); an
-/// absent `for:` falls back to the dashboard's sole colour-encoded plot; a
-/// non-literal `for:` (a param) never binds. "Colour-encoded" here means the
-/// plot's first mark carries a string `fill:`/`stroke:` column — the static
-/// mirror of the resolver's live colour-scale check.
+/// A legend in a plot's own list belongs to that plot. For one that stands
+/// alone, `for:`-resolution mirrors the app's legend resolver
+/// (`resolve_legends`): an explicit `for: <name>` must match the `name`
+/// attribute of a plot that draws a column on the legend's channel (last-wins
+/// on a duplicate name, matching the resolver); an absent `for:` falls back to
+/// the file's sole such plot, and with no such plot reads the file's sole plot
+/// that has marks, which binds nothing; a non-literal `for:` (a param) never
+/// binds.
 ///
-/// The `as:` target is validated against `spec.params`: only a declared
-/// selection with `crossfilter` resolution binds (the self-exclusion
-/// precondition — see [`LegendBinding`]); anything else skips the legend and
-/// pushes a `LegendBinding*` warning onto `warnings`, mirroring the
-/// interactor-binding warning family.
+/// The `as:` target is any selection: one `params:` declares, whatever its
+/// resolution, or a name it does not declare. A target declared as a plain
+/// value skips the legend with `LegendBindingNonSelection`. A legend whose
+/// plot has marks but no plain column on its channel is skipped with
+/// `LegendChannelMissing`. One whose plot has no marks, and sets the domain of
+/// the legend's scale for it to show, is bound to [`LEGEND_PLACEHOLDER_COLUMN`]
+/// with nothing said, and one whose plot has no marks and sets no such domain
+/// is skipped with nothing said
+/// (`a_legend_over_no_column_warns_only_when_its_plot_has_marks`).
 pub fn build_legend_bindings(spec: &Spec, warnings: &mut Vec<ParseWarning>) -> Vec<LegendBinding> {
-    use crate::layout::{collect_legend_nodes, collect_plot_nodes};
-    use crate::vocab::LegendChannel;
+    use crate::contributor::{contributor, Spares};
+    use crate::layout::collect_plot_nodes;
 
-    // Every colour-encoded plot: (node path, colour column) — plus a
-    // name-keyed view for `for:` lookup.
     let plots = collect_plot_nodes(spec);
-    let mut colour_plots: Vec<(String, String)> = Vec::new();
-    let mut by_name: HashMap<String, (String, String)> = HashMap::new();
-    for (path, node) in &plots {
-        let Some(column) = plot_colour_column(node) else {
-            continue;
-        };
-        colour_plots.push((path.clone(), column.clone()));
-        if let Some(SpecValue::String(name)) = node.attributes.get("name") {
-            by_name.insert(name.clone(), (path.clone(), column));
-        }
+    let has_marks = plot_has_marks;
+    let mut legends = Vec::new();
+    if let Some(root) = &spec.root {
+        collect_legends(root, "root", &mut legends);
     }
-    // The dashboard's sole colour-encoded plot — the `for:`-absent fallback.
-    let sole = match colour_plots.as_slice() {
-        [only] => Some(only.clone()),
-        _ => None,
-    };
 
     let mut bindings = Vec::new();
-    for (legend_path, node) in collect_legend_nodes(spec) {
-        // Hit-testing is scoped to categorical colour legends; opacity and
-        // symbol are channel-gated (Unimplemented) and never bind.
-        if node.channel != LegendChannel::Color {
-            continue;
-        }
+    for FoundLegend {
+        path: legend_path,
+        node,
+        own_plot,
+    } in legends
+    {
         let Some(ValueOrParamRef::Param(selection)) = node.options.get("as") else {
-            continue; // no `as:` — display-only
+            continue; // no `as:`: the legend only shows its scale
         };
-        // Self-exclusion gating: compile_selection self-excludes ONLY under
-        // Crossfilter resolution, so a legend bound to any other target would
-        // filter its own `for:` plot (select: single) or reference nothing.
-        // Skip + warn, mirroring the interactor-binding warning family.
-        match spec.params.get(&selection.0) {
-            None => {
-                warnings.push(ParseWarning::LegendBindingMissing {
-                    name: selection.0.clone(),
-                });
-                continue;
-            }
-            Some(ParamNode::Value(_)) => {
-                warnings.push(ParseWarning::LegendBindingNonSelection {
-                    name: selection.0.clone(),
-                });
-                continue;
-            }
-            Some(ParamNode::Selection(sel))
-                if sel.select != crate::vocab::SelectionResolution::Crossfilter =>
-            {
-                warnings.push(ParseWarning::LegendBindingNonCrossfilter {
-                    name: selection.0.clone(),
-                    resolution: sel.select.wire_name().to_string(),
-                });
-                continue;
-            }
-            Some(ParamNode::Selection(_)) => {} // crossfilter: valid
-        }
-        let resolved = match node.options.get("for") {
-            Some(ValueOrParamRef::Value(SpecValue::String(name))) => by_name.get(name).cloned(),
-            None => sole.clone(),
-            Some(_) => None,
-        };
-        let Some((plot_path, colour_column)) = resolved else {
+        if matches!(spec.params.get(&selection.0), Some(ParamNode::Value(_))) {
+            warnings.push(ParseWarning::LegendBindingNonSelection {
+                name: selection.0.clone(),
+            });
             continue;
-        };
-        bindings.push(LegendBinding {
-            legend_path: ComponentPath(legend_path),
-            plot_path: ComponentPath(plot_path),
-            selection: selection.0.clone(),
-            colour_column,
-        });
+        }
+        let channel = node.channel;
+        let own = own_plot.as_ref().map(|(path, plot)| (path.as_str(), *plot));
+        let (plot, column) = legend_plot(&plots, node, own);
+        match (plot, column) {
+            (Some((plot_path, _)), Some(column)) => bindings.push(LegendBinding {
+                contributor: contributor(&legend_path, &Spares::Nothing),
+                legend_path: ComponentPath(legend_path),
+                plot_path: ComponentPath(plot_path.to_string()),
+                channel,
+                selection: selection.0.clone(),
+                column,
+            }),
+            (Some((_, plot)), None) if has_marks(plot) => {
+                warnings.push(ParseWarning::LegendChannelMissing {
+                    channel: channel.wire_name().to_string(),
+                });
+            }
+            (Some((plot_path, plot)), None)
+                if plot.attributes.contains_key(legend_domain_key(channel)) =>
+            {
+                bindings.push(LegendBinding {
+                    contributor: contributor(&legend_path, &Spares::Nothing),
+                    legend_path: ComponentPath(legend_path),
+                    plot_path: ComponentPath(plot_path.to_string()),
+                    channel,
+                    selection: selection.0.clone(),
+                    column: LEGEND_PLACEHOLDER_COLUMN.to_string(),
+                });
+            }
+            _ => {}
+        }
     }
     bindings
 }
@@ -2222,12 +3319,12 @@ pub struct HighlightBinding {
     pub style: HighlightStyle,
 }
 
-/// Honouring mark families — the four whose renderer reads the highlight state
-/// (`apply_highlight`) and therefore dims. Every one lowers via `SimpleLowerer`
-/// (row-level `SELECT * FROM table`), so the `__bf_selected` membership
-/// projection over them evaluates against the full source table and is always
-/// SQL-safe (the correctness anchor). The other 12 families
-/// stay highlight no-ops.
+/// Honouring mark families — the ones whose renderer reads the highlight state
+/// (`apply_highlight`) and draws a shape for each row, and therefore dims. They
+/// lower via `SimpleLowerer` (row-level `SELECT * FROM table`), so the
+/// `__bf_selected` membership projection over them evaluates against the full
+/// source table and is safe in SQL (the correctness anchor). The other
+/// families stay highlight no-ops.
 pub fn mark_honours_highlight(kind: MarkKind) -> bool {
     matches!(
         kind,
@@ -2238,6 +3335,20 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::Text
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Link
+            | MarkKind::Arrow
+            | MarkKind::WaffleX
+            | MarkKind::WaffleY
+            | MarkKind::Hexagon
+            | MarkKind::Vector
+            | MarkKind::VectorX
+            | MarkKind::VectorY
+            | MarkKind::Spike
+            | MarkKind::Image
+            | MarkKind::Voronoi
+            | MarkKind::DelaunayLink
     )
 }
 
@@ -2271,13 +3382,106 @@ pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     }
 }
 
-/// The columns of a bar that stacks its rows.
+/// The columns of a mark that stacks its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StackedBar {
-    /// The column whose values are the bars' categories.
+pub struct StackedRows {
+    /// The column whose values each have a stack: a bar's categories, or the
+    /// places along an area.
     pub band: String,
     /// The column whose values are stacked.
     pub value: String,
+    /// The channel `value` is on, `x` or `y`.
+    pub value_key: &'static str,
+}
+
+/// The column `mark` reads a value of each row from under `key`: the one it
+/// names, or the one its expression is returned in. `None` for a summary, whose
+/// rows are groups.
+fn row_column(mark: &Mark, key: &str) -> Option<String> {
+    let summed = matches!(
+        mark.options.get(key),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) if computed.expr.aggregates()
+    );
+    channel_output(mark, key)
+        .filter(|_| !summed)
+        .map(|output| output.column)
+}
+
+/// The columns of a mark that stacks its rows: [`stacked_bar`] or
+/// [`stacked_area`].
+#[must_use]
+pub fn stacked_rows(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
+    stacked_bar(mark).or_else(|| stacked_area(mark, params))
+}
+
+/// Whether `mark` writes either end of its `value` channel (`x` or `y`).
+fn writes_an_end(mark: &Mark, value: &str) -> bool {
+    ["1", "2"]
+        .iter()
+        .any(|end| mark.options.contains_key(&format!("{value}{end}")))
+}
+
+/// The channel (`x` or `y`) along which `mark` stacks its rows: that of
+/// [`stacked_rows`], or of a waffle with no categories, whose rows are one
+/// stack. A bar with none draws nothing.
+#[must_use]
+pub fn stacked_axis(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<&'static str> {
+    if let Some(stacked) = stacked_rows(mark, params) {
+        return Some(stacked.value_key);
+    }
+    let (value, band) = match mark.kind {
+        MarkKind::WaffleY => ("y", "x"),
+        MarkKind::WaffleX => ("x", "y"),
+        _ => return None,
+    };
+    let one_stack = !mark.options.contains_key(band) && !writes_an_end(mark, value);
+    (one_stack && row_column(mark, value).is_some()).then_some(value)
+}
+
+/// The columns of an `areaY` or `areaX` that a column splits into series, which
+/// stack one on another, or `None` for any other mark.
+///
+/// The column is the one `z` names, or without a `z` the one `fill` names, or
+/// `stroke`. `z: null` keeps the rows one area, which does not stack. `params`
+/// are the values the params hold now, which a `z: $param` is read through.
+#[must_use]
+pub fn stacked_area(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
+    let (value_key, band_key) = match mark.kind {
+        MarkKind::AreaY => ("y", "x"),
+        MarkKind::AreaX => ("x", "y"),
+        _ => return None,
+    };
+    let z = match mark.options.get("z") {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        Some(ValueOrParamRef::Param(param)) => params.and_then(|held| held.get(&param.0)),
+        None => None,
+    };
+    let computed_z = matches!(z, Some(SpecValue::Transform(_)));
+    let splits = match Series::read(z) {
+        Series::One => false,
+        Series::Column(_) => true,
+        Series::ByColour if computed_z => true,
+        Series::ByColour => ["fill", "stroke"]
+            .into_iter()
+            .any(|key| row_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))),
+    };
+    if !splits {
+        return None;
+    }
+    Some(StackedRows {
+        band: row_column(mark, band_key)?,
+        value: row_column(mark, value_key)?,
+        value_key,
+    })
 }
 
 /// The columns of a `barY` or `barX` that draws its rows as they come, one
@@ -2288,31 +3492,28 @@ pub struct StackedBar {
 /// bar that aggregates has one row a category and nothing to stack, and one
 /// that writes an end (`y1`, `y2`) has said where each row goes.
 #[must_use]
-pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
+pub fn stacked_bar(mark: &Mark) -> Option<StackedRows> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    let column = |key: &str| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
-        _ => None,
-    };
-    let writes_an_end = ["1", "2"]
-        .iter()
-        .any(|end| mark.options.contains_key(&format!("{value_key}{end}")));
-    if writes_an_end {
+    if writes_an_end(mark, value_key) {
         return None;
     }
-    Some(StackedBar {
-        band: column(band_key)?,
-        value: column(value_key)?,
+    Some(StackedRows {
+        band: row_column(mark, band_key)?,
+        value: row_column(mark, value_key)?,
+        value_key,
     })
 }
 
 /// Whether `mark` could draw a summary on its `value` channel (`x` or `y`) as
-/// its other options stand, whatever that channel holds now.
+/// its options stand.
 ///
 /// The conditions are the parser's for lifting `value: {avg: col}`
 /// (`parse::transforms::banded_aggregate`), asked of a parsed mark, so an
 /// editor can tell before it writes one that the file will read back as a
-/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`).
+/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`). A non-count
+/// aggregate (or plain column) on `value` naming the group column or a mark
+/// facet (`fx`/`fy`) is refused because its output alias would collide with the
+/// group key.
 #[must_use]
 pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
@@ -2322,6 +3523,34 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     else {
         return false;
     };
+    let facets = crate::layout::named_mark_facets(mark);
+    let is_grouped_col = |col: &str| col == group_column || facets.columns().contains(&col);
+    // `{sum: wind}` over the group `wind` is computed under a name of its own, so
+    // it is read here as the map the spec wrote.
+    let written = match mark.options.get(value) {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => Some(&computed.written),
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        _ => None,
+    };
+    let names_group = match written {
+        Some(SpecValue::String(col)) => is_grouped_col(col),
+        Some(SpecValue::Aggregate { func, column }) => {
+            *func != AggregateFunc::Count && column.as_deref().is_some_and(is_grouped_col)
+        }
+        Some(SpecValue::Object(map)) if map.len() == 1 => {
+            map.iter().next().is_some_and(|(k, v)| {
+                matches!(
+                    (AggregateFunc::from_wire(k), v),
+                    (Some(func), SpecValue::String(col))
+                        if func != AggregateFunc::Count && is_grouped_col(col)
+                )
+            })
+        }
+        _ => false,
+    };
+    if names_group {
+        return false;
+    }
     if ["x1", "x2", "y1", "y2"]
         .iter()
         .any(|end| mark.options.contains_key(*end))
@@ -2341,6 +3570,18 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         && crate::parse::PER_ROW_FIELDS
             .iter()
             .any(|key| match mark.options.get(*key) {
+                // A `text` mark's label has one value a group where it is the
+                // group's own name or an aggregate.
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                    if mark.kind == MarkKind::Text && *key == "text" =>
+                {
+                    false
+                }
+                Some(ValueOrParamRef::Value(SpecValue::String(s)))
+                    if mark.kind == MarkKind::Text && *key == "text" && s == group_column =>
+                {
+                    false
+                }
                 Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                     s.trim().parse::<f64>().is_err()
                 }
@@ -2358,16 +3599,22 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 }
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
-/// `line` or `area` with an aggregate on one axis. Its rows are groups, so it
+/// `line`, `area` or `text` with an aggregate on one axis; or any mark with a transform
+/// that groups its rows. Its rows are groups, so it
 /// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
-    mark.kind.band_aggregate_axes().is_none()
-        && mark.kind.summary_axes().iter().any(|(value, _)| {
-            matches!(
-                mark.options.get(*value),
-                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
-            )
-        })
+    let groups = mark.options.values().any(|value| {
+        matches!(value, ValueOrParamRef::Value(SpecValue::Transform(computed))
+            if computed.expr.aggregates())
+    });
+    groups
+        || mark.kind.band_aggregate_axes().is_none()
+            && mark.kind.summary_axes().iter().any(|(value, _)| {
+                matches!(
+                    mark.options.get(*value),
+                    Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                )
+            })
 }
 
 /// Whether `mark` can honour a plot's `select: highlight`.
@@ -2399,7 +3646,11 @@ fn mark_kind_aggregates(kind: MarkKind) -> bool {
             | MarkKind::Contour
             | MarkKind::Raster
             | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
             | MarkKind::Hexbin
+            | MarkKind::DenseLine
+            | MarkKind::RasterTile
             | MarkKind::RegressionX
             | MarkKind::RegressionY
     )
@@ -2699,9 +3950,10 @@ pub struct SpecAnalysis {
     /// `interactor_bindings` to brush-compatible kinds and pairing each with
     /// resolved channel columns.
     pub brushable_bindings: Vec<BrushableBinding>,
-    /// Legend producer bindings — one per standalone `legend: color` node
-    /// bound `as:` a selection, resolved to its `for:` plot (legend
-    /// click-to-filter).
+    /// Declared pan and pan-and-zoom interactor bindings.
+    pub pan_zoom_bindings: Vec<PanZoomBinding>,
+    /// Legend producer bindings: one per legend bound `as:` a selection whose
+    /// plot draws a column on the legend's channel.
     pub legend_bindings: Vec<LegendBinding>,
     /// Highlight consumer bindings — one per `highlight, by: $sel` interactor,
     /// carrying its parent plot, the consumed selection, and the `otherwise`
@@ -2724,6 +3976,15 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
             Component::Interactor(i) => {
                 if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
                     produced.insert(pr.0.clone());
+                }
+                if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                    for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                        if active {
+                            if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                                produced.insert(pr.0.clone());
+                            }
+                        }
+                    }
                 }
             }
             Component::Legend(l) => {
@@ -2841,6 +4102,9 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
     // Type mismatch warnings.
     warnings.extend(check_param_type_mismatches(spec));
 
+    // A loading option under `data:` that the source's reader does not use.
+    warnings.extend(crate::source_options::unused_source_options(spec));
+
     // A plot whose file asks for a scale this build does not draw.
     warnings.extend(check_undrawn_scales(spec));
     warnings.extend(check_unread_axis_ends(spec));
@@ -2871,8 +4135,12 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
     // filtered to brush-compatible kinds, paired with parent plot channels.
     let brushable_bindings = build_brushable_bindings(spec);
 
-    // Legend producer bindings — pushes LegendBinding*
-    // warnings for `as:` targets that fail the crossfilter precondition.
+    // Declared pan and pan-and-zoom bindings.
+    let pan_zoom_bindings = build_pan_zoom_bindings(spec);
+
+    // Legend producer bindings. Pushes a warning for an `as:` target that is
+    // a plain value, and for a legend whose plot draws no column on its
+    // channel.
     let legend_bindings = build_legend_bindings(spec, &mut warnings);
 
     // Highlight consumer bindings — pushes
@@ -2887,6 +4155,7 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
         selection_subscribers,
         interactor_bindings,
         brushable_bindings,
+        pan_zoom_bindings,
         legend_bindings,
         highlight_bindings,
         warnings,
@@ -2918,6 +4187,7 @@ mod tests {
             selection_subscribers: SelectionSubscriberGraph::new(),
             interactor_bindings: Vec::new(),
             brushable_bindings: Vec::new(),
+            pan_zoom_bindings: Vec::new(),
             legend_bindings: Vec::new(),
             highlight_bindings: Vec::new(),
             warnings: Vec::new(),
@@ -3355,14 +4625,9 @@ vconcat:
     #[test]
     fn a_slider_bound_to_a_selection_warns_only_without_select() {
         // Arm 1: WITH `select:` — the vendored athlete-height.yaml shape. The
-        // slider publishes an interval clause into the selection it names,
-        // which is upstream-legal, so no mismatch may be raised.
-        //
-        // Note WHY this arm is quiet, because it is not the rule doing it:
-        // `walk_component` tests `select` before `input`, so this parses as an
-        // interactor and the type checker never visits it. That is pinned
-        // separately in `input_carrying_select_parses_as_an_interactor` —
-        // asserted here so this arm cannot be read as evidence about the rule.
+        // slider parses as an `Input` and publishes an interval clause into the
+        // selection it names, which is upstream-legal, so no mismatch may be
+        // raised.
         let legal = r#"
 params:
   brush: { select: crossfilter }
@@ -3377,23 +4642,43 @@ from: t
             "a slider carrying `select:` publishes a clause — upstream-legal"
         );
 
-        // Arm 2: the SAME spec with `select:` dropped, which is also what
-        // turns it into an `Input` the checker walks. The slider now publishes
-        // a bare number into a clause list — the genuine mismatch, and the one
-        // the deleted rule used to catch.
+        // Arm 2: a bare slider with neither `select:` nor a column/field to
+        // predicate over publishes a bare number into a clause list — the
+        // genuine mismatch.
         let bare = r#"
 params:
   brush: { select: crossfilter }
+input: slider
+as: $brush
+min: 0
+max: 10
+"#;
+        assert!(
+            warns_on(bare, "brush"),
+            "a bare slider with no `select:` or `column:`/`field:` publishes a \
+             number, and a number is not a clause — must warn"
+        );
+
+        // Arm 2b: per Mosaic 0.36.0, a slider targeting a selection with a
+        // `column:` and omitted `select:` defaults to `select: point`.
+        let implicit_point = r#"
+params:
+  brush: { select: single }
 input: slider
 as: $brush
 column: batch
 from: t
 "#;
         assert!(
-            warns_on(bare, "brush"),
-            "a slider with no `select:` publishes a number, and a number is \
-             not a clause — dropping `select:` must re-warn"
+            !warns_on(implicit_point, "brush"),
+            "a selection-bound slider with `column:` defaults `select:` to point"
         );
+        let parsed = parse_spec(implicit_point, Format::Yaml).expect("parses");
+        let mut slider_warnings = Vec::new();
+        let sliders = build_interval_sliders(&parsed.spec, &mut slider_warnings);
+        assert!(slider_warnings.is_empty(), "{slider_warnings:?}");
+        assert_eq!(sliders.len(), 1);
+        assert!(sliders[0].is_point, "omitted select defaults to point");
 
         // Arm 3: the other direction, unchanged — a selection-producing
         // widget cannot write into a scalar param.
@@ -3409,17 +4694,11 @@ as: $count
         );
     }
 
-    /// **A node carrying both `input:` and `select:` is an interactor, not an
-    /// input** — `walk_component` tests `select` first.
-    ///
-    /// The reason the vendored `athlete-height.yaml` analyses clean, and the
-    /// reason it always did: its clause-publishing slider is never an `Input`,
-    /// so `check_type_mismatches_in` never classifies it and no rule over
-    /// widget output types can fire on it either way. Pinned because the
-    /// slider-to-selection rule was removed on the stated grounds that it fired
-    /// here, and this is what refutes that.
+    /// **A node carrying both `input:` and `select:` is an input, not an
+    /// interactor** — `walk_component` tests `input` first, giving a slider
+    /// carrying `select: interval` or `select: point` a place on the page.
     #[test]
-    fn input_carrying_select_parses_as_an_interactor() {
+    fn input_carrying_select_parses_as_an_input() {
         let src = r#"
 params:
   brush: { select: crossfilter }
@@ -3431,19 +4710,30 @@ from: t
 "#;
         let out = parse_spec(src, Format::Yaml).expect("parses");
         assert!(
-            matches!(out.spec.root, Some(Component::Interactor(_))),
-            "`select` wins the discriminator: {:?}",
+            matches!(out.spec.root, Some(Component::Input(_))),
+            "`input` wins the discriminator: {:?}",
+            out.spec.root
+        );
+
+        let point_src = r#"
+params:
+  brush: { select: single }
+input: slider
+select: point
+as: $brush
+column: batch
+from: t
+"#;
+        let out = parse_spec(point_src, Format::Yaml).expect("select: point parses");
+        assert!(
+            matches!(out.spec.root, Some(Component::Input(_))),
+            "`select: point` parses as an input: {:?}",
             out.spec.root
         );
     }
 
     /// `select:` reclassifies the widget itself, whatever its kind — the unit
     /// the rule above rests on.
-    ///
-    /// Built by hand rather than by parsing, because the parser cannot produce
-    /// this shape today (see `input_carrying_select_parses_as_an_interactor`).
-    /// The classification is asserted anyway: it is what stops the
-    /// discriminator's ordering from being load-bearing for correctness.
     #[test]
     fn select_makes_a_widget_publish_a_selection_whatever_its_kind() {
         let mut options = IndexMap::new();
@@ -3483,9 +4773,7 @@ from: t
     }
 
     /// The vendored, byte-for-byte unmodified upstream spec analyses clean of
-    /// `ParamTypeMismatch`. True before the slider-to-selection rule was
-    /// removed and true after — see
-    /// `input_carrying_select_parses_as_an_interactor` for why.
+    /// `ParamTypeMismatch`.
     #[test]
     fn vendored_athlete_height_raises_no_param_type_mismatch() {
         let source = include_str!("../vendor/mosaic-specs/yaml/athlete-height.yaml");
@@ -3700,9 +4988,9 @@ plot:
     // cfs (cross-filtered selections) tests
     // -----------------------------------------------------------------------
 
-    // filterBy on mark data referencing a missing param → error
+    // filterBy on mark data naming an undeclared selection
     #[test]
-    fn filterby_mark_missing_param() {
+    fn a_mark_may_be_filtered_by_an_undeclared_selection() {
         let yaml = r#"
 params:
   brush: { select: crossfilter }
@@ -3711,20 +4999,7 @@ plot:
     data: { from: t1, filterBy: $missing }
 "#;
         let out = parse_spec(yaml, Format::Yaml).expect("parses");
-        let err = analyse_spec(&out.spec).unwrap_err();
-        match err {
-            ParseError::SchemaViolation { detail, .. } => {
-                assert!(
-                    detail.contains("missing"),
-                    "error should name the param: {detail}"
-                );
-                assert!(
-                    detail.contains("undeclared"),
-                    "error should say undeclared: {detail}"
-                );
-            }
-            other => panic!("expected SchemaViolation, got {other:?}"),
-        }
+        analyse_spec(&out.spec).expect("naming a selection creates it");
     }
 
     // filterBy on mark data referencing a value param → error
@@ -3754,9 +5029,9 @@ plot:
         }
     }
 
-    // filterBy on input referencing a missing param → error
+    // filterBy on an input naming an undeclared selection
     #[test]
-    fn filterby_input_missing_param() {
+    fn an_input_may_be_filtered_by_an_undeclared_selection() {
         let yaml = r#"
 params:
   brush: { select: crossfilter }
@@ -3764,16 +5039,7 @@ input: menu
 filterBy: $ghost
 "#;
         let out = parse_spec(yaml, Format::Yaml).expect("parses");
-        let err = analyse_spec(&out.spec).unwrap_err();
-        match err {
-            ParseError::SchemaViolation { detail, .. } => {
-                assert!(
-                    detail.contains("ghost"),
-                    "error should name the param: {detail}"
-                );
-            }
-            other => panic!("expected SchemaViolation, got {other:?}"),
-        }
+        analyse_spec(&out.spec).expect("naming a selection creates it");
     }
 
     // filterBy on input referencing a value param → error
@@ -4071,6 +5337,78 @@ plot:
                 Some(ChannelField::Column("latitude".into()))
             )
         );
+    }
+
+    /// The columns a brush on a plot of `marks` sweeps, as `(x, y)` names.
+    fn swept(marks: &str) -> (Option<String>, Option<String>) {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\nplot:\n{marks}  \
+             - {{ select: intervalXY, as: $sel }}\n"
+        );
+        let bindings =
+            build_brushable_bindings(&parse_spec(&yaml, Format::Yaml).expect("parses").spec);
+        assert_eq!(bindings.len(), 1);
+        let name = |field: &Option<ChannelField>| field.as_ref().map(|f| f.name().to_string());
+        (name(&bindings[0].channels.x), name(&bindings[0].channels.y))
+    }
+
+    /// A frame is drawn around a plot's marks and names no column, so a brush over one sweeps
+    /// the columns of the marks inside it.
+    #[test]
+    fn a_brush_over_a_frame_reads_the_columns_of_the_marks_inside_it() {
+        assert_eq!(
+            swept(
+                "  - { mark: frame, stroke: '#ccc' }\n  \
+                 - { mark: dot, data: { from: t }, x: bill_length, y: body_mass }\n"
+            ),
+            (Some("bill_length".into()), Some("body_mass".into()))
+        );
+    }
+
+    /// Each axis is looked up on its own, so a mark that names a column on one axis alone
+    /// leaves the other to an earlier mark, and the mark nearest the brush that names an
+    /// axis gives its column.
+    #[test]
+    fn a_brush_looks_up_each_axis_on_its_own() {
+        assert_eq!(
+            swept(
+                "  - { mark: dot, data: { from: t }, x: other, y: price }\n  \
+                 - { mark: ruleX, data: { from: t }, x: day }\n"
+            ),
+            (Some("day".into()), Some("price".into()))
+        );
+    }
+
+    /// A brush reads the last mark before it on each axis and ignores a mark
+    /// written after it, matching Mosaic's placement rule.
+    #[test]
+    fn a_brush_reads_the_last_mark_before_it_and_ignores_later_ones() {
+        let after_rule = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                          - { mark: dot, data: { from: t }, x: price, y: weight }\n  \
+                          - { mark: ruleX, data: { from: t }, x: target }\n  \
+                          - { select: intervalX, as: $sel }\n";
+        let before_rule = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                           - { mark: dot, data: { from: t }, x: price, y: weight }\n  \
+                           - { select: intervalX, as: $sel }\n  \
+                           - { mark: ruleX, data: { from: t }, x: target }\n";
+        let x_of = |yaml: &str| {
+            let bindings =
+                build_brushable_bindings(&parse_spec(yaml, Format::Yaml).expect("parses").spec);
+            assert_eq!(bindings.len(), 1);
+            bindings[0]
+                .channels
+                .x
+                .as_ref()
+                .map(|f| f.name().to_string())
+        };
+        assert_eq!(x_of(after_rule).as_deref(), Some("target"));
+        assert_eq!(x_of(before_rule).as_deref(), Some("price"));
+    }
+
+    /// A plot whose marks name no column on an axis has nothing there to sweep.
+    #[test]
+    fn a_brush_over_marks_with_no_columns_reads_none() {
+        assert_eq!(swept("  - { mark: frame }\n"), (None, None));
     }
 
     #[test]
@@ -4454,10 +5792,10 @@ hconcat:
       y: y
 "#;
 
-    /// analysing a `legend: color as: $sel for: scatter` spec yields
-    /// a LegendBinding whose contributor is the `for:` plot's NODE path (the
-    /// self-exclusion identity), whose colour column comes from that plot's
-    /// first mark's fill channel, and whose legend path locates the node.
+    /// A `legend: color as: $sel for: scatter` yields a binding that names the
+    /// `for:` plot, the column of that plot's first mark's fill, the legend's
+    /// own path, and a contributor made from that path which spares no mark,
+    /// the legend's own plot's included.
     #[test]
     fn legend_as_binding_resolves_producer_fields() {
         let out = parse_spec(LEGEND_BINDING_SPEC, Format::Yaml).expect("parses");
@@ -4473,16 +5811,446 @@ hconcat:
         assert_eq!(b.selection, "sel", "`as: $sel` names the selection");
         assert_eq!(
             b.plot_path.0, "root/hconcat[0]",
-            "contributor = the for:-plot's node path (compile_selection's self_source)"
+            "the for:-plot's node path"
         );
+        assert_eq!(b.channel, crate::vocab::LegendChannel::Color);
         assert_eq!(
-            b.colour_column, "species",
-            "colour column from the for:-plot's first mark's fill channel"
+            b.column, "species",
+            "the column of the for:-plot's first mark's fill channel"
         );
         assert_eq!(
             b.legend_path.0, "root/hconcat[1]",
             "the legend node's own path"
         );
+        assert_eq!(
+            crate::contributor::component_of(&b.contributor.0),
+            "root/hconcat[1]",
+            "the clause is held under the legend's own path"
+        );
+        for mark in [
+            "root/hconcat[0]/plot[0]/mark[dot]",
+            "root/hconcat[2]/plot[0]/mark[dot]",
+        ] {
+            assert!(
+                !crate::contributor::spares(&b.contributor.0, mark),
+                "a legend spares nothing, {mark} included"
+            );
+        }
+    }
+
+    /// A legend in a plot's own list binds to that plot, under the item path
+    /// an interaction there would have, and does not spare the plot it sits
+    /// in.
+    #[test]
+    fn a_legend_inside_a_plot_binds_to_that_plot() {
+        let yaml = r#"
+params:
+  click: { select: single }
+hconcat:
+  - plot:
+    - mark: dot
+      data: { from: t, filterBy: $click }
+      x: x
+      y: y
+      fill: weather
+    - select: intervalX
+      as: $range
+    - legend: color
+      as: $click
+  - plot:
+    - mark: dot
+      data: { from: t }
+      x: x
+      y: y
+      fill: other
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert_eq!(
+            analysis.legend_bindings.len(),
+            1,
+            "{:?}",
+            analysis.legend_bindings
+        );
+        let b = &analysis.legend_bindings[0];
+        assert_eq!(b.legend_path.0, "root/hconcat[0]/plot[2]");
+        assert_eq!(b.plot_path.0, "root/hconcat[0]");
+        assert_eq!(b.selection, "click");
+        assert_eq!(
+            b.column, "weather",
+            "its own plot's column, not the other's"
+        );
+        assert_eq!(
+            b.contributor,
+            crate::contributor::contributor(
+                "root/hconcat[0]/plot[2]",
+                &crate::contributor::Spares::Nothing
+            )
+        );
+        assert!(
+            !crate::contributor::spares(&b.contributor.0, "root/hconcat[0]/plot[0]/mark[dot]"),
+            "the plot the legend sits in is filtered by it"
+        );
+        // The brush beside it has another name, so neither overwrites the other.
+        let brush = &analysis.brushable_bindings[0];
+        assert_ne!(brush.contributor, b.contributor);
+    }
+
+    /// The published example with a legend in its plot binds it.
+    #[test]
+    fn the_weather_examples_legend_binds_in_its_plot() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("vendor/mosaic-specs/yaml/weather.yaml");
+        let out = crate::parse_spec_path(&path).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert_eq!(
+            analysis.legend_bindings.len(),
+            1,
+            "{:?}",
+            analysis.legend_bindings
+        );
+        let b = &analysis.legend_bindings[0];
+        assert_eq!(b.legend_path.0, "root/vconcat[0]/hconcat[0]/plot[3]");
+        assert_eq!(b.plot_path.0, "root/vconcat[0]/hconcat[0]");
+        assert_eq!(
+            (b.selection.as_str(), b.column.as_str()),
+            ("click", "weather")
+        );
+    }
+
+    /// Opacity and symbol legends bind to the column their plot draws on
+    /// their own channel, and to no other channel's column.
+    #[test]
+    fn opacity_and_symbol_legends_bind_to_their_channels_column() {
+        let with = |legend: &str, channels: &str| {
+            format!(
+                r#"
+hconcat:
+  - name: scatter
+    plot:
+    - mark: frame
+      opacity: 0.5
+      symbol: star
+    - mark: dot
+      data: {{ from: t }}
+      x: x
+      y: y
+      fill: grp
+{channels}
+  - legend: {legend}
+    for: scatter
+    as: $sel
+"#
+            )
+        };
+        let bound = |legend: &str, channels: &str| {
+            let out = parse_spec(&with(legend, channels), Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+            analysis
+                .legend_bindings
+                .iter()
+                .map(|b| (b.channel, b.column.clone()))
+                .collect::<Vec<_>>()
+        };
+        use crate::vocab::LegendChannel::{Opacity, Symbol};
+        assert_eq!(
+            bound("opacity", "      opacity: depth"),
+            vec![(Opacity, "depth".to_string())]
+        );
+        // `opacity` before `fillOpacity` before `strokeOpacity` on one mark.
+        assert_eq!(
+            bound(
+                "opacity",
+                "      strokeOpacity: third\n      fillOpacity: second"
+            ),
+            vec![(Opacity, "second".to_string())]
+        );
+        assert_eq!(
+            bound("opacity", "      strokeOpacity: third"),
+            vec![(Opacity, "third".to_string())]
+        );
+        assert_eq!(
+            bound("symbol", "      symbol: species\n      opacity: depth"),
+            vec![(Symbol, "species".to_string())]
+        );
+        // The fill's column is the colour legend's and no other's.
+        assert!(bound("opacity", "").is_empty());
+        assert!(bound("symbol", "      opacity: depth").is_empty());
+        // A value written out, a param and a computed channel are no column.
+        assert!(bound("opacity", "      opacity: 0.3").is_empty());
+        assert!(bound("opacity", "      opacity: $level").is_empty());
+        assert!(bound("opacity", "      opacity: { sql: depth / 2 }").is_empty());
+        assert!(bound("symbol", "      symbol: diamond").is_empty());
+    }
+
+    /// A legend whose plot has marks, none drawing a plain column on its
+    /// channel, binds nothing and says so. One whose plot has no marks says
+    /// nothing: it is bound to the placeholder name when the plot sets a
+    /// domain for the legend to show, and to nothing otherwise.
+    #[test]
+    fn a_legend_over_no_column_warns_only_when_its_plot_has_marks() {
+        let missing = |analysis: &SpecAnalysis| {
+            analysis
+                .warnings
+                .iter()
+                .filter_map(|w| match w {
+                    ParseWarning::LegendChannelMissing { channel } => Some(channel.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // A stroke worked out in SQL, with the legend apart and in the plot.
+        for legend_in_plot in [false, true] {
+            let (inside, apart) = if legend_in_plot {
+                ("    - legend: color\n      as: $sel\n", "")
+            } else {
+                ("", "  - legend: color\n    for: map\n    as: $sel\n")
+            };
+            let yaml = format!(
+                r#"
+params:
+  sel: {{ select: union }}
+vconcat:
+  - name: map
+    plot:
+    - mark: vector
+      data: {{ from: wind }}
+      x: longitude
+      y: latitude
+      stroke: {{ sql: sqrt(u * u + v * v) }}
+{inside}{apart}"#
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+            assert!(analysis.legend_bindings.is_empty(), "{yaml}");
+            assert_eq!(missing(&analysis), vec!["color".to_string()], "{yaml}");
+        }
+        // An aggregate on the channel is no plain column either.
+        let aggregate = r#"
+hconcat:
+  - plot:
+    - mark: rectY
+      data: { from: t }
+      x: { bin: x }
+      y: { count: }
+      fill: { max: grp }
+    - legend: color
+      as: $sel
+"#;
+        let out = parse_spec(aggregate, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert_eq!(missing(&analysis), vec!["color".to_string()]);
+
+        // The same with the legend apart and no `for:`: it reads the file's
+        // one plot with marks. Beside a second plot with marks it could mean
+        // either, and says nothing.
+        let apart = |second: &str| {
+            format!(
+                r#"
+hconcat:
+  - plot:
+    - mark: rectY
+      data: {{ from: t }}
+      x: {{ bin: x }}
+      y: {{ count: }}
+      fill: {{ max: grp }}
+{second}  - legend: color
+    as: $sel
+"#
+            )
+        };
+        let out = parse_spec(&apart(""), Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert_eq!(missing(&analysis), vec!["color".to_string()]);
+        let two = apart("  - plot:\n    - mark: frame\n");
+        let out = parse_spec(&two, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+
+        // No marks at all, and a domain for the legend to show: each legend is
+        // bound to the placeholder name, under its own path, and nothing is
+        // said. Without the domain there is nothing to show or to bind.
+        let markless = |domains: bool| {
+            let (colour, symbol) = if domains {
+                ("    colorDomain: $domain\n", "    symbolDomain: $domain\n")
+            } else {
+                ("", "")
+            };
+            format!(
+                r#"
+params:
+  toggle: {{ select: single }}
+  domain: [foo, bar]
+hconcat:
+  - plot:
+    - legend: color
+      as: $toggle
+    name: swatches
+{colour}  - legend: color
+    for: swatches
+    as: $toggle
+  - plot:
+    - legend: symbol
+      as: $toggle
+{symbol}"#
+            )
+        };
+        let out = parse_spec(&markless(true), Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        let bound: Vec<(&str, &str, &str)> = analysis
+            .legend_bindings
+            .iter()
+            .map(|b| {
+                (
+                    b.legend_path.0.as_str(),
+                    b.plot_path.0.as_str(),
+                    b.column.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            bound,
+            vec![
+                ("root/hconcat[0]/plot[0]", "root/hconcat[0]", "value"),
+                ("root/hconcat[1]", "root/hconcat[0]", "value"),
+                ("root/hconcat[2]/plot[0]", "root/hconcat[2]", "value"),
+            ]
+        );
+        assert!(analysis
+            .legend_bindings
+            .iter()
+            .all(|b| b.is_placeholder(&out.spec) && b.contributor.0 != b.plot_path.0));
+        assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+
+        let out = parse_spec(&markless(false), Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert!(missing(&analysis).is_empty(), "{:?}", analysis.warnings);
+    }
+
+    /// A mark that filters by a selection a legend over a plot with no marks
+    /// writes is not asked to hold the placeholder name, so the file opens.
+    #[test]
+    fn a_placeholder_legend_does_not_refuse_a_mark_that_filters_by_its_selection() {
+        let yaml = r#"
+params:
+  toggle: { select: single }
+data:
+  t:
+    - { a: 1, b: 2 }
+hconcat:
+  - plot:
+    - legend: color
+      as: $toggle
+    colorDomain: [foo, bar]
+  - plot:
+    - mark: dot
+      data: { from: t, filterBy: $toggle }
+      x: a
+      y: b
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("the file opens");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(
+            analysis.legend_bindings[0].column,
+            LEGEND_PLACEHOLDER_COLUMN
+        );
+    }
+
+    /// The legends of one plot are listed with those in its own list first,
+    /// then those that stand alone, each in file order, with or without `as:`.
+    #[test]
+    fn legend_places_lists_a_plots_own_legends_before_those_that_stand_alone() {
+        let yaml = r#"
+hconcat:
+  - legend: color
+    for: p
+    as: $sel
+  - name: p
+    plot:
+    - mark: dot
+      data: { from: t }
+      x: a
+      y: b
+      fill: grp
+      symbol: grp
+    - legend: symbol
+    - legend: color
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let places: Vec<(String, Option<String>, crate::vocab::LegendChannel)> =
+            legend_places(&out.spec)
+                .into_iter()
+                .map(|l| (l.legend_path, l.plot_path, l.channel))
+                .collect();
+        use crate::vocab::LegendChannel::{Color, Symbol};
+        let plot = Some("root/hconcat[1]".to_string());
+        assert_eq!(
+            places,
+            vec![
+                ("root/hconcat[1]/plot[1]".to_string(), plot.clone(), Symbol),
+                ("root/hconcat[1]/plot[2]".to_string(), plot.clone(), Color),
+                ("root/hconcat[0]".to_string(), plot, Color),
+            ]
+        );
+    }
+
+    /// A legend spares nothing, so its column is checked against a mark of its
+    /// own plot too: a mark there that filters by the legend's selection and
+    /// reads a source without the column refuses the file, and the file opens
+    /// once that source has the column.
+    #[test]
+    fn a_legends_column_is_checked_against_a_mark_of_its_own_plot() {
+        let file = |second_source: &str| {
+            format!(
+                r#"
+params:
+  sel: {{ select: crossfilter }}
+data:
+  a:
+    - {{ x: 1, y: 10, grp: p }}
+    - {{ x: 2, y: 20, grp: q }}
+  b:
+{second_source}
+plot:
+  - mark: dot
+    data: {{ from: a }}
+    x: x
+    y: y
+    fill: grp
+  - mark: dot
+    data: {{ from: b, filterBy: $sel }}
+    x: x
+    y: y
+  - legend: color
+    as: $sel
+"#
+            )
+        };
+        let without = file("    - { x: 1, y: 10 }\n    - { x: 2, y: 20 }");
+        let out = parse_spec(&without, Format::Yaml).expect("parses");
+        match analyse_spec(&out.spec).expect_err("the second mark cannot filter by grp") {
+            ParseError::CrossfilterColumnUnprojected {
+                mark,
+                column,
+                alternatives,
+                ..
+            } => {
+                assert_eq!(mark, "root/plot[1]/mark[dot]");
+                assert_eq!(column, "grp");
+                assert_eq!(alternatives, vec!["x".to_string(), "y".to_string()]);
+            }
+            other => panic!("expected CrossfilterColumnUnprojected, got {other:?}"),
+        }
+        let with = file("    - { x: 1, y: 10, grp: p }\n    - { x: 2, y: 20, grp: q }");
+        let out = parse_spec(&with, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("the file opens");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(analysis.legend_bindings[0].column, "grp");
     }
 
     /// The backwards-wiring trap, pinned: the legend's `as:` is a
@@ -4505,6 +6273,47 @@ hconcat:
         assert!(
             subs.iter().all(|p| !p.0.contains("/legend")),
             "regression: `as:` must not wire the legend as a subscriber: {subs:?}"
+        );
+    }
+
+    /// A colour written out is not a column: the legend filters by the first
+    /// mark that has one, past a frame drawn first in grey.
+    #[test]
+    fn a_legend_passes_over_a_mark_with_only_a_written_colour() {
+        let yaml = r##"
+params:
+  sel: { select: crossfilter }
+hconcat:
+  - name: scatter
+    plot:
+    - mark: frame
+      stroke: "#ccc"
+    - mark: dot
+      data: { from: t }
+      x: x
+      y: y
+      fill: steelblue
+      stroke: version
+  - legend: color
+    for: scatter
+    as: $sel
+"##;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(analysis.legend_bindings[0].column, "version");
+
+        let uncoloured = yaml.replace("stroke: version", "stroke: gray");
+        let out = parse_spec(&uncoloured, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
+        assert!(
+            analysis.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::LegendChannelMissing { channel } if channel == "color"
+            )),
+            "a plot with marks and no colour column is named: {:?}",
+            analysis.warnings
         );
     }
 
@@ -4536,7 +6345,7 @@ hconcat:
             "sole-colour-plot fallback binds"
         );
         assert_eq!(analysis.legend_bindings[0].plot_path.0, "root/hconcat[0]");
-        assert_eq!(analysis.legend_bindings[0].colour_column, "grp");
+        assert_eq!(analysis.legend_bindings[0].column, "grp");
 
         // for:-absent + TWO colour-encoded plots → ambiguous, no binding.
         let ambiguous = r#"
@@ -4629,7 +6438,7 @@ hconcat:
             b.plot_path.0, "root/hconcat[0]",
             "for: scatter resolves to the NAMED plot, not a sole fallback"
         );
-        assert_eq!(b.colour_column, "species", "the named plot's fill column");
+        assert_eq!(b.column, "species", "the named plot's fill column");
     }
 
     /// lcf F2 (named-but-unmatched): a `for:` that names no colour-encoded
@@ -4719,21 +6528,18 @@ hconcat:
             analysis.legend_bindings[0].plot_path.0, "root/hconcat[1]",
             "duplicate plot names resolve last-wins, matching resolve_legends"
         );
-        assert_eq!(analysis.legend_bindings[0].colour_column, "second_col");
+        assert_eq!(analysis.legend_bindings[0].column, "second_col");
     }
 
-    /// lcf F3 (self-exclusion gating): the `as:` target must be a DECLARED
-    /// selection with crossfilter resolution — the only resolution
-    /// compile_selection self-excludes under. A `select: single` target
-    /// would filter the legend's own for:-plot, so it yields NO binding and
-    /// a LegendBindingNonCrossfilter warning; an undeclared name and a value
-    /// param likewise skip with their own warning kinds.
+    /// The `as:` target is any selection: one declared with any of the four
+    /// resolutions, or a name `params:` does not declare, which the legend
+    /// makes by naming it. A mark may filter by such a name. Only a target
+    /// declared as a plain value skips the legend, with its warning.
     #[test]
-    fn lcf_f3_non_crossfilter_as_targets_skip_with_warnings() {
+    fn a_legend_binds_to_any_selection_and_to_no_plain_value() {
         let with_params = |params: &str| {
             format!(
                 r#"
-params:
 {params}
 hconcat:
   - plot:
@@ -4746,57 +6552,63 @@ hconcat:
   - legend: color
     for: scatter
     as: $sel
+  - plot:
+    - mark: dot
+      data: {{ from: t, filterBy: $sel }}
+      x: x
+      y: y
 "#
             )
         };
+        let legend_warnings = |analysis: &SpecAnalysis| {
+            analysis
+                .warnings
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w,
+                        ParseWarning::LegendBindingNonSelection { .. }
+                            | ParseWarning::LegendChannelMissing { .. }
+                    )
+                })
+                .count()
+        };
 
-        // select: single — declared selection, wrong resolution.
-        let out =
-            parse_spec(&with_params("  sel: { select: single }"), Format::Yaml).expect("parses");
-        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
-        assert!(
-            analysis.legend_bindings.is_empty(),
-            "a select: single target must not bind (it would filter its own plot): {:?}",
-            analysis.legend_bindings
-        );
-        assert!(
-            analysis.warnings.iter().any(|w| matches!(
-                w,
-                ParseWarning::LegendBindingNonCrossfilter { name, resolution }
-                    if name == "sel" && resolution == "single"
-            )),
-            "warns non-crossfilter: {:?}",
-            analysis.warnings
-        );
+        for resolution in ["single", "union", "intersect", "crossfilter"] {
+            let yaml = with_params(&format!("params:\n  sel: {{ select: {resolution} }}"));
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+            assert_eq!(
+                analysis.legend_bindings.len(),
+                1,
+                "a `select: {resolution}` target binds: {:?}",
+                analysis.warnings
+            );
+            assert_eq!(analysis.legend_bindings[0].selection, "sel");
+            assert_eq!(legend_warnings(&analysis), 0, "{:?}", analysis.warnings);
+        }
 
-        // Undeclared param name.
-        let undeclared = r#"
-hconcat:
-  - plot:
-    - mark: dot
-      data: { from: t }
-      x: x
-      y: y
-      fill: grp
-    name: scatter
-  - legend: color
-    for: scatter
-    as: $sel
-"#;
-        let out = parse_spec(undeclared, Format::Yaml).expect("parses");
-        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
-        assert!(analysis.legend_bindings.is_empty());
-        assert!(
-            analysis.warnings.iter().any(|w| matches!(
-                w,
-                ParseWarning::LegendBindingMissing { name } if name == "sel"
-            )),
-            "warns missing: {:?}",
-            analysis.warnings
+        // A name `params:` does not declare: the legend makes it, and the
+        // mark that filters by it is a subscriber of a selection.
+        let out = parse_spec(&with_params(""), Format::Yaml).expect("parses");
+        assert!(out.spec.params.is_empty());
+        let analysis =
+            analyse_spec(&out.spec).expect("a filterBy on a name only a legend makes is accepted");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(analysis.legend_bindings[0].selection, "sel");
+        assert_eq!(legend_warnings(&analysis), 0, "{:?}", analysis.warnings);
+        assert_eq!(
+            analysis.selection_subscribers.get("sel"),
+            Some(&vec![ComponentPath(
+                "root/hconcat[2]/plot[0]/mark[dot]".to_string()
+            )]),
+            "the legend's name is a selection the mark subscribes to"
         );
+        assert_eq!(undeclared_filter_selections(&out.spec), vec!["sel"]);
 
-        // Value param.
-        let out = parse_spec(&with_params("  sel: 42"), Format::Yaml).expect("parses");
+        // A plain value: no binding, and the warning that says why.
+        let yaml = with_params("params:\n  sel: 42").replace(", filterBy: $sel", "");
+        let out = parse_spec(&yaml, Format::Yaml).expect("parses");
         let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
         assert!(analysis.legend_bindings.is_empty());
         assert!(
@@ -4805,22 +6617,6 @@ hconcat:
                 ParseWarning::LegendBindingNonSelection { name } if name == "sel"
             )),
             "warns non-selection: {:?}",
-            analysis.warnings
-        );
-
-        // Control: crossfilter binds cleanly, no LegendBinding* warnings.
-        let out = parse_spec(&with_params("  sel: { select: crossfilter }"), Format::Yaml)
-            .expect("parses");
-        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
-        assert_eq!(analysis.legend_bindings.len(), 1);
-        assert!(
-            !analysis.warnings.iter().any(|w| matches!(
-                w,
-                ParseWarning::LegendBindingMissing { .. }
-                    | ParseWarning::LegendBindingNonSelection { .. }
-                    | ParseWarning::LegendBindingNonCrossfilter { .. }
-            )),
-            "a crossfilter target binds without warnings: {:?}",
             analysis.warnings
         );
     }
@@ -4869,6 +6665,74 @@ hconcat:
     }
 
     // --- highlight consumer bindings ---
+
+    /// Each specialist mark that draws a shape for each row takes a highlight
+    /// with no other mark beside it. A mesh or a hull is one shape for many
+    /// rows, and takes none.
+    #[test]
+    fn a_specialist_mark_of_one_shape_a_row_takes_a_highlight() {
+        let subscribes = |mark: &str| {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, src: c }}\n  \
+                 - {{ select: toggleX, as: $picked }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            let subscribed = analysis
+                .selection_subscribers
+                .get("picked")
+                .is_some_and(|subs| !subs.is_empty());
+            assert_eq!(subscribed, analysis.highlight_bindings.len() == 1, "{mark}");
+            subscribed
+        };
+        for mark in ["image", "vector", "spike", "hexagon", "waffleY", "voronoi"] {
+            assert!(subscribes(mark), "{mark}");
+        }
+        for mark in ["hull", "voronoiMesh", "delaunayMesh"] {
+            assert!(!subscribes(mark), "{mark}");
+        }
+    }
+
+    #[test]
+    fn ticks_links_and_arrows_take_a_highlight_and_cells_warn() {
+        for mark in ["tickX", "tickY", "link", "arrow"] {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b }}\n  \
+                 - {{ select: toggleX, as: $picked }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert_eq!(analysis.highlight_bindings.len(), 1, "{mark}");
+            assert!(
+                analysis
+                    .selection_subscribers
+                    .get("picked")
+                    .is_some_and(|subs| !subs.is_empty()),
+                "{mark} subscribes"
+            );
+        }
+        for mark in ["cell", "cellX", "cellY"] {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, fill: {{ count: }} }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert!(
+                analysis
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+                "{mark} raises HighlightOnAggregate: {:?}",
+                analysis.warnings
+            );
+        }
+    }
 
     /// a `highlight, by: $sel, opacity:` builds one binding carrying the
     /// parent-plot identity, the consumed selection, and the resolved style; and
@@ -5153,5 +7017,477 @@ plot:
         let subs = analysis.selection_subscribers.get("brush").expect("subs");
         assert!(subs.iter().any(|p| p.0 == "root/plot[0]/mark[dot]"));
         assert!(!subs.iter().any(|p| p.0.contains("barX")));
+    }
+
+    /// What each click, hover and region of `items` publishes, as the clause's
+    /// name, its mark and its fields.
+    fn picks(items: &str) -> (Vec<(String, PickSource)>, Vec<ParseWarning>) {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\n  day: {{ date: '2026-01-01' }}\nplot:\n{items}"
+        );
+        let out = crate::parse_spec(&yaml, crate::Format::Yaml).expect("parses");
+        let picks = build_brushable_bindings(&out.spec)
+            .into_iter()
+            .map(|b| (b.contributor.0, b.pick.expect("it picks")))
+            .collect();
+        (picks, validate_interactor_bindings(&out.spec))
+    }
+
+    fn columns(pick: &PickSource) -> Vec<&str> {
+        pick.fields.iter().map(|f| f.column.as_str()).collect()
+    }
+
+    #[test]
+    fn a_pick_reads_the_nearest_earlier_mark_that_has_its_channels() {
+        let (picks, _) = picks(
+            "- { mark: lineY, data: { from: t }, x: day, y: price, stroke: name }\n\
+             - { mark: ruleX, data: { from: t }, x: day }\n\
+             - { select: toggleColor, as: $sel }\n\
+             - { select: nearestX, as: $sel }\n\
+             - { select: region, channels: [color, x], as: $sel, peers: false }\n",
+        );
+        let line = ComponentPath("root/plot[0]/mark[lineY]".to_string());
+        let rule = ComponentPath("root/plot[1]/mark[ruleX]".to_string());
+        assert_eq!(picks[0].1.mark, line);
+        assert_eq!(columns(&picks[0].1), ["name"]);
+        assert_eq!(picks[1].1.mark, rule);
+        assert_eq!(columns(&picks[1].1), ["day"]);
+        assert_eq!(picks[2].1.mark, line);
+        assert_eq!(columns(&picks[2].1), ["name", "day"]);
+        // A toggle spares its plot, a nearest pick its mark, and `peers: false`
+        // makes a region spare its mark alone.
+        assert_eq!(picks[0].0, "root/plot[2]#spares=plot");
+        assert_eq!(picks[1].0, format!("root/plot[3]#spares=mark:{}", rule.0));
+        assert_eq!(picks[2].0, format!("root/plot[4]#spares=mark:{}", line.0));
+    }
+
+    #[test]
+    fn a_pick_lists_the_marks_drawn_behind_its_own_over_the_same_columns() {
+        let (picks, _) = picks(
+            "- { mark: barX, data: { from: t }, x: { count: }, y: kind, fill: '#ccc' }\n\
+             - { mark: barX, data: { from: t }, x: { count: }, y: other }\n\
+             - { mark: barX, data: { from: t, filterBy: $sel }, x: { count: }, y: kind }\n\
+             - { select: toggleY, as: $sel }\n",
+        );
+        assert_eq!(picks[0].1.mark.0, "root/plot[2]/mark[barX]");
+        assert_eq!(
+            picks[0].1.behind,
+            [ComponentPath("root/plot[0]/mark[barX]".to_string())]
+        );
+    }
+
+    /// A mark drawn over the one picked from is not behind it, so a click on it
+    /// chooses nothing.
+    #[test]
+    fn a_mark_written_later_is_not_behind_the_one_picked_from() {
+        let bar = "- { mark: barX, data: { from: t }, x: { count: }, y: kind }\n";
+        let toggle = "- { select: toggleY, as: $sel }\n";
+        let dot = "- { mark: dot, data: { from: t }, x: a, y: kind }\n";
+        for items in [format!("{bar}{toggle}{dot}"), format!("{toggle}{bar}{dot}")] {
+            let (found, _) = picks(&items);
+            assert!(found[0].1.mark.0.ends_with("mark[barX]"), "{items}");
+            assert!(found[0].1.behind.is_empty(), "{items}");
+        }
+    }
+
+    /// A mark whose rows are grouped has only the columns it is grouped by.
+    #[test]
+    fn a_pick_reads_no_column_a_grouped_mark_leaves_out() {
+        let dot = "- { mark: dot, data: { from: t }, x: a, y: b, z: shop }\n";
+        let by_z = "- { select: region, channels: [z], as: $sel }\n";
+        for grouped in [
+            "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind, channels: { z: shop } }\n",
+            "- { mark: cell, data: { from: t }, x: a, y: b, fill: { count: }, z: shop }\n",
+            "- { mark: barX, data: { from: t }, x: { sum: a }, y: kind, channels: { z: shop } }\n",
+        ] {
+            let (found, _) = picks(&format!("{dot}{grouped}{by_z}"));
+            assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]", "{grouped}");
+            let (found, warnings) = picks(&format!("{grouped}{by_z}"));
+            assert!(found.is_empty(), "{grouped}: {found:?}");
+            assert!(
+                warnings.iter().any(|w| matches!(
+                    w,
+                    ParseWarning::InteractorChannelMissing { channel, .. } if channel == "z"
+                )),
+                "{grouped}: {warnings:?}"
+            );
+        }
+        // A fitted line has no row to be nearest to, and a hover takes the dots.
+        let dots = "- { mark: dot, data: { from: t }, x: a, y: b, fill: kind }\n";
+        let line = "- { mark: regressionY, data: { from: t }, x: a, y: b, stroke: kind }\n";
+        for hover in [
+            "- { select: nearestX, as: $sel }\n",
+            "- { select: nearest, channels: [color], as: $sel }\n",
+        ] {
+            let (found, _) = picks(&format!("{dots}{line}{hover}"));
+            assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]", "{hover}");
+            let (found, warnings) = picks(&format!("{line}{hover}"));
+            assert!(found.is_empty(), "{hover}: {found:?}");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+                "{hover}: {warnings:?}"
+            );
+        }
+        // A count of a dot's size does not group its rows.
+        let (found, _) = picks(&format!(
+            "- {{ mark: dot, data: {{ from: t }}, x: a, y: b, r: {{ count: }}, z: shop }}\n{by_z}"
+        ));
+        assert_eq!(columns(&found[0].1), ["shop"]);
+        // The columns it is grouped by are there to read.
+        let (found, _) = picks(
+            "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind }\n\
+             - { select: toggleColor, as: $sel }\n\
+             - { mark: barX, data: { from: t }, x: { sum: a }, y: kind }\n\
+             - { select: toggleY, as: $sel }\n",
+        );
+        assert_eq!(columns(&found[0].1), ["kind"]);
+        assert_eq!(columns(&found[1].1), ["kind"]);
+    }
+
+    /// A mark with a computed channel and an aggregate is grouped by every other
+    /// channel, so its rows hold them all.
+    #[test]
+    fn a_pick_reads_the_channels_a_computed_mark_is_grouped_by() {
+        let (found, _) = picks(
+            "- { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, z: shop }\n\
+             - { select: toggle, channels: [y, z], as: $sel }\n",
+        );
+        assert_eq!(
+            found[0].1.fields,
+            [
+                PickField {
+                    column: "__bf_ch_y".to_string(),
+                    clause: ChannelField::Expression("upper(kind)".to_string()),
+                },
+                PickField {
+                    column: "shop".to_string(),
+                    clause: ChannelField::Column("shop".to_string()),
+                },
+            ]
+        );
+    }
+
+    /// Another chart's `WHERE` has no way to work out a value of a group of
+    /// rows or of the rows around one, and a bin is a span.
+    #[test]
+    fn a_pick_reads_no_computed_channel_a_clause_cannot_compare() {
+        for channel in [
+            "{ sql: \"sum(a)\" }",
+            "{ sum: a, orderby: b }",
+            "{ bin: a, step: 5 }",
+        ] {
+            let (found, warnings) = picks(&format!(
+                "- {{ mark: dot, data: {{ from: t }}, x: {channel}, y: b }}\n\
+                 - {{ select: toggleX, as: $sel }}\n"
+            ));
+            assert!(found.is_empty(), "{channel}: {found:?}");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+                "{channel}: {warnings:?}"
+            );
+        }
+    }
+
+    /// Two marks return a computed `y` under one name, and are the same column
+    /// only when they compute the same thing.
+    #[test]
+    fn a_mark_behind_computes_the_same_value() {
+        let bar = |y: &str| {
+            format!(
+                "- {{ mark: barX, data: {{ from: t }}, x: {{ count: }}, y: {{ sql: \"{y}\" }} }}\n"
+            )
+        };
+        let (found, _) = picks(&format!(
+            "{}{}{}- {{ select: toggleY, as: $sel }}\n",
+            bar("upper(kind)"),
+            bar("lower(kind)"),
+            bar("upper(kind)")
+        ));
+        assert_eq!(
+            found[0].1.behind,
+            [ComponentPath("root/plot[0]/mark[barX]".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_nearest_pick_sets_a_plain_value_without_a_warning() {
+        let (picks, warnings) = picks(
+            "- { mark: lineY, data: { from: t }, x: day, y: price }\n\
+             - { select: nearestX, as: $day, maxRadius: 12, fields: [observed] }\n",
+        );
+        let pick = &picks[0].1;
+        assert!(pick.to_value);
+        assert_eq!(pick.max_radius, 12.0);
+        assert_eq!(
+            pick.fields,
+            [PickField {
+                column: "day".to_string(),
+                clause: ChannelField::Column("observed".to_string()),
+            }]
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorBindingNonSelection { .. })),
+            "{warnings:?}"
+        );
+    }
+
+    /// A colour is not a column, a `toggle` has to name its channels, and
+    /// neither binds anything.
+    #[test]
+    fn a_pick_with_no_column_to_read_is_named() {
+        let (picks, warnings) = picks(
+            "- { mark: dot, data: { from: t }, x: a, y: b, fill: steelblue }\n\
+             - { select: toggleColor, as: $sel }\n\
+             - { select: toggle, as: $sel }\n",
+        );
+        assert!(picks.is_empty(), "{picks:?}");
+        let missing: Vec<(&str, &str)> = warnings
+            .iter()
+            .filter_map(|w| match w {
+                ParseWarning::InteractorChannelMissing {
+                    interactor,
+                    channel,
+                } => Some((interactor.as_str(), channel.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, [("toggleColor", "color"), ("toggle", "channels")]);
+    }
+
+    /// A hexbin draws counts and no element for a row, so a region beside one
+    /// reads another mark, or says it has nothing to read.
+    #[test]
+    fn a_pick_passes_over_a_mark_that_draws_a_summary() {
+        let hexbin = "- { mark: hexbin, data: { from: t }, x: a, y: b, fill: { count: } }\n";
+        let region = "- { select: region, channels: [x, y], as: $sel }\n";
+        let dot = "- { mark: dot, data: { from: t }, x: a, y: b }\n";
+        let (found, _) = picks(&format!("{dot}{hexbin}{region}"));
+        assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]");
+
+        let (found, warnings) = picks(&format!("{hexbin}{region}"));
+        assert!(found.is_empty(), "{found:?}");
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::InteractorChannelMissing { interactor, channel }
+                    if interactor == "region" && channel == "x"
+            )),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn pan_zoom_bindings_resolve_axes_zoom_selections_and_field_overrides() {
+        let yaml = r#"
+data:
+  t:
+    - { a: 1, b: 2, c: 3, d: 4 }
+vconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoom, x: $xs, y: $ys, xfield: c, yfield: d }
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panX, x: $xs, y: $ignored }
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomY, y: $ys }
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $xs }, x: c, y: b }
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let analysis = analyse_spec(&out.spec).expect("analyses");
+        assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+        assert_eq!(analysis.pan_zoom_bindings.len(), 3);
+
+        let b0 = &analysis.pan_zoom_bindings[0];
+        assert_eq!(b0.axes, PanAxes::Both);
+        assert!(b0.zoom);
+        assert_eq!(b0.x_selection.as_deref(), Some("xs"));
+        assert_eq!(b0.y_selection.as_deref(), Some("ys"));
+        assert_eq!(b0.x_field, Some(ChannelField::Column("c".to_string())));
+        assert_eq!(b0.y_field, Some(ChannelField::Column("d".to_string())));
+        assert_eq!(b0.plot_x_column.as_deref(), Some("a"));
+        assert_eq!(b0.plot_y_column.as_deref(), Some("b"));
+
+        let b1 = &analysis.pan_zoom_bindings[1];
+        assert_eq!(b1.axes, PanAxes::X);
+        assert!(!b1.zoom);
+        assert_eq!(b1.x_selection.as_deref(), Some("xs"));
+        assert_eq!(b1.y_selection, None);
+        assert_eq!(b1.x_field, Some(ChannelField::Column("a".to_string())));
+        assert_eq!(b1.y_field, None);
+
+        let b2 = &analysis.pan_zoom_bindings[2];
+        assert_eq!(b2.axes, PanAxes::Y);
+        assert!(b2.zoom);
+        assert_eq!(b2.x_selection, None);
+        assert_eq!(b2.y_selection.as_deref(), Some("ys"));
+        assert_eq!(b2.y_field, Some(ChannelField::Column("b".to_string())));
+
+        // `$xs` is created implicitly so `filterBy: $xs` subscribes mark 3.
+        assert!(
+            analysis
+                .selection_subscribers
+                .get("xs")
+                .is_some_and(|subs| subs.iter().any(|p| p.0.contains("vconcat[3]"))),
+            "{:?}",
+            analysis.selection_subscribers
+        );
+    }
+
+    #[test]
+    fn pan_zoom_bound_to_scalar_param_warns_and_drops_selection() {
+        let yaml = r#"
+params:
+  val: 10
+data:
+  t:
+    - { a: 1, b: 2 }
+plot:
+  - { mark: dot, data: { from: t }, x: a, y: b }
+  - { select: panZoomX, x: $val }
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analyses");
+        assert!(
+            analysis.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::InteractorBindingNonSelection { name } if name == "val"
+            )),
+            "{:?}",
+            analysis.warnings
+        );
+        assert_eq!(analysis.pan_zoom_bindings.len(), 1);
+        assert_eq!(analysis.pan_zoom_bindings[0].x_selection, None);
+    }
+
+    #[test]
+    fn grid_mark_subscribes_to_plot_domain_param_and_inline_rows_subscribe_to_param() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+params:
+  ends: [0, 100]
+  caption: Hello
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+  - mark: text
+    data: [{ label: $caption }]
+    text: label
+    frameAnchor: top-left
+  - { mark: rasterTile, data: { from: pts }, x: px, y: py }
+  - { mark: denseLine, data: { from: pts }, x: px, y: py }
+  - { mark: vector, data: { from: pts }, x: px, y: py }
+xDomain: $ends
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let graph = build_subscriber_graph(&spec);
+        let ends_subs: Vec<&str> = graph
+            .get("ends")
+            .expect("ends subscribers")
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect();
+        for grid in [
+            "root/plot[0]/mark[raster]",
+            "root/plot[2]/mark[rasterTile]",
+            "root/plot[3]/mark[denseLine]",
+        ] {
+            assert!(
+                ends_subs.contains(&grid),
+                "{grid} must subscribe to plot xDomain param: {ends_subs:?}"
+            );
+        }
+        assert!(
+            !ends_subs.iter().any(|s| s.ends_with("mark[vector]")),
+            "a vector's query has no use for the ends: {ends_subs:?}"
+        );
+        let caption_subs: Vec<&str> = graph
+            .get("caption")
+            .expect("caption subscribers")
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect();
+        assert!(
+            caption_subs.contains(&"root/plot[1]/mark[text]"),
+            "inline text mark must subscribe to param inside data rows: {caption_subs:?}"
+        );
+    }
+
+    #[test]
+    fn inline_crossfilter_validation_unions_keys_across_heterogeneous_rows() {
+        let yaml = r#"
+data:
+  pts:
+    - { a: 1, b: 2 }
+    - { a: 3, c: 4 }
+params:
+  sel: { select: crossfilter }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: pts }
+        x: a
+        y: c
+      - select: intervalY
+        as: $sel
+  - plot:
+      - mark: dot
+        data: { from: pts, filterBy: $sel }
+        x: a
+        y: b
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        assert!(
+            validate_crossfilter_columns(&spec).is_ok(),
+            "column `c` present only on row 2 must be recognised in inline source schema"
+        );
+    }
+
+    #[test]
+    fn schema_qualified_interval_slider_parses_without_warning() {
+        let yaml = r#"
+params:
+  q: { select: intersect }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: [sales, orders]
+    column: amount
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let mut warnings = Vec::new();
+        let sliders = build_interval_sliders(&spec, &mut warnings);
+        assert!(
+            warnings.is_empty(),
+            "schema-qualified data-derived slider must not warn: {warnings:?}"
+        );
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(
+            sliders[0].from,
+            Some(crate::ast::TableSource::Qualified(vec![
+                "sales".to_string(),
+                "orders".to_string(),
+            ]))
+        );
     }
 }

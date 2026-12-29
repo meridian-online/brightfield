@@ -24,12 +24,13 @@ use super::{
 /// - Timestamp -> TimeScale
 ///
 /// `x_range` and `y_range` are the pixel ranges for x and y axes respectively.
-/// Fold any literal channel values (e.g. `y: 0`) into the scale set so a
-/// constant-positioned mark (like a baseline rule) is placed correctly. A
-/// literal on a positional axis extends an existing Linear scale's domain to
-/// include the value (so an off-range literal stays on-plot), or — when no
-/// column gave that axis a scale — synthesises a Linear scale around the value.
-/// Non-linear (Band/Time/Colour) scales are left unchanged.
+/// Fold literal channel values (e.g. `y: 0`) into the scale set so a
+/// constant-positioned mark (like a baseline or target rule) stays on-plot. A
+/// literal on a positional axis extends an existing `Linear`, `Log` (for
+/// finite positive values) or `Symlog` (for finite values) scale's domain to
+/// include the value while keeping its transform, or — when no column gave
+/// that axis a scale — synthesises a `Linear` scale around the value.
+/// `Band`, `Time` and colour scales are left unchanged.
 fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
     set: &mut ScaleSet,
     literals: I,
@@ -53,7 +54,27 @@ fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
                 range_start,
                 range_end,
             }),
-            Some(_) => None, // non-linear axis: can't merge a numeric literal
+            Some(Scale::Log {
+                domain_min,
+                domain_max,
+                ..
+            }) if value.is_finite() && value > 0.0 => Some(Scale::Log {
+                domain_min: domain_min.min(value),
+                domain_max: domain_max.max(value),
+                range_start,
+                range_end,
+            }),
+            Some(Scale::Symlog {
+                domain_min,
+                domain_max,
+                ..
+            }) if value.is_finite() => Some(Scale::Symlog {
+                domain_min: domain_min.min(value),
+                domain_max: domain_max.max(value),
+                range_start,
+                range_end,
+            }),
+            Some(_) => None, // band/time/colour axis, or non-positive literal on log
             None => {
                 // No column scale on this axis — synthesise one spanning 0..value
                 // (baseline-friendly), guarding against a zero span.
@@ -136,6 +157,37 @@ pub fn merge_linear_scale(
     );
 }
 
+/// [`merge_linear_scale`] for a mark that is drawn past the values its scale
+/// was inferred from, a bar to its high edge or a cell to its own, on an axis
+/// that may be one of time: a time scale widens to `[min, max]`, in
+/// microseconds. Only a mark that measured `min` and `max` in the axis's own
+/// column may call it, since a number is not a time.
+pub(crate) fn merge_cell_extent(
+    set: &mut ScaleSet,
+    channel: Channel,
+    min: f64,
+    max: f64,
+    range: (f64, f64),
+) {
+    match set.get(channel) {
+        Some(Scale::Time {
+            domain_min_us,
+            domain_max_us,
+            range_start,
+            range_end,
+        }) => {
+            let widened = Scale::Time {
+                domain_min_us: (*domain_min_us).min(min.floor() as i64),
+                domain_max_us: (*domain_max_us).max(max.ceil() as i64),
+                range_start: *range_start,
+                range_end: *range_end,
+            };
+            set.insert(channel, widened);
+        }
+        _ => merge_linear_scale(set, channel, min, max, range),
+    }
+}
+
 /// Re-cast a freshly inferred scale into the transform its plot asked for.
 ///
 /// A [`Scale::Linear`] converts; a band, time or colour scale is left exactly
@@ -196,6 +248,12 @@ pub fn infer_scales_in(
     ink: ChartInk,
 ) -> ScaleSet {
     let mut set = ScaleSet::in_ink(ink);
+    set.set_plot_frame((
+        x_range.0.min(x_range.1),
+        x_range.0.max(x_range.1),
+        y_range.0.min(y_range.1),
+        y_range.0.max(y_range.1),
+    ));
 
     for (channel, col_name) in channel_map.iter() {
         if *channel == Channel::R {
@@ -373,6 +431,12 @@ pub fn infer_scales_multi_in(
     }
 
     let mut set = ScaleSet::in_ink(ink);
+    set.set_plot_frame((
+        x_range.0.min(x_range.1),
+        x_range.0.max(x_range.1),
+        y_range.0.min(y_range.1),
+        y_range.0.max(y_range.1),
+    ));
 
     for channel in &all_channels {
         if *channel == Channel::R {
@@ -545,7 +609,7 @@ fn widen_by_mapped_geometry(
     }
 }
 
-/// Widen a bar's value axis to the ends of its stacks. The column pass above
+/// Widen a bar's or a split area's value axis to the ends of its stacks. The column pass above
 /// reads the rows one at a time, so it stops at the largest row, and a bar over
 /// rows that share a category ends at their total.
 ///
@@ -558,10 +622,12 @@ fn widen_by_stacked_bars(
     y_range: (f64, f64),
 ) {
     for (batch, cm) in entries {
-        let Some(stack) = cm.bar_stack() else {
+        let Some(stack) = cm.bar_stack().or(cm.area_stack()) else {
             continue;
         };
-        let Some((min, max)) = crate::mark::stacked_extent(batch, cm, set) else {
+        let Some((min, max)) = crate::mark::stacked_extent(batch, cm, set)
+            .or_else(|| crate::mark::stacked_area_extent(batch, cm))
+        else {
             continue;
         };
         let range = match stack.value {
@@ -681,7 +747,7 @@ fn project_positional_domains(
 }
 
 /// Union a list of scales of the same type into a single scale.
-pub(super) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Scale> {
+pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Scale> {
     if scales.is_empty() {
         return None;
     }
@@ -1404,7 +1470,8 @@ mod tests {
     use super::super::{date32_to_micros, Scale, ScaleSet};
     use super::{
         decimal128_as_f64, decimal_twin_batch, infer_column_scale, infer_scales,
-        infer_scales_multi, merge_linear_scale, positional_axis_class, union_scales, AxisClass,
+        infer_scales_multi, merge_cell_extent, merge_linear_scale, positional_axis_class,
+        union_scales, AxisClass,
     };
 
     fn make_numeric_batch() -> RecordBatch {
@@ -2119,6 +2186,35 @@ mod tests {
     }
 
     #[test]
+    fn cells_past_the_first_and_last_time_widen_a_time_axis() {
+        let range = (0.0, 100.0);
+        let mut set = ScaleSet::new();
+        set.insert(
+            Channel::X,
+            Scale::Time {
+                domain_min_us: 1_000,
+                domain_max_us: 9_000,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        merge_cell_extent(&mut set, Channel::X, 499.5, 9_500.5, range);
+        assert!(matches!(
+            set.get(Channel::X),
+            Some(Scale::Time {
+                domain_min_us: 499,
+                domain_max_us: 9_501,
+                ..
+            })
+        ));
+        // Narrower cells leave it, and a number axis widens as ever.
+        merge_cell_extent(&mut set, Channel::X, 2_000.0, 3_000.0, range);
+        assert_eq!(set.get(Channel::X).unwrap().domain_min(), Some(499.0));
+        merge_cell_extent(&mut set, Channel::Y, 2.0, 8.0, range);
+        assert_eq!(set.get(Channel::Y).unwrap().domain_max(), Some(8.0));
+    }
+
+    #[test]
     fn merge_linear_scale_inserts_unions_and_skips_nonlinear() {
         let range = (0.0, 100.0);
 
@@ -2343,5 +2439,79 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn extend_scales_with_literals_widens_log_and_symlog() {
+        let x_range = (0.0, 100.0);
+        let y_range = (100.0, 0.0);
+
+        let mut log_set = ScaleSet::new();
+        log_set.insert(
+            Channel::Y,
+            Scale::Log {
+                domain_min: 1.0,
+                domain_max: 800.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        super::extend_scales_with_literals(
+            &mut log_set,
+            [(Channel::Y, 1000.0), (Channel::Y, 0.0), (Channel::Y, -5.0)].into_iter(),
+            x_range,
+            y_range,
+        );
+        match log_set.get(Channel::Y) {
+            Some(Scale::Log {
+                domain_min,
+                domain_max,
+                ..
+            }) => assert_eq!((*domain_min, *domain_max), (1.0, 1000.0)),
+            other => panic!("expected widened Log scale, got {other:?}"),
+        }
+
+        let mut symlog_set = ScaleSet::new();
+        symlog_set.insert(
+            Channel::Y,
+            Scale::Symlog {
+                domain_min: 1.0,
+                domain_max: 50.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        super::extend_scales_with_literals(
+            &mut symlog_set,
+            [(Channel::Y, -10.0), (Channel::Y, 200.0)].into_iter(),
+            x_range,
+            y_range,
+        );
+        match symlog_set.get(Channel::Y) {
+            Some(Scale::Symlog {
+                domain_min,
+                domain_max,
+                ..
+            }) => assert_eq!((*domain_min, *domain_max), (-10.0, 200.0)),
+            other => panic!("expected widened Symlog scale, got {other:?}"),
+        }
+
+        let mut band_set = ScaleSet::new();
+        band_set.insert(
+            Channel::X,
+            Scale::Band {
+                categories: vec!["a".to_string(), "b".to_string()],
+                range_start: 0.0,
+                range_end: 100.0,
+                padding: 0.1,
+            },
+        );
+        super::extend_scales_with_literals(
+            &mut band_set,
+            [(Channel::X, 5.0)].into_iter(),
+            x_range,
+            y_range,
+        );
+        assert!(matches!(band_set.get(Channel::X), Some(Scale::Band { .. })));
     }
 }

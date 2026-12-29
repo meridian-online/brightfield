@@ -29,9 +29,9 @@ use serde::Deserialize;
 pub const SUPPORTED_CONTRACT_VERSION: &str = "b5/1";
 
 /// Accepted `contract_version` family prefixes. `b5/` is `b4/` with the checks
-/// and measures arc records added, each with a default, so a `b4/` record still
-/// reads.
-pub const SUPPORTED_CONTRACT_FAMILIES: &[&str] = &["b4/", "b5/"];
+/// and measures arc records added, and `b6/` adds blocks and waits, each with a
+/// default, so earlier records still read.
+pub const SUPPORTED_CONTRACT_FAMILIES: &[&str] = &["b4/", "b5/", "b6/"];
 
 /// Top-level Protocol+Run contract document.
 #[derive(Debug, Clone, Deserialize)]
@@ -149,6 +149,22 @@ pub struct Protocol {
     /// Source directory of the protocol, when recorded.
     #[serde(default)]
     pub dir: Option<String>,
+    /// Each other file beside `arcform.yaml` whose name suggests a synced drive
+    /// set it aside after a save conflict, which the run did not read.
+    #[serde(default)]
+    pub possible_copies: Vec<PossibleCopy>,
+}
+
+/// A file beside the Protocol's file whose name says it may be a copy a synced
+/// drive set aside when two people saved the Protocol (one whose name starts
+/// with `arcform` and ends with `.yaml`), which the run did not read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PossibleCopy {
+    /// The file's name, as it sits in the Protocol's directory.
+    pub file: String,
+    /// The warning the run printed for it on standard error.
+    #[serde(default)]
+    pub warning: String,
 }
 
 /// Engine version fingerprint.
@@ -185,6 +201,10 @@ pub enum ContractAssetKind {
     Source,
     /// A file on disk.
     File,
+    /// A directory tree on disk (for example a partitioned `COPY ... TO` output).
+    Directory,
+    /// A remote object-store or web URI written by a step (for example `s3://...`).
+    Remote,
     /// A base table.
     Table,
     /// A derived (modelled) table.
@@ -251,6 +271,10 @@ pub enum StepKind {
     /// A measure: one query that returns one row of named numbers. Its entry
     /// carries a [`MeasureSection`].
     Measure,
+    /// A block holding inner steps (list, condition, or retry).
+    Block,
+    /// A wait step.
+    Wait,
     /// A variant not known to this reader.
     #[serde(other)]
     Unknown,
@@ -518,6 +542,10 @@ pub enum SkipReason {
     PreconditionFresh,
     /// The step's modified-after precondition reported fresh.
     PreconditionModifiedAfter,
+    /// The step's conditional block evaluated to no. Proves nothing about freshness.
+    ConditionNo,
+    /// An upstream step this step reads was skipped by a condition. Proves nothing about freshness.
+    UpstreamSkipped,
     /// A reason this reader does not know. Proves nothing.
     Other,
 }
@@ -530,17 +558,24 @@ impl SkipReason {
             "hash_clean" => SkipReason::HashClean,
             "precondition_fresh" => SkipReason::PreconditionFresh,
             "precondition_modified_after" => SkipReason::PreconditionModifiedAfter,
+            "condition_no" => SkipReason::ConditionNo,
+            "upstream_skipped" => SkipReason::UpstreamSkipped,
             _ => SkipReason::Other,
         }
     }
 
     /// Whether this reason is the runner's own proof that the materialised
     /// data is current — a skip recorded *because* the data is fresh, as
-    /// opposed to a reason this reader cannot vouch for. The honesty rule
-    /// rides on this: only a proven skip may be presented as fresh.
+    /// opposed to a condition skip or a reason this reader cannot vouch for.
+    /// The honesty rule rides on this: only a proven skip may be presented as fresh.
     #[must_use]
     pub const fn proves_fresh(self) -> bool {
-        !matches!(self, SkipReason::Other)
+        matches!(
+            self,
+            SkipReason::HashClean
+                | SkipReason::PreconditionFresh
+                | SkipReason::PreconditionModifiedAfter
+        )
     }
 }
 
@@ -618,6 +653,14 @@ mod tests {
         assert!(SkipReason::HashClean.proves_fresh());
         assert!(SkipReason::PreconditionFresh.proves_fresh());
         assert!(SkipReason::PreconditionModifiedAfter.proves_fresh());
+        // Condition and upstream skips never prove freshness.
+        assert_eq!(SkipReason::parse("condition_no"), SkipReason::ConditionNo);
+        assert!(!SkipReason::ConditionNo.proves_fresh());
+        assert_eq!(
+            SkipReason::parse("upstream_skipped"),
+            SkipReason::UpstreamSkipped
+        );
+        assert!(!SkipReason::UpstreamSkipped.proves_fresh());
         // A reason from a future emitter is named, not trusted.
         assert_eq!(SkipReason::parse("gated_off"), SkipReason::Other);
         assert!(!SkipReason::Other.proves_fresh());
@@ -631,5 +674,61 @@ mod tests {
         assert_eq!(skipped.skip_reason_kind(), Some(SkipReason::HashClean));
         let ran: StepStatus = serde_json::from_str(r#"{ "state": "success" }"#).unwrap();
         assert_eq!(ran.skip_reason_kind(), None);
+    }
+
+    /// `run.protocol.possible_copies` deserialises each entry in order, and a
+    /// record written before the field existed reads with an empty list.
+    #[test]
+    fn possible_copies_deserialises_and_defaults_to_empty() {
+        let with_copies = r#"{
+            "contract_version": "b5/1",
+            "run": {
+                "run_id": "r1",
+                "protocol": {
+                    "name": "sales",
+                    "possible_copies": [
+                        {
+                            "file": "arcform (conflicted copy).yaml",
+                            "warning": "`arcform (conflicted copy).yaml` sits beside arcform.yaml"
+                        },
+                        {
+                            "file": "arcform-LAPTOP.yaml",
+                            "warning": "`arcform-LAPTOP.yaml` sits beside arcform.yaml"
+                        }
+                    ]
+                },
+                "outcome": "success"
+            },
+            "assets": [],
+            "steps": []
+        }"#;
+        let parsed = parse_contract(with_copies.as_bytes()).expect("contract parses");
+        assert_eq!(
+            parsed.run.protocol.possible_copies,
+            vec![
+                PossibleCopy {
+                    file: "arcform (conflicted copy).yaml".to_string(),
+                    warning: "`arcform (conflicted copy).yaml` sits beside arcform.yaml"
+                        .to_string(),
+                },
+                PossibleCopy {
+                    file: "arcform-LAPTOP.yaml".to_string(),
+                    warning: "`arcform-LAPTOP.yaml` sits beside arcform.yaml".to_string(),
+                },
+            ]
+        );
+
+        let without_field = r#"{
+            "contract_version": "b4/1",
+            "run": {
+                "run_id": "r0",
+                "protocol": { "name": "sales" },
+                "outcome": "success"
+            },
+            "assets": [],
+            "steps": []
+        }"#;
+        let legacy = parse_contract(without_field.as_bytes()).expect("legacy contract parses");
+        assert!(legacy.run.protocol.possible_copies.is_empty());
     }
 }

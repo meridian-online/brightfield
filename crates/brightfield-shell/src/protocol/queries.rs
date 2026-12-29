@@ -1,14 +1,15 @@
-//! Graph, table, chart, column, step-removal, inspector-fact, and breadcrumb
-//! queries on [`ProtocolModel`], plus outline column chords and the shelf
+//! Graph, table, chart, column, step-removal, inspector-fact, and header/title
+//! crumb queries on [`ProtocolModel`], plus outline column chords and the shelf
 //! column list.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brightfield_protocol::contract::CheckSection;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
+use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
-use brightfield_protocol::panel::{inspector_for, InspectorFacts};
+use brightfield_protocol::panel::{inspector_for, inspector_for_with_cte, InspectorFacts};
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::subject::RunState;
 
@@ -24,16 +25,15 @@ use super::run_state::{run_state_recorded, step_status_word};
 use super::spine::{rows_output, seam_kind_word, viewable_nodes, NodeView, PreviewedColumn};
 use super::ProtocolModel;
 
-/// **The later steps that read what the step `step` makes in `graph`**, in the
-/// order the Protocol runs them: each step through which an asset `step` makes
-/// flows on. What [`ProtocolModel::readers_of`] answers over the graph it
-/// draws, and what a Save asks again over the Protocol as it stands then.
+/// **The later steps outside `steps` that read what any step in `steps` makes in `graph`**,
+/// in the order the Protocol runs them: each step through which an asset made by a step in
+/// `steps` flows on.
 #[must_use]
-pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
+pub fn readers_of_set_in(graph: &AssetGraph, steps: &BTreeSet<String>) -> Vec<String> {
     let made: BTreeSet<&AssetId> = graph
         .nodes
         .iter()
-        .filter(|(_, node)| node.step.as_deref() == Some(step))
+        .filter(|(_, node)| node.step.as_deref().is_some_and(|s| steps.contains(s)))
         .map(|(id, _)| id)
         .collect();
     let mut readers: BTreeSet<&StepId> = BTreeSet::new();
@@ -42,13 +42,97 @@ pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
             .via
             .as_ref()
             .or_else(|| graph.nodes.get(&edge.to).and_then(|n| n.step.as_ref()));
-        if let Some(reader) = reader.filter(|r| r.as_str() != step) {
+        if let Some(reader) = reader.filter(|r| !steps.contains(r.as_str())) {
             readers.insert(reader);
         }
     }
     let mut readers: Vec<&StepId> = readers.into_iter().collect();
     readers.sort_by_key(|r| graph.seams.get(*r).map_or(usize::MAX, |s| s.index));
     readers.into_iter().cloned().collect()
+}
+
+/// **The later steps that read what the step `step` makes in `graph`**, in the
+/// order the Protocol runs them: each step through which an asset `step` makes
+/// flows on. What [`ProtocolModel::readers_of`] answers over the graph it
+/// draws, and what a Save asks again over the Protocol as it stands then.
+#[must_use]
+pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
+    let set = BTreeSet::from([step.to_string()]);
+    readers_of_set_in(graph, &set)
+}
+
+/// Which manifest entry deleting `step` removes and the full set of step names that removal
+/// deletes (`removing_a_block_or_its_sole_step_refuses_when_later_steps_read_it`):
+/// - Picking a block deletes the block and its inner steps.
+/// - Picking the sole remaining inner step of a block (ignoring steps in `already_removing`)
+///   deletes the enclosing block and its inner steps, since arc refuses an empty block.
+/// - Picking any other step deletes that step alone.
+#[must_use]
+pub fn removal_target_and_scope(
+    blocks: &[(&str, Vec<&str>)],
+    step: &str,
+    already_removing: &BTreeSet<String>,
+) -> (String, BTreeSet<String>) {
+    let target = blocks
+        .iter()
+        .find(|(_, inner)| inner.contains(&step))
+        .filter(|(_, inner)| {
+            !inner
+                .iter()
+                .any(|other| *other != step && !already_removing.contains(*other))
+        })
+        .map_or_else(|| step.to_string(), |(block, _)| (*block).to_string());
+    let mut scope = BTreeSet::new();
+    scope.insert(target.clone());
+    if let Some((_, inner)) = blocks.iter().find(|(block, _)| *block == target) {
+        for name in inner {
+            scope.insert((*name).to_string());
+        }
+    }
+    (target, scope)
+}
+
+/// [`removal_target_and_scope`] derived from a parsed [`arc::spec::Manifest`].
+#[must_use]
+pub fn removal_scope_from_manifest(
+    manifest: &arc::spec::Manifest,
+    step: &str,
+    already_removing: &BTreeSet<String>,
+) -> (String, BTreeSet<String>) {
+    let blocks: Vec<(&str, Vec<&str>)> = manifest
+        .blocks()
+        .map(|block| {
+            let inner = block
+                .steps
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|child| child.name.as_str())
+                .collect();
+            (block.name.as_str(), inner)
+        })
+        .collect();
+    removal_target_and_scope(&blocks, step, already_removing)
+}
+
+/// [`removal_target_and_scope`] derived from an in-memory [`arc::spec::ProtocolReading`].
+#[must_use]
+pub fn removal_scope_from_reading(
+    reading: &arc::spec::ProtocolReading,
+    step: &str,
+    already_removing: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut by_block: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for s in &reading.steps {
+        if s.kind == arc::spec::StepKind::Hook {
+            continue;
+        }
+        if let Some(block) = s.block.as_deref() {
+            by_block.entry(block).or_default().push(s.name.as_str());
+        }
+    }
+    let blocks: Vec<(&str, Vec<&str>)> = by_block.into_iter().collect();
+    removal_target_and_scope(&blocks, step, already_removing).1
 }
 
 /// The tables the chart or dashboard `chart` reads in `graph`: the tabular
@@ -497,6 +581,28 @@ impl ProtocolModel {
         &self.tiles
     }
 
+    /// Update the display representation of `column` across the held table's columns, tiles, and
+    /// underlying `OneStepProtocol` source after its preference changed in the source record, so
+    /// subsequent in-place Protocol reloads (`adopt_saved_protocol`, `land_run`) keep it.
+    pub fn set_column_representation(
+        &mut self,
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        for facts in self.columns.iter_mut().chain(self.tiles.iter_mut()) {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
+        if let Some(source) = self.source.as_mut() {
+            for facts in source.columns.iter_mut().chain(source.tiles.iter_mut()) {
+                if facts.column == column {
+                    facts.representation = representation.clone();
+                }
+            }
+        }
+    }
+
     /// The spec Save would write, when this Protocol came from a data file.
     ///
     /// It survives the write: saving does not clear it, so saving twice writes
@@ -596,6 +702,270 @@ impl ProtocolModel {
     #[must_use]
     pub fn has_stale_edits(&self) -> bool {
         !self.edits.is_empty()
+    }
+
+    /// The effective [`RunState`] for `step`, combining the adopted run
+    /// contract's recorded outcome with [`super::EditOverlay`] staleness.
+    /// Unsaved typed steps report [`RunState::NeverRun`].
+    #[must_use]
+    pub fn step_run_state(&self, step: &str) -> RunState {
+        if self.typed.contains_key(step) {
+            return RunState::NeverRun;
+        }
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        self.edits.apply(step, recorded)
+    }
+
+    /// Whether `step` is a file-writing or publishing sink step (a generated
+    /// `COPY ... TO` step, a SQL step whose model writes a file or whose run
+    /// contract produced a file, directory, or remote output, or a publishing
+    /// operator in `crate::preview_writes::is_publisher_op`).
+    #[must_use]
+    pub fn is_sink_step(&self, step: &str) -> bool {
+        if self.generated.as_ref().is_some_and(|g| {
+            g.steps
+                .iter()
+                .any(|s| s.name == step && crate::generated::writes_file(s))
+        }) {
+            return true;
+        }
+        if matches!(
+            self.step_seam_kind(step),
+            Some(SeamKind::Op { name, .. }) if crate::preview_writes::is_publisher_op(&name)
+        ) {
+            return true;
+        }
+        if !matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })) {
+            return false;
+        }
+        self.assets.values().any(|meta| {
+            meta.produced_by.as_deref() == Some(step)
+                && matches!(
+                    meta.contract_kind,
+                    brightfield_protocol::contract::ContractAssetKind::File
+                        | brightfield_protocol::contract::ContractAssetKind::Directory
+                        | brightfield_protocol::contract::ContractAssetKind::Remote
+                )
+        }) || self.sql_sources.get(step).is_some_and(|sql| {
+            crate::sql_reading::may_write_a_file(sql)
+                && crate::sql_reading::file_writes(sql).is_some_and(|fw| !fw.writes.is_empty())
+        })
+    }
+
+    /// Whether any file/directory/remote output recorded by a real (non-preview)
+    /// run for `step` was materialised or left in place as current.
+    pub(super) fn step_produced_output_exists(&self, step: &str) -> bool {
+        if self.run_is_preview {
+            return false;
+        }
+        use brightfield_protocol::contract::ContractAssetKind;
+        let is_file_output = |meta: &brightfield_protocol::contract_graph::AssetMeta| {
+            meta.produced_by.as_deref() == Some(step)
+                && matches!(
+                    meta.contract_kind,
+                    ContractAssetKind::File
+                        | ContractAssetKind::Directory
+                        | ContractAssetKind::Remote
+                )
+        };
+        if self.assets.values().any(is_file_output) {
+            return self
+                .assets
+                .values()
+                .any(|meta| is_file_output(meta) && (meta.materialized || meta.in_place));
+        }
+        self.generated.as_ref().is_some_and(|g| {
+            g.steps
+                .iter()
+                .any(|s| s.name == step && crate::generated::writes_file(s))
+        }) && self.steps.get(step).is_some_and(|detail| {
+            run_state_recorded(Some(detail.state), detail.skip_reason_kind()) == RunState::Fresh
+        })
+    }
+
+    /// Post-Run output summary for a fresh or up-to-date file-writing sink
+    /// `step`, or `None` when the step is not a sink, has not run, ran in a
+    /// preview (which strips file writes;
+    /// `preview_run_never_reports_sink_output_or_filled_file_marker`), failed,
+    /// or is stale from a subsequent edit.
+    ///
+    /// Pass `cache` from [`crate::window::MeridianApp`] so recursive directory
+    /// file counts are computed once per `(full_path, run_id)` rather than
+    /// re-walked across UI frames.
+    #[must_use]
+    pub fn sink_output_summary(
+        &self,
+        step: &str,
+        protocol_dir: Option<&std::path::Path>,
+        cache: Option<&mut Option<SinkDirCache>>,
+    ) -> Option<super::SinkOutputSummary> {
+        use super::{SinkOutputSummary, SinkOutputTarget};
+        use brightfield_protocol::contract::ContractAssetKind;
+
+        if self.run_is_preview
+            || self.step_run_state(step) != RunState::Fresh
+            || !self.is_sink_step(step)
+        {
+            return None;
+        }
+        let run_id = self.run.as_ref().map(|r| r.run_id.clone());
+        let dir = protocol_dir.or_else(|| self.protocol_dir());
+
+        // Prefer the run contract's recorded output asset when present. For
+        // multi-file publishers such as `parquet_export` (which may emit both
+        // `dest` and a sidecar `.json` `descriptor_out`), prefer the primary
+        // export file over the JSON descriptor rather than whichever asset id
+        // sorts first.
+        let is_parquet_export = matches!(
+            self.step_seam_kind(step),
+            Some(SeamKind::Op { name, .. }) if name == "parquet_export"
+        );
+        let matching_assets: Vec<&brightfield_protocol::contract_graph::AssetMeta> = self
+            .assets
+            .values()
+            .filter(|meta| {
+                meta.produced_by.as_deref() == Some(step)
+                    && matches!(
+                        meta.contract_kind,
+                        ContractAssetKind::File
+                            | ContractAssetKind::Directory
+                            | ContractAssetKind::Remote
+                    )
+            })
+            .collect();
+        let recorded = if is_parquet_export && matching_assets.len() > 1 {
+            let ext_is = |meta: &&brightfield_protocol::contract_graph::AssetMeta,
+                          exts: &[&str]| {
+                meta.path.as_deref().is_some_and(|p| {
+                    let lower = p.to_ascii_lowercase();
+                    exts.iter().any(|ext| lower.ends_with(ext))
+                })
+            };
+            matching_assets
+                .iter()
+                .find(|m| ext_is(m, &[".parquet", ".pq"]))
+                .or_else(|| matching_assets.iter().find(|m| !ext_is(m, &[".json"])))
+                .or_else(|| matching_assets.first())
+                .copied()
+        } else {
+            matching_assets.first().copied()
+        };
+        if let Some(meta) = recorded {
+            if let Some(dest) = meta.path.as_deref().filter(|p| !p.is_empty()) {
+                if meta.contract_kind == ContractAssetKind::Remote || is_remote_destination(dest) {
+                    return Some(SinkOutputSummary {
+                        step: step.to_string(),
+                        target: SinkOutputTarget::Remote {
+                            uri: dest.to_string(),
+                        },
+                    });
+                }
+                let full_path = resolve_local_output_path(dir, dest);
+                let is_dir =
+                    meta.contract_kind == ContractAssetKind::Directory || full_path.is_dir();
+                if is_dir {
+                    let (file_count, walked_bytes) =
+                        cached_directory_measure(&full_path, run_id, cache);
+                    return Some(SinkOutputSummary {
+                        step: step.to_string(),
+                        target: SinkOutputTarget::Directory {
+                            destination: dest.to_string(),
+                            full_path,
+                            file_count,
+                            bytes: meta.bytes.or(walked_bytes),
+                        },
+                    });
+                }
+                let bytes = meta
+                    .bytes
+                    .or_else(|| std::fs::metadata(&full_path).ok().map(|m| m.len()));
+                return Some(SinkOutputSummary {
+                    step: step.to_string(),
+                    target: SinkOutputTarget::File {
+                        destination: dest.to_string(),
+                        full_path,
+                        bytes,
+                    },
+                });
+            }
+        }
+
+        // Fall back to the generated sink step's cached declared output or SQL
+        // `COPY ... TO` target (for example when a run record recorded step
+        // success without an asset entry for a remote URI).
+        let (dest, kind) = self.sink_declared_output(step)?;
+        if kind == brightfield_engine::SinkOutputKind::Url || is_remote_destination(&dest) {
+            return Some(SinkOutputSummary {
+                step: step.to_string(),
+                target: SinkOutputTarget::Remote { uri: dest },
+            });
+        }
+        let full_path = resolve_local_output_path(dir, &dest);
+        if kind == brightfield_engine::SinkOutputKind::Directory || full_path.is_dir() {
+            let (file_count, walked_bytes) = cached_directory_measure(&full_path, run_id, cache);
+            return Some(SinkOutputSummary {
+                step: step.to_string(),
+                target: SinkOutputTarget::Directory {
+                    destination: dest,
+                    full_path,
+                    file_count,
+                    bytes: walked_bytes,
+                },
+            });
+        }
+        let bytes = std::fs::metadata(&full_path).ok().map(|m| m.len());
+        Some(SinkOutputSummary {
+            step: step.to_string(),
+            target: SinkOutputTarget::File {
+                destination: dest,
+                full_path,
+                bytes,
+            },
+        })
+    }
+
+    /// Declared `(path, kind)` for a generated or SQL sink `step`, reusing
+    /// [`crate::generated::sink_destination`]'s `(step_name, model)` cache
+    /// before falling back to the SQL `COPY ... TO` literal.
+    fn sink_declared_output(
+        &self,
+        step: &str,
+    ) -> Option<(String, brightfield_engine::SinkOutputKind)> {
+        if let Some(gen_step) = self.generated.as_ref().and_then(|g| {
+            g.steps
+                .iter()
+                .find(|s| s.name == step && crate::generated::writes_file(s))
+        }) {
+            if let Some(cached) =
+                crate::generated::sink_destination(&gen_step.name, &gen_step.argument)
+            {
+                return Some(cached);
+            }
+            if let Some(to) = crate::sql_reading::file_writes(&gen_step.argument)
+                .and_then(|fw| fw.writes.into_iter().find_map(|w| w.to))
+            {
+                let kind = if is_remote_destination(&to) {
+                    brightfield_engine::SinkOutputKind::Url
+                } else {
+                    brightfield_engine::SinkOutputKind::File
+                };
+                return Some((to, kind));
+            }
+        }
+        let sql = self
+            .sql_sources
+            .get(step)
+            .filter(|sql| crate::sql_reading::may_write_a_file(sql))?;
+        let to = crate::sql_reading::file_writes(sql)
+            .and_then(|fw| fw.writes.into_iter().find_map(|w| w.to))?;
+        let kind = if is_remote_destination(&to) {
+            brightfield_engine::SinkOutputKind::Url
+        } else {
+            brightfield_engine::SinkOutputKind::File
+        };
+        Some((to, kind))
     }
 
     /// The stale run state for `step`, if any.
@@ -809,6 +1179,46 @@ impl ProtocolModel {
     #[must_use]
     pub fn readers_of(&self, step: &str) -> Vec<String> {
         readers_in(&self.graph_full, step)
+    }
+
+    /// Later steps outside `steps` that read an asset made by a step in `steps`.
+    #[must_use]
+    pub fn readers_of_set(&self, steps: &BTreeSet<String>) -> Vec<String> {
+        readers_of_set_in(&self.graph_full, steps)
+    }
+
+    /// The full set of step names deleting `step` removes (expanding a block to
+    /// its inner steps and a block's sole remaining inner step to its enclosing
+    /// block).
+    #[must_use]
+    pub fn removal_scope_of(
+        &self,
+        step: &str,
+        already_removing: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        if let Some(reading) = self.reading() {
+            return removal_scope_from_reading(reading, step, already_removing);
+        }
+        let dir = self
+            .source()
+            .map(|s| s.dir.as_path())
+            .or_else(|| self.manifest_dir());
+        if let Some(manifest) = dir.and_then(|dir| arc::spec::Manifest::load(dir).ok()) {
+            return removal_scope_from_manifest(&manifest, step, already_removing).1;
+        }
+        BTreeSet::from([step.to_string()])
+    }
+
+    /// Expand a list of drafted step removals into the full set of step names
+    /// they delete (including inner steps of removed blocks).
+    #[must_use]
+    pub fn expanded_removing(&self, removing: &[String]) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for step in removing {
+            let scope = self.removal_scope_of(step, &out);
+            out.extend(scope);
+        }
+        out
     }
 
     /// The tables the step `step` makes, by the labels the unfolded graph gives
@@ -1036,7 +1446,16 @@ impl ProtocolModel {
                 moments: c.moments.clone(),
             })
             .collect();
+        let marks = crate::column_mark::ColumnMarkIndex::from_facts(&self.columns);
         self.open_column_list_with_columns(tile, channel, channels, columns);
+        self.set_column_list_column_marks(marks);
+    }
+
+    /// Hand the open shelf column list the table's [`crate::column_mark::ColumnMarkIndex`].
+    pub fn set_column_list_column_marks(&mut self, marks: crate::column_mark::ColumnMarkIndex) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_column_marks(marks);
+        }
     }
 
     /// As [`Self::open_column_list`], offering an explicit column list (used
@@ -1139,13 +1558,13 @@ impl ProtocolModel {
     pub fn show_column_list_card(
         &mut self,
         ctx: &egui::Context,
-        cells: &[egui::Rect; 4],
+        cells: &[egui::Rect],
         bounds: egui::Rect,
         mode: Mode,
         allow_outside_close: bool,
     ) -> Option<CardDrawn> {
         let list = self.column_list.as_mut()?;
-        let cell = cells[list.channel().index()];
+        let cell = *cells.get(list.channel().index())?;
         let mut card = list.show_card_with_dismiss(ctx, cell, bounds, mode, allow_outside_close);
         if !card.list.reports.is_empty() {
             ctx.request_repaint();
@@ -1200,7 +1619,42 @@ impl ProtocolModel {
         } else {
             &self.graph_full
         };
-        inspector_for(graph, &self.assets, &self.steps, &self.statuses, target)
+        inspector_for_with_cte(
+            graph,
+            &self.assets,
+            &self.steps,
+            &self.statuses,
+            Some(&self.cte_measurements),
+            target,
+        )
+    }
+
+    /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
+    /// for currently expanded CTE nodes.
+    #[must_use]
+    pub fn cte_measurements(&self) -> &BTreeMap<AssetId, CteMeasurement> {
+        &self.cte_measurements
+    }
+
+    /// Replace the cached CTE measurements (called when a read-only DuckDB
+    /// measurement finishes or when expanded CTEs are cleared).
+    pub fn set_cte_measurements(&mut self, measurements: BTreeMap<AssetId, CteMeasurement>) {
+        self.cte_measurements = measurements;
+    }
+
+    /// SQL source text for each step whose CTEs are currently expanded in
+    /// [`Self::fold_state`]. Empty when no CTEs are expanded.
+    #[must_use]
+    pub fn expanded_cte_sql(&self) -> BTreeMap<StepId, String> {
+        self.fold_state
+            .cte_expanded
+            .iter()
+            .filter_map(|step| {
+                self.sql_sources
+                    .get(step)
+                    .map(|sql| (step.clone(), sql.clone()))
+            })
+            .collect()
     }
 
     /// The checks the last run made of the asset `id`, in run order, each
@@ -1530,6 +1984,16 @@ impl ProtocolModel {
             .map(|s| s.kind.clone())
     }
 
+    /// How long the recorded run's steps took together, in milliseconds: the sum of the
+    /// durations its record holds. `None` without a recorded duration, or without a record.
+    #[must_use]
+    pub fn run_duration_ms(&self) -> Option<u64> {
+        self.steps
+            .values()
+            .filter_map(|step| step.duration_ms)
+            .reduce(u64::saturating_add)
+    }
+
     /// Last recorded duration of `step` in milliseconds, when measured.
     #[must_use]
     pub fn step_duration_ms(&self, step: &str) -> Option<u64> {
@@ -1542,11 +2006,35 @@ impl ProtocolModel {
         self.previous_measures.get(step).copied().flatten()
     }
 
-    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`.
+    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`,
+    /// keeping the Steps sheet's `status` column aligned with the Spine and
+    /// Inspector (`mark_steps_edited_and_open_for_reload_keep_steps_sheet_and_through_arc_edits_in_sync`).
     pub fn mark_steps_edited(&mut self, steps: &[String]) {
         for step in steps {
             self.edits.mark_edited(step.clone(), &self.graph_full);
         }
+        super::run_state::overtake_up_to_date(self.sheet.rows_mut(), &self.edits);
+    }
+
+    /// The adopted run's id, when a run record is loaded on this Protocol.
+    #[must_use]
+    pub fn adopted_run_id(&self) -> Option<&str> {
+        self.run.as_ref().map(|r| r.run_id.as_str())
+    }
+
+    /// Steps currently marked edited in `EditOverlay`.
+    #[must_use]
+    pub fn edited_steps(&self) -> Vec<String> {
+        self.edits.edited_steps().map(str::to_owned).collect()
+    }
+
+    /// Whether `step` has a recorded outcome in the adopted run (succeeded,
+    /// skipped as current, or failed rather than `NeverRun`).
+    #[must_use]
+    pub fn step_in_adopted_run(&self, step: &str) -> bool {
+        self.steps.get(step).is_some_and(|s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind()) != RunState::NeverRun
+        })
     }
 
     /// Labels of assets read and written by `step` on the full graph.
@@ -1660,6 +2148,83 @@ impl ProtocolModel {
             }
         }
         mutated
+    }
+}
+
+/// Whether `destination` carries a URI scheme (`s3://`, `r2://`, `gcs://`,
+/// `az://`, `https://`, ...), as opposed to a local filesystem path.
+fn is_remote_destination(destination: &str) -> bool {
+    let Some((scheme, _)) = destination.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Resolve a local destination string against `protocol_dir`, expanding a
+/// leading `~/` against the person's home folder.
+fn resolve_local_output_path(
+    protocol_dir: Option<&std::path::Path>,
+    dest: &str,
+) -> std::path::PathBuf {
+    if let Some(rest) = dest.strip_prefix("~/") {
+        let home = crate::protocols_dir::home();
+        if !home.as_os_str().is_empty() {
+            return home.join(rest);
+        }
+    }
+    let path = std::path::Path::new(dest);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(dir) = protocol_dir {
+        dir.join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// One-entry cache of a written directory sink's `(file_count, total_bytes)`
+/// keyed by `(full_path, run_id)` so `draw` never walks a directory tree on
+/// every frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SinkDirCache {
+    full_path: std::path::PathBuf,
+    run_id: Option<String>,
+    file_count: Option<usize>,
+    bytes: Option<u64>,
+}
+
+/// Measure a written directory tree at most once per `(full_path, run_id)`
+/// when a window cache is provided. Returns `(None, None)` when the directory
+/// or any subdirectory cannot be read on disk (failing closed).
+fn cached_directory_measure(
+    full_path: &std::path::Path,
+    run_id: Option<String>,
+    cache: Option<&mut Option<SinkDirCache>>,
+) -> (Option<usize>, Option<u64>) {
+    if let Some(slot) = cache {
+        if let Some(cached) = slot.as_ref() {
+            if cached.full_path == full_path && cached.run_id == run_id {
+                return (cached.file_count, cached.bytes);
+            }
+        }
+        let (file_count, bytes) = match super::inspector_pane::measure_directory_tree(full_path) {
+            Some((count, walked_bytes)) => (Some(count), walked_bytes),
+            None => (None, None),
+        };
+        *slot = Some(SinkDirCache {
+            full_path: full_path.to_path_buf(),
+            run_id,
+            file_count,
+            bytes,
+        });
+        (file_count, bytes)
+    } else {
+        match super::inspector_pane::measure_directory_tree(full_path) {
+            Some((count, walked_bytes)) => (Some(count), walked_bytes),
+            None => (None, None),
+        }
     }
 }
 
@@ -1785,6 +2350,300 @@ steps:
         );
         assert_eq!(
             model.collapsed_target_for_asset(&"does-not-exist".to_owned()),
+            None
+        );
+    }
+
+    #[test]
+    fn preview_run_never_reports_sink_output_or_filled_file_marker() {
+        use brightfield_protocol::contract::{ContractAssetKind, StepKind, StepState};
+        use brightfield_protocol::contract_graph::{AssetMeta, SeamStatus, StepView};
+
+        let yaml = "\
+name: mixed_preview
+steps:
+  - name: build_and_export
+    sql: models/build_and_export.sql
+";
+        let sql = "\
+CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;
+COPY orders TO 'exports/orders.csv' (HEADER);
+";
+        let manifest = parse_manifest_str(yaml).expect("manifest parses");
+        let sources = BTreeMap::from([("build_and_export".to_owned(), Ok(sql.to_owned()))]);
+        let build = |run_is_preview: bool, with_file_asset: bool| {
+            let mut inputs = crate::protocol::load_manifest(&manifest, &sources)
+                .expect("load manifest through arc");
+            inputs
+                .statuses
+                .insert("build_and_export".to_owned(), SeamStatus::Ok);
+            inputs.steps.insert(
+                "build_and_export".to_owned(),
+                StepView {
+                    name: "build_and_export".to_owned(),
+                    label: "build_and_export".to_owned(),
+                    kind: StepKind::Sql,
+                    state: StepState::Success,
+                    live_state: None,
+                    skip_reason: None,
+                    attempts: Some(1),
+                    max_attempts: None,
+                    sql_text: Some("CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;".to_owned()),
+                    op: None,
+                    gate: false,
+                    start_ms: None,
+                    duration_ms: None,
+                    reads: BTreeSet::new(),
+                    check: None,
+                    measure: None,
+                    stage: None,
+                    stage_authored: false,
+                    group: None,
+                    tags: Vec::new(),
+                },
+            );
+            // The preview run materialised only the table (stripping COPY ... TO).
+            inputs.assets.insert(
+                "asset.mixed_preview.orders".to_owned(),
+                AssetMeta {
+                    row_count: Some(1),
+                    materialized: true,
+                    in_place: false,
+                    bytes: Some(16),
+                    content_hash: None,
+                    contract_kind: ContractAssetKind::Table,
+                    path: None,
+                    produced_by: Some("build_and_export".to_owned()),
+                },
+            );
+            if with_file_asset {
+                inputs.assets.insert(
+                    "file.mixed_preview.exports/orders.csv".to_owned(),
+                    AssetMeta {
+                        row_count: None,
+                        materialized: true,
+                        in_place: false,
+                        bytes: Some(42),
+                        content_hash: None,
+                        contract_kind: ContractAssetKind::File,
+                        path: Some("exports/orders.csv".to_owned()),
+                        produced_by: Some("build_and_export".to_owned()),
+                    },
+                );
+            }
+            inputs.run_is_preview = run_is_preview;
+            ProtocolModel::new(inputs, Flow::Vertical)
+        };
+
+        let preview = build(true, false);
+        assert!(preview.is_sink_step("build_and_export"));
+        assert!(!preview.step_produced_output_exists("build_and_export"));
+        assert_eq!(
+            preview.sink_output_summary("build_and_export", None, None),
+            None
+        );
+
+        // Even on a non-preview run, a materialised table from a mixed step
+        // must not make `step_produced_output_exists` return true before the
+        // file asset itself is recorded as materialised.
+        let table_only = build(false, false);
+        assert!(!table_only.step_produced_output_exists("build_and_export"));
+
+        // Once the real run records the written file asset, both flip true.
+        let ran = build(false, true);
+        assert!(ran.step_produced_output_exists("build_and_export"));
+        assert!(ran
+            .sink_output_summary("build_and_export", None, None)
+            .is_some());
+    }
+
+    #[test]
+    fn publisher_operators_report_post_run_sink_output_and_fetchers_do_not() {
+        use crate::protocol::SinkOutputTarget;
+
+        let contract_json = r#"{
+  "contract_version": "b5/1",
+  "run": {
+    "run_id": "run-pub-1",
+    "attempt_id": "run-pub-1",
+    "protocol": { "name": "pub_ops" },
+    "started_at": "2026-12-26T00:00:00Z",
+    "finished_at": "2026-12-26T00:00:01Z",
+    "outcome": "success"
+  },
+  "steps": [
+    {
+      "name": "fetch_raw",
+      "kind": "op",
+      "op_ref": { "name": "http_fetch", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "export_stata",
+      "kind": "op",
+      "op_ref": { "name": "stata_write", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "pack_bundle",
+      "kind": "op",
+      "op_ref": { "name": "archive_create", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "publish_sheet",
+      "kind": "op",
+      "op_ref": { "name": "google_sheets_write", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "export_parquet",
+      "kind": "op",
+      "op_ref": { "name": "parquet_export", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    }
+  ],
+  "assets": [
+    {
+      "id": "file:raw/data.csv",
+      "kind": "file",
+      "name": "raw/data.csv",
+      "path": "raw/data.csv",
+      "bytes": 120,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "fetch_raw",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.dta",
+      "kind": "file",
+      "name": "exports/orders.dta",
+      "path": "exports/orders.dta",
+      "bytes": 512,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_stata",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/bundle.zip",
+      "kind": "file",
+      "name": "exports/bundle.zip",
+      "path": "exports/bundle.zip",
+      "bytes": 256,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "pack_bundle",
+      "consumed_by": []
+    },
+    {
+      "id": "remote:https://docs.google.com/spreadsheets/d/abc123/edit#Summary",
+      "kind": "remote",
+      "name": "https://docs.google.com/spreadsheets/d/abc123/edit#Summary",
+      "path": null,
+      "bytes": null,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "publish_sheet",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.json",
+      "kind": "file",
+      "name": "exports/orders.json",
+      "path": "exports/orders.json",
+      "bytes": 64,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_parquet",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.parquet",
+      "kind": "file",
+      "name": "exports/orders.parquet",
+      "path": "exports/orders.parquet",
+      "bytes": 4096,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_parquet",
+      "consumed_by": []
+    }
+  ]
+}"#;
+        let inputs =
+            crate::protocol::load_contract_str(contract_json.as_bytes()).expect("contract loads");
+        let dir = std::path::Path::new("/tmp/pub_ops");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        // Fetch operators are not publishing sinks.
+        assert!(!model.is_sink_step("fetch_raw"));
+        assert_eq!(
+            model.sink_output_summary("fetch_raw", Some(dir), None),
+            None
+        );
+
+        // Publishing operators report their file or remote output summary after Run.
+        assert!(model.is_sink_step("export_stata"));
+        assert_eq!(
+            model
+                .sink_output_summary("export_stata", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/orders.dta".to_string(),
+                full_path: dir.join("exports/orders.dta"),
+                bytes: Some(512),
+            })
+        );
+
+        assert!(model.is_sink_step("pack_bundle"));
+        assert_eq!(
+            model
+                .sink_output_summary("pack_bundle", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/bundle.zip".to_string(),
+                full_path: dir.join("exports/bundle.zip"),
+                bytes: Some(256),
+            })
+        );
+
+        assert!(model.is_sink_step("publish_sheet"));
+        assert_eq!(
+            model
+                .sink_output_summary("publish_sheet", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::Remote {
+                uri: "https://docs.google.com/spreadsheets/d/abc123/edit#Summary".to_string(),
+            })
+        );
+
+        // Multi-output `parquet_export` prefers its primary `.parquet` file
+        // over its `.json` descriptor even though `.json` sorts earlier.
+        assert!(model.is_sink_step("export_parquet"));
+        assert_eq!(
+            model
+                .sink_output_summary("export_parquet", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/orders.parquet".to_string(),
+                full_path: dir.join("exports/orders.parquet"),
+                bytes: Some(4096),
+            })
+        );
+
+        // Preview runs never report post-Run output summaries.
+        let mut preview_inputs =
+            crate::protocol::load_contract_str(contract_json.as_bytes()).expect("contract loads");
+        preview_inputs.run_is_preview = true;
+        let preview = ProtocolModel::new(preview_inputs, Flow::Vertical);
+        assert_eq!(
+            preview.sink_output_summary("export_stata", Some(dir), None),
+            None
+        );
+        assert_eq!(
+            preview.sink_output_summary("publish_sheet", Some(dir), None),
             None
         );
     }

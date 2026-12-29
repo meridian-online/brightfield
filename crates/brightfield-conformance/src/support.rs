@@ -56,45 +56,37 @@ impl SupportReport {
 pub fn preflight(spec: &Spec) -> SupportReport {
     let mut entries = Vec::new();
     if let Some(root) = &spec.root {
-        walk_component(root, false, &mut entries);
+        walk_component(root, &mut entries);
     }
     SupportReport { entries }
 }
 
-/// Walk `component`, which sits in a plot that draws shapes when `in_geo_plot`.
-fn walk_component(
-    component: &brightfield_spec::Component,
-    in_geo_plot: bool,
-    entries: &mut Vec<SupportEntry>,
-) {
+fn walk_component(component: &brightfield_spec::Component, entries: &mut Vec<SupportEntry>) {
     use brightfield_spec::Component;
     match component {
         Component::Plot(plot) => {
             maybe_push_layout(ComponentKind::Plot, entries);
-            let has_geo = plot.items.iter().any(
-                |item| matches!(item, Component::Mark(m) if m.kind == brightfield_spec::MarkKind::Geo),
-            );
             for item in &plot.items {
-                walk_component(item, has_geo, entries);
+                walk_component(item, entries);
             }
         }
         Component::HConcat(cn) => {
             maybe_push_layout(ComponentKind::HConcat, entries);
             for item in &cn.items {
-                walk_component(item, false, entries);
+                walk_component(item, entries);
             }
         }
         Component::VConcat(cn) => {
             maybe_push_layout(ComponentKind::VConcat, entries);
             for item in &cn.items {
-                walk_component(item, false, entries);
+                walk_component(item, entries);
             }
         }
         Component::HSpace(_) => maybe_push_layout(ComponentKind::HSpace, entries),
         Component::VSpace(_) => maybe_push_layout(ComponentKind::VSpace, entries),
         Component::Legend(node) => push_legend(node, entries),
         Component::Mark(m) => push_mark(m, entries),
-        Component::Interactor(i) => push_interactor(i, in_geo_plot, entries),
+        Component::Interactor(i) => push_interactor(i, entries),
         Component::Input(ip) => push_input(ip, entries),
     }
 }
@@ -112,11 +104,12 @@ fn maybe_push_layout(kind: ComponentKind, entries: &mut Vec<SupportEntry>) {
 }
 
 /// A standalone `legend:` node is renderable only when BOTH the Legend
-/// component and its declared channel are Implemented — `legend: symbol` /
-/// `legend: opacity` have no renderer (their `LegendChannel` stays
-/// Unimplemented), so the channel's status decides the entry even though
-/// `ComponentKind::Legend` itself is Implemented. The entry keeps the Legend
-/// component identity: it is the `legend:` node that cannot render.
+/// component and its declared channel are Implemented, so a channel with no
+/// renderer decides the entry even though `ComponentKind::Legend` itself is
+/// Implemented. The entry keeps the Legend component identity: it is the
+/// `legend:` node that cannot render. Colour, opacity and symbol are each
+/// drawn, so none of them is listed
+/// (`dfconf_preflight_lists_no_legend_whose_channel_is_drawn`).
 fn push_legend(legend: &brightfield_spec::ast::LegendNode, entries: &mut Vec<SupportEntry>) {
     let component_status = ComponentKind::Legend.status();
     let status = if component_status == ImplStatus::Implemented {
@@ -146,17 +139,10 @@ fn push_mark(mark: &Mark, entries: &mut Vec<SupportEntry>) {
     }
 }
 
-/// Record `interactor` unless it is implemented. A `toggle` on a plot that draws shapes, when
-/// `in_geo_plot`, is a click on a shape, which this build draws, as the parser lets it through
-/// (`a_toggle_on_a_plot_of_shapes_is_not_blocking`).
-fn push_interactor(
-    interactor: &brightfield_spec::Interactor,
-    in_geo_plot: bool,
-    entries: &mut Vec<SupportEntry>,
-) {
+/// Record `interactor` unless it is implemented.
+fn push_interactor(interactor: &brightfield_spec::Interactor, entries: &mut Vec<SupportEntry>) {
     let status = interactor.kind.status();
-    let shape_toggle = in_geo_plot && interactor.kind == brightfield_spec::InteractorKind::Toggle;
-    if status != ImplStatus::Implemented && !shape_toggle {
+    if status != ImplStatus::Implemented {
         entries.push(SupportEntry {
             identity: ComponentIdentity::Interactor(interactor.kind),
             surface: Surface::Interactor,
@@ -221,84 +207,37 @@ mod tests {
         assert_eq!(c.identity.wire_name(), "plot");
     }
 
-    /// A `toggle` on a plot that draws shapes is a click on a shape, which this build draws and
-    /// the parser lets through: preflight does not block it there, and still blocks it on a plot
-    /// with no `geo` mark, where it does nothing.
-    #[test]
-    fn a_toggle_on_a_plot_of_shapes_is_not_blocking() {
-        use brightfield_spec::InteractorKind;
-        let toggles = |report: &SupportReport| {
-            report
-                .blocking()
-                .iter()
-                .filter(|e| e.identity == ComponentIdentity::Interactor(InteractorKind::Toggle))
-                .count()
-        };
-        let map = parse(
-            "hconcat:\n  - plot:\n    - mark: geo\n      data: { from: t }\n    - select: toggle\n      as: $sel\n  - plot:\n    - mark: dot\n      data: { from: t }\n      x: a\n      y: b\n    - select: toggle\n      as: $sel\n",
-        );
-        assert_eq!(
-            toggles(&preflight(&map)),
-            1,
-            "only the toggle on the plot without shapes blocks"
-        );
-    }
-
     #[test]
     fn dfconf_preflight_reports_unimplemented_mark_only() {
-        // Preflight records only non-Implemented marks. `voronoi` is genuinely
-        // unimplemented (no renderer/lowerer), so it appears; this captures the
-        // spirit: one unimplemented mark → one entry naming it. (geo is now
-        // Implemented and would be omitted — the swap stand-in is voronoi.)
-        let spec = parse("plot:\n  - mark: voronoi\n    data: { from: t }\n");
+        // Preflight records only non-Implemented marks. `rule` has no
+        // renderer or lowerer, so it appears: one unimplemented mark gives one
+        // entry naming it.
+        let spec = parse("plot:\n  - mark: rule\n    data: { from: t }\n");
         let report = preflight(&spec);
         assert!(report.entries.iter().any(|e| matches!(
             e.identity,
-            ComponentIdentity::Mark(brightfield_spec::MarkKind::Voronoi)
+            ComponentIdentity::Mark(brightfield_spec::MarkKind::Rule)
         )));
     }
 
     #[test]
-    fn dfconf_preflight_legend_channel_gates_renderability() {
-        // ComponentKind::Legend is Implemented, but only
-        // the `color` channel renders — `legend: symbol` / `legend: opacity`
-        // are still unrenderable (LegendChannel Unimplemented), so the legend
-        // arm must consult the CHANNEL status, not just the component's.
-        let symbol = parse(
-            "hconcat:\n  - plot:\n    - mark: dot\n      data: { from: t }\n  - legend: symbol\n",
-        );
-        let report = preflight(&symbol);
-        let legend_entries: Vec<&SupportEntry> = report
-            .entries
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e.identity,
-                    ComponentIdentity::Component(ComponentKind::Legend)
-                )
-            })
-            .collect();
-        assert_eq!(
-            legend_entries.len(),
-            1,
-            "an unrenderable legend channel must surface exactly one entry"
-        );
-        assert_eq!(legend_entries[0].status, ImplStatus::Unimplemented);
-        assert_eq!(legend_entries[0].surface, Surface::Layout);
-
-        // `legend: color` renders end-to-end: no Legend entry at all.
-        let color = parse(
-            "hconcat:\n  - plot:\n    - mark: dot\n      data: { from: t }\n  - legend: color\n",
-        );
-        assert!(
-            !preflight(&color).entries.iter().any(|e| {
-                matches!(
-                    e.identity,
-                    ComponentIdentity::Component(ComponentKind::Legend)
-                )
-            }),
-            "an Implemented channel must not appear in preflight"
-        );
+    fn dfconf_preflight_lists_no_legend_whose_channel_is_drawn() {
+        // Preflight records what does not render. Each legend channel is
+        // drawn, so a legend on any of them is not listed.
+        for channel in ["color", "opacity", "symbol"] {
+            let spec = parse(&format!(
+                "hconcat:\n  - plot:\n    - mark: dot\n      data: {{ from: t }}\n  - legend: {channel}\n"
+            ));
+            assert!(
+                !preflight(&spec).entries.iter().any(|e| {
+                    matches!(
+                        e.identity,
+                        ComponentIdentity::Component(ComponentKind::Legend)
+                    )
+                }),
+                "`legend: {channel}` is drawn and must not appear in preflight"
+            );
+        }
     }
 
     #[test]

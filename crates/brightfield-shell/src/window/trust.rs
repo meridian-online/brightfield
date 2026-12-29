@@ -43,11 +43,8 @@ impl Restricted {
             Some(beyond) => format!(
                 "{} Its steps will not run, and charts show saved results only. {}",
                 crate::beyond_edition::sentence(beyond),
-                if beyond.wants_newer() {
-                    "A newer Brightfield may run it."
-                } else {
-                    "Brightfield Studio runs it."
-                }
+                // Plain words in both editions, with no address to follow.
+                beyond.runs_it_for(crate::edition::Edition::Managed)
             ),
             None => format!(
                 "From {}. Steps will not run and external data will not be fetched until you \
@@ -370,6 +367,32 @@ impl MeridianApp {
         dir: &std::path::Path,
         beyond: Option<crate::beyond_edition::BeyondEdition>,
     ) {
+        if let Err(e) = self.try_open_restricted(ctx, dir, beyond) {
+            let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let spec = abs.join(arc::spec::MANIFEST_FILENAME);
+            eprintln!("could not open {}: {e}", spec.display());
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("open-protocol"),
+                    Severity::Error,
+                    "Could not open that Protocol",
+                )
+                .body(e),
+            );
+            ctx.request_repaint();
+        }
+    }
+
+    /// Fallible half of [`Self::open_restricted`]: returns `Err` without
+    /// mutating the window or raising the `"open-protocol"` banner when
+    /// reading the Protocol through `arc` fails, so callers such as
+    /// [`Self::reopen_stepped_back`] can roll back cleanly.
+    pub(super) fn try_open_restricted(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        beyond: Option<crate::beyond_edition::BeyondEdition>,
+    ) -> Result<(), String> {
         // Spelled as it was given, made absolute, as the other routes hold a Protocol's folder.
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         let spec = dir
@@ -378,18 +401,7 @@ impl MeridianApp {
             .into_owned();
         let banner = NotificationId::new("open-protocol");
         let duckdb = crate::run::reading_duckdb();
-        let inputs = match crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref()) {
-            Ok(inputs) => inputs,
-            Err(e) => {
-                eprintln!("could not open {spec}: {e}");
-                self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "Could not open that Protocol")
-                        .body(e),
-                );
-                ctx.request_repaint();
-                return;
-            }
-        };
+        let inputs = crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?;
         let flow = self.protocol.doc.model.flow();
         let count = crate::protocol_panels::shipped_chart_count(&dir);
         let boot = if count > 0 {
@@ -457,11 +469,10 @@ impl MeridianApp {
             format!(
                 "Opened {}, restricted: it needs {}",
                 display_name(&dir),
-                if beyond.as_ref().is_some_and(|b| b.wants_newer()) {
-                    "a newer Brightfield"
-                } else {
-                    "Brightfield Studio"
-                }
+                beyond.as_ref().map_or(
+                    "Brightfield Studio",
+                    crate::beyond_edition::BeyondEdition::needs
+                )
             )
         } else {
             format!(
@@ -469,9 +480,12 @@ impl MeridianApp {
                 display_name(&dir)
             )
         };
-        self.toasts.push(Toast::new(Severity::Info, opened));
+        if !self.suppress_open_toast {
+            self.toasts.push(Toast::new(Severity::Info, opened));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
+        Ok(())
     }
 
     /// **Record the Protocols Brightfield made before trust as trusted, once**: the first launch
@@ -736,6 +750,22 @@ mod tests {
                 .said()
                 .ends_with("A newer Brightfield may run it.")
         );
+    }
+
+    /// No Brightfield runs a Protocol from the registry, and a folder with no Protocol to read
+    /// is not the full edition's to run, so the band sends nobody to Brightfield Studio for
+    /// either.
+    #[test]
+    fn the_band_names_no_edition_for_a_protocol_nobody_can_read() {
+        use crate::beyond_edition::{REGISTRY_REMEDY, UNREAD_REMEDY};
+        for (reason, remedy) in [
+            (Reason::RegistryProtocol, REGISTRY_REMEDY),
+            (Reason::UnreadProtocol("./shared".to_owned()), UNREAD_REMEDY),
+        ] {
+            let said = beyond_restricted(reason).said();
+            assert!(said.ends_with(remedy), "{said}");
+            assert!(!said.contains("Studio"), "{said}");
+        }
     }
 
     #[test]

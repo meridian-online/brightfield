@@ -102,6 +102,10 @@ impl Window {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
+        let _ = self.frame_output(events);
+    }
+
+    fn frame_output(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 1.0;
         let raw = egui::RawInput {
             time: Some(self.time),
@@ -116,7 +120,7 @@ impl Window {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        self.ctx.run_ui(raw, |ui| self.app.draw(ui))
     }
 
     fn rows(&self) -> Vec<SpineRow> {
@@ -252,6 +256,96 @@ fn a_model_with_no_join_still_lists_the_model_step() {
     assert_eq!(model, vec![rows.len() - 1], "{rows:?}");
     assert_eq!(rows.last().unwrap().kind, "model \u{b7} 0 joins");
     win.frame(Vec::new());
+}
+
+/// Over the model pane the window fills Run while the spine it draws marks a step as owed a
+/// run, and fills nothing once the run has landed. The Protocol's own document holds no steps
+/// while the pane is shown, so the rule reads the pane's spine. The open runs the Protocol,
+/// so the step owed a run is one written into the manifest after it.
+#[test]
+fn run_is_filled_over_the_model_pane_while_its_spine_owes_a_run() {
+    use brightfield_shell::window::Filled;
+    let mut win = Window::over_own_files();
+    win.frame(Vec::new());
+    assert!(win.app.model_pane().is_some(), "the model pane is not open");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "a Protocol whose every step ran at the open reads {:?}",
+        win.app.filled_screen()
+    );
+
+    let dir = win.pane().protocol.dir.clone();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models/99_extra.sql"),
+        "create or replace table extra_table as select 1 as one;\n",
+    )
+    .unwrap();
+    let manifest = dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("- name: extra_step\n  sql: models/99_extra.sql\n  produces:\n  - extra_table\n");
+    std::fs::write(&manifest, text).unwrap();
+    // The write may land inside the clock's granularity of the last one.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&manifest)
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
+        .unwrap();
+    let out = win.frame_output(Vec::new());
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::Run,
+        "one frame after a manifest edit, the window reads {:?}",
+        win.app.filled_screen()
+    );
+    let run = win.app.run_control_rect().expect("the title band drew Run");
+    let run_key = brightfield_keys::keys_label("cmd-enter", brightfield_keys::KeyPlatform::host());
+    let mut run_words = Vec::new();
+    fn collect_in(shape: &egui::Shape, rect: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                if rect.expand(1.0).contains_rect(bounds) {
+                    out.push(text.galley.text().to_owned());
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_in(child, rect, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &out.shapes {
+        collect_in(&clipped.shape, run, &mut run_words);
+    }
+    assert!(
+        run_words.contains(&run_key),
+        "Run was not drawn filled with {run_key} on the first frame after the manifest edit: {run_words:?}"
+    );
+
+    win.click(run.center());
+    for _ in 0..200 {
+        if win.app.model_pane_run().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    assert!(
+        win.app.model_pane_run().is_some(),
+        "Run over the model pane left no run record"
+    );
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "after the model's Protocol ran the window reads {:?}",
+        win.app.filled_screen()
+    );
 }
 
 impl Window {

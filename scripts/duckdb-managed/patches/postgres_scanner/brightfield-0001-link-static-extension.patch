@@ -1,0 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4d5c627..9f2e1ab 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -36,6 +36,10 @@ if(NOT WIN32 AND NOT APPLE)
+   target_link_options(${LOADABLE_EXTENSION_NAME} PRIVATE "-Wl,-Bsymbolic")
+ endif()
+ 
++# Brightfield: link libpq and OpenSSL onto the static extension target too so
++# libduckdb.dylib resolves PostgreSQL client symbols when statically linked.
++target_link_libraries(${EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto
++                      PostgreSQL::PostgreSQL ${CURL_LIBRARIES})
+ target_link_libraries(${LOADABLE_EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto
+                       PostgreSQL::PostgreSQL ${CURL_LIBRARIES})
+ set_property(TARGET ${EXTENSION_NAME} PROPERTY C_STANDARD 99)

@@ -32,6 +32,14 @@ const FORMAT_NEEDS_A_SETTLED_WINDOW: &str =
 pub const RETYPE_NEEDS_A_TABLE: &str =
     "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
 
+/// What an operation needs over a Protocol held back for a step no edition runs as it is written:
+/// one that runs a Protocol from the registry, or one in a folder Brightfield could not read. The
+/// full edition would not run it either, so the sentence does not name it
+/// (`a_protocol_held_back_for_a_registry_step_does_not_name_studio`).
+const NEEDS_A_PROTOCOL_IT_CAN_RUN: &str =
+    "{command} needs a Protocol Brightfield can run. The banner above says why it cannot run this \
+     one.";
+
 /// What an operation over a Protocol held for an operator this Brightfield does not know needs.
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer version of Brightfield, one that knows every operator this Protocol \
@@ -44,7 +52,8 @@ pub(super) const NO_PROTOCOL_TO_SAVE_INTO: &str =
 
 /// Said over a Protocol whose folder or file is read-only: by the greyed Save,
 /// and by the close question's Save.
-const FOLDER_NOT_WRITABLE: &str = "Brightfield cannot save changes to this Protocol's folder.";
+pub(super) const FOLDER_NOT_WRITABLE: &str =
+    "Brightfield cannot save changes to this Protocol's folder.";
 
 /// Whether `dir` is an existing writable Protocol folder on disk: verifies
 /// `dir` is a directory whose permissions are not read-only (since arc writes
@@ -52,7 +61,7 @@ const FOLDER_NOT_WRITABLE: &str = "Brightfield cannot save changes to this Proto
 /// when `arcform.yaml` exists, verifies OS write access by opening it with
 /// `.write(true)` without creating or truncating (leaving bytes and `mtime`
 /// untouched and avoiding directory-`mtime` churn from probe files).
-fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
+pub(super) fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
     if dir.as_os_str().is_empty() || !dir.is_dir() {
         return false;
     }
@@ -230,8 +239,9 @@ impl MeridianApp {
         crate::operation_ui::open::hold(&mut situation, &self.operation_context(), column);
         // A restricted Protocol holds no table to make a step from. What an
         // operation lacks there is trust, or, for a Protocol holding a step
-        // this edition cannot run, the full edition: each need a held table
-        // would meet says so, in the words Run says it in.
+        // this edition cannot run, the full edition where that edition runs
+        // the step and a Protocol Brightfield can run where it does not: each
+        // need a held table would meet says so.
         if let Some(restricted) = &self.restricted {
             use brightfield_keys::{Condition, Grant, Need, Selected};
             let trust = if restricted
@@ -240,6 +250,12 @@ impl MeridianApp {
                 .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
             {
                 NEEDS_NEWER_BRIGHTFIELD
+            } else if restricted
+                .beyond
+                .as_ref()
+                .is_some_and(|beyond| !beyond.full_edition_runs_it())
+            {
+                NEEDS_A_PROTOCOL_IT_CAN_RUN
             } else if restricted.beyond.is_some() {
                 Need::Grant(Grant::FullEdition).default_sentence()
             } else {
@@ -430,6 +446,11 @@ impl MeridianApp {
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
         when(self.has_chart_to_place(), Condition::ChartToPlace);
+        when(
+            !self.charts.doc.row_marks().here().is_empty()
+                || self.charts.doc.row_marks().showing().is_some(),
+            Condition::RowsMarked,
+        );
         when(self.canvas_splits(), Condition::CanvasSplits);
         let node_run = exporting.is_none()
             && focused_table.is_some_and(|node| {
@@ -480,11 +501,10 @@ impl MeridianApp {
             ));
         }
 
-        // The model pane's run hands `arc` no secret, so with one missing Run
-        // greys wherever it is offered, saying where to run the Protocol.
-        let secrets_supplied =
-            self.missing_secrets_shown().is_none() || !self.runs_through_model_pane();
-        if secrets_supplied {
+        // The model pane's run hands `arc` no secret, so whenever a step that
+        // would run reads a secret (supplied or not), Run greys wherever it is
+        // offered, saying where to run the Protocol.
+        if !self.model_run_needs_secrets() {
             conditions.push(Condition::SecretsSupplied);
         } else {
             instead.push((
@@ -666,14 +686,11 @@ impl MeridianApp {
         }
     }
 
-    /// The file whose record a column's format is kept in: the file the dashboard reads, where its
-    /// record lasts. `None` while the model pane is behind the grid (its rows are the model's
-    /// table, not that file), while the dashboard reads a table held from a Protocol Brightfield
-    /// did not make or the table a later step makes (a temporary or derived copy, which no lasting
-    /// record is kept for), while a saved chart is open that opening the file again would not
-    /// read back (any but an own-files Protocol's page of its table), or while no file is open. Both the drop-down and the choice it makes ask this, so a choice is
-    /// never taken where no drop-down is offered.
-    fn format_file(&self) -> Option<PathBuf> {
+    /// The file whose column record (`datapackage.json`) holds the held table's columns, where a
+    /// lasting record is kept: the file the dashboard or chart reads, excluding the model pane's
+    /// own grid, a temporary run-table copy, a table held from a Protocol Brightfield did not
+    /// make, or a table a later step makes.
+    pub(super) fn column_record_file(&self) -> Option<PathBuf> {
         let model = &self.protocol.doc.model;
         // The canvas on a table a later step makes, as the inspector reads it
         // (`Self::inspected_table`): its rows are not the file's.
@@ -683,6 +700,74 @@ impl MeridianApp {
             .canvas_holds
             .node()
             .is_some_and(|node| model.table() != Some(node));
+        if self.model_behind_grid()
+            || self.run_table_copy.is_some()
+            || self.holds_a_moved_node()
+            || on_a_later_table
+        {
+            return None;
+        }
+        model
+            .source()
+            .map(|source| source.data.clone())
+            .or_else(|| self.data_file_to_reload())
+    }
+
+    /// Cached column preferences for `file`, validated against the backing `datapackage.json`'s
+    /// `(modified, len)` metadata stamp so hand edits on disk or recovery from a previously
+    /// unreadable package take effect without reloading the document, while unchanged frames
+    /// share an `Rc` handle with no map clone. Returns `None` when `file` has no lasting column
+    /// record or its package cannot be read.
+    fn cached_preferences_for(
+        &mut self,
+        file: &std::path::Path,
+    ) -> Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>> {
+        let fresh = self.charts.format_record.as_ref().is_some_and(|cached| {
+            if cached.file != file {
+                return false;
+            }
+            match &cached.package {
+                Some((pkg, stamp)) => crate::data_file::package_stamp(pkg) == *stamp,
+                None => false,
+            }
+        });
+        if !fresh {
+            let entry = match crate::data_file::preferences_snapshot(file) {
+                Some(snap) => super::CachedPreferences {
+                    file: file.to_path_buf(),
+                    package: Some((snap.package, snap.stamp)),
+                    prefs: snap.preferences.map(std::rc::Rc::new),
+                },
+                None => super::CachedPreferences {
+                    file: file.to_path_buf(),
+                    package: None,
+                    prefs: None,
+                },
+            };
+            self.charts.format_record = Some(entry);
+        }
+        self.charts
+            .format_record
+            .as_ref()
+            .and_then(|cached| cached.prefs.as_ref().map(std::rc::Rc::clone))
+    }
+
+    /// Cached column preferences for [`Self::column_record_file`], or `None` when no lasting
+    /// column record stands behind the held table.
+    pub(super) fn cached_column_preferences(
+        &mut self,
+    ) -> Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>> {
+        let file = self.column_record_file()?;
+        self.cached_preferences_for(&file)
+    }
+
+    /// The file whose record a column's format is kept in for the inspector drop-down:
+    /// [`Self::column_record_file`], additionally excluding a saved chart that opening the file
+    /// again would not read back (any but an own-files Protocol's page of its table). Both the
+    /// drop-down and the choice it makes ask this, so a choice is never taken where no drop-down
+    /// is offered.
+    fn format_file(&self) -> Option<PathBuf> {
+        let model = &self.protocol.doc.model;
         // A saved chart the reopen would not read back: showing a format opens the file again,
         // which reads only an own-files Protocol's page of its table (its `dashboards/` chart, or
         // the older `panels/` one), so any other saved chart would give way to another.
@@ -702,16 +787,10 @@ impl MeridianApp {
                         .iter()
                         .any(|page| absolute(page) == spec)
             });
-        let on_a_chart_not_read_back = on_a_saved_chart && !read_back;
-        if self.model_behind_grid()
-            || self.run_table_copy.is_some()
-            || self.holds_a_moved_node()
-            || on_a_later_table
-            || on_a_chart_not_read_back
-        {
+        if on_a_saved_chart && !read_back {
             return None;
         }
-        self.data_file_to_reload()
+        self.column_record_file()
     }
 
     /// Declare the format drop-down the inspector's Column section draws for the selected
@@ -721,19 +800,81 @@ impl MeridianApp {
         let offer = (|| {
             let file = self.format_file()?;
             let column = self.charts.doc.selected_column()?.clone();
-            let fresh = self
-                .charts
-                .format_record
-                .as_ref()
-                .is_some_and(|(f, c, _)| *f == file && *c == column.column);
-            if !fresh {
-                let prefer = crate::data_file::preference_of(&file, &column.column);
-                self.charts.format_record = Some((file, column.column.clone(), prefer));
-            }
-            let (_, _, prefer) = self.charts.format_record.as_ref()?;
-            crate::column_format::offer_for(&column, prefer)
+            let prefs = self.cached_preferences_for(&file)?;
+            let prefer = prefs.get(&column.column).cloned().unwrap_or_default();
+            crate::column_format::offer_for(&column, &prefer)
         })();
         self.charts.inspector_format.set(offer);
+    }
+
+    /// **Keep an axis's format specifier as its column's preference** when the explorer accepts
+    /// the offer beneath the chart shelf's `format` row.
+    ///
+    /// Writes `prefer` into the source record and refreshes the column's in-memory representation
+    /// across the grid, the Columns tab, the tooltip, the inspector drop-down and the shelf's
+    /// `format` row without reopening the file, so any unsaved chart edits stay intact.
+    pub(super) fn keep_axis_format_preference(
+        &mut self,
+        ctx: &egui::Context,
+        offer: crate::shelf::FormatPreferenceOffer,
+    ) {
+        ctx.request_repaint();
+        if self.fetching.is_some()
+            || self.opening.is_some()
+            || self.landed.is_some()
+            || self.closing
+            || self.close_after_runs
+        {
+            self.toasts
+                .push(Toast::new(Severity::Warning, FORMAT_NEEDS_A_SETTLED_WINDOW));
+            return;
+        }
+        let Some(file) = self.column_record_file() else {
+            return;
+        };
+        if !offer.kind.accepts(&offer.specifier) {
+            return;
+        }
+        if !self.active_layer_reads_held_table() {
+            return;
+        }
+        let Some(profile) =
+            super::node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model)
+                .iter()
+                .find(|p| p.name == offer.column)
+                .cloned()
+        else {
+            return;
+        };
+        let now = crate::data_file::preference_of(&file, &offer.column);
+        let prefer = offer.kind.put(&now, Some(offer.specifier.clone()));
+        self.charts.format_record = None;
+        let record = match crate::data_file::set_preference_record(&file, &offer.column, prefer) {
+            Ok(record) => record,
+            Err(e) => {
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    format!("Could not save the format of {}: {e}", offer.column),
+                ));
+                return;
+            }
+        };
+        let existing_facts = self.charts.doc.column_facts().get(&offer.column).cloned();
+        let label = existing_facts.as_ref().and_then(|f| f.label.as_deref());
+        let rep = crate::dashboard::representation_with_record(&profile, label, &record, false);
+        self.protocol
+            .doc
+            .model
+            .set_column_representation(&offer.column, rep.clone());
+        let columns = self.protocol.doc.model.columns();
+        self.charts
+            .doc
+            .update_column_representation(columns, &offer.column, rep);
+        self.rebind_shelf();
+        self.toasts.push(Toast::new(
+            Severity::Success,
+            format!("Kept {} as {}'s format", offer.specifier, offer.column),
+        ));
     }
 
     /// The format drop-down the inspector's Column section draws. A test hook.
@@ -837,6 +978,18 @@ impl MeridianApp {
             if self.refuse_if_the_folder_is_gone(ctx) {
                 return;
             }
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
+                self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
+            }
             let Some(model) = self.model.as_mut() else {
                 return;
             };
@@ -845,7 +998,10 @@ impl MeridianApp {
                     self.toasts.push(Toast::new(Severity::Success, said));
                     self.show_retyped(ctx, &dataset, &field);
                 }
-                other => self.report_model_dispatch(ctx, other),
+                other => {
+                    self.report_model_dispatch(ctx, other);
+                    self.refresh_model_possible_copies();
+                }
             }
         }
     }
@@ -866,12 +1022,15 @@ impl MeridianApp {
                      edits, then open {dataset} in the grid again to see its new values."
                 )),
             );
+            self.refresh_model_possible_copies();
             return;
         }
         self.notifications.dismiss(banner);
         let target = brightfield_render::model_scene::Selection::Dataset(dataset.to_string());
         if self.open_model_in_grid(ctx, &target) {
             self.charts.doc.select_column(field);
+        } else {
+            self.refresh_model_possible_copies();
         }
     }
 

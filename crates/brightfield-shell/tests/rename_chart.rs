@@ -14,7 +14,6 @@ use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
 use brightfield_shell::versions::Listing;
 use brightfield_shell::window::CanvasHolds;
-use brightfield_workbench::arrangement::LEDGER_RAIL;
 use brightfield_workbench::channel::ShelfChannel;
 
 const RENAME_CHART: &str = "rename-chart";
@@ -399,14 +398,10 @@ fn enter_submits_without_waiting_a_frame_after_shift_f2_and_esc_still_cancels() 
     assert!(!dir.join("charts/a.yaml").exists());
 }
 
-/// Click the ledger strip's Versions tab (index 2) and settle so the Versions
-/// panel syncs and renders.
+/// Open the console on its Versions tab and settle so the Versions panel
+/// syncs and renders.
 fn show_versions(win: &mut scenes::Window) {
-    let tab = win
-        .app
-        .rail_name_rect(LEDGER_RAIL, 2)
-        .expect("the ledger strip drew its Versions name");
-    win.click(tab.center());
+    win.console_tab(crate::support::harness::ConsoleTab::Versions);
     win.settle();
 }
 

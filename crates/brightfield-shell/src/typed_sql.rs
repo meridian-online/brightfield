@@ -318,18 +318,39 @@ pub struct TypedStep {
     /// its pre-join clean step(s) and join step via
     /// [`crate::join_sync::record_grid_join_with_cleaning`].
     pub join_config: Option<KeptJoinStep>,
+    /// Present for a kept `command:` step: the draft the command form made,
+    /// which says what the step reads and produces. Save appends it to the
+    /// Protocol file through [`crate::manifest_edit::write`]. A command is not
+    /// run for a preview: the Protocol's run makes what it produces.
+    pub command: Option<crate::command_form::CommandDraft>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
+    /// Where a step that writes a file writes it, with the saved credential
+    /// set picked for it in the Destination modal: Save declares that set in
+    /// the Protocol file and names it on the step
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]). `None` for
+    /// a step picked with no set, and for one that writes no file.
+    pub destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl TypedStep {
+    /// Whether the step holds no SQL of its own: it runs an operator or a
+    /// command, and its `statement` is empty.
+    #[must_use]
+    pub fn holds_no_sql(&self) -> bool {
+        self.operator.is_some() || self.command.is_some()
+    }
+
     /// The step as one of the steps after the load, on the first table it
     /// reads: a SQL step with the statement as its argument, a check step, an
-    /// operator step, or, for a step an operation made, that operation's
-    /// generated step with arc's model as its argument.
+    /// operator step, a command step, or, for a step an operation made, that
+    /// operation's generated step with arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
+        if let Some(command) = &self.command {
+            return crate::generated::command_step(&self.name, command.command.trim());
+        }
         let effect = if let Some(check) = &self.check {
             StepEffect::Check {
                 risk: check.risk.clone(),
@@ -524,6 +545,22 @@ impl TypedSource {
         )
     }
 
+    /// How many steps [`Self::read_over`] puts ahead of a chain to load the file: the casts'
+    /// step, where there is one.
+    pub(crate) fn load_steps(&self) -> usize {
+        usize::from(!self.casts.is_empty())
+    }
+
+    /// [`Self::shown`] for the columns of `batches`, each taken from the loaded column
+    /// `sources` names for it.
+    pub(crate) fn shown_by(
+        &self,
+        sources: &brightfield_engine::ColumnSources,
+        batches: &[brightfield_engine::RecordBatch],
+    ) -> crate::data_grid::Shown {
+        crate::data_grid::shown_by_source(&self.shown, sources, batches)
+    }
+
     /// Context passed to [`crate::extensions_ensure::ExtensionEnsureCoordinator`]
     /// when a preview encounters missing DuckDB extensions.
     #[must_use]
@@ -686,8 +723,14 @@ pub enum TypedProfile {
     /// The rows are being profiled.
     Reading,
     /// Each column of the statement's rows, in the statement's order: what
-    /// the grid's band reads of it, and the profile that was read from.
-    Read(Arc<[ColumnFacts]>, Arc<[brightfield_engine::ColumnProfile]>),
+    /// the grid's band reads of it, and the profile that was read from. Then,
+    /// for each column taken from one of the loaded table's, under its own
+    /// lowercase name, the name of that one.
+    Read(
+        Arc<[ColumnFacts]>,
+        Arc<[brightfield_engine::ColumnProfile]>,
+        Arc<brightfield_engine::ColumnSources>,
+    ),
     /// Why the rows could not be profiled, in DuckDB's or the preview's words.
     Failed(String),
     /// The profile was stopped by an edit before it landed: nothing failed,
@@ -703,7 +746,7 @@ impl TypedProfile {
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Read(a, _), Self::Read(b, _)) => Arc::ptr_eq(a, b),
+            (Self::Read(a, ..), Self::Read(b, ..)) => Arc::ptr_eq(a, b),
             (Self::Reading, Self::Reading) | (Self::Stopped, Self::Stopped) => true,
             (Self::Failed(a), Self::Failed(b)) => a == b,
             _ => false,
@@ -983,7 +1026,7 @@ impl TypedReads {
             self.over.clone(),
         );
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-warm", move || {
             if over.is_stopped() {
                 return;
             }
@@ -1112,7 +1155,7 @@ impl TypedReads {
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-read", move || {
             let Some((result, profile_of)) =
                 read_typed(&hooks, &source, &warm, &text, &over, &stopped)
             else {
@@ -1239,7 +1282,7 @@ impl TypedReads {
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-profile", move || {
             if let Some(profile) = profile_rows(
                 &hooks,
                 &source,
@@ -1474,7 +1517,7 @@ pub(crate) fn spawn_row_count_behind(
     let stop = PreviewStop::default();
     let stopped = stop.clone();
     let worker_hooks = hooks.clone();
-    let worker = std::thread::spawn(move || {
+    let worker = crate::window::spawn_worker("typed-sql-count", move || {
         if stopped.is_stopped() {
             return;
         }
@@ -1565,17 +1608,30 @@ fn profile_rows(
             only_if_empty: false,
             file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
-        |preview| preview.chain_profile(statement, &of.table, stop),
+        |preview| {
+            let (_, columns) = preview.chain_profile(statement, &of.table, stop)?;
+            let after = &of.chain[source.load_steps()..];
+            Ok((columns, preview.column_sources(&source.root_table, after)))
+        },
     ) {
-        Ok((_, columns)) => {
+        Ok((columns, taken)) => {
             let shown: Arc<[brightfield_engine::ColumnProfile]> = columns
                 .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
                 .collect();
-            Some(TypedProfile::Read(
-                shown.iter().map(crate::one_step::facts_of_column).collect(),
-                shown,
-            ))
+            let pair = crate::dashboard::coordinate_pair(&shown);
+            let facts: Arc<[crate::one_step::ColumnFacts]> = shown
+                .iter()
+                .enumerate()
+                .map(|(i, col)| {
+                    let mut fact = crate::one_step::facts_of_column(col);
+                    if pair.is_some_and(|(lon, lat, _)| lon == i || lat == i) {
+                        fact.coordinate = true;
+                    }
+                    fact
+                })
+                .collect();
+            Some(TypedProfile::Read(facts, shown, Arc::new(taken)))
         }
         Err(PreviewRefusal::Superseded) => None,
         Err(refusal) => Some(TypedProfile::Failed(refusal.to_string())),
@@ -1628,10 +1684,15 @@ fn read_typed(
             only_if_empty: false,
             file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
-        |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
+        |preview| {
+            let batches = preview.chain_page(statement, PREVIEW_ROWS, stop)?;
+            let after = &of.chain[source.load_steps()..];
+            Ok((batches, preview.column_sources(&source.root_table, after)))
+        },
     ) {
-        Ok(batches) => {
-            crate::data_grid::page_of_hiding(&batches, &source.shown, &source.raw_columns())
+        Ok((batches, sources)) => {
+            let shown = source.shown_by(&sources, &batches);
+            crate::data_grid::page_of_hiding(&batches, &shown, &source.raw_columns())
         }
         Err(PreviewRefusal::Superseded) => return None,
         Err(refusal) => return Some((Err((text.to_string(), refusal.to_string())), None)),
@@ -2014,7 +2075,7 @@ mod tests {
              \x20   open({count:?}, 'w').write(str(n))\n\
              \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
              \x20   open({started:?}, 'w').close()\n\
-             \x20   deadline = time.time() + 10\n\
+             \x20   deadline = time.time() + 60\n\
              \x20   while not os.path.exists({release:?}) and time.time() < deadline:\n\
              \x20       time.sleep(0.01)\n\
              \x20   print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
@@ -2056,9 +2117,9 @@ mod tests {
         reads.edit("SELECT count(*) FROM items", Instant::now());
         reads.read_now();
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let start_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while !started.exists() {
-            assert!(Instant::now() < deadline, "stub never started");
+            assert!(Instant::now() < start_deadline, "stub never started");
             std::thread::sleep(Duration::from_millis(10));
         }
 
@@ -2072,9 +2133,10 @@ mod tests {
         assert_eq!(sibling.read_inside_until(|| false, || 77_u32), Some(77));
 
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while reads.reading() {
             reads.poll();
-            assert!(Instant::now() < deadline, "typed read never settled");
+            assert!(Instant::now() < settle_deadline, "typed read never settled");
             std::thread::sleep(Duration::from_millis(10));
         }
         // The retry ran once with `allow_ensure = false` (stub invoked once)
@@ -2095,9 +2157,13 @@ mod tests {
         // rather than reusing a cached extension refusal from the warm slot.
         reads.edit("SELECT sum(v) FROM items", Instant::now());
         reads.read_now();
+        let retry_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while reads.reading() {
             reads.poll();
-            assert!(Instant::now() < deadline, "second typed read never settled");
+            assert!(
+                Instant::now() < retry_deadline,
+                "second typed read never settled"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(

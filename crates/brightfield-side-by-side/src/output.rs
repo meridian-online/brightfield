@@ -158,12 +158,15 @@ impl From<CapturedScale> for Scale {
     }
 }
 
-/// An input widget and the name it writes to.
+/// An input widget and the name it writes to, plus captured table data when
+/// `kind == "table"`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Input {
     pub kind: String,
     #[serde(rename = "as")]
     pub writes: Option<String>,
+    #[serde(default)]
+    pub data: Option<Data>,
 }
 
 /// One thing a person would do, and what it changed.
@@ -171,7 +174,11 @@ pub struct Input {
 pub struct Action {
     pub plot: Option<usize>,
     pub interactor: Option<usize>,
+    /// Which of the plot's legends, counted as Mosaic lists them: those in the
+    /// plot's own list, then those that stand alone and name it.
     pub legend: Option<usize>,
+    /// The channel of the legend acted on.
+    pub channel: Option<String>,
     pub input: Option<usize>,
     /// Why the capture took no action here, when it took none.
     pub left_out: Option<String>,

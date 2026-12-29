@@ -348,7 +348,11 @@ fn load_manifest(dir: &Path) -> Result<arc::spec::Manifest, String> {
 }
 
 fn manifest_step_names(manifest: &arc::spec::Manifest) -> BTreeSet<String> {
-    manifest.steps.iter().map(|s| s.name.clone()).collect()
+    manifest
+        .in_run_order()
+        .into_iter()
+        .map(|s| s.name.clone())
+        .collect()
 }
 
 fn attach_read_only(dir: &Path) -> Result<Option<duckdb::Connection>, String> {
@@ -509,8 +513,8 @@ fn step_readers_in_manifest(
     target: &str,
 ) -> Vec<String> {
     manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .filter(|s| step_reads_table(dir, s, target))
         .map(|s| s.name.clone())
         .collect()
@@ -518,8 +522,8 @@ fn step_readers_in_manifest(
 
 fn step_is_clean_keys(dir: &Path, manifest: &arc::spec::Manifest, name: &str) -> bool {
     manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))
         .and_then(|s| s.sql.as_deref())
         .and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok())
@@ -533,8 +537,8 @@ fn find_existing_clean_steps(
     step_name: &str,
 ) -> (Option<String>, Option<String>) {
     let parsed_meta = manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(step_name))
         .and_then(|s| s.sql.as_deref())
         .and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok())
@@ -693,7 +697,9 @@ fn write_updated_model(dir: &Path, model: &Model) -> Result<(), String> {
         relationships: foreign_kept,
         roles: Vec::new(),
     };
-    crate::discovery::write_model_file(dir, &crate::model_file::written(model, &kept))
+    crate::discovery::write_model_file(dir, &crate::model_file::written(model, &kept))?;
+    brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
+    Ok(())
 }
 
 fn update_model_for_materialised_join(
@@ -772,8 +778,8 @@ pub fn materialise_model_join(
     // If this relationship already points to an existing manifest step, rewrite it in place.
     if let Some(existing) = rel.meta.materialised_step.as_deref() {
         if manifest
-            .steps
-            .iter()
+            .leaves()
+            .into_iter()
             .any(|s| s.name.eq_ignore_ascii_case(existing))
         {
             let (updated_opt, res) =
@@ -1048,7 +1054,7 @@ pub fn check_rewrite_schema_guard(
 
     let manifest = load_manifest(dir)?;
     let mut affected_steps = Vec::new();
-    for step in &manifest.steps {
+    for step in manifest.leaves() {
         if !step_reads_table(dir, step, step_name) {
             continue;
         }
@@ -1122,8 +1128,8 @@ fn prepare_clean_side(
     if let Some(existing) = old_clean.as_deref() {
         let existing_step = ctx
             .manifest
-            .steps
-            .iter()
+            .leaves()
+            .into_iter()
             .find(|s| s.name.eq_ignore_ascii_case(existing));
         let other_readers = step_readers_in_manifest(ctx.dir, ctx.manifest, existing)
             .into_iter()
@@ -1138,14 +1144,16 @@ fn prepare_clean_side(
             if let Some(orig) = original_sql {
                 rewritten_existing.push((existing.to_string(), orig));
             }
+            // top level: compares top-level indices of Brightfield-recorded clean-keys and join steps for reorder.
             let pos_clean = ctx
                 .manifest
-                .steps
+                .top_level_steps()
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(existing));
+            // top level: compares top-level indices of Brightfield-recorded clean-keys and join steps for reorder.
             let pos_join = ctx
                 .manifest
-                .steps
+                .top_level_steps()
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(ctx.step_name));
             if let (Some(c), Some(j)) = (pos_clean, pos_join) {
@@ -1308,8 +1316,8 @@ where
     cfg.validate()?;
     let manifest = load_manifest(dir)?;
     if !manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .any(|s| s.name.eq_ignore_ascii_case(step_name))
     {
         return Err(format!("the Protocol has no step named {step_name}"));
@@ -1421,6 +1429,7 @@ where
             retained_left_clean,
             retained_right_clean,
         );
+        brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
         return Err(removal_errors.join("; "));
     }
 
@@ -1434,6 +1443,11 @@ where
         retained_left_clean.clone(),
         retained_right_clean.clone(),
     )?;
+    // Refresh the newest recorded ProtocolState unconditionally so rewrites
+    // that skip `write_updated_model` (single-source Protocols, Cross joins,
+    // or joins over derived steps outside `model.datasets`) still record the
+    // rewritten join SQL alongside any newly added clean step.
+    brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
 
     crate::own_files::run_preview(dir, runner)?;
 
@@ -1557,8 +1571,8 @@ fn read_clean_keys_header(
     step_name: &str,
 ) -> Option<BrightfieldCleanKeysHeader> {
     let step = manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(step_name))?;
     let rel = step.sql.as_deref()?;
     let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
@@ -1575,8 +1589,8 @@ fn read_clean_keys_header(
 pub fn header_from_recorded_step(dir: &Path, step_name: &str) -> Option<BrightfieldJoinHeader> {
     let manifest = arc::spec::Manifest::load(dir).ok()?;
     let step = manifest
-        .steps
-        .iter()
+        .leaves()
+        .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(step_name))?;
     let rel = step.sql.as_deref()?;
     let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
@@ -1809,8 +1823,8 @@ pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJo
 
     let materialised_step = rel.meta.materialised_step.clone().filter(|step| {
         manifest
-            .steps
-            .iter()
+            .leaves()
+            .into_iter()
             .any(|s| s.name.eq_ignore_ascii_case(step))
     });
 
@@ -1844,8 +1858,8 @@ pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJo
             continue;
         }
         if !manifest
-            .steps
-            .iter()
+            .leaves()
+            .into_iter()
             .any(|s| s.name.eq_ignore_ascii_case(candidate))
         {
             continue;

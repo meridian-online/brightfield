@@ -4,11 +4,18 @@
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetId, AssetKind};
 use brightfield_protocol::layout::{Flow, Layout, Rect};
+use brightfield_render::asset_scene::detail::{GraphDetail, StageHull};
+use brightfield_render::asset_scene::motion::{
+    ambient_field_opacity, ambient_field_segments, edge_dot_radius, edge_dots_at_time,
+    has_animatable_edges, AmbientFieldMode, AMBIENT_LINE_WIDTH, AMBIENT_STATIC_TIME_MS,
+};
+use brightfield_render::asset_scene::AssetInk;
 use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::spacing;
 
 use crate::starts;
 
+use super::nav::FIT_GRAPH;
 use super::spine::NodeView;
 use super::{CanvasChipDrawn, CanvasDrawerDrawn, ProtocolDoc, ProtocolModel, CANVAS, ICON_CANVAS};
 
@@ -63,7 +70,80 @@ impl Item<ProtocolDoc> for CanvasPane {
         // Recorded *before* the texture check and *outside* the scroll area, so
         // a headless document still reports the box the dock gave this pane.
         // See `ProtocolDoc::viewport`.
-        doc.viewport = Some(ui.max_rect());
+        let viewport = ui.max_rect();
+        let before = doc.viewport.replace(viewport);
+        // The raster was made for the box of the frame before. While the graph
+        // is fitted, a new box is a new scale, which the next frame rasters.
+        if doc.model.fits_graph() && before != doc.viewport {
+            cx.request_repaint();
+        }
+        let scale = doc.graph_scale();
+        let detail = GraphDetail::for_scale(scale);
+        let dark = ui.visuals().dark_mode;
+        let palette = AssetInk::for_mode(dark);
+        let motion_enabled = doc.window_focused && !doc.reduce_motion;
+        let motion_running = motion_enabled && !doc.overlay_open;
+        let raw_secs = ui.input(|i| i.time);
+        let now_secs = if let Some(forced) = doc.motion_time_override {
+            forced
+        } else if motion_running || (motion_enabled && !doc.was_overlay_open) {
+            doc.last_active_motion_secs = raw_secs;
+            raw_secs
+        } else {
+            doc.last_active_motion_secs
+        };
+        doc.was_overlay_open = doc.overlay_open;
+
+        // Reset per-frame motion stats before painting this frame's layers.
+        doc.last_flow_dots_drawn = 0;
+        doc.last_ambient_segments_drawn = 0;
+        doc.last_motion_requested_repaint = false;
+
+        // Layer 0 (behind the cached node texture): optional ambient vector
+        // field, off by default until enabled in Preferences. Painted on the
+        // canvas ground across the pane viewport before ScrollArea paints the
+        // transparent graph texture so the node scene is never re-encoded per
+        // frame.
+        if doc.ambient_field && viewport.width() > 0.0 && viewport.height() > 0.0 {
+            let bg_painter = ui.painter().with_clip_rect(viewport);
+            bg_painter.rect_filled(viewport, 0.0, peniko_to_color32(palette.canvas, 1.0));
+            let (t_ms, field_mode) = if doc.reduce_motion {
+                (AMBIENT_STATIC_TIME_MS, AmbientFieldMode::StaticSnapshot)
+            } else if motion_running {
+                let ms = now_secs * 1000.0;
+                doc.ambient_state.last_time_ms = ms;
+                (ms, AmbientFieldMode::Animated)
+            } else {
+                (doc.ambient_state.last_time_ms, AmbientFieldMode::Frozen)
+            };
+            let segments = ambient_field_segments(
+                &mut doc.ambient_state,
+                viewport.width(),
+                viewport.height(),
+                t_ms,
+                field_mode,
+            );
+            let stroke = egui::Stroke::new(
+                AMBIENT_LINE_WIDTH,
+                peniko_to_color32(palette.ambient_field, ambient_field_opacity(dark)),
+            );
+            let origin = viewport.min;
+            let shapes: Vec<egui::Shape> = segments
+                .iter()
+                .map(|seg| {
+                    egui::Shape::line_segment(
+                        [
+                            origin + egui::vec2(seg.a[0], seg.a[1]),
+                            origin + egui::vec2(seg.b[0], seg.b[1]),
+                        ],
+                        stroke,
+                    )
+                })
+                .collect();
+            doc.last_ambient_segments_drawn = shapes.len();
+            bg_painter.extend(shapes);
+        }
+
         // No device behind this document draws no image, and that is the whole
         // of what a missing device costs: a headless document is a test
         // fixture, and its pane is blank rather than apologetic because a
@@ -74,12 +154,15 @@ impl Item<ProtocolDoc> for CanvasPane {
         let texture = doc.canvas.texture();
         let (w, h) = {
             let l = doc.model.layout();
-            (l.width as f32, l.height as f32)
+            (l.width as f32 * scale, l.height as f32 * scale)
         };
         let mut chips: Vec<CanvasChipDrawn> = Vec::new();
         let mut drawers: Vec<CanvasDrawerDrawn> = Vec::new();
         let mut hit: Option<CanvasHit> = None;
+        let mut stage: Option<StageHull> = None;
         let mut double_clicked = false;
+        let mut flow_dots_drawn = 0usize;
+        let mut has_animated_edges = false;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -90,24 +173,66 @@ impl Item<ProtocolDoc> for CanvasPane {
                         .tint(egui::Color32::WHITE)
                         .paint_at(ui, rect);
                 }
+                // Layer 2 (over the cached edges): idle flow-direction dots.
+                // Drawn only while the window has focus and reduced motion is
+                // off, leaving the static arrowheads as the still frame
+                // otherwise. Dot ink comes from chrome tokens (`AssetInk`).
+                if motion_enabled && detail != GraphDetail::Stages {
+                    let filter_matches = doc
+                        .model
+                        .filter_matches
+                        .active
+                        .then_some(&doc.model.filter_matches);
+                    has_animated_edges = has_animatable_edges(doc.model.layout(), scale);
+                    let dots = edge_dots_at_time(
+                        doc.model.layout(),
+                        doc.model.picked_step(),
+                        filter_matches,
+                        scale,
+                        now_secs,
+                    );
+                    let radius = edge_dot_radius(scale);
+                    let clip = ui.clip_rect().expand(radius + 2.0);
+                    let painter = ui.painter();
+                    for dot in dots {
+                        if dot.alpha <= 0.01 {
+                            continue;
+                        }
+                        let pos = rect.min + egui::vec2(dot.x as f32, dot.y as f32) * scale;
+                        if !clip.contains(pos) {
+                            continue;
+                        }
+                        let base_ink = if dot.picked {
+                            palette.pick_edge()
+                        } else {
+                            palette.flow_dot
+                        };
+                        painter.circle_filled(pos, radius, peniko_to_color32(base_ink, dot.alpha));
+                        flow_dots_drawn += 1;
+                    }
+                }
                 // Where the raster's chips landed on screen, recorded from the
                 // origin this frame gave the image — so a scrolled canvas
                 // reports where a chip is rather than where it would be at rest.
-                for (id, drawn) in &doc.model.layout().view_chips {
+                // A smaller drawing than the cards has neither chips nor drawers.
+                let cards = detail == GraphDetail::Cards;
+                for (id, drawn) in doc.model.layout().view_chips.iter().filter(|_| cards) {
                     for chip in drawn {
                         if let Some(view) = NodeView::from_label(&chip.label) {
                             chips.push(CanvasChipDrawn {
                                 node: id.clone(),
                                 view,
-                                rect: node_rect(rect.min, &chip.rect),
+                                rect: node_rect(rect.min, &chip.rect, scale),
                             });
                         }
                     }
                 }
-                for (anchor, drawer_rect) in &doc.model.layout().drawer_rects {
+                for (anchor, drawer_rect) in
+                    doc.model.layout().drawer_rects.iter().filter(|_| cards)
+                {
                     drawers.push(CanvasDrawerDrawn {
                         anchor: anchor.clone(),
-                        rect: node_rect(rect.min, drawer_rect),
+                        rect: node_rect(rect.min, drawer_rect, scale),
                     });
                 }
 
@@ -124,8 +249,13 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // Inspector still answer for while the canvas has no rectangle
                 // for it. The ring goes on the node or tile it folded into.
                 if let Some(sel) = doc.model.selection_site() {
-                    if let Some(node) = doc.model.layout().positions.get(&sel).cloned() {
-                        let r = node_rect(rect.min, &node);
+                    let stage = (detail == GraphDetail::Stages)
+                        .then(|| doc.model.stage_hulls())
+                        .and_then(|hulls| hulls.into_iter().find(|h| h.nodes.contains(&sel)));
+                    let node = doc.model.layout().positions.get(&sel).cloned();
+                    // A stage drawn as one shape is ringed whole.
+                    if let Some(node) = stage.map(|h| h.rect).or(node) {
+                        let r = node_rect(rect.min, &node, scale);
                         meridian_egui::widgets::focus_ring(ui, r, meridian_design::radius::CONTROL);
                         frame_selection(ui, doc, cx, r, None);
                     }
@@ -135,7 +265,7 @@ impl Item<ProtocolDoc> for CanvasPane {
                         .step_part_nodes(step)
                         .into_iter()
                         .filter_map(|id| doc.model.layout().positions.get(&id))
-                        .map(|nr| node_rect(rect.min, nr))
+                        .map(|nr| node_rect(rect.min, nr, scale))
                         .reduce(|acc, r| acc.union(r));
                     if let Some(r) = part_rect {
                         frame_selection(ui, doc, cx, r, Some(egui::Align::Center));
@@ -146,35 +276,67 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // chip moves the canvas, a single click on a card moves the
                 // selection, and a double-click on a tabular card opens its
                 // Grid view directly.
+                let at = |p: egui::Pos2| {
+                    (
+                        f64::from((p.x - rect.min.x) / scale),
+                        f64::from((p.y - rect.min.y) / scale),
+                    )
+                };
+                if let Some(p) = resp.hover_pos().filter(|_| !cards) {
+                    let (lx, ly) = at(p);
+                    if let Some(name) = name_at(&doc.model, detail, lx, ly) {
+                        resp.clone().on_hover_text_at_pointer(name);
+                    }
+                }
                 let mut clicked_canvas = false;
                 if resp.double_clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
-                        let lx = f64::from(p.x - rect.min.x);
-                        let ly = f64::from(p.y - rect.min.y);
-                        hit = hit_test(doc.model.layout(), lx, ly);
+                        let (lx, ly) = at(p);
+                        stage = stage_at(&doc.model, detail, lx, ly);
+                        hit = hit_test(doc.model.layout(), detail, lx, ly);
                         double_clicked = true;
                         clicked_canvas = true;
                     }
                 } else if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
-                        let lx = f64::from(p.x - rect.min.x);
-                        let ly = f64::from(p.y - rect.min.y);
-                        hit = hit_test(doc.model.layout(), lx, ly);
+                        let (lx, ly) = at(p);
+                        stage = stage_at(&doc.model, detail, lx, ly);
+                        hit = hit_test(doc.model.layout(), detail, lx, ly);
                         clicked_canvas = true;
                     }
                 }
                 if clicked_canvas && double_clicked && doc.fold_toggle_consumed_click {
                     // Click 1 already toggled a folded tile or drawer footer and
                     // rebuilt the layout; ignore click 2 so it cannot toggle an
-                    // unrelated tile or open a tabular node's Grid.
+                    // unrelated tile, open a tabular node's Grid or go into a stage.
                     doc.fold_toggle_consumed_click = false;
                     hit = None;
+                    stage = None;
                 } else if clicked_canvas && !double_clicked {
                     doc.fold_toggle_consumed_click = false;
                 }
             });
         doc.canvas_chips = chips;
         doc.canvas_drawers = drawers;
+        doc.last_flow_dots_drawn = flow_dots_drawn;
+        // Gate repaint scheduling on edge eligibility (`has_animated_edges`)
+        // rather than `flow_dots_drawn > 0` so a single-edge or scrolled graph
+        // keeps repainting when its dot passes through the `alpha <= 0.01`
+        // fade-out dead zone at an edge endpoint
+        // (`single_edge_protocol_keeps_repainting_across_dot_fade_dead_zone`).
+        doc.last_motion_requested_repaint =
+            motion_running && (doc.ambient_field || has_animated_edges);
+        // A stage's shape has no node of its own to select, so a click on it
+        // goes in: full size, at the stage's first node.
+        if let Some(first) = stage.and_then(|s| s.nodes.into_iter().next()) {
+            doc.model.select_id(first);
+            doc.model.dispatch(FIT_GRAPH, None);
+            // The second click of a double click lands on the full-size graph,
+            // which it was not aimed at.
+            doc.fold_toggle_consumed_click = !double_clicked;
+            cx.request_repaint();
+            return;
+        }
         match hit {
             Some(CanvasHit::Drawer(anchor)) => {
                 doc.fold_toggle_consumed_click = !double_clicked;
@@ -264,11 +426,44 @@ fn frame_selection(
     ui.ctx().data_mut(|d| d.insert_temp(framed_id, frame_gen));
 }
 
-fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
+fn node_rect(origin: egui::Pos2, r: &Rect, scale: f32) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(origin.x + r.x as f32, origin.y + r.y as f32),
-        egui::vec2(r.width as f32, r.height as f32),
+        origin + egui::vec2(r.x as f32, r.y as f32) * scale,
+        egui::vec2(r.width as f32, r.height as f32) * scale,
     )
+}
+
+/// Convert a straight-alpha Vello `peniko::Color` into an `egui::Color32`,
+/// scaling its alpha channel by `alpha_scale`.
+fn peniko_to_color32(c: peniko::Color, alpha_scale: f32) -> egui::Color32 {
+    let [r, g, b, a] = c.components;
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(to_u8(r), to_u8(g), to_u8(b), to_u8(a * alpha_scale))
+}
+
+/// What the pointer over `(lx, ly)` is on, by its full name: the drawings below
+/// the cards cut names short or leave them off.
+fn name_at(model: &ProtocolModel, detail: GraphDetail, lx: f64, ly: f64) -> Option<String> {
+    if let Some(stage) = stage_at(model, detail, lx, ly) {
+        return Some(stage.label);
+    }
+    let CanvasHit::Node(id) = hit_test(model.layout(), detail, lx, ly)? else {
+        return None;
+    };
+    Some(model.displayed_graph().nodes.get(&id)?.label.clone())
+}
+
+/// The stage drawn at `(lx, ly)`, at the drawing that has stages: the smallest
+/// where two overlap, since the larger can be reached beside it.
+fn stage_at(model: &ProtocolModel, detail: GraphDetail, lx: f64, ly: f64) -> Option<StageHull> {
+    if detail != GraphDetail::Stages {
+        return None;
+    }
+    model
+        .stage_hulls()
+        .into_iter()
+        .filter(|hull| inside(&hull.rect, lx, ly))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
 }
 
 /// What a click on the DAG canvas landed on.
@@ -304,8 +499,17 @@ fn inside(r: &Rect, lx: f64, ly: f64) -> bool {
 ///
 /// Cards are id-descending, as they were, so the topmost of two overlapping
 /// cards wins.
-pub(super) fn hit_test(layout: &Layout, lx: f64, ly: f64) -> Option<CanvasHit> {
-    for (id, chips) in &layout.view_chips {
+///
+/// Below [`GraphDetail::Cards`] neither chips nor footers are drawn, so neither
+/// answers.
+pub(super) fn hit_test(
+    layout: &Layout,
+    detail: GraphDetail,
+    lx: f64,
+    ly: f64,
+) -> Option<CanvasHit> {
+    let cards = detail == GraphDetail::Cards;
+    for (id, chips) in layout.view_chips.iter().filter(|_| cards) {
         for chip in chips {
             if inside(&chip.rect, lx, ly) {
                 if let Some(view) = NodeView::from_label(&chip.label) {
@@ -314,7 +518,7 @@ pub(super) fn hit_test(layout: &Layout, lx: f64, ly: f64) -> Option<CanvasHit> {
             }
         }
     }
-    for (anchor, drawer_rect) in &layout.drawer_rects {
+    for (anchor, drawer_rect) in layout.drawer_rects.iter().filter(|_| cards) {
         if inside(drawer_rect, lx, ly) {
             return Some(CanvasHit::Drawer(anchor.clone()));
         }
@@ -339,10 +543,10 @@ pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     } else {
         match model.flow() {
             Flow::Vertical => {
-                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
+                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   f fit   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
             Flow::Horizontal => {
-                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
+                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   f fit   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
         }
     }

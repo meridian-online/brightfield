@@ -67,7 +67,6 @@ use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_keys::Frecency;
 use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, RegionId};
-use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
 use brightfield_workbench::{
     chrome, DirtyTracker, ItemId, ItemMap, PaneKey, RunState, SavedLayout, StatusEntry, Subject,
@@ -249,6 +248,16 @@ fn display_name(path: &std::path::Path) -> String {
     )
 }
 
+/// Stamp-validated cache of a data file's recorded column preferences, shared between the
+/// inspector's format drop-down and the chart shelf's axis format offer without re-parsing JSON
+/// or cloning the map on every frame.
+pub(super) struct CachedPreferences {
+    pub(super) file: PathBuf,
+    pub(super) package: Option<(PathBuf, crate::data_file::PackageStamp)>,
+    pub(super) prefs:
+        Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>>,
+}
+
 /// The chart half of the window: its document and its live items.
 struct ChartView {
     doc: ChartDoc,
@@ -279,10 +288,12 @@ struct ChartView {
     /// The format drop-down the inspector's Column section draws for the selected column
     /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
     inspector_format: crate::column_format::FormatHandle,
-    /// What the record of the file the dashboard reads prefers for a column, read once for the
-    /// file and column selected and kept until another is, or until a format is chosen: the
-    /// format drop-down is declared every frame, and the record is a file.
-    format_record: Option<(PathBuf, String, crate::column_record::Prefer)>,
+    /// Reference-dataset join suggestions drawn in the inspector's Column section.
+    inspector_reference_joins: crate::inspector::ReferenceSuggestionsHandle,
+    /// Cached column preferences for the file the dashboard or chart reads, validated against the
+    /// backing `datapackage.json`'s `(modified, len)` metadata stamp and cleared on document swap
+    /// or preference write.
+    format_record: Option<CachedPreferences>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
@@ -298,6 +309,10 @@ struct ChartView {
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
+    /// The Inspector's Change section, while it is open.
+    change: Option<crate::change_pane::ChangePane>,
+    /// Draws the Change section's small pictures.
+    change_worker: crate::four_square::FourSquareWorker,
     /// The draft chart the document holds, when it holds one: a chart no
     /// file holds yet, over the table [`crate::draft::ChartDraft::table`].
     draft: Option<crate::draft::ChartDraft>,
@@ -376,14 +391,14 @@ pub struct MeridianApp {
     /// mutates: the change signal is a plain `live != saved` compare, and a
     /// workspace held next to the tracker would have to be copied in and out
     /// every frame for that compare to mean anything.
-    layout: DirtyTracker,
-    charts: ChartView,
-    protocol: ProtocolView,
+    layout: Box<DirtyTracker>,
+    charts: Box<ChartView>,
+    protocol: Box<ProtocolView>,
     /// The model pane, when the window opened a folder, workbook or database: the tables it
     /// found and the joins between them, drawn across the canvas in place of both documents,
     /// which are empty beside it. `None` otherwise, and cleared whenever another document comes
     /// in ([`Self::documents_changed`]).
-    model: Option<ModelDoc>,
+    model: Option<Box<ModelDoc>>,
     mode: Mode,
     /// User-selected appearance preference (`System`, `Light`, or `Dark`).
     appearance: crate::appearance::Appearance,
@@ -410,6 +425,21 @@ pub struct MeridianApp {
     sent_viewport_theme: Option<egui::SystemTheme>,
     /// Whether changing Appearance in Preferences persists to `preferences.json`.
     persist_appearance: bool,
+    /// Whether the optional ambient vector field is enabled behind the Protocol
+    /// graph (off by default).
+    ambient_field: bool,
+    /// Optional reduced-motion override for deterministic captures and tests;
+    /// `None` queries [`crate::appearance::reduce_motion`].
+    reduce_motion_override: Option<bool>,
+    /// Last effective [`meridian_egui::MotionSettings`] propagated to `egui` so
+    /// reduced-motion toggles reset rolling count state cleanly.
+    last_motion_settings: Option<meridian_egui::MotionSettings>,
+    /// Monotonic epoch bumped on document swaps and motion-setting changes so
+    /// rolling status-band counts snap rather than replaying a stale delta.
+    status_count_epoch: u64,
+    /// Last count line handed to the status band (carrying the rolling display
+    /// count while animating).
+    last_status_count_displayed: Option<String>,
     fonts_installed: bool,
     /// The last title this window sent the OS in a `ViewportCommand::Title`, so `draw` re-titles
     /// the OS window whenever [`Self::title`] moves away from it. `None` before the first send.
@@ -558,10 +588,20 @@ pub struct MeridianApp {
     /// The last `Pick::Step` observed by `draw`, so `Section::Step` unfolds
     /// once on transition into a new step without overriding manual collapse.
     last_picked_step: Option<StepId>,
+    /// One-entry cache of `(full_path, run_id) -> (file_count, bytes)` for a
+    /// directory sink's post-Run Inspector summary so `draw` never walks a
+    /// directory tree on every frame.
+    sink_output_dir_cache: Option<crate::protocol::SinkDirCache>,
+    /// Last local output path requested via the Step section's **Reveal in
+    /// Finder** button (test hook and per-document state).
+    last_revealed_path: Option<PathBuf>,
+    /// Last remote URI copied via the Step section's **Copy URI** button
+    /// (test hook and per-document state).
+    last_copied_uri: Option<String>,
     /// Active output asset chosen for a multi-output step on `CanvasHolds::Step`.
     step_output_pick: Option<(StepId, AssetId)>,
     /// Live SQL editor and DuckDB preview state for `StepPane`.
-    step_pane: step_pane::StepPaneState,
+    step_pane: Box<step_pane::StepPaneState>,
     /// The node the window moved to, while it holds one other than the table
     /// the file opened as: see [`MeridianApp::move_to_node`]. `None` while it
     /// holds that table, and whenever a document arrives.
@@ -708,6 +748,9 @@ pub struct MeridianApp {
     /// The open-time check of the secrets the Protocol this window holds needs and that are
     /// unsupplied: what the canvas banner names beside missing packs ([`secret_gate`]).
     open_secrets: secret_gate::OpenSecrets,
+    /// The cached runnable-secrets check of the model pane's Protocol: what greys Run in the
+    /// model window when a runnable step reads a secret, supplied or not ([`secret_gate`]).
+    model_run_secrets: secret_gate::ModelRunSecrets,
     /// Heap-allocated Downloaded assets state (list/inspect/action jobs and sheet transfers).
     assets_manager: Option<Box<downloaded_assets_state::AssetsManager>>,
     /// Local credential metadata index and Keychain store (in-memory in headless tests; production
@@ -766,7 +809,10 @@ pub struct MeridianApp {
     /// Single-slot background worker rendering Report preview pages with chart PNG caching.
     report_worker: crate::report_view::ReportPreviewWorker,
     /// Async Join Profile workbench state, diagnostic sub-grid worker, and Spine warnings.
-    join_workbench: join_workbench::JoinWorkbenchHost,
+    join_workbench: Box<join_workbench::JoinWorkbenchHost>,
+    /// Local-first reference-dataset discovery index, background matcher, and
+    /// accepted-join Undo state.
+    reference_joins: Box<reference_joins::ReferenceJoinsHost>,
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
@@ -787,7 +833,7 @@ pub struct MeridianApp {
     rail_before_ask: Option<RailBeforeAsk>,
     /// The right rail's tabs and its column explorer: which tab is shown, the
     /// explorer's state, and what it drew.
-    explorer: explorer_rail::ExplorerRail,
+    explorer: Box<explorer_rail::ExplorerRail>,
     /// Where each Save of the chart records a version. `None` until
     /// [`MeridianApp::keeping_history`] gives one, so a window built without it,
     /// as a suite builds one, records no version — see [`brightfield_protocol::HistoryStore`].
@@ -819,7 +865,7 @@ pub struct MeridianApp {
     /// What was chosen to open and waits one frame, so a notice that a DuckDB extension is being
     /// fetched is drawn before the open blocks the thread: one path, or the several one gesture
     /// handed over.
-    pending_open: Option<(Vec<std::path::PathBuf>, crate::telemetry::events::OpenHow)>,
+    pending_open: Option<PendingOpen>,
     /// The Protocol folder the last launch ended on, held aside until the app has finished
     /// launching ([`Self::restoring_at_launch`]), and `None` once a frame has decided on it.
     restore: Option<std::path::PathBuf>,
@@ -846,10 +892,10 @@ pub struct MeridianApp {
     /// The workers making a Protocol or running one through arc for an open, kept until they
     /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
     /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
-    open_writers: Vec<std::thread::JoinHandle<()>>,
+    open_writers: Vec<OpenWorker>,
     /// Read-only `open-protocol` workers that run DuckDB while loading an existing file or
-    /// Protocol, tracked so [`Drop`] joins them before process exit.
-    open_readers: Vec<std::thread::JoinHandle<()>>,
+    /// Protocol, tracked so [`Drop`] cancels and joins them before process exit.
+    open_readers: Vec<OpenWorker>,
     /// Preview workers spawned by the Sources browser sheet, joined in [`Drop`]
     /// rather than when the sheet closes so dismissing the sheet stays
     /// non-blocking while no DuckDB thread outlives the window.
@@ -985,6 +1031,8 @@ pub struct MeridianApp {
     grant_asker: Option<Box<crate::ask_grant::Asker>>,
     /// What the Destination modal keeps while it is not on screen.
     destination: Box<destination::DestinationHost>,
+    /// Background read-only DuckDB measurement cache and worker for expanded CTEs.
+    cte_measure: cte_measure::CteMeasureHost,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -1024,19 +1072,16 @@ pub struct MeridianApp {
     choose_rect: Option<egui::Rect>,
     /// Where the title band drew Run on the last frame.
     run_rect: Option<egui::Rect>,
+    /// Where the title band drew the document's name on the last frame.
+    name_rect: Option<egui::Rect>,
     /// Where the title band drew the Share button on the last frame.
     share_rect: Option<egui::Rect>,
     /// The Share menu's rows as it drew them on the last frame it was open,
     /// each verb with its rect: a test hook, cleared when the menu closes.
     share_menu_drawn: Vec<(&'static str, egui::Rect)>,
-    /// Where the title band drew the activity area on the last frame.
+    /// Where the title band drew the progress readout on the last frame, in Run's place or
+    /// left of Run.
     activity_rect: Option<egui::Rect>,
-    /// What the activity area said the last time it was drawn, and how wide that drew. The band
-    /// leaves that width for it while it says the same thing: the area lays its words out as it
-    /// draws, so its width is known only after. Anything else it has to say is first drawn unseen
-    /// to be measured, so an area hidden for words too wide comes back when shorter ones fit, and
-    /// words too wide are never painted over the band's other controls.
-    activity_measured: Option<(TitleActivity, f32)>,
     /// Choose… was clicked: the folder picker is raised after the frame, outside every borrow,
     /// as the open picker is, and only where dialogs are allowed.
     location_pick_requested: bool,
@@ -1061,7 +1106,7 @@ pub struct MeridianApp {
     /// built when the chart palette becomes the form and dropped, which stops
     /// any read under way, when the form closes or turns back into the
     /// palette.
-    typed: Option<TypedReads>,
+    typed: Option<Box<TypedReads>>,
     /// How long the statement must rest before it is read: [`TYPED_PAUSE`],
     /// unless a test set it.
     typed_pause: std::time::Duration,
@@ -1070,7 +1115,7 @@ pub struct MeridianApp {
     typed_in_grid: Option<String>,
     /// The operation being made, on the window's side: its reads and what the status band says
     /// ([`operation_host`]).
-    operation: operation_host::OperationHost,
+    operation: Box<operation_host::OperationHost>,
     /// The recorded step whose model file was last read for the Editor, with the Protocol folder
     /// it was read from and its text, or `None` for a file that did not read
     /// ([`Self::step_sql_in_front`]). Dropped when the documents change and when a run lands,
@@ -1151,6 +1196,11 @@ pub struct MeridianApp {
     rename_chart_binding: Option<&'static str>,
     /// The registry's `add-chart-to-dashboard` keystroke, read once.
     add_to_dashboard_binding: Option<&'static str>,
+    /// The registry's `paste-table` keystroke, read once.
+    paste_table_binding: Option<&'static str>,
+    /// How many more frames to wait for the clipboard text a click asked for;
+    /// `None` when no paste is awaited.
+    paste_awaited: Option<u8>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
@@ -1172,6 +1222,8 @@ pub struct MeridianApp {
     clock: Option<std::time::Instant>,
     /// Where the last frame drew each ribbon tab, in the title band.
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
+    /// Whether the last frame's title band had less room than its tabs take.
+    ribbon_tabs_cut: bool,
     /// Where the last frame drew each command of the ribbon's row.
     ribbon_command_rects: Vec<(&'static str, egui::Rect)>,
     /// Where the last frame drew a row dropped from a collapsed ribbon, over
@@ -1257,6 +1309,10 @@ pub struct MeridianApp {
     /// Whether the ledger's Versions panel holds the keys: a press in it gave
     /// them to it, and no press elsewhere has taken them since.
     versions_hold: bool,
+    /// Suppress `"Opened ..."` toasts while an internal reopen (such as
+    /// stepping a Protocol back) is running, so the caller owns the single
+    /// outcome notice.
+    suppress_open_toast: bool,
     /// The palette's frecency: verbs run from the palette rank higher on its
     /// next empty-query open, by how often and how lately each was run. It is
     /// read from the config folder when the window is made and written back
@@ -1295,6 +1351,12 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// What the banner about undrawn pictures last said.
+    last_pictures_note: Option<String>,
+    /// The `(run_id, files)` the possible-copies warning banner was last raised
+    /// for, so in-place reloads over the same run keep a dismissed banner
+    /// dismissed while a newer run or newly opened Protocol raises it again.
+    last_possible_copies: Option<(String, Vec<String>)>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,
     /// The title the banner of the refusal [`Self::record_pending`] just answered is said under,
@@ -1372,11 +1434,17 @@ impl Drop for MeridianApp {
     /// out a sibling whose field drops later.
     fn drop(&mut self) {
         self.charts.doc.stop_preview_reads();
+        self.charts.doc.stop_regions();
+        if let Some(stash) = &mut self.charts.draft_stash {
+            stash.stop_regions();
+        }
+        self.table_sessions.stop_regions();
         self.charts.column_profiles.stop_all();
         if let Some(typed) = &mut self.typed {
             typed.stop_all();
         }
         self.operation.stop_preview_workers();
+        self.reference_joins.stop_all();
         self.step_pane.stop_preview_worker();
         if let Some(descriptions) = &mut self.descriptions {
             descriptions.cancel();
@@ -1391,18 +1459,42 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
-        // Join in-flight open-protocol and Sources-browser preview workers so
-        // none remain inside DuckDB when the process tears down.
-        let mut teardown_workers: Vec<_> = self
+        self.model_run_secrets.cancel();
+        // Cancel every in-flight open-protocol worker, repeatedly interrupting
+        // any active DuckDB query or panel reload (since DuckDB clears its
+        // interrupted flag at statement boundaries), and join them all to
+        // completion so none remain inside DuckDB when the process tears down.
+        let open_workers: Vec<_> = self
             .open_writers
             .drain(..)
             .chain(self.open_readers.drain(..))
             .collect();
-        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
-            teardown_workers.append(&mut *preview_workers);
+        for worker in &open_workers {
+            worker.cancel.cancel();
         }
-        crate::data_grid::join_preview_workers(teardown_workers);
+        while open_workers.iter().any(|w| !w.handle.is_finished()) {
+            for worker in &open_workers {
+                if !worker.handle.is_finished() {
+                    worker.cancel.interrupt_active();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for worker in open_workers {
+            let _ = worker.handle.join();
+        }
+        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
+            let workers: Vec<_> = preview_workers.drain(..).collect();
+            drop(preview_workers);
+            crate::data_grid::join_preview_workers(workers);
+        }
     }
+}
+
+/// An `open-protocol` worker thread paired with its teardown cancellation token.
+pub(super) struct OpenWorker {
+    handle: std::thread::JoinHandle<()>,
+    cancel: crate::own_files::OpenCancel,
 }
 
 /// How [`MeridianApp::documents_changed_inner`] updates rails and spine width.
@@ -1662,6 +1754,7 @@ impl MeridianApp {
         let inspector_commands = CommandsHandle::default();
         let inspector_retype = RetypeHandle::default();
         let inspector_format = crate::column_format::FormatHandle::default();
+        let inspector_reference_joins = crate::inspector::ReferenceSuggestionsHandle::default();
         let inspector_sections = SectionHandle::default();
         let mut chart_items = charts.instantiate();
         chart_items.insert(
@@ -1672,6 +1765,7 @@ impl MeridianApp {
                     .with_commands(inspector_commands.clone())
                     .with_retype(inspector_retype.clone())
                     .with_format(inspector_format.clone())
+                    .with_reference_joins(inspector_reference_joins.clone())
                     .with_sections(inspector_sections.clone()),
             ),
         );
@@ -1687,8 +1781,8 @@ impl MeridianApp {
             });
 
         let mut app = Self {
-            layout,
-            charts: ChartView {
+            layout: Box::new(layout),
+            charts: Box::new(ChartView {
                 doc: chart_doc,
                 items: chart_items,
                 inspector_selection,
@@ -1697,6 +1791,7 @@ impl MeridianApp {
                 inspector_commands,
                 inspector_retype,
                 inspector_format,
+                inspector_reference_joins,
                 format_record: None,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
@@ -1705,14 +1800,16 @@ impl MeridianApp {
                 draft: None,
                 four_square: None,
                 four_square_worker: crate::four_square::FourSquareWorker::default(),
+                change: None,
+                change_worker: crate::four_square::FourSquareWorker::default(),
                 four_square_activity_live: false,
                 draft_stash: None,
                 cell_picked: None,
-            },
-            protocol: ProtocolView {
+            }),
+            protocol: Box::new(ProtocolView {
                 doc: protocol_doc,
                 items: protocol.instantiate(),
-            },
+            }),
             model: None,
             mode,
             appearance: crate::appearance::Appearance::from_mode(mode),
@@ -1724,6 +1821,11 @@ impl MeridianApp {
             applied_mode: None,
             sent_viewport_theme: None,
             persist_appearance: false,
+            ambient_field: false,
+            reduce_motion_override: None,
+            last_motion_settings: None,
+            status_count_epoch: 0,
+            last_status_count_displayed: None,
             fonts_installed: false,
             sent_title: None,
             closing: false,
@@ -1753,8 +1855,11 @@ impl MeridianApp {
             canvas_holds: CanvasHolds::Graph,
             graph_reached_from: None,
             last_picked_step: None,
+            sink_output_dir_cache: None,
+            last_revealed_path: None,
+            last_copied_uri: None,
             step_output_pick: None,
-            step_pane: step_pane::StepPaneState::default(),
+            step_pane: Box::new(step_pane::StepPaneState::default()),
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
@@ -1789,6 +1894,7 @@ impl MeridianApp {
             missing_packs: None,
             secret_runs: Vec::new(),
             open_secrets: secret_gate::OpenSecrets::default(),
+            model_run_secrets: secret_gate::ModelRunSecrets::default(),
             assets_manager: None,
             credentials_vault: credentials_state::default_headless_vault(),
             credentials_load_error: None,
@@ -1805,14 +1911,15 @@ impl MeridianApp {
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
-            join_workbench: join_workbench::JoinWorkbenchHost::default(),
+            join_workbench: Box::new(join_workbench::JoinWorkbenchHost::default()),
+            reference_joins: Box::new(reference_joins::ReferenceJoinsHost::default()),
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
             rail_before_ask: None,
-            explorer: explorer_rail::ExplorerRail::default(),
+            explorer: Box::new(explorer_rail::ExplorerRail::default()),
             history: None,
             remote_files: None,
             door_open_file: None,
@@ -1877,6 +1984,7 @@ impl MeridianApp {
             grant_ask: None,
             grant_asker: None,
             destination: Box::default(),
+            cte_measure: cte_measure::CteMeasureHost::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -1890,17 +1998,17 @@ impl MeridianApp {
             refusal_asked: Vec::new(),
             choose_rect: None,
             run_rect: None,
+            name_rect: None,
             share_rect: None,
             share_menu_drawn: Vec::new(),
             activity_rect: None,
-            activity_measured: None,
             location_pick_requested: false,
             dialogs_allowed: false,
             overlay: None,
             typed: None,
             typed_pause: TYPED_PAUSE,
             typed_in_grid: None,
-            operation: operation_host::OperationHost::new(),
+            operation: Box::new(operation_host::OperationHost::new()),
             step_sql_read: None,
             view_recorded_as: None,
             typed_where_in_grid: None,
@@ -1981,6 +2089,11 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == dashboard_add_sheet::ADD_TO_DASHBOARD)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            paste_table_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == crate::paste_table::PASTE_TABLE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            paste_awaited: None,
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
@@ -2012,6 +2125,7 @@ impl MeridianApp {
             teaching: None,
             clock: None,
             ribbon_tab_rects: Vec::new(),
+            ribbon_tabs_cut: false,
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
             ribbon_overflow_tab: None,
@@ -2054,12 +2168,15 @@ impl MeridianApp {
             nav_bindings: navigation_bindings(),
             grid_bindings: grid_bindings(),
             versions_hold: false,
+            suppress_open_toast: false,
             frecency: crate::palette_history::load(),
             notifications: NotificationLayer::new(),
             last_chart_fault: None,
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_pictures_note: None,
+            last_possible_copies: None,
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
@@ -2109,6 +2226,7 @@ impl MeridianApp {
         app.say_folder_refused();
         app.say_reading_refused();
         app.say_refused(Ask::Now);
+        app.say_possible_copies();
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
         // that does not exist.
@@ -2149,6 +2267,7 @@ impl MeridianApp {
         self.charts.cell_picked = None;
         self.charts.shelf.active_layer = 0;
         self.charts.shelf.layer_strip = None;
+        self.reset_status_count_transition();
         self.say_load_diagnostics();
     }
 
@@ -2194,7 +2313,7 @@ impl MeridianApp {
     #[must_use]
     pub(crate) fn graph_filter_header_visible(&self) -> bool {
         !self.front_door_is_live()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && self.empty_protocol.is_none()
             && self.graph_on_canvas()
             && !self.protocol.doc.model.show_sheet()
@@ -2389,7 +2508,22 @@ impl MeridianApp {
     }
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
+        // The Change section is about a part of the chart that has gone. Its
+        // rail is not put back: the ask below is another document's.
+        self.charts.change = None;
+        self.charts.change_worker.withdraw();
         self.step_sql_read = None;
+        self.cte_measure.reset();
+        self.sink_output_dir_cache = None;
+        self.last_revealed_path = None;
+        self.last_copied_uri = None;
+        self.versions_hold = false;
+        // The title band's Name and Location fields are open over the document that was here:
+        // what is typed in one names that Protocol, so another document arriving closes them. A
+        // reload of the same document, or a move within it, leaves them as they are.
+        if matches!(rails, RailUpdate::Defaults) {
+            self.place_edit = None;
+        }
         self.ribbon_overflow_tab = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
@@ -2437,6 +2571,13 @@ impl MeridianApp {
         }
         self.drop_destination();
         self.refresh_credentials_protocol_context();
+        self.reset_model_run_secrets();
+        if matches!(self.overlay, Some(Overlay::ReferenceJoinConfirm(_))) {
+            self.overlay = None;
+        }
+        let active_ref_dir = self.active_reference_protocol_dir();
+        self.reference_joins
+            .on_document_changed(active_ref_dir.as_deref());
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
                 self.overlay = None;
@@ -2458,6 +2599,7 @@ impl MeridianApp {
         self.typed_front = None;
         self.charts.doc.take_making_check();
         self.operation.clear_check_state();
+        self.charts.doc.take_making_command();
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
@@ -2492,6 +2634,7 @@ impl MeridianApp {
         self.join_workbench
             .reset_for_document_change(clear_report_cache);
         self.charts.doc.ephemeral_grid_condition = None;
+        self.reset_status_count_transition();
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         // The explorer's cards, filter and scales were the last document's; the
@@ -2513,6 +2656,7 @@ impl MeridianApp {
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
+            self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
@@ -2542,6 +2686,7 @@ impl MeridianApp {
         self.say_folder_refused();
         self.say_reading_refused();
         self.say_refused(Ask::Now);
+        self.say_possible_copies();
     }
 
     /// The pane the window's chrome is reading from, if any.
@@ -2622,6 +2767,94 @@ impl MeridianApp {
     pub fn persisting_appearance(mut self) -> Self {
         self.persist_appearance = true;
         self
+    }
+
+    /// Enable or disable the optional ambient vector field behind the Protocol
+    /// graph (off by default).
+    #[must_use]
+    pub fn with_ambient_field(mut self, enabled: bool) -> Self {
+        self.set_ambient_field(enabled);
+        self
+    }
+
+    /// Toggle the optional ambient vector field behind the Protocol graph.
+    pub fn set_ambient_field(&mut self, enabled: bool) {
+        self.ambient_field = enabled;
+        self.protocol.doc.ambient_field = enabled;
+    }
+
+    /// Whether the optional ambient vector field behind the Protocol graph is on.
+    #[must_use]
+    pub const fn ambient_field(&self) -> bool {
+        self.ambient_field
+    }
+
+    /// Override the OS reduced-motion setting (`None` reads
+    /// [`crate::appearance::reduce_motion`]) during window construction.
+    #[must_use]
+    pub fn with_reduce_motion_override(mut self, reduce_motion: Option<bool>) -> Self {
+        self.set_reduce_motion_override(reduce_motion);
+        self
+    }
+
+    /// Override the OS reduced-motion setting (`None` reads
+    /// [`crate::appearance::reduce_motion`]).
+    pub fn set_reduce_motion_override(&mut self, reduce_motion: Option<bool>) {
+        self.reduce_motion_override = reduce_motion;
+        self.protocol.doc.reduce_motion = self.effective_reduce_motion();
+    }
+
+    /// Resolved reduced-motion state used by chrome transitions and the
+    /// Protocol canvas.
+    #[must_use]
+    pub fn effective_reduce_motion(&self) -> bool {
+        self.reduce_motion_override
+            .unwrap_or_else(crate::appearance::reduce_motion)
+    }
+
+    /// Resolve the active [`meridian_egui::MotionSettings`] for this frame.
+    #[must_use]
+    pub fn effective_motion_settings(&self) -> meridian_egui::MotionSettings {
+        meridian_egui::MotionSettings {
+            reduced_motion: self.effective_reduce_motion(),
+        }
+    }
+
+    /// Invalidate any in-flight status-band rolling count transition so the
+    /// next frame snaps to the active document's exact count.
+    pub(super) fn reset_status_count_transition(&mut self) {
+        self.status_count_epoch = self.status_count_epoch.wrapping_add(1);
+        self.last_status_count_displayed = None;
+    }
+
+    /// Pin the Protocol canvas motion clock in seconds for deterministic tests
+    /// and side-by-side renders (`None` reads `egui`'s frame clock).
+    pub fn set_canvas_motion_time(&mut self, seconds: Option<f64>) {
+        self.protocol.doc.motion_time_override = seconds;
+    }
+
+    /// Number of moving flow dots painted on the Protocol canvas in the last frame.
+    #[must_use]
+    pub const fn canvas_flow_dots_drawn(&self) -> usize {
+        self.protocol.doc.last_flow_dots_drawn
+    }
+
+    /// Number of ambient-field segments painted behind the Protocol canvas in the last frame.
+    #[must_use]
+    pub const fn canvas_ambient_segments_drawn(&self) -> usize {
+        self.protocol.doc.last_ambient_segments_drawn
+    }
+
+    /// Whether the Protocol canvas scheduled a follow-up animation frame on the last draw.
+    #[must_use]
+    pub const fn canvas_motion_requested_repaint(&self) -> bool {
+        self.protocol.doc.last_motion_requested_repaint
+    }
+
+    /// How many times the Protocol canvas re-encoded its Vello node texture.
+    #[must_use]
+    pub const fn protocol_canvas_present_count(&self) -> u64 {
+        self.protocol.doc.canvas_present_count
     }
 
     /// Supply a direct OS appearance reader (such as
@@ -2738,6 +2971,12 @@ impl MeridianApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(desired_viewport_theme));
             self.sent_viewport_theme = Some(desired_viewport_theme);
         }
+        let motion = self.effective_motion_settings();
+        if self.last_motion_settings.is_some_and(|prev| prev != motion) {
+            self.reset_status_count_transition();
+        }
+        self.last_motion_settings = Some(motion);
+        meridian_egui::set_motion_settings(&ctx, motion);
     }
 
     /// Whether this window's title carries [`UNSAVED_MARK`]: the chart document
@@ -2903,15 +3142,13 @@ impl MeridianApp {
     }
 
     /// **The console's latest entry**: the one line its strip carries at its
-    /// trailing end, open or collapsed, read through
+    /// trailing end while it is open, read through
     /// [`crate::protocol::ProtocolModel::latest_log_entry`].
     ///
     /// While a run is streaming step completions, this is the newest finished
     /// step's line. Once the run lands, it returns to the run's state (or, for
-    /// a run that wrote no record, the log's last line). It is drawn in both
-    /// the collapsed and the open console: the entry is as true with the
-    /// console open as with it shut, and a line that came and went with the
-    /// caret would read as a property of the caret.
+    /// a run that wrote no record, the log's last line). Put away, the console
+    /// draws nothing, and the status band's run status says how the run went.
     #[must_use]
     pub fn latest_log_entry(&self) -> Option<String> {
         self.protocol.doc.model.latest_log_entry()
@@ -3215,13 +3452,20 @@ impl MeridianApp {
     /// is the file a Save writes ([`Self::save_panel_tile`]), the draft's
     /// target or the saved chart/dashboard's own file when one holds the
     /// canvas, and otherwise Brightfield's own chart file beside the Protocol.
-    fn sync_versions(&mut self, shown: bool) {
+    pub(super) fn sync_versions(&mut self, shown: bool) {
         let tile = self.open_tile_path().zip(
             self.tiles
                 .as_ref()
                 .and_then(PanelTiles::panels)
                 .map(|panels| panels.dir.clone()),
         );
+        let folder = self.held_protocol_dir();
+        let asked = self.charts.doc.versions().protocol_asked();
+        let own = self
+            .history
+            .clone()
+            .zip(folder)
+            .map(|(store, dir)| crate::versions::Source::protocol(store, dir));
         let source = self.history.as_ref().and_then(|store| {
             if let Some((file, dir)) = tile {
                 return Some(crate::versions::Source {
@@ -3256,6 +3500,17 @@ impl MeridianApp {
                 dir: protocol.dir.clone(),
             })
         });
+        let both = own.is_some() && source.is_some();
+        // The Protocol's own when they are asked for, or no chart has any to list.
+        let source = if asked {
+            own.or(source)
+        } else {
+            source.or(own)
+        };
+        // The chart's edits are no change to the Protocol, whose removed steps are.
+        let of_protocol = source
+            .as_ref()
+            .is_some_and(crate::versions::Source::is_protocol);
         let tiles = self.charts.doc.tile_names();
         let tile_of = |plot: &str| {
             tiles
@@ -3266,12 +3521,17 @@ impl MeridianApp {
         let target = source.as_ref().map(|s| s.file.clone());
         let mut versions = std::mem::take(self.charts.doc.versions_mut());
         versions.set_removed(self.charts.doc.removal_lines());
+        versions.set_both(both);
         versions.sync(
             source,
             shown,
             &tile_of,
-            self.charts.doc.unsaved_edits(),
-            self.charts.doc.stepped_back_to(),
+            if of_protocol {
+                &[]
+            } else {
+                self.charts.doc.unsaved_edits()
+            },
+            self.charts.doc.stepped_back_to().filter(|_| !of_protocol),
             || {
                 target
                     .as_deref()
@@ -3309,6 +3569,12 @@ impl MeridianApp {
     #[must_use]
     pub fn protocol_doc(&self) -> &ProtocolDoc {
         &self.protocol.doc
+    }
+
+    /// The protocol document, mutably, for tests driving in-place reloads
+    /// (`ProtocolDoc::open_for_reload`) between frames.
+    pub fn protocol_doc_mut(&mut self) -> &mut ProtocolDoc {
+        &mut self.protocol.doc
     }
 
     /// The chart document, mutably — the seam an embedder (or a test)
@@ -3523,9 +3789,12 @@ impl MeridianApp {
             }
         }
         if let Some(band) = &self.charts.shelf.drawn {
-            controls.extend(ShelfChannel::ALL.iter().map(|channel| {
-                chrome::NamedControl::labelled(band.cells[channel.index()], channel.word())
-            }));
+            controls.extend(
+                band.channels
+                    .iter()
+                    .zip(&band.cells)
+                    .map(|(channel, cell)| chrome::NamedControl::labelled(*cell, channel.word())),
+            );
         }
         if let Some(foot) = doc.foot_drawn() {
             if foot.where_rect.is_positive() {
@@ -3672,7 +3941,7 @@ pub const CYCLE_SPINE_WIDTH: &str = "cycle-spine-width";
 /// The verb that hides the inspector rail and brings it back.
 pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
 
-/// The console's verb: open it, or put it away to its one line.
+/// The console's verb: open it, or put it away.
 pub const TOGGLE_CONSOLE: &str = "toggle-console";
 
 /// The verb that shows the grid's stored values in place of its formatted
@@ -3740,13 +4009,18 @@ mod apply;
 mod asset_gate;
 mod boot;
 mod canvas_panes;
+mod change_host;
 mod chart_choice;
 mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
+mod command_host;
 mod credentials_state;
+mod cte_measure;
 mod dashboard_add_sheet;
 mod destination;
+mod paste_sheet;
+mod protocol_versions;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
@@ -3757,6 +4031,8 @@ pub use explorer_rail::{
     NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
 };
 mod export;
+mod filled;
+pub use filled::{filled, Filled, Screen};
 mod filter_condition;
 mod frame;
 mod front_door;
@@ -3764,6 +4040,7 @@ mod grants;
 mod grid_pane;
 mod join_workbench;
 mod keys;
+mod marks_sheet;
 mod menus;
 mod model_pane;
 mod node_move;
@@ -3778,12 +4055,14 @@ mod preview_run;
 mod protocol_folder;
 mod rails;
 mod recents;
+mod reference_joins;
 mod ribbon;
 mod run;
 mod save;
 mod secret_gate;
 mod share;
 mod shelf_host;
+mod sink_edit;
 mod situation;
 mod sources;
 mod start;
@@ -3818,16 +4097,17 @@ pub use closing::{
     MENU_QUIT_UNROUTED_TITLE, WAITING_FOR_RUN_BODY, WAITING_FOR_RUN_TITLE,
 };
 use column_profiles::PREVIEW_REQUIRES_DATA_FILE;
+pub use destination::RUN_NEEDS_FOLDER;
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
     ReportExportWorker, ReportPdfToSave, RowsToSave,
 };
 use front_door::{door_empty_navigator, door_row_dir, DOOR_COLUMN_WIDTH};
 pub use front_door::{
-    DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, NAVIGATOR_DOOR_BODY,
-    NAVIGATOR_DOOR_NAME, NAVIGATOR_DOOR_TITLE, OPEN_FILE_PROMISE, PROTOCOLS_EMPTY_BODY,
-    PROTOCOLS_EMPTY_TITLE, PROTOCOLS_NOTE, PROTOCOLS_NOTE_EMPTY, PROTOCOLS_SECTION,
-    RECENTS_HEADING, TAGLINE, TREE_HEADING,
+    DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, DOOR_NAVIGATOR_WIDTH,
+    NAVIGATOR_DOOR_BODY, NAVIGATOR_DOOR_NAME, NAVIGATOR_DOOR_TITLE, OPEN_FILE_PROMISE,
+    PROTOCOLS_EMPTY_BODY, PROTOCOLS_EMPTY_TITLE, PROTOCOLS_NOTE, PROTOCOLS_NOTE_EMPTY,
+    PROTOCOLS_SECTION, RECENTS_HEADING, TAGLINE, TREE_HEADING,
 };
 use grants::{GrantAsk, GrantThen, ProtocolsFolderThen, ProtocolsPanel};
 pub use grants::{
@@ -3837,7 +4117,7 @@ pub use grants::{
 use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
     unheld_grid_headline, HeaderButtonDrawn, HeaderButtonsDrawn, QuarantineBadgeDrawn,
-    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
+    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION, UNHELD_HELD_BACK,
     UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{
@@ -3846,19 +4126,20 @@ use keys::{
 };
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
 pub use node_move::RunTableCopy;
-pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
+pub use notices::{POSSIBLE_COPIES_BANNER, REFUSED_BANNER, REFUSED_TITLE};
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
-    OpeningProtocol, ProtocolOpenTelemetry,
+    OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,
 };
+pub(crate) use open::{spawn_worker, WORKER_STACK_BYTES};
 pub use operation_host::{
     KEEPING_ONCE_READ, NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN,
 };
 use overlay::{
-    BrowserOverlay, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
+    BrowserOverlay, BrowserTarget, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
     WhichProtocolSheet, NEW_PROTOCOL_ROOT,
 };
-pub use overlay::{DEFAULT_APP_NOT_NOW, WHICH_PROTOCOL_NEW};
+pub use overlay::{DEFAULT_APP_NOT_NOW, KEYS_SHEET_TITLE, WHICH_PROTOCOL_NEW};
 use panel_tiles::{agent_protocol_inputs, panel_tiles_of};
 use places::{place_move_verb, PlaceEdit};
 pub use places::{PlaceField, TitlePlaceRects};
@@ -3870,8 +4151,8 @@ pub use protocol_folder::{
 };
 use rails::{
     console_tab_of, draw_inspector_sections, navigator_panel, pane_labels, rail_collapse,
-    rail_collapsed, rail_default, rail_min, region_panes, InspectorDocs, ManifestMark,
-    RailBeforeAsk,
+    rail_collapsed, rail_default, rail_frame_at, rail_min, region_panes, InspectorDocs,
+    ManifestMark, RailBeforeAsk,
 };
 use recents::{now_secs, remembered_id};
 use ribbon::{ribbon_overflow_menu_ui, ribbon_row_ui, RibbonRowDrawn};
@@ -3891,15 +4172,17 @@ use start::{ArchiveJob, PendingLanding, REST_NOT_OPENED_BANNER};
 pub use start::{PendingStart, ARCHIVE_NOTICE_TITLE, LINK_NOTICE_TITLE};
 use status::TeachingShown;
 pub use status::{
-    GRID_CURSOR_STATUS_ID, GRID_FOOT_STATUS_ID, KEEP_BRUSH_STATUS_ID, SELECTED_ROWS_STATUS_ID,
-    SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID, STATUS_LEAD_ID, TEACH_FOR,
-    VERSION_SHOWN_STATUS_ID,
+    run_status_words, CLOSE_CONSOLE_CONTROL_NAME, CLOSE_CONSOLE_LABEL, COUNT_STATUS_ID,
+    GRID_CURSOR_STATUS_ID, GRID_FOOT_STATUS_ID, KEEP_BRUSH_STATUS_ID, KEYS_HINT,
+    KEYS_HINT_STATUS_ID, OPEN_CONSOLE_CONTROL_NAME, RUN_STATUS_CONSOLE, RUN_STATUS_ID,
+    RUN_STATUS_RUNNING, SELECTED_ROWS_STATUS_ID, SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID,
+    STATUS_LEAD_ID, TEACH_FOR, VERSION_SHOWN_STATUS_ID,
 };
 pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,
-    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
+    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NAME_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
 };
 use trust::{draw_inline_restricted_banner, InlineRestrictedResult, RESTRICTED_BANNER};
 pub use trust::{Restricted, TrustScope, RESTRICTED_TITLE};
@@ -4180,5 +4463,22 @@ mod tests {
         let panes = panes_out.expect("pane drawn");
         assert!(panes.page.is_none());
         assert!(app.charts.doc.raster_rect.is_none());
+    }
+
+    /// Keep `MeridianApp` and `OpenRead` compact on the stack so debug test
+    /// threads (default 2 MiB stack) and worker opens do not overflow when
+    /// chaining builder calls or descending through `Boot` and SQL parsing.
+    #[test]
+    fn meridian_app_and_open_read_stay_compact_on_the_stack() {
+        let app_bytes = std::mem::size_of::<MeridianApp>();
+        assert!(
+            app_bytes <= 16 * 1024,
+            "MeridianApp grew to {app_bytes} bytes (limit 16384); box large fields to keep stack frames bounded"
+        );
+        let read_bytes = std::mem::size_of::<open::OpenRead>();
+        assert!(
+            read_bytes <= 512,
+            "OpenRead grew to {read_bytes} bytes (limit 512); box large variants so poll_opening stays small"
+        );
     }
 }

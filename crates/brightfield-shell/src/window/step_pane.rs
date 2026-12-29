@@ -71,8 +71,11 @@ pub struct StepSqlBuffer {
     /// consecutive `Cmd+S` overwrites disk. Cleared by any edit or reload.
     pub conflict_armed: bool,
     /// Whether this buffer may be edited and saved (false on restricted or
-    /// read-only Protocols).
+    /// read-only Protocols, model-written steps, and steps inside a block).
     pub writable: bool,
+    /// Enclosing block name when this step sits inside a block (so it opens
+    /// read-only until block SQL rewrites are supported).
+    pub in_block: Option<String>,
     /// Relative or absolute path to the backing SQL file on disk, or `None`
     /// for an unsaved `TypedStep`.
     pub path: Option<PathBuf>,
@@ -200,33 +203,54 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
     PathBuf::from(wal)
 }
 
+/// Build `ARC_PARAM_<NAME_UPPERCASED>` substitution values for a `StepPane`
+/// preview: manifest defaults, overlaid with the last run's non-CLI recorded
+/// values (or any last-run value when the manifest declares no default), and
+/// finally overlaid with the values typed in the Inspector's Run parameters
+/// section ([`crate::run_params::given`]). Keys are uppercased to match how
+/// `arc` injects `ARC_PARAM_*` environment variables.
 fn load_step_preview_params(
     dir: &Path,
     last_run_params: &[(String, String)],
+    last_run_param_sources: Option<&BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
-    let mut params = BTreeMap::new();
+    let mut raw = BTreeMap::new();
     if let Ok(manifest) = crate::unknown_operator::load_manifest(dir) {
         for (key, param) in manifest.params {
             if let Some(default) = param.default {
-                params.insert(key, default);
+                raw.insert(key, default);
             }
         }
     }
     for (key, raw_json) in last_run_params {
+        // A value from a past run's `--param` (`cli`) must not shadow a
+        // manifest default once the Run parameters field is cleared; the next
+        // Run will use the default (or a newly typed value overlaid below).
+        let from_cli = last_run_param_sources
+            .and_then(|sources| sources.get(key))
+            .is_some_and(|source| source == "cli");
+        if from_cli && raw.contains_key(key) {
+            continue;
+        }
         match serde_json::from_str::<serde_json::Value>(raw_json) {
             Ok(serde_json::Value::String(s)) => {
-                params.insert(key.clone(), s);
+                raw.insert(key.clone(), s);
             }
             Ok(serde_json::Value::Null) => {}
             Ok(other) => {
-                params.insert(key.clone(), other.to_string());
+                raw.insert(key.clone(), other.to_string());
             }
             Err(_) => {
-                params.insert(key.clone(), raw_json.clone());
+                raw.insert(key.clone(), raw_json.clone());
             }
         }
     }
-    params
+    for (key, value) in crate::run_params::given(dir) {
+        raw.insert(key, value);
+    }
+    raw.into_iter()
+        .map(|(key, value)| (key.to_uppercase(), value))
+        .collect()
 }
 
 /// Key deciding whether a live `WarmPreview` connection can be reused.
@@ -348,6 +372,7 @@ impl StepPreviewWorker {
         self.replies = rx;
         let handle = std::thread::Builder::new()
             .name("step-pane-preview".to_owned())
+            .stack_size(super::WORKER_STACK_BYTES)
             .spawn(move || preview_worker_loop(slot, tx, wake, has_warm))
             .ok();
         self.thread = handle;
@@ -836,7 +861,19 @@ fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
     let empty_hidden = BTreeSet::new();
     let empty_shown = BTreeMap::new();
     let (columns, rows) = data_grid::tabulate(&res.page.batches, &empty_hidden, &empty_shown);
-    let facts: Vec<_> = res.profiles.iter().map(facts_of_column).collect();
+    let coord_pair = crate::dashboard::coordinate_pair(&res.profiles);
+    let facts: Vec<_> = res
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(idx, profile)| {
+            let mut f = facts_of_column(profile);
+            if coord_pair.is_some_and(|(lon, lat, _)| lon == idx || lat == idx) {
+                f.coordinate = true;
+            }
+            f
+        })
+        .collect();
     let band_facts = (!facts.is_empty()).then(|| ColumnBandFacts::new(&facts));
     let measure_value = (res.total_rows == 1)
         .then(|| {
@@ -852,6 +889,100 @@ fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
         band_facts,
         measure_value,
     }
+}
+
+/// Build the [`crate::column_mark::ColumnMarkIndex`] for the step SQL editor:
+/// retains per-table marks from `schema` (`ws.tables`) so qualified references
+/// (`a.id` vs `b.id`) and scoped completions resolve per table, overlays
+/// preview output columns (`preview_facts`, keeping cast/computed storage
+/// types), and enriches columns with FineType labels and coordinate-pair
+/// metadata from `doc_facts` when the table originates from `doc_table` (or
+/// when neither schema nor preview has landed yet).
+fn step_editor_column_marks(
+    schema: Option<&WarmSchema>,
+    preview_facts: Option<&ColumnBandFacts>,
+    doc_facts: &ColumnBandFacts,
+    doc_table: Option<&str>,
+) -> crate::column_mark::ColumnMarkIndex {
+    let mut index = crate::column_mark::ColumnMarkIndex::new();
+    let mut unqualified: BTreeMap<String, Option<crate::column_mark::ColumnMark>> = BTreeMap::new();
+    let mut schema_contains_doc_table = false;
+
+    if let Some(ws) = schema {
+        for (table_name, cols) in &ws.tables {
+            let is_doc_table = doc_table.is_some_and(|dt| table_name.eq_ignore_ascii_case(dt));
+            if is_doc_table {
+                schema_contains_doc_table = true;
+            }
+            for (name, ty) in cols {
+                let mut mark = crate::column_mark::ColumnMark::from_storage(name, ty);
+                if is_doc_table {
+                    if let Some(fact) = doc_facts.get(name) {
+                        let doc_storage_kind =
+                            crate::column_mark::kind_for_storage(Some(&fact.storage));
+                        if doc_storage_kind == mark.kind {
+                            mark = crate::column_mark::ColumnMark::from_facts_bare(fact);
+                        }
+                    }
+                }
+                index.insert_for_table(table_name, mark.clone());
+                let key = name.to_ascii_lowercase();
+                match unqualified.get(&key) {
+                    None => {
+                        unqualified.insert(key, Some(mark));
+                    }
+                    Some(Some(prev))
+                        if prev.kind == mark.kind && prev.glyph.name() == mark.glyph.name() => {}
+                    Some(_) => {
+                        unqualified.insert(key, None);
+                    }
+                }
+            }
+        }
+    }
+    for mark in unqualified.values().flatten() {
+        index.insert(mark.clone());
+    }
+
+    if let Some(facts) = preview_facts {
+        let enrich_preview = schema_contains_doc_table
+            || (schema.is_none_or(|ws| ws.tables.is_empty()) && doc_table.is_some());
+        for fact in facts.columns() {
+            let key = fact.column.to_ascii_lowercase();
+            // Do not overwrite an ambiguous multi-table column name with a
+            // single unqualified entry; qualified references resolve per table.
+            if matches!(unqualified.get(&key), Some(None)) {
+                continue;
+            }
+            let preview_storage_kind = crate::column_mark::kind_for_storage(Some(&fact.storage));
+            let mark = if enrich_preview {
+                doc_facts
+                    .get(&fact.column)
+                    .filter(|doc_fact| {
+                        crate::column_mark::kind_for_storage(Some(&doc_fact.storage))
+                            == preview_storage_kind
+                    })
+                    .map_or_else(
+                        || crate::column_mark::ColumnMark::from_facts_bare(fact),
+                        crate::column_mark::ColumnMark::from_facts_bare,
+                    )
+            } else {
+                crate::column_mark::ColumnMark::from_facts_bare(fact)
+            };
+            index.insert(mark);
+        }
+    }
+
+    if index.is_empty() {
+        for fact in doc_facts.columns() {
+            let mark = crate::column_mark::ColumnMark::from_facts_bare(fact);
+            if let Some(table) = doc_table {
+                index.insert_for_table(table, mark.clone());
+            }
+            index.insert(mark);
+        }
+    }
+    index
 }
 
 fn preview_refusal_message(err: &PreviewRefusal) -> String {
@@ -1029,6 +1160,7 @@ impl RecogniseWorker {
             let wake = ctx.clone();
             let _ = std::thread::Builder::new()
                 .name("step-sql-recognise".to_owned())
+                .stack_size(super::WORKER_STACK_BYTES)
                 .spawn(move || {
                     while let Ok((step_id, stmt)) = req_rx.recv() {
                         let badge = match crate::operation::recognise(&stmt) {
@@ -1170,10 +1302,14 @@ fn canonical_dir_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, String)> {
+fn resolve_manifest_step_sql_path(
+    dir: &Path,
+    step: &str,
+) -> Option<(PathBuf, String, Option<String>)> {
     let manifest_text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
     let manifest: arc::spec::Manifest = serde_yaml::from_str(&manifest_text).ok()?;
-    let entry = manifest.steps.iter().find(|s| s.name == step)?;
+    let entry = manifest.leaves().into_iter().find(|s| s.name == step)?;
+    let block = manifest.block_of(step).map(|b| b.name.clone());
     let rel = entry
         .sql
         .as_deref()
@@ -1181,7 +1317,7 @@ fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, St
         .or(entry.measure.as_deref())?;
     let abs = dir.join(rel);
     let text = std::fs::read_to_string(&abs).ok()?;
-    Some((PathBuf::from(rel), text))
+    Some((PathBuf::from(rel), text, block))
 }
 
 fn verified_step_file_in_dir(dir: &Path, rel_or_abs: &Path) -> Result<PathBuf, String> {
@@ -1237,9 +1373,27 @@ impl MeridianApp {
                 .is_some_and(|source| source.model_grid.is_some())
     }
 
+    /// The enclosing block name when `step` sits inside a block in the open Protocol.
+    ///
+    /// Reads from the in-memory `ProtocolReading` whenever it lists `step` (including `None` for
+    /// top-level steps), falling back to `arcform.yaml` when no reading is held yet.
+    pub(super) fn step_enclosing_block(&self, step: &str) -> Option<String> {
+        if let Some(reading) = self.protocol.doc.model.reading() {
+            if let Some(found) = reading.steps.iter().find(|s| s.name == step) {
+                return found.block.clone();
+            }
+        }
+        let dir = self.step_protocol_dir()?;
+        let text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
+        let manifest: arc::spec::Manifest = serde_yaml::from_str(&text).ok()?;
+        manifest.block_of(step).map(|b| b.name.clone())
+    }
+
     /// Whether `step`'s SQL may be edited and saved here.
     fn step_writable(&self, step: &str) -> bool {
-        self.step_sql_writable() && !self.model_writes_step(step)
+        self.step_sql_writable()
+            && !self.model_writes_step(step)
+            && self.step_enclosing_block(step).is_none()
     }
 
     /// Run `swap`, which replaces the window's document with one of the same Protocol by way of
@@ -1287,7 +1441,8 @@ impl MeridianApp {
         let Some(dir) = self.step_protocol_dir() else {
             return true;
         };
-        arc::spec::Manifest::load(&dir).is_ok_and(|m| m.steps.iter().all(|s| s.name != step))
+        arc::spec::Manifest::load(&dir)
+            .is_ok_and(|m| m.in_run_order().into_iter().all(|s| s.name != step))
     }
 
     /// Drop buffers and side-state for steps absent from both the Protocol
@@ -1525,12 +1680,25 @@ impl MeridianApp {
             .iter()
             .map(|t| (t.name.clone(), t.statement.clone()))
             .collect();
+        let manifest_blocks = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+            .ok()
+            .and_then(|text| serde_yaml::from_str::<arc::spec::Manifest>(&text).ok());
         for (step, buf) in &mut self.step_pane.buffers {
-            buf.writable = writable && !(over_a_model && crate::own_files::is_model_step(step));
+            let in_block = manifest_blocks
+                .as_ref()
+                .and_then(|m| m.block_of(step).map(|b| b.name.clone()));
+            buf.in_block = in_block;
+            buf.writable = writable
+                && !(over_a_model && crate::own_files::is_model_step(step))
+                && buf.in_block.is_none();
             if buf.dirty {
                 continue;
             }
-            if let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) {
+            if let Some((rel, disk, block)) = resolve_manifest_step_sql_path(&dir, step) {
+                buf.in_block = block;
+                buf.writable = writable
+                    && !(over_a_model && crate::own_files::is_model_step(step))
+                    && buf.in_block.is_none();
                 buf.path = Some(rel);
                 buf.saved = disk.clone();
                 buf.current = disk;
@@ -1557,7 +1725,62 @@ impl MeridianApp {
         }
     }
 
-    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
+    /// Whether `step` is a kept step, not yet saved, that holds no SQL: one
+    /// that runs an operator or a command.
+    fn is_kept_without_sql(&self, step: &str) -> bool {
+        self.charts
+            .doc
+            .typed_steps()
+            .iter()
+            .any(|t| t.name == step && t.holds_no_sql())
+    }
+
+    /// What the pane draws for `step` when it is a kept operator step, from
+    /// the step the window holds: its name and operator, its description, its
+    /// `with:` values in their order, and what it reads and writes. `None` for
+    /// a saved step, whose values arc describes.
+    fn kept_operator_summary(&self, step: &str) -> Option<KeptOperatorSummary> {
+        let typed = self
+            .charts
+            .doc
+            .typed_steps()
+            .iter()
+            .find(|t| t.name == step)?;
+        let operator = typed.operator.as_ref()?;
+        let mut lines = Vec::new();
+        if let Some(with) = operator.with.as_object() {
+            for (key, value) in with {
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                lines.push(format!("{key}: {value}"));
+            }
+        }
+        let names = |assets: &[crate::typed_sql::TypedAsset]| {
+            assets
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !operator.reads.is_empty() {
+            lines.push(format!("Reads: {}", names(&operator.reads)));
+        }
+        if !operator.produces.is_empty() {
+            lines.push(format!("Writes: {}", names(&operator.produces)));
+        }
+        Some(KeptOperatorSummary {
+            title: format!("{step} \u{b7} {}", operator.op_ref),
+            description: operator
+                .description
+                .clone()
+                .filter(|d| !d.trim().is_empty()),
+            lines,
+        })
+    }
+
+    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`. A
+    /// kept operator or command step is given no buffer.
     pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
         if !self.step_pane.buffers.contains_key(step) {
             let writable = self.step_writable(step);
@@ -1568,22 +1791,33 @@ impl MeridianApp {
                 .iter()
                 .find(|t| t.name == step)
             {
+                // A kept operator or command step holds no SQL, so it is given no
+                // buffer a Save could record as a SQL step under its name
+                // (`a_kept_command_step_opens_as_its_summary_with_no_sql_to_edit`,
+                // `a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+                if typed.holds_no_sql() {
+                    return None;
+                }
                 Some(StepSqlBuffer {
                     saved: typed.statement.clone(),
                     current: typed.statement.clone(),
                     dirty: false,
                     conflict_armed: false,
                     writable,
+                    in_block: None,
                     path: None,
                 })
             } else if let Some(dir) = self.step_protocol_dir() {
-                resolve_manifest_step_sql_path(&dir, step).map(|(rel, text)| StepSqlBuffer {
-                    saved: text.clone(),
-                    current: text,
-                    dirty: false,
-                    conflict_armed: false,
-                    writable,
-                    path: Some(rel),
+                resolve_manifest_step_sql_path(&dir, step).map(|(rel, text, in_block)| {
+                    StepSqlBuffer {
+                        saved: text.clone(),
+                        current: text,
+                        dirty: false,
+                        conflict_armed: false,
+                        writable: writable && in_block.is_none(),
+                        in_block,
+                        path: Some(rel),
+                    }
                 })
             } else {
                 None
@@ -1627,6 +1861,26 @@ impl MeridianApp {
         editor.cursor_byte = byte;
         editor.pending_cursor_byte = Some(byte);
         self.schedule_preview_ask(ctx, step, Duration::ZERO, Some(byte));
+    }
+
+    /// Refresh `StepPane`'s live preview after a Run parameter changes.
+    ///
+    /// While a previewable SQL, check, or measure step holds the canvas,
+    /// schedule a debounced preview immediately; otherwise drop
+    /// `last_step_drawn` so the next time `StepPane` is drawn it re-queries
+    /// with the updated values.
+    pub(super) fn refresh_step_preview_for_params(&mut self, ctx: &egui::Context) {
+        if let CanvasHolds::Step { step } = self.canvas_holds() {
+            let step = step.clone();
+            if !matches!(
+                self.protocol.doc.model.step_seam_kind(&step),
+                Some(SeamKind::Command | SeamKind::Opaque | SeamKind::Op { .. })
+            ) {
+                self.schedule_preview_ask(ctx, &step, EDIT_DEBOUNCE, None);
+            }
+        } else {
+            self.step_pane.hold_preview_until_drawn();
+        }
     }
 
     /// Force an immediate preview request bypassing debounce for `step`.
@@ -1824,13 +2078,11 @@ impl MeridianApp {
             self.step_pane.status = StepPreviewStatus::Pending;
         }
 
-        let last_run_params = self
-            .protocol
-            .doc
-            .model
-            .run()
-            .map_or(&[][..], |r| r.params.as_slice());
-        let params = load_step_preview_params(&dir, last_run_params);
+        let (last_run_params, last_run_param_sources) =
+            self.protocol.doc.model.run().map_or((&[][..], None), |r| {
+                (r.params.as_slice(), Some(&r.param_sources))
+            });
+        let params = load_step_preview_params(&dir, last_run_params, last_run_param_sources);
         let granted_paths = paths_a_preview_may_read(&dir);
         let req = WorkerRequest {
             seq: 0,
@@ -2053,6 +2305,7 @@ impl MeridianApp {
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
             self.protocol.doc.open_for_reload(inputs, false);
+            self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
             // left in front (the same test).
             self.step_sql_read = None;
@@ -2127,10 +2380,10 @@ impl MeridianApp {
         let Some(dir) = self.step_protocol_dir() else {
             return Err("No open Protocol folder".to_owned());
         };
-        let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) else {
+        let Some((rel, disk, in_block)) = resolve_manifest_step_sql_path(&dir, step) else {
             return Err(format!("Could not read SQL file for {step}"));
         };
-        let writable = self.step_writable(step);
+        let writable = self.step_writable(step) && in_block.is_none();
         self.step_pane.buffers.insert(
             step.to_owned(),
             StepSqlBuffer {
@@ -2139,6 +2392,7 @@ impl MeridianApp {
                 dirty: false,
                 conflict_armed: false,
                 writable,
+                in_block,
                 path: Some(rel),
             },
         );
@@ -2288,7 +2542,8 @@ impl MeridianApp {
         let is_sql_editable = matches!(
             seam_kind,
             Some(SeamKind::Sql { .. } | SeamKind::Check { .. } | SeamKind::Measure { .. })
-        ) || self.protocol.doc.model.is_typed(step);
+        ) || (self.protocol.doc.model.is_typed(step)
+            && !self.is_kept_without_sql(step));
         let is_op = matches!(seam_kind, Some(SeamKind::Op { .. }));
         let is_check = matches!(seam_kind, Some(SeamKind::Check { .. }));
         let is_measure = matches!(seam_kind, Some(SeamKind::Measure { .. }));
@@ -2397,10 +2652,21 @@ impl MeridianApp {
                 let model_writes = self
                     .model_writes_step(step)
                     .then_some(MODEL_WRITES_THIS_STEP);
+                let in_block_notice = self.step_pane.buffers.get(step).and_then(|buf| {
+                    let block = buf.in_block.as_deref()?;
+                    let file = buf
+                        .path
+                        .as_ref()
+                        .map_or_else(|| "its SQL file".to_string(), |p| p.display().to_string());
+                    Some(format!(
+                        "Read-only: {step} sits inside block {block}. Edit {file} directly."
+                    ))
+                });
                 if let Some(notice) = conflict_msg
                     .as_deref()
                     .or(save_err.as_deref())
                     .or(model_writes)
+                    .or(in_block_notice.as_deref())
                 {
                     let tone_ink = if conflict_msg.is_some() {
                         chrome::tone_colour(Tone::Warning, mode)
@@ -2422,6 +2688,25 @@ impl MeridianApp {
             }
 
             if let Some(buf) = self.step_pane.buffers.get_mut(step) {
+                let preview_facts = self
+                    .step_pane
+                    .last_valid
+                    .as_ref()
+                    .filter(|p| p.step.as_str() == step)
+                    .and_then(|p| p.band_facts.as_ref());
+                let doc_facts = self.charts.doc.column_facts();
+                let doc_table = self
+                    .charts
+                    .shelf
+                    .held_label
+                    .as_deref()
+                    .or_else(|| self.protocol.doc.model.source().map(|s| s.name.as_str()));
+                let col_marks = step_editor_column_marks(
+                    schema.as_ref(),
+                    preview_facts,
+                    doc_facts.as_ref(),
+                    doc_table,
+                );
                 let ed_state = self.step_pane.editor.entry(step.to_owned()).or_default();
                 let outcome = draw_step_sql_editor(
                     &mut top_ui,
@@ -2441,6 +2726,7 @@ impl MeridianApp {
                         schema: schema.as_ref(),
                         analysis: analysis.as_ref(),
                         completions_available: access == Access::Editable,
+                        column_marks: (!col_marks.is_empty()).then_some(&col_marks),
                     },
                 );
                 if outcome.run_requested {
@@ -2470,6 +2756,36 @@ impl MeridianApp {
                         .color(to_color32(sem.text.muted)),
                 );
             }
+        } else if let Some(kept) = self.kept_operator_summary(step) {
+            // A kept operator step is in no file yet, so arc has nothing to
+            // describe: the pane draws what the window holds of it
+            // (`a_kept_operator_step_opens_as_its_values_with_no_sql_to_edit`).
+            egui::ScrollArea::vertical()
+                .id_salt(("step-kept-op", step))
+                .auto_shrink([false, false])
+                .show(&mut top_ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&kept.title)
+                            .font(ui_font())
+                            .color(to_color32(sem.text.primary)),
+                    );
+                    if let Some(description) = &kept.description {
+                        ui.add_space(spacing::SPACE_2);
+                        ui.label(
+                            egui::RichText::new(description)
+                                .font(ui_font())
+                                .color(to_color32(sem.text.secondary)),
+                        );
+                    }
+                    ui.add_space(spacing::SPACE_2);
+                    for line in &kept.lines {
+                        ui.label(
+                            egui::RichText::new(line)
+                                .font(mono_font())
+                                .color(to_color32(sem.text.muted)),
+                        );
+                    }
+                });
         } else if is_op {
             egui::ScrollArea::vertical()
                 .id_salt(("step-op-values", step))
@@ -2992,6 +3308,16 @@ fn status_lead_text(
     }
 }
 
+/// A kept operator step as the pane draws it.
+struct KeptOperatorSummary {
+    /// The step's name and its operator reference.
+    title: String,
+    /// The step's description, when it has one.
+    description: Option<String>,
+    /// A line for each `with:` value, then what the step reads and writes.
+    lines: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3276,6 +3602,274 @@ mod tests {
         assert_eq!(
             missing_upstream_message(&["seed".to_owned()]),
             format!("Run seed first ({key}) to preview this step.")
+        );
+    }
+
+    #[test]
+    fn step_editor_column_marks_preserves_semantic_marks_and_isolates_tables() {
+        use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
+        use meridian_design::semantic::ColumnKind;
+
+        let schema = WarmSchema {
+            tables: vec![(
+                "events".to_owned(),
+                vec![
+                    ("city".to_owned(), "VARCHAR".to_owned()),
+                    ("recorded_on".to_owned(), "VARCHAR".to_owned()),
+                    ("latitude".to_owned(), "DOUBLE".to_owned()),
+                    ("longitude".to_owned(), "DOUBLE".to_owned()),
+                    ("casted_city".to_owned(), "VARCHAR".to_owned()),
+                ],
+            )],
+            functions: Vec::new(),
+        };
+
+        let make_profile = |name: &str, ty: &str, semantic: SemanticType| ColumnProfile {
+            name: name.to_owned(),
+            type_name: ty.to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 5,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic,
+            top: None,
+            moments: None,
+            temporal: None,
+            top_values: Vec::new(),
+            example: None,
+        };
+
+        // Plain preview profiles (no FineType labels) plus a cast column (`casted_city` -> INTEGER).
+        let preview_facts = ColumnBandFacts::new(&[
+            facts_of_column(&make_profile("city", "VARCHAR", SemanticType::NotAsked)),
+            facts_of_column(&make_profile(
+                "recorded_on",
+                "VARCHAR",
+                SemanticType::NotAsked,
+            )),
+            facts_of_column(&make_profile("latitude", "DOUBLE", SemanticType::NotAsked)),
+            facts_of_column(&make_profile("longitude", "DOUBLE", SemanticType::NotAsked)),
+            facts_of_column(&make_profile(
+                "casted_city",
+                "INTEGER",
+                SemanticType::NotAsked,
+            )),
+        ]);
+
+        // Document facts with rich FineType labels, coordinate pair, plus an unrelated column.
+        let mut lat_doc = facts_of_column(&make_profile(
+            "latitude",
+            "DOUBLE",
+            SemanticType::Unlabelled,
+        ));
+        lat_doc.coordinate = true;
+        let mut lon_doc = facts_of_column(&make_profile(
+            "longitude",
+            "DOUBLE",
+            SemanticType::Unlabelled,
+        ));
+        lon_doc.coordinate = true;
+        let doc_facts = ColumnBandFacts::new(&[
+            facts_of_column(&make_profile(
+                "city",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "geography.location.city".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&make_profile(
+                "recorded_on",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "datetime.date.iso".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&make_profile(
+                "casted_city",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "geography.location.city".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            lat_doc,
+            lon_doc,
+            facts_of_column(&make_profile(
+                "unrelated_other_table_col",
+                "DOUBLE",
+                SemanticType::Unlabelled,
+            )),
+        ]);
+
+        let marks = step_editor_column_marks(
+            Some(&schema),
+            Some(&preview_facts),
+            &doc_facts,
+            Some("events"),
+        );
+        assert_eq!(
+            marks.get("city").expect("city").kind,
+            Some(ColumnKind::Place)
+        );
+        assert_eq!(marks.get("city").expect("city").glyph.name(), "map-pin");
+        assert_eq!(
+            marks.get("recorded_on").expect("recorded_on").kind,
+            Some(ColumnKind::DateTime)
+        );
+        assert_eq!(
+            marks.get("latitude").expect("latitude").kind,
+            Some(ColumnKind::Place)
+        );
+        assert_eq!(
+            marks.get("latitude").expect("latitude").glyph.name(),
+            "current-location"
+        );
+        // Cast column keeps its preview INTEGER storage kind (Number), not Place.
+        assert_eq!(
+            marks.get("casted_city").expect("casted_city").kind,
+            Some(ColumnKind::Number)
+        );
+        // Unrelated table column is not injected when the step has its own schema/preview.
+        assert!(marks.get("unrelated_other_table_col").is_none());
+
+        // A join with same-named columns of different types keeps distinct per-table
+        // marks, and document facts from another table never overwrite an unrelated table.
+        let join_schema = WarmSchema {
+            tables: vec![
+                ("a".to_owned(), vec![("id".to_owned(), "BIGINT".to_owned())]),
+                (
+                    "b".to_owned(),
+                    vec![
+                        ("id".to_owned(), "VARCHAR".to_owned()),
+                        ("city".to_owned(), "VARCHAR".to_owned()),
+                    ],
+                ),
+            ],
+            functions: Vec::new(),
+        };
+        let join_marks =
+            step_editor_column_marks(Some(&join_schema), None, &doc_facts, Some("events"));
+        let join_sql =
+            "SELECT a.id AS left_id, b.id AS right_id, b.city FROM a JOIN b ON a.id = b.id";
+        let join_tokens = brightfield_engine::lex_sql(join_sql);
+        let hits: Vec<(&str, Option<ColumnKind>, &'static str)> = join_marks
+            .sql_column_tokens(join_sql, &join_tokens)
+            .into_iter()
+            .map(|(span, mark)| (&join_sql[span], mark.kind, mark.glyph.name()))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![
+                ("id", Some(ColumnKind::Number), "hash"),
+                ("id", Some(ColumnKind::Words), "letter-case"),
+                ("city", Some(ColumnKind::Words), "letter-case"),
+                ("id", Some(ColumnKind::Number), "hash"),
+                ("id", Some(ColumnKind::Words), "letter-case"),
+            ],
+            "a.id and b.id keep distinct kinds and b.city is not enriched by unrelated events doc_facts"
+        );
+        assert_eq!(
+            join_marks
+                .resolve_completion("id", Some("a"), Some("BIGINT"))
+                .expect("a.id completion")
+                .kind,
+            Some(ColumnKind::Number)
+        );
+        assert_eq!(
+            join_marks
+                .resolve_completion("id", Some("b"), Some("VARCHAR"))
+                .expect("b.id completion")
+                .kind,
+            Some(ColumnKind::Words)
+        );
+    }
+
+    #[test]
+    fn load_step_preview_params_overlays_given_values_and_uppercases_keys() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: regions\n\
+             engine: duckdb\n\
+             params:\n  \
+               region:\n    \
+                 default: north\n  \
+               env_only:\n    \
+                 default: fallback\n  \
+               required: {}\n\
+             steps:\n  \
+               - name: picked\n    \
+                 sql: models/picked.sql\n",
+        )
+        .expect("write manifest");
+        assert!(
+            crate::unknown_operator::load_manifest(dir.path()).is_ok(),
+            "test manifest must parse"
+        );
+
+        let last_run = vec![
+            ("region".to_owned(), "\"north\"".to_owned()),
+            ("env_only".to_owned(), "\"from-env\"".to_owned()),
+            ("required".to_owned(), "\"last-cli\"".to_owned()),
+        ];
+        let sources = BTreeMap::from([
+            ("region".to_owned(), "default".to_owned()),
+            ("env_only".to_owned(), "env".to_owned()),
+            ("required".to_owned(), "cli".to_owned()),
+        ]);
+
+        let initial = load_step_preview_params(dir.path(), &last_run, Some(&sources));
+        assert_eq!(initial.get("REGION").map(String::as_str), Some("north"));
+        assert_eq!(
+            initial.get("ENV_ONLY").map(String::as_str),
+            Some("from-env")
+        );
+        assert_eq!(
+            initial.get("REQUIRED").map(String::as_str),
+            Some("last-cli")
+        );
+
+        crate::run_params::give(dir.path(), "region", "south");
+        crate::run_params::give(dir.path(), "env_only", "typed");
+        let overlaid = load_step_preview_params(dir.path(), &last_run, Some(&sources));
+        assert_eq!(overlaid.get("REGION").map(String::as_str), Some("south"));
+        assert_eq!(overlaid.get("ENV_ONLY").map(String::as_str), Some("typed"));
+        assert_eq!(
+            overlaid.get("REQUIRED").map(String::as_str),
+            Some("last-cli")
+        );
+
+        // After a run with `--param region=south` (`cli`), clearing the field
+        // reverts the preview to the manifest default (`north`), while a value
+        // sourced from `.env` (`env`) remains in effect.
+        let after_cli_run = vec![
+            ("region".to_owned(), "\"south\"".to_owned()),
+            ("env_only".to_owned(), "\"from-env\"".to_owned()),
+            ("required".to_owned(), "\"last-cli\"".to_owned()),
+        ];
+        let cli_sources = BTreeMap::from([
+            ("region".to_owned(), "cli".to_owned()),
+            ("env_only".to_owned(), "env".to_owned()),
+            ("required".to_owned(), "cli".to_owned()),
+        ]);
+        crate::run_params::give(dir.path(), "region", "");
+        crate::run_params::give(dir.path(), "env_only", "");
+        let cleared = load_step_preview_params(dir.path(), &after_cli_run, Some(&cli_sources));
+        assert_eq!(cleared.get("REGION").map(String::as_str), Some("north"));
+        assert_eq!(
+            cleared.get("ENV_ONLY").map(String::as_str),
+            Some("from-env")
+        );
+        assert_eq!(
+            cleared.get("REQUIRED").map(String::as_str),
+            Some("last-cli")
         );
     }
 }

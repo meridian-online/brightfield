@@ -144,8 +144,8 @@ fn spans(scale: &Scale, selected: &Selected) -> Vec<(f64, f64)> {
 /// scale, or when a constraint cannot be placed on the scale it names. And
 /// `None` for a channel constrained by [`Selected::Categories`]: a set of
 /// discontiguous bands is not a rectangle to hit-test or drag, and the caller
-/// this exists for — the shell's move gesture — asks about a plot whose own
-/// binding is an interval, which is what keeps that variant off this path.
+/// this exists for — the shell's move gesture — hands over the brush's own
+/// clause and leaves out what a click on the same plot has chosen.
 #[must_use]
 pub fn committed_selection_rect(
     layout: &ChartLayout,

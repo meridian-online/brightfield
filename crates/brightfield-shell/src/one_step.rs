@@ -447,7 +447,7 @@ impl OneStepProtocol {
         if self.through_arc {
             return self.inputs_through_arc(typed);
         }
-        let (mut manifest, mut sources, mut generated, folder_refused) = self.declared()?;
+        let (manifest, mut sources, mut generated, folder_refused) = self.declared()?;
         let disk_sql: BTreeMap<String, String> = sources
             .iter()
             .filter_map(|(name, res)| res.as_ref().ok().map(|sql| (name.clone(), sql.clone())))
@@ -479,23 +479,10 @@ impl OneStepProtocol {
                 })
                 .steps;
             for step in typed {
-                if let Some(check) = &step.check {
-                    manifest.steps.push(check_manifest_step(
-                        &step.name,
-                        &check.risk,
-                        check.severity,
-                    )?);
-                    sources.insert(step.name.clone(), Ok(step.statement.clone()));
-                } else if let Some(op) = &step.operator {
-                    manifest.steps.push(operator_manifest_step(&step.name, op)?);
-                } else {
-                    manifest.steps.push(typed_manifest_step(&step.name)?);
-                    sources.insert(step.name.clone(), Ok(crate::typed_sql::lineage_model(step)));
-                }
                 steps.push(step.as_generated());
             }
         }
-        let mut inputs = crate::protocol::load_manifest(&manifest, &sources);
+        let mut inputs = crate::protocol::load_manifest_with_typed(&manifest, &sources, typed)?;
         // Spelled against the manifest's name, as the graph spells the table: this file's own
         // name, unless it is the grid copy in an own-files Protocol named otherwise.
         inputs.hold_table(format!(
@@ -673,7 +660,7 @@ impl OneStepProtocol {
     /// The asset id of the table this Protocol produces — the outline row the
     /// columns are listed under.
     ///
-    /// Spelled the way [`brightfield_protocol::graph::build_graph`] spells a
+    /// Spelled the way [`brightfield_protocol::graph::build_graph_from_reading`] spells a
     /// relation node, because that is the id the outline carries and a second
     /// derivation of it here would be a second thing to keep in step.
     #[must_use]
@@ -894,8 +881,10 @@ impl OneStepProtocol {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        if manifest.steps.len() == 1 {
-            let load = &manifest.steps[0];
+        // top level: a one-step Protocol has exactly one top-level SQL load step and no blocks.
+        if manifest.top_level_steps().len() == 1 && !manifest.top_level_steps()[0].is_block() {
+            // top level: inspects the lone top-level step checked above.
+            let load = &manifest.top_level_steps()[0];
             let same_load = data_file_of_load(load, dir)
                 .as_deref()
                 .is_some_and(same_file)
@@ -918,7 +907,9 @@ impl OneStepProtocol {
             }
             return Ok(SaveWrites::Both);
         }
-        let Some(load) = manifest.steps.first().filter(|_| manifest.steps.len() > 1) else {
+        // top level: checks whether a multi-step manifest begins with Brightfield's own load step.
+        let top = manifest.top_level_steps();
+        let Some(load) = top.first().filter(|_| top.len() > 1) else {
             return Ok(SaveWrites::Both);
         };
         match data_file_of_load(load, dir) {
@@ -1003,9 +994,13 @@ pub fn data_file_named_by(text: &str, dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let manifest = brightfield_protocol::parse_manifest_str(text).ok()?;
-    let [step] = manifest.steps.as_slice() else {
+    // top level: a one-step Protocol is recognised only when the manifest has a single non-block step.
+    let [step] = manifest.top_level_steps() else {
         return None;
     };
+    if step.is_block() {
+        return None;
+    }
     data_file_of_load(step, dir)
 }
 
@@ -1103,7 +1098,7 @@ fn manifest_yaml(name: &str, spelled: &str) -> String {
     let _ = writeln!(out, "    depends_on:");
     let _ = writeln!(out, "      - {}", yaml_quoted(spelled));
     let _ = writeln!(out, "    produces:");
-    let _ = writeln!(out, "      - {name}");
+    let _ = writeln!(out, "      - {}", name.to_lowercase());
     out
 }
 
@@ -1443,13 +1438,19 @@ mod tests {
         let manifest = brightfield_protocol::parse_manifest_str(&text)
             .expect("the spec this module writes has to load through arc's own gate");
         assert_eq!(manifest.name, "readings");
-        assert_eq!(manifest.steps.len(), 1);
-        assert_eq!(manifest.steps[0].sql.as_deref(), Some(MODEL_PATH));
+        assert_eq!(manifest.top_level_steps().len(), 1);
         assert_eq!(
-            manifest.steps[0].depends_on,
+            manifest.top_level_steps()[0].sql.as_deref(),
+            Some(MODEL_PATH)
+        );
+        assert_eq!(
+            manifest.top_level_steps()[0].depends_on,
             vec!["./readings.csv".to_string()]
         );
-        assert_eq!(manifest.steps[0].produces, vec!["readings".to_string()]);
+        assert_eq!(
+            manifest.top_level_steps()[0].produces,
+            vec!["readings".to_string()]
+        );
     }
 
     /// The file `depends_on:` names and the file the model reads are the SAME

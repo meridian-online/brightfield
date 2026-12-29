@@ -417,6 +417,36 @@ fn a_part_no_operation_starts_from_senses_nothing() {
     );
 }
 
+/// **The status band does not offer `?` while a field in place takes the typing.** The
+/// field is not an egui text field, so `?` typed there goes into the field and opens no
+/// sheet; the band's hint is gone while it is open and back once it closes.
+#[test]
+fn the_keys_hint_is_not_drawn_while_a_field_in_place_takes_the_typing() {
+    use brightfield_shell::window::KEYS_HINT_STATUS_ID;
+    let hinted = |win: &OpWindow| win.app.rail().drawn.contains(&KEYS_HINT_STATUS_ID);
+
+    let mut win = window(SAMPLE, &[&RENAME, &DERIVE]);
+    assert!(hinted(&win), "at rest the band does not name the key");
+    win.header("median_income", HeaderPart::Name, Gesture::DoubleClick);
+    assert_eq!(win.field_text().as_deref(), Some(""));
+    assert!(
+        !hinted(&win),
+        "the band offers `?` while the header's field takes the typing"
+    );
+    win.type_text("?");
+    assert_eq!(
+        win.field_text().as_deref(),
+        Some("?"),
+        "`?` did not go into the field"
+    );
+    win.key(egui::Key::Escape);
+    assert!(win.app.making().is_none(), "Escape left the field open");
+    assert!(
+        hinted(&win),
+        "the hint did not come back with the field shut"
+    );
+}
+
 #[test]
 fn a_field_in_place_takes_typing_tab_and_its_suggestions() {
     let mut win = window(SAMPLE, &[&RENAME, &DERIVE]);

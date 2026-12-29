@@ -6,7 +6,7 @@
 - layer: 3
   at: plot 1, color scale
   mosaic: pow 0 to 27
-  brightfield: linear 0 to 40
+  brightfield: linear 1 to 40
   cause: scale-options
 - layer: 3
   at: plot 2, y scale
@@ -36,5 +36,5 @@
 - layer: 3
   at: plot 4, color scale
   mosaic: pow 0 to 44
-  brightfield: linear 0 to 58
+  brightfield: linear 1 to 58
   cause: scale-options

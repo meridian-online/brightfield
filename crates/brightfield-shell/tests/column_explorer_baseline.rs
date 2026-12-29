@@ -250,7 +250,6 @@ fn capture(open: Open, mode: Mode, name: &str) -> image::RgbaImage {
     let whole = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (x, y, cw, ch) = (
         rail.min.x.round() as u32,
         rail.min.y.round() as u32,
@@ -263,25 +262,25 @@ fn capture(open: Open, mode: Mode, name: &str) -> image::RgbaImage {
 #[test]
 fn the_closed_list_light_baseline() {
     let image = capture(Open::Closed, Mode::Light, "column_explorer_closed_light");
-    egui_kittest::image_snapshot(&image, "column_explorer_closed_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_closed_light");
 }
 
 #[test]
 fn the_closed_list_dark_baseline() {
     let image = capture(Open::Closed, Mode::Dark, "column_explorer_closed_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_closed_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_closed_dark");
 }
 
 #[test]
 fn a_numeric_card_light_baseline() {
     let image = capture(Open::Numeric, Mode::Light, "column_explorer_numeric_light");
-    egui_kittest::image_snapshot(&image, "column_explorer_numeric_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_numeric_light");
 }
 
 #[test]
 fn a_numeric_card_dark_baseline() {
     let image = capture(Open::Numeric, Mode::Dark, "column_explorer_numeric_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_numeric_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_numeric_dark");
 }
 
 #[test]
@@ -291,13 +290,13 @@ fn a_temporal_card_light_baseline() {
         Mode::Light,
         "column_explorer_temporal_light",
     );
-    egui_kittest::image_snapshot(&image, "column_explorer_temporal_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_temporal_light");
 }
 
 #[test]
 fn a_temporal_card_dark_baseline() {
     let image = capture(Open::Temporal, Mode::Dark, "column_explorer_temporal_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_temporal_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_temporal_dark");
 }
 
 #[test]
@@ -307,7 +306,7 @@ fn a_categorical_card_light_baseline() {
         Mode::Light,
         "column_explorer_categorical_light",
     );
-    egui_kittest::image_snapshot(&image, "column_explorer_categorical_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_categorical_light");
 }
 
 #[test]
@@ -317,19 +316,19 @@ fn a_categorical_card_dark_baseline() {
         Mode::Dark,
         "column_explorer_categorical_dark",
     );
-    egui_kittest::image_snapshot(&image, "column_explorer_categorical_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_categorical_dark");
 }
 
 #[test]
 fn a_card_in_words_light_baseline() {
     let image = capture(Open::Words, Mode::Light, "column_explorer_words_light");
-    egui_kittest::image_snapshot(&image, "column_explorer_words_light");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_words_light");
 }
 
 #[test]
 fn a_card_in_words_dark_baseline() {
     let image = capture(Open::Words, Mode::Dark, "column_explorer_words_dark");
-    egui_kittest::image_snapshot(&image, "column_explorer_words_dark");
+    crate::support::gpu_jitter::image_snapshot(&image, "column_explorer_words_dark");
 }
 
 /// Write a mixed-type airports-style CSV for real-pixel capture verification:
@@ -370,13 +369,9 @@ fn blend_over(fg: meridian_design::colour::Rgba, bg: meridian_design::colour::Rg
 /// differs noticeably from `ground`, confirming real visual marks or glyphs
 /// were rasterised rather than a blank box.
 fn non_ground_pixels(image: &image::RgbaImage, rect: egui::Rect, ground: [u8; 3]) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x0 = (rect.min.x.floor().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y0 = (rect.min.y.floor().max(0.0) as u32).min(image.height());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x1 = (rect.max.x.ceil().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y1 = (rect.max.y.ceil().max(0.0) as u32).min(image.height());
     let mut count = 0;
     for y in y0..y1 {
@@ -397,13 +392,9 @@ fn non_ground_pixels(image: &image::RgbaImage, rect: egui::Rect, ground: [u8; 3]
 /// matches `target` within a small anti-aliasing tolerance, confirming the
 /// expected semantic bar or histogram ink rather than a hairline or border.
 fn matching_pixels(image: &image::RgbaImage, rect: egui::Rect, target: [u8; 3]) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x0 = (rect.min.x.floor().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y0 = (rect.min.y.floor().max(0.0) as u32).min(image.height());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x1 = (rect.max.x.ceil().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y1 = (rect.max.y.ceil().max(0.0) as u32).min(image.height());
     let mut count = 0;
     for y in y0..y1 {
@@ -428,7 +419,6 @@ fn matching_pixels(image: &image::RgbaImage, rect: egui::Rect, target: [u8; 3]) 
 #[test]
 fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_title() {
     use brightfield_shell::column_explorer::{VisualKind, ROW_HEIGHT};
-    use meridian_design::chrome::INK_LIGHT;
     use meridian_design::semantic;
 
     let (dir, csv) = mixed_explorer_fixture("airports_explorer.csv");
@@ -439,11 +429,14 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
 
     let sem = semantic(false);
     let shade = sem.column_shading;
-    let ground_rgb = blend_over(INK_LIGHT.page, INK_LIGHT.page);
-    let header_rgb = blend_over(sem.surfaces.header, sem.surfaces.header);
-    let numeric_hist_rgb = blend_over(shade.numeric_bar_stroke, INK_LIGHT.page);
-    let numeric_fill_rgb = blend_over(shade.numeric_bar_fill, INK_LIGHT.page);
-    let categorical_fill_rgb = blend_over(shade.categorical_bar_fill, INK_LIGHT.page);
+    // The rail and the pane's header band both stand on a sheet, so the
+    // ground under each is the sheet's raised tone.
+    let sheet = sem.surfaces.raised;
+    let ground_rgb = blend_over(sheet, sheet);
+    let header_rgb = blend_over(sheet, sheet);
+    let numeric_hist_rgb = blend_over(shade.numeric_bar_stroke, sheet);
+    let numeric_fill_rgb = blend_over(shade.numeric_bar_fill, sheet);
+    let categorical_fill_rgb = blend_over(shade.categorical_bar_fill, sheet);
 
     let measure = |size: (f32, f32)| {
         let boot = Boot::data_file(&csv.to_string_lossy()).expect("open fixture");

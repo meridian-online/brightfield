@@ -4,7 +4,8 @@ use duckdb::arrow::array::{Array, Float64Array, Int64Array, StringArray};
 use duckdb::Connection;
 
 use crate::error::EngineError;
-use brightfield_spec::ast::{Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{Mark, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::transform::channel_output;
 
 /// What one mark's query would have returned had it not been sampled.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -46,11 +47,38 @@ pub struct MarkFacts {
     /// the same way by the caller: no entry means the channel goes on being
     /// refused.
     pub band_categories: Vec<(String, Vec<String>)>,
+    /// The unsampled extent of each colour-bearing channel whose column is a
+    /// number, keyed as [`Self::categories`] is. A colour ramp runs between the
+    /// two ends of its rows, and a stepped scale is cut between them, so a
+    /// sample that drops an end row would move every colour.
+    ///
+    /// No entry means the extent was not measured, and the caller refuses to
+    /// draw a ramp the sampled rows feed.
+    pub ramp_extents: Vec<(String, NumberExtent)>,
     /// Every value of each column the mark is split into small multiples by,
     /// keyed `fx` or `fy` and in the column's own type, so they are named as the
     /// rows' values are: a sample that leaves out all of one value's rows would
     /// otherwise leave out its panel.
     pub facet_values: Vec<(String, duckdb::arrow::record_batch::RecordBatch)>,
+}
+
+/// The column `channel` is read from, quoted for SQL: the one it names, or the
+/// one a computed channel is returned under.
+fn channel_identifier(mark: &Mark, channel: &str) -> Option<String> {
+    channel_output(mark, channel)
+        .map(|output| format!("\"{}\"", output.column.replace('"', "\"\"")))
+}
+
+/// The ends of a number column over a mark's unsampled rows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberExtent {
+    /// The smallest value.
+    pub min: f64,
+    /// The largest value.
+    pub max: f64,
+    /// The smallest value above zero, where a logarithmic ramp starts. `None`
+    /// when the largest value is zero or below.
+    pub least_positive: Option<f64>,
 }
 
 /// The x and y channel column expressions of the mark at `index`, quoted for
@@ -64,8 +92,8 @@ pub(crate) fn positional_columns(spec: &Spec, index: usize) -> (Option<String>, 
         return (None, None);
     };
     let col = |key: &str| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::String(c))) => {
-            Some(format!("\"{}\"", c.replace('"', "\"\"")))
+        Some(ValueOrParamRef::Value(SpecValue::String(_) | SpecValue::Transform(_))) => {
+            channel_identifier(mark, key)
         }
         Some(ValueOrParamRef::Value(SpecValue::Bin { operand, .. })) => {
             Some(format!("\"{}\"", operand.name().replace('"', "\"\"")))
@@ -93,12 +121,7 @@ pub(crate) fn categorical_columns(spec: &Spec, index: usize) -> Vec<(String, Str
     };
     ["fill", "stroke"]
         .into_iter()
-        .filter_map(|key| match mark.options.get(key) {
-            Some(ValueOrParamRef::Value(v)) => v
-                .as_str()
-                .map(|c| (key.to_string(), format!("\"{}\"", c.replace('"', "\"\"")))),
-            _ => None,
-        })
+        .filter_map(|key| Some((key.to_string(), channel_identifier(mark, key)?)))
         .collect()
 }
 
@@ -122,12 +145,7 @@ pub(crate) fn band_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
     };
     ["x", "y", "x1", "y1", "x2", "y2", "size", "text"]
         .into_iter()
-        .filter_map(|key| match mark.options.get(key) {
-            Some(ValueOrParamRef::Value(v)) => v
-                .as_str()
-                .map(|c| (key.to_string(), format!("\"{}\"", c.replace('"', "\"\"")))),
-            _ => None,
-        })
+        .filter_map(|key| Some((key.to_string(), channel_identifier(mark, key)?)))
         .collect()
 }
 
@@ -177,6 +195,46 @@ pub(crate) fn read_categories(
         }
     }
     Ok(out)
+}
+
+/// The statement measuring a number column's [`NumberExtent`] over the rows of
+/// `unsampled`. A NaN has no place on a ramp and sorts above every number in
+/// DuckDB, so it is left out here as the renderer leaves it out. A boolean
+/// casts to 0 or 1 and is not a number column, so its rows are left out too.
+pub(crate) fn number_extent_sql(col: &str, unsampled: &str) -> String {
+    format!(
+        "SELECT min(\"__bf_v\") AS \"__bf_lo\", max(\"__bf_v\") AS \"__bf_hi\", \
+         min(\"__bf_v\") FILTER (WHERE \"__bf_v\" > 0) AS \"__bf_positive\" \
+         FROM (SELECT TRY_CAST({col} AS DOUBLE) AS \"__bf_v\" FROM ({unsampled}) AS __bf_ramp \
+         WHERE typeof({col}) <> 'BOOLEAN') \
+         AS __bf_numbers WHERE NOT isnan(\"__bf_v\")"
+    )
+}
+
+/// Run [`number_extent_sql`]'s statement. `None` when the column has no number
+/// in it, a date column's answer too, or when an end is infinite, since a ramp
+/// cannot run to it.
+pub(crate) fn read_number_extent(
+    conn: &Connection,
+    sql: &str,
+    mark_index: usize,
+) -> Result<Option<NumberExtent>, EngineError> {
+    let (min, max, least_positive): (Option<f64>, Option<f64>, Option<f64>) = conn
+        .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|cause| EngineError::QueryFailed {
+            mark_index,
+            mark_kind: "unsampled-ramp".to_string(),
+            sql: sql.to_string(),
+            cause,
+        })?;
+    Ok(min
+        .zip(max)
+        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+        .map(|(min, max)| NumberExtent {
+            min,
+            max,
+            least_positive,
+        }))
 }
 
 /// Run one split column's distinct-values query, keeping the column's type.
@@ -240,6 +298,7 @@ pub(crate) fn read_mark_facts(
         y_domain: if has_y { pair(1) } else { None },
         categories: Vec::new(),
         band_categories: Vec::new(),
+        ramp_extents: Vec::new(),
         facet_values: Vec::new(),
     })
 }

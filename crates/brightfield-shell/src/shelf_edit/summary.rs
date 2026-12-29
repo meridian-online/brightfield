@@ -20,6 +20,7 @@ use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
+use super::own::{retyped, unlabelled, with_labels_off};
 use super::{
     channel_key, classify_column, column_of, mark_cell_marks, marks_of, put_range_to_auto,
     reads_selection, take_out_rule_written, ColClass, RuleWritten, ShelfRefusal, PROJECTION_KEY,
@@ -100,20 +101,24 @@ pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Opti
         .map(|&i| marks[i])
         .find(|m| reads_selection(m))
         .or_else(|| ordinals.first().map(|&i| marks[i]))?;
+    let mark = &unlabelled(mark);
     let channel = channel_key(axis);
     if !mark_could_summarise(mark, channel) {
         return None;
     }
     let bar = kind.band_aggregate_axes().is_some();
+    let facets = brightfield_spec::layout::resolve_mark_facets(mark, plot);
+    let grouped_col =
+        |col: &str| column_of(mark, other(channel)) == Some(col) || facets.columns().contains(&col);
     if let Some((func, column)) = aggregate_of(mark, channel) {
-        return Some(AxisSummary {
+        return (!column.is_some_and(grouped_col)).then(|| AxisSummary {
             func: Some(func),
             column: column.map(str::to_string),
             bar,
         });
     }
     let column = column_of(mark, channel)?;
-    (column_of(mark, other(channel)) != Some(column)).then(|| AxisSummary {
+    (!grouped_col(column)).then(|| AxisSummary {
         func: None,
         column: Some(column.to_string()),
         bar,
@@ -136,7 +141,10 @@ fn other(channel: &str) -> &'static str {
 /// A range the file set for the old figures goes back to auto in the same list,
 /// and so do the tick format and title a generated tile wrote for the column
 /// when the axis comes to count: a count of prices is not in pounds. Both are
-/// the first layer's, so a summary changed on another layer leaves them.
+/// the first layer's, so a summary changed on another layer leaves them. A text
+/// mark's label is worked out again beside the figure: another column of numbers
+/// in `table` is summarised with it, and a label that is neither numbers nor the
+/// group says the figure.
 ///
 /// Where the row does not apply ([`axis_summary`]), and where a count of rows
 /// names no column to summarise, there are no edits.
@@ -146,6 +154,21 @@ fn other(channel: &str) -> &'static str {
 /// [`ShelfRefusal::Edit`] when `plot` names no plot or the layer has no mark.
 /// Either way `spec` is left as it was.
 pub fn put_summary(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    axis: PlotAxis,
+    func: Option<AggregateFunc>,
+    old: &RuleWritten,
+    table: &[ColumnProfile],
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    with_labels_off(spec, plot, table, |spec| {
+        summarise(spec, plot, layer_index, axis, func, old)
+    })
+}
+
+/// [`put_summary`] on a plot whose text marks have no label.
+fn summarise(
     spec: &mut Spec,
     plot: &ComponentPath,
     layer_index: usize,
@@ -167,7 +190,11 @@ pub fn put_summary(
         .filter(|&i| mark_could_summarise(marks[i], channel))
         .filter_map(|i| {
             let column = column_drawn(marks[i], channel)?;
-            (aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
+            let facets = brightfield_spec::layout::resolve_mark_facets(marks[i], target);
+            let collides = func.is_some_and(|f| f != AggregateFunc::Count)
+                && (column_of(marks[i], other(channel)) == Some(column)
+                    || facets.columns().contains(&column));
+            (!collides && aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
                 .then(|| write(plot, i, channel, func, column))
         })
         .collect();
@@ -358,8 +385,13 @@ pub(super) fn colour_follows(
         // The plot's colour keys set a stroke's scale as they set a fill's.
         let target =
             plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+        let diverging =
+            brightfield_spec::layout::resolve_colour_scale_diverging(target, &spec.params)
+                && brightfield_render::scene::colour_diverging_applies(
+                    &crate::shelf::coloured_marks_of(target, None),
+                );
         rest.extend(super::scale_leaves_column(
-            spec, plot, target, column, table,
+            spec, plot, target, column, table, diverging,
         ));
     }
     for (i, group) in named {
@@ -495,10 +527,7 @@ pub(super) fn undrawable(
     mark: &Mark,
     kind: MarkKind,
 ) -> Vec<ChartEdit> {
-    let retyped = Mark {
-        kind,
-        ..mark.clone()
-    };
+    let retyped = retyped(mark, kind);
     ["x", "y"]
         .into_iter()
         .filter_map(|channel| {

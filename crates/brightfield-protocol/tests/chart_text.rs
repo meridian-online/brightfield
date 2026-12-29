@@ -81,6 +81,109 @@ fn remove(plot: &str, key: &str) -> ChartEdit {
     }
 }
 
+/// Each selection on one axis goes to the other in its own line, whatever
+/// quotes and comment it has, and turning them again gives the text back.
+#[test]
+fn turning_the_selections_rewrites_each_one_in_place() {
+    let text = "\
+params:
+  picked: { select: crossfilter }
+data:
+  t: SELECT 1 AS a, 2 AS b
+plot:
+  - mark: barY
+    data: { from: t }
+    x: a
+    y: b
+  - select: toggleX # a click picks a bar
+    as: $picked
+  - { select: 'intervalY', as: $picked }
+  - select: toggle
+    channels: [x, fill] # and its colour
+    as: $picked
+  - select: highlight
+    by: $picked
+width: 300
+";
+    let turn = ChartEdit::TurnSelections {
+        plot: ComponentPath("root".to_string()),
+    };
+    let turned = write_all(text, std::slice::from_ref(&turn));
+    assert_eq!(
+        changed_lines(text, &turned),
+        [
+            (
+                Some("  - select: toggleX # a click picks a bar".to_string()),
+                Some("  - select: toggleY # a click picks a bar".to_string()),
+            ),
+            (
+                Some("  - { select: 'intervalY', as: $picked }".to_string()),
+                Some("  - { select: 'intervalX', as: $picked }".to_string()),
+            ),
+            (
+                Some("    channels: [x, fill] # and its colour".to_string()),
+                Some("    channels: [y, fill] # and its colour".to_string()),
+            ),
+        ]
+    );
+    assert_eq!(write_all(&turned, &[turn]), text);
+}
+
+/// A pan or zoom's selections and fields go with the axes, whether it is written
+/// in braces or a line for each key, and turning again gives the text back.
+#[test]
+fn turning_a_pan_takes_its_axes_options_with_it() {
+    let turn = ChartEdit::TurnSelections {
+        plot: ComponentPath("root".to_string()),
+    };
+    for (from, to) in [
+        (
+            "  - { select: panZoomY, y: $ys, yfield: b }",
+            "  - { select: panZoomX, x: $ys, xfield: b }",
+        ),
+        (
+            "  - select: panY\n    y: $ys # the shared range",
+            "  - select: panX\n    x: $ys # the shared range",
+        ),
+        (
+            "  - { select: panZoom, x: $xs, y: $ys }",
+            "  - { select: panZoom, x: $ys, y: $xs }",
+        ),
+    ] {
+        let chart = |pan: &str| {
+            format!(
+                "data:\n  t: SELECT 1 AS a, 2 AS b\nplot:\n  - mark: barY\n    \
+                 data: {{ from: t }}\n    x: a\n    y: b\n{pan}\nwidth: 300\n"
+            )
+        };
+        let turned = write_all(&chart(from), std::slice::from_ref(&turn));
+        assert_eq!(turned, chart(to));
+        assert_eq!(write_all(&turned, std::slice::from_ref(&turn)), chart(from));
+    }
+    // Where the key reads like the text around it, or is quoted, the item is
+    // still written, and read back as it was turned.
+    for (from, reads) in [
+        (
+            "  - { select: panZoomY, empty: true, y: $ys }",
+            "{ select: panZoomX, empty: true, x: $ys }",
+        ),
+        (
+            "  - select: panZoomY\n    # y: $ys is shared\n    'y': $ys\n    yfield: b",
+            "{ select: panZoomX, x: $ys, xfield: b }",
+        ),
+    ] {
+        let chart = format!(
+            "data:\n  t: SELECT 1 AS a, 2 AS b\nplot:\n  - mark: barY\n    \
+             data: {{ from: t }}\n    x: a\n    y: b\n{from}\nwidth: 300\n"
+        );
+        let turned = write_all(&chart, std::slice::from_ref(&turn));
+        let read: serde_yaml::Value = serde_yaml::from_str(&turned).expect("yaml");
+        let expected: serde_yaml::Value = serde_yaml::from_str(reads).expect("yaml");
+        assert_eq!(read["plot"][1], expected, "{turned}");
+        assert_eq!(read["width"], 300);
+    }
+}
+
 /// `text` with each of `edits` written into the text the one before it left,
 /// the way Save places the edits since the last Save.
 fn write_all(text: &str, edits: &[ChartEdit]) -> String {
@@ -502,6 +605,68 @@ width: 480
     );
 }
 
+/// **Appending a second-table mark on a plot with a trailing brush writes the
+/// new mark after the brush** and preserves comments on the existing items.
+#[test]
+fn appending_a_mark_after_an_interactor_keeps_the_interactor_in_place_and_preserves_comments() {
+    let source = "\
+# Sales over time
+params:
+  brush: { select: crossfilter }
+plot:
+  # Primary layer
+  - mark: dot
+    data: { from: sales }
+    x: month
+    y: revenue
+  # Brush on sales
+  - select: intervalX
+    as: $brush
+width: 480
+";
+    let plot = ComponentPath("root".to_string());
+    let mark = brightfield_spec::ast::Mark {
+        kind: MarkKind::Dot,
+        status: MarkKind::Dot.status(),
+        data: Some(brightfield_spec::ast::MarkData::From {
+            source: "targets".to_string(),
+            filter_by: None,
+            extras: Default::default(),
+        }),
+        options: Default::default(),
+    };
+    let edit = ChartEdit::InsertMark {
+        plot: plot.clone(),
+        mark_ordinal: 1,
+        mark: Box::new(mark),
+    };
+    let written = write_chart_edit(source, &edit).expect("appending mark succeeds");
+    assert!(
+        written.contains("# Sales over time")
+            && written.contains("# Primary layer")
+            && written.contains("# Brush on sales"),
+        "existing comments preserved:\n{written}"
+    );
+    let parsed = parse_spec(&written, Format::Yaml)
+        .expect("result parses")
+        .spec;
+    let mut expected = parse_spec(source, Format::Yaml)
+        .expect("source parses")
+        .spec;
+    edit::apply_for_fresh_load(&mut expected, &edit).expect("applies edit");
+    assert_eq!(parsed, expected, "text reads back as the edited spec");
+    let brightfield_spec::Component::Plot(p) = parsed.root.expect("root plot") else {
+        panic!("expected root plot");
+    };
+    assert!(
+        matches!(
+            p.items.get(1),
+            Some(brightfield_spec::Component::Interactor(_))
+        ) && matches!(p.items.get(2), Some(brightfield_spec::Component::Mark(_))),
+        "new mark lands after the existing brush:\n{written}"
+    );
+}
+
 /// **A mark taken out of a plot of two is written as that item gone**, the
 /// comment above it with it, and the comments on the items around it kept
 /// where they were; the text reads back as the edited spec.
@@ -725,6 +890,37 @@ fn a_short_array_of_numbers_is_written_on_one_line() {
         vec![(
             Some("    xDomain: [0, 10]   # the ends the analyst fixed".to_string()),
             Some("    xDomain: [-5, 100]   # the ends the analyst fixed".to_string()),
+        )]
+    );
+}
+
+/// A sort goes on one line in braces, with its limit where it has one, on a mark
+/// that lacks a sort and on one that carries one.
+#[test]
+fn a_sort_is_written_on_one_line() {
+    const BARS: &str = "data:\n  sales: { file: sales.parquet }\nplot:\n  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { sum: price }\nwidth: 300\n";
+    let sort = |descending, limit| ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "sort".to_string(),
+        value: SpecValue::Sort {
+            channel: "x".to_string(),
+            by: "y".to_string(),
+            descending,
+            limit,
+        },
+    };
+    let ranked = write_chart_edit(BARS, &sort(true, Some(10))).expect("the edit is written");
+    assert_eq!(
+        changed_lines(BARS, &ranked),
+        vec![(None, Some("    sort: { x: -y, limit: 10 }".to_string()))]
+    );
+    let smallest = write_chart_edit(&ranked, &sort(false, None)).expect("the edit is written");
+    assert_eq!(
+        changed_lines(&ranked, &smallest),
+        vec![(
+            Some("    sort: { x: -y, limit: 10 }".to_string()),
+            Some("    sort: { x: y }".to_string()),
         )]
     );
 }

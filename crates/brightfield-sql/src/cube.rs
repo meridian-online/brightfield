@@ -555,6 +555,10 @@ fn chain_ok(plan: &QueryPlan) -> bool {
             !predicate_has_param(predicate) && chain_ok(input)
         }
         QueryPlan::Projection { input, .. } | QueryPlan::Bin { input, .. } => chain_ok(input),
+        // A window reads rows the active clause would have left out.
+        QueryPlan::Compute {
+            input, windowed, ..
+        } => !windowed && chain_ok(input),
         _ => false,
     }
 }

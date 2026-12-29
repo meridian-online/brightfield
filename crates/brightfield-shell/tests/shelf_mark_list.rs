@@ -24,7 +24,8 @@ use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{
-    offer_marks, Binding, ListMark, MARK_QUERY_PLACEHOLDER, NOW_TAG, UNIMPLEMENTED_MARK_REASON,
+    offer_marks, Binding, ListMark, DRAWN_FROM_A_FILE_REASON, MARK_QUERY_PLACEHOLDER, NOW_TAG,
+    UNIMPLEMENTED_MARK_REASON,
 };
 use brightfield_shell::shelf_edit::put_mark;
 use brightfield_shell::startup::default_layout;
@@ -38,7 +39,7 @@ use brightfield_workbench::arrangement;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::PaneKey;
 
-fn col(name: &str, type_name: &str) -> ColumnProfile {
+pub fn col(name: &str, type_name: &str) -> ColumnProfile {
     ColumnProfile {
         name: name.to_string(),
         type_name: type_name.to_string(),
@@ -215,6 +216,34 @@ plot:
     }
 }
 
+/// A mark the shelf cannot set up is listed and cannot be picked, unless the
+/// chart is one already.
+#[test]
+fn a_mark_the_shelf_cannot_set_up_is_greyed_out() {
+    let table = [col("a", "DOUBLE"), col("b", "DOUBLE")];
+    let source = |mark: &str| {
+        format!("plot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    y: b\n")
+    };
+    let from_dot = offer_marks(&parse_plot(&source("dot")), &table);
+    for kind in [
+        MarkKind::WaffleY,
+        MarkKind::Vector,
+        MarkKind::Spike,
+        MarkKind::Hexagon,
+        MarkKind::Voronoi,
+        MarkKind::Hull,
+    ] {
+        assert_eq!(kind.status(), ImplStatus::Implemented);
+        assert_eq!(
+            find_mark(&from_dot, kind).reason.as_deref(),
+            Some(DRAWN_FROM_A_FILE_REASON),
+            "{kind}"
+        );
+    }
+    let from_vector = offer_marks(&parse_plot(&source("vector")), &table);
+    assert!(find_mark(&from_vector, MarkKind::Vector).available());
+}
+
 #[test]
 fn offer_marks_respects_projection_types_aggregates_bins_and_explicit_scales() {
     // 1. Projected point map: only dot is available (no geometry column for geo).
@@ -279,7 +308,6 @@ plot:
         MarkKind::DensityX,
         MarkKind::RegressionY,
         MarkKind::RuleX,
-        MarkKind::Text,
         MarkKind::RectY,
     ] {
         assert!(
@@ -317,7 +345,7 @@ plot:
     assert!(find_mark(&marks, MarkKind::BarX).available());
     assert!(!find_mark(&marks, MarkKind::BarY).available());
     assert!(find_mark(&marks, MarkKind::Dot).available());
-    assert!(!find_mark(&marks, MarkKind::Text).available());
+    assert!(find_mark(&marks, MarkKind::Text).available());
 
     // 5. Explicit continuous scale on x disables barY and cell.
     let log_x = parse_plot(
@@ -497,6 +525,7 @@ fn set_marks_preserves_cursor_mark_kind_across_reordering_while_searching() {
             x: Binding::Column("a".to_string()),
             y: Binding::Column("b".to_string()),
             colour: Binding::Unset,
+            own: None,
         },
         columns: Vec::new(),
     });

@@ -1,0 +1,385 @@
+{
+ "dot middle": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "160",
+    "cy": "95",
+    "r": "3"
+   }
+  }
+ ],
+ "dot top-left": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "40",
+    "cy": "20",
+    "r": "3"
+   }
+  }
+ ],
+ "dot top": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "160",
+    "cy": "20",
+    "r": "3"
+   }
+  }
+ ],
+ "dot top-right": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "280",
+    "cy": "20",
+    "r": "3"
+   }
+  }
+ ],
+ "dot right": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "280",
+    "cy": "95",
+    "r": "3"
+   }
+  }
+ ],
+ "dot bottom-right": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "280",
+    "cy": "170",
+    "r": "3"
+   }
+  }
+ ],
+ "dot bottom": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "160",
+    "cy": "170",
+    "r": "3"
+   }
+  }
+ ],
+ "dot bottom-left": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "40",
+    "cy": "170",
+    "r": "3"
+   }
+  }
+ ],
+ "dot left": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "40",
+    "cy": "95",
+    "r": "3"
+   }
+  }
+ ],
+ "text middle": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "y": "0.32em",
+    "transform": "translate(160,95)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text top-left": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "text-anchor": "start"
+   },
+   "attrs": {
+    "y": "0.71em",
+    "transform": "translate(40,20)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text top": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "y": "0.71em",
+    "transform": "translate(160,20)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text top-right": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "text-anchor": "end"
+   },
+   "attrs": {
+    "y": "0.71em",
+    "transform": "translate(280,20)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text right": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "text-anchor": "end"
+   },
+   "attrs": {
+    "y": "0.32em",
+    "transform": "translate(280,95)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text bottom-right": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "text-anchor": "end"
+   },
+   "attrs": {
+    "transform": "translate(280,170)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text bottom": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "transform": "translate(160,170)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text bottom-left": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "text-anchor": "start"
+   },
+   "attrs": {
+    "transform": "translate(40,170)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text left": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "text-anchor": "start"
+   },
+   "attrs": {
+    "y": "0.32em",
+    "transform": "translate(40,95)"
+   },
+   "text": "Label"
+  }
+ ],
+ "text lineAnchor top": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "transform": "translate(160,95)"
+   },
+   "text": "onetwo"
+  }
+ ],
+ "text lineAnchor middle": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "transform": "translate(160,95)"
+   },
+   "text": "onetwo"
+  }
+ ],
+ "text lineAnchor bottom": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "transform": "translate(160,95)"
+   },
+   "text": "onetwo"
+  }
+ ],
+ "text rotate": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text",
+    "transform": "translate(4,6)"
+   },
+   "attrs": {
+    "y": "0.32em",
+    "transform": "translate(160,95) rotate(-30)"
+   },
+   "text": "one"
+  }
+ ],
+ "textX": [
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "y": "0.32em",
+    "transform": "translate(88,95)"
+   },
+   "text": "2"
+  },
+  {
+   "tag": "text",
+   "group": {
+    "aria-label": "text"
+   },
+   "attrs": {
+    "y": "0.32em",
+    "transform": "translate(184,95)"
+   },
+   "text": "6"
+  }
+ ],
+ "dotX": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "88",
+    "cy": "95",
+    "r": "3"
+   }
+  },
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "184",
+    "cy": "95",
+    "r": "3"
+   }
+  }
+ ],
+ "dot rotate": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95) rotate(45)",
+    "d": "M0,-9.331L8.081,4.665L-8.081,4.665Z"
+   }
+  }
+ ]
+}

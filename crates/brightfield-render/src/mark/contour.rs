@@ -1,14 +1,15 @@
 //! Contour mark renderer (`contour` iso-lines over the shared KDE grid).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath};
+use kurbo::BezPath;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::ScaleSet;
 
-use super::density::build_kde_grid;
-use super::{constant_ink, HighlightState, MarkOpacity, MarkRenderer, LINE_STROKE_WIDTH};
+use super::density::{build_kde_grid_with_steps, kde_cell_steps};
+use super::{constant_ink, HighlightState, MarkRenderer, LINE_STROKE_WIDTH};
 
 /// Default iso-level count when the mark declares no `thresholds` (Mosaic's
 /// d3-contour-backed fixtures default to ~10 levels).
@@ -50,17 +51,21 @@ impl MarkRenderer for ContourRenderer {
         else {
             return;
         };
-        let Some(grid) = build_kde_grid(batch, x_col, y_col, self.bandwidth) else {
+        let cell_steps = kde_cell_steps(channel_map, scales);
+        let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
+        else {
             return;
         };
 
+        let written = channel_map.style().thresholds.map(|count| count as usize);
         let levels = crate::contour::iso_levels(
             grid.max_density,
-            self.thresholds.unwrap_or(DEFAULT_CONTOUR_LEVELS),
+            written
+                .or(self.thresholds)
+                .unwrap_or(DEFAULT_CONTOUR_LEVELS),
         );
-        let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let colour = opacity.apply_uniform(constant_ink(channel_map, scales.ink()));
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(LINE_STROKE_WIDTH));
+        let colour = constant_ink(channel_map, scales.ink());
         for level in levels {
             let lines = crate::contour::contour_polylines(
                 &grid.density,
@@ -81,7 +86,7 @@ impl MarkRenderer for ContourRenderer {
                 for p in points {
                     path.line_to(p);
                 }
-                scene.stroke(&stroke, Affine::IDENTITY, colour, None, &path);
+                paint.stroke(scene, 0, &path, colour);
             }
         }
     }

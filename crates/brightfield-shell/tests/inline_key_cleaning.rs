@@ -266,8 +266,10 @@ impl TestWin {
 }
 
 /// The notice that a folder opened stays up over the window's bottom-right
-/// corner for a few seconds, and takes any click that lands on it. However long
-/// the folder's name and path, it must leave the workbench's left column free.
+/// corner for a few seconds. Even though toasts cap their width with wrapping
+/// and let clicks pass through, keeping the notice short avoids visually
+/// covering the workbench's left column, and Quick Normalise still takes
+/// clicks while the notice is showing.
 #[test]
 fn quick_normalise_takes_a_click_while_the_opened_notice_is_up_for_a_long_folder_path() {
     let dir = fresh_dir("long-path")
@@ -349,13 +351,24 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
             .find(|(label, _)| label.contains(chip_name))
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("expected normalise chip {chip_name}"));
+        assert!(
+            chip_rect.height() > 8.0,
+            "chip {chip_name} must be in view, not clipped to {chip_rect:?}"
+        );
+        assert_eq!(
+            win.ctx.layer_id_at(chip_rect.center()),
+            Some(egui::LayerId::background()),
+            "nothing may cover chip {chip_name}"
+        );
         win.click(chip_rect.center());
+        // The verification badge is already up from the previous figures, so
+        // wait for the Changes bar to name the option that was just set.
         let settled = win.wait_until(Duration::from_secs(60), |app| {
             app.join_workbench_drawn()
-                .and_then(|d| d.verification_badge.as_deref())
-                .is_some()
+                .and_then(|d| d.changes_bar_text.as_deref())
+                .is_some_and(|t| t.contains(chip_name))
         });
-        assert!(settled, "profile updated after clicking {chip_name}");
+        assert!(settled, "the Changes bar names {chip_name} after its click");
     }
 
     // 2. `United States of America` does not begin `United States`, so it is no
@@ -456,7 +469,11 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
     win.frame(Vec::new());
 
     let manifest = arc::spec::Manifest::load(&proto_dir).expect("load manifest");
-    let step_names: Vec<&str> = manifest.steps.iter().map(|s| s.name.as_str()).collect();
+    let step_names: Vec<&str> = manifest
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     for expected in [
         "world_cities_clean_keys",
         "countries_clean_keys",
@@ -469,7 +486,7 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
     }
     for clean_name in ["world_cities_clean_keys", "countries_clean_keys"] {
         let step = manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == clean_name)
             .expect("clean step present");
@@ -486,7 +503,7 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
         );
     }
     let join_step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name == "world_cities_joined_countries")
         .expect("join step present");
@@ -841,7 +858,7 @@ fn committed_join_in_place_rewrite_schema_guard_and_undo_all() {
     let manifest_before = arc::spec::Manifest::load(&proto_dir).expect("manifest");
     let join_sql_path = proto_dir.join(
         manifest_before
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == step_name)
             .and_then(|s| s.sql.as_deref())
@@ -924,7 +941,7 @@ fn committed_join_in_place_rewrite_schema_guard_and_undo_all() {
     let manifest_clean = arc::spec::Manifest::load(&proto_dir).expect("manifest with clean steps");
     let left_clean_sql = proto_dir.join(
         manifest_clean
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == left_clean)
             .and_then(|s| s.sql.as_deref())
@@ -932,7 +949,7 @@ fn committed_join_in_place_rewrite_schema_guard_and_undo_all() {
     );
     let right_clean_sql = proto_dir.join(
         manifest_clean
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name == right_clean)
             .and_then(|s| s.sql.as_deref())
@@ -966,14 +983,14 @@ fn committed_join_in_place_rewrite_schema_guard_and_undo_all() {
     let manifest_after_undo = arc::spec::Manifest::load(&proto_dir).expect("manifest after undo");
     assert!(
         !manifest_after_undo
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name == left_clean),
         "Undo all must remove unshared {left_clean} from arcform.yaml"
     );
     assert!(
         !manifest_after_undo
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name == right_clean),
         "Undo all must remove unshared {right_clean} from arcform.yaml"

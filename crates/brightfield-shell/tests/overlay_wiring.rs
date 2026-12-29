@@ -142,6 +142,16 @@ fn press(key: egui::Key) -> egui::Event {
     }
 }
 
+fn press_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Opening and closing
 // ---------------------------------------------------------------------------
@@ -159,6 +169,153 @@ fn space_opens_the_palette_and_escape_closes_it() {
 
     win.key(egui::Key::Escape);
     assert_eq!(win.app.open_overlay(), None);
+}
+
+/// Pressing Space delivers both a key event and `Event::Text(" ")` in the
+/// same frame. The palette opens and draws in that frame, so its query line
+/// must start empty rather than with `" "`, both on first open and when
+/// reopened once the modal's layout size is cached.
+#[test]
+fn space_with_its_text_opens_the_palette_with_an_empty_query() {
+    for mut win in [Window::crosswalk(), Window::open(Boot::empty())] {
+        for attempt in 1..=2 {
+            win.run(vec![vec![
+                press(egui::Key::Space),
+                egui::Event::Text(" ".to_owned()),
+            ]]);
+            assert_eq!(
+                win.app.open_overlay(),
+                Some("palette"),
+                "attempt {attempt}: Space did not open the palette"
+            );
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some(""),
+                "attempt {attempt}: Space's text landed in the palette query"
+            );
+            // A character typed on the next frame still reaches the query line.
+            win.type_text("s");
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some("s"),
+                "attempt {attempt}: the palette query line did not take focus"
+            );
+            win.key(egui::Key::Escape);
+            assert_eq!(win.app.open_overlay(), None);
+        }
+    }
+}
+
+/// Pressing `?` delivers both a key event (with or without Shift) and
+/// `Event::Text("?")` in the same frame. The Keys sheet opens and draws in
+/// that frame, so its query line must start empty rather than filtered to
+/// `"?"`, both on first open and when reopened.
+#[test]
+fn question_mark_with_its_text_opens_the_help_sheet_with_an_empty_query() {
+    let variants = [
+        press(egui::Key::Questionmark),
+        press_with(egui::Key::Questionmark, egui::Modifiers::SHIFT),
+    ];
+    for mut win in [Window::crosswalk(), Window::open(Boot::empty())] {
+        for (i, key_event) in variants.iter().enumerate() {
+            win.run(vec![vec![
+                key_event.clone(),
+                egui::Event::Text("?".to_owned()),
+            ]]);
+            assert_eq!(
+                win.app.open_overlay(),
+                Some("help"),
+                "variant {i}: ? did not open the help sheet"
+            );
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some(""),
+                "variant {i}: ?'s text landed in the help sheet query"
+            );
+            win.type_text("s");
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some("s"),
+                "variant {i}: the help sheet query line did not take focus"
+            );
+            win.key(egui::Key::Escape);
+            assert_eq!(win.app.open_overlay(), None);
+        }
+    }
+}
+
+/// Opening the palette, help sheet or quick open through `MeridianApp::apply`
+/// in a frame carrying a bare key's `Event::Text` (such as Space activating a
+/// focused control) must not seed the newly opened picker's query line.
+#[test]
+fn apply_opening_a_picker_drops_the_frames_text() {
+    let mut win = Window::crosswalk();
+    for (verb, expected_overlay) in [
+        ("open-palette", "palette"),
+        ("open-help", "help"),
+        ("quick-open", "quick-open"),
+    ] {
+        for attempt in 1..=2 {
+            win.app.open_queue().ask_verb(verb);
+            win.run(vec![vec![egui::Event::Text(" ".to_owned())]]);
+            assert_eq!(
+                win.app.open_overlay(),
+                Some(expected_overlay),
+                "{verb} attempt {attempt} did not open {expected_overlay}"
+            );
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some(""),
+                "{verb} attempt {attempt}: the frame's text landed in the picker query"
+            );
+            win.key(egui::Key::Escape);
+            assert_eq!(win.app.open_overlay(), None);
+        }
+    }
+}
+
+/// Activating the front door's Keys button with Space while it holds focus
+/// delivers `Event::Text(" ")` in the same frame that opens the help sheet;
+/// the sheet's query line must still start empty.
+#[test]
+fn front_door_help_button_activated_by_space_starts_with_an_empty_query() {
+    let mut win = Window::open(Boot::empty());
+    win.settle();
+    let help_rect = win.app.front_door_help_rect().expect("Keys button drawn");
+
+    for attempt in 1..=2 {
+        // Tab until the front door's Keys button takes keyboard focus, then
+        // press Space with its Text(" ") in the same frame.
+        let mut focused = false;
+        for _ in 0..32 {
+            win.run(vec![vec![press(egui::Key::Tab)]]);
+            let focused_id = win.ctx.memory(|m| m.focused());
+            if focused_id
+                .and_then(|id| win.ctx.read_response(id))
+                .is_some_and(|r| r.rect == help_rect)
+            {
+                focused = true;
+                break;
+            }
+        }
+        assert!(
+            focused,
+            "attempt {attempt}: Tab never focused the front door's Keys button"
+        );
+
+        win.run(vec![vec![
+            press(egui::Key::Space),
+            egui::Event::Text(" ".to_owned()),
+        ]]);
+        assert_eq!(win.app.open_overlay(), Some("help"));
+        assert_eq!(
+            win.app.open_picker_query(),
+            Some(""),
+            "attempt {attempt}: Space's text landed in the help sheet query when activated from the front door button"
+        );
+        win.key(egui::Key::Escape);
+        assert_eq!(win.app.open_overlay(), None);
+    }
 }
 
 /// `?` opens the help sheet — on either view, because a reference sheet is
@@ -179,6 +336,37 @@ fn question_mark_opens_the_help_sheet_on_both_views() {
     assert_eq!(win.app.open_overlay(), Some("help"));
     win.key(egui::Key::Escape);
     assert_eq!(win.app.open_overlay(), None);
+}
+
+/// The sheet `?` opens is titled "Keys", and names each command it lists by the command's label,
+/// as a menu does, and none by its long name.
+#[test]
+fn the_keys_sheet_is_titled_keys_and_names_commands_by_their_labels() {
+    let mut win = scenes::data_file();
+    win.key(egui::Key::Questionmark);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("help"));
+    let texts: Vec<&str> = win.drawn.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        texts.contains(&brightfield_shell::window::KEYS_SHEET_TITLE),
+        "the sheet is not titled {:?}: {texts:?}",
+        brightfield_shell::window::KEYS_SHEET_TITLE
+    );
+    let registry = brightfield_keys::registry();
+    let by_label = registry
+        .iter()
+        .filter(|verb| texts.contains(&verb.label))
+        .count();
+    assert!(by_label >= 3, "the sheet drew {by_label} commands' labels");
+    let by_longname: Vec<&str> = registry
+        .iter()
+        .filter(|verb| verb.label != verb.longname && texts.contains(&verb.longname))
+        .map(|verb| verb.longname)
+        .collect();
+    assert!(
+        by_longname.is_empty(),
+        "the sheet names commands by their long names: {by_longname:?}"
+    );
 }
 
 /// `space` opens the palette over a chart too — the gate that
@@ -1138,13 +1326,23 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     let _ = std::fs::remove_dir_all(&dir);
                     return;
                 }
-                confirm_chart_verb(&mut win, verb);
+                win.key(egui::Key::Space);
+                assert_eq!(win.app.open_overlay(), Some("palette"));
                 win.settle();
+                win.type_text(verb);
+                win.key(egui::Key::Enter);
+                win.settle();
+                assert_ne!(
+                    win.app.open_overlay(),
+                    Some("palette"),
+                    "confirming {verb} did not close the palette"
+                );
                 let doc = win.app.chart_doc();
                 assert!(
                     doc.foot_asking().is_some()
                         || doc.making().is_some()
                         || doc.typed_steps().iter().any(|s| s.operation.is_some())
+                        || win.app.open_overlay() == Some("destination")
                         || win.app.operation_said().is_some(),
                     "{verb} started no operation and said nothing"
                 );
@@ -1188,6 +1386,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(
                     win.app.making_operator().is_some()
                         || win.app.spine_pick().is_some()
+                        || win.app.open_overlay() == Some("destination")
                         || win.app.operation_said().is_some(),
                     "{verb} started no operator and said nothing"
                 );
@@ -1324,16 +1523,22 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "untrust-protocol" => untrust_reopens_restricted,
         "quit" => quit_closes,
         "show-stored-values" => stored_values_show,
+        "copy-cell" | "copy-row" | "copy-column" | "copy-rows" => copy_reaches_the_clipboard,
+        "mark-row-selected" | "mark-row-flagged" | "mark-row-starred" => mark_goes_on_the_row,
+        "mark-rows-shown" | "show-marked-rows" => marks_list_opens,
+        "paste-table" => paste_asks_for_the_clipboard,
+        "open-protocol-versions" => protocol_versions_are_listed,
         "add-check" => add_check_opens_the_form,
         "derive-by-example" => derive_by_example_opens_the_form,
+        "add-command-step" => add_command_step_opens_the_form,
         _ => return None,
     })
 }
 
 /// **Each of the window's own verbs on the chart palette acts when chosen
 /// there**: the rails, the console and its tabs, the grid's stored values, the open places, the node's
-/// activities and New chart, quick open, and the Protocol's open, new, rename,
-/// untrust, Preferences and Quit. Each is chosen through the palette's keys on
+/// activities and New chart, the check, by-example and command forms, quick open, and the
+/// Protocol's open, new, rename, untrust, Preferences and Quit. Each is chosen through the palette's keys on
 /// a window where it has work, and the state it is documented to change is
 /// read. The verbs are the palette's own list, filtered to the ones
 /// [`window_verb_proof`] proves, and the count is held so a proof that stops
@@ -1346,12 +1551,75 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        27,
+        39,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
         window_verb_proof(verb).expect("filtered above")(verb);
     }
+}
+
+/// The rows on the canvas with the grid's cursor on a cell.
+fn on_a_grid_cell() -> scenes::Window {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, "show-grid"), None);
+    assert!(scenes::click_a_grid_cell(&mut win), "no cell took a click");
+    win
+}
+
+fn copy_reaches_the_clipboard(verb: &str) {
+    let mut win = on_a_grid_cell();
+    win.commands.clear();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyText(text) if !text.is_empty())),
+        "{verb} put nothing on the clipboard"
+    );
+}
+
+fn mark_goes_on_the_row(verb: &str) {
+    let mut win = on_a_grid_cell();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.chart_doc().row_marks().here().len(),
+        1,
+        "{verb} marked no row: {}",
+        win.said()
+    );
+}
+
+fn marks_list_opens(verb: &str) {
+    let mut win = on_a_grid_cell();
+    assert_eq!(choose_on_chart_palette(&mut win, "mark-row-flagged"), None);
+    assert_eq!(
+        choose_on_chart_palette(&mut win, verb),
+        Some("marks"),
+        "{verb} opened no list"
+    );
+}
+
+fn paste_asks_for_the_clipboard(verb: &str) {
+    let mut win = scenes::data_file();
+    win.viewport_commands.clear();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.viewport_commands
+            .contains(&egui::ViewportCommand::RequestPaste),
+        "{verb} did not ask for the clipboard"
+    );
+}
+
+fn protocol_versions_are_listed(verb: &str) {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    win.settle();
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL) && win.app.chart_doc().versions().lists_protocol(),
+        "{verb} did not list the Protocol's versions: {:?}",
+        win.app.chart_doc().versions().listing()
+    );
 }
 
 fn stored_values_show(verb: &str) {
@@ -1373,6 +1641,16 @@ fn add_check_opens_the_form(verb: &str) {
     assert!(
         win.app.making_check().is_some(),
         "{verb} did not open the check form in the inspector"
+    );
+}
+
+fn add_command_step_opens_the_form(verb: &str) {
+    let mut win = scenes::data_file();
+    assert!(win.app.making_command().is_none());
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.app.making_command().is_some(),
+        "{verb} did not open the command form in the inspector"
     );
 }
 
@@ -1619,20 +1897,6 @@ fn test_op_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String
     brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
 }
 
-static OVERLAY_TEST_PARQUET: brightfield_shell::operator_ui::OperatorUi =
-    brightfield_shell::operator_ui::OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
-        stage: brightfield_keys::ribbon::Stage::Publish,
-        icon: "download",
-        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
-        binding_specs: &[],
-        defaults: empty_test_op_defaults,
-        field_widget: None,
-        name_rule: test_op_name,
-    };
-
 static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
         op_name: "http_fetch",
@@ -1644,7 +1908,11 @@ static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
         binding_specs: &[],
         defaults: empty_test_op_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: test_op_name,
+        follow: None,
+        notes: None,
     };
 
 #[test]
@@ -1652,7 +1920,9 @@ fn operator_slot_availability_tracks_editable_protocol_and_trust() {
     use brightfield_keys::Availability;
     use brightfield_shell::operator_ui::{self, OperatorUi};
 
-    static SLOTS: [&OperatorUi; 2] = [&OVERLAY_TEST_PARQUET, &OVERLAY_TEST_FETCH];
+    // `parquet_export` is a built production Table-scoped slot; `http_fetch` is
+    // registered via `with_test_slots` to cover Protocol-scoped availability too.
+    static SLOTS: [&OperatorUi; 1] = [&OVERLAY_TEST_FETCH];
     operator_ui::with_test_slots(&SLOTS, || {
         // Standalone chart has no editable Protocol: both operator slots are unavailable
         // and name themselves by their catalogue titles.
@@ -1720,4 +1990,85 @@ fn operator_slot_availability_tracks_editable_protocol_and_trust() {
             "untrusted Protocol must refuse op-http-fetch with the trust sentence, not the generic EditableProtocol default"
         );
     });
+}
+
+/// A toast painted at the bottom-right corner lets pointer clicks pass through
+/// to the control beneath it: clicking on a live toast's drawn text lands on
+/// the underlying Columns row and opens its card while the toast is still
+/// showing.
+#[test]
+fn clicking_a_control_under_a_toast_lands_on_the_control() {
+    let csv =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut win = scenes::Window::open_with_runner(boot, None);
+    // Size the window so the Columns tab in the right rail extends behind the
+    // bottom-right corner where a toast paints.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 530.0));
+    win.settle();
+
+    // Trigger a real confirmation toast through the window.
+    win.choose(brightfield_shell::grid_copy::COPY_ROWS);
+    assert_eq!(
+        win.app.toasts().len(),
+        1,
+        "expected one live toast after copy-rows"
+    );
+
+    let (toast_rect, toast_text) = win
+        .drawn
+        .iter()
+        .find(|(_, text)| text.starts_with("Copied "))
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a drawn toast starting with 'Copied '; drew {:?}",
+                win.drawn
+            )
+        });
+
+    let (column, row_rect, overlap) = win
+        .app
+        .column_explorer_drawn()
+        .expect("Columns tab drew in the right rail")
+        .rows
+        .iter()
+        .find_map(|row| {
+            let overlap = row.rect.intersect(toast_rect);
+            (overlap.width() > 2.0 && overlap.height() > 2.0)
+                .then(|| (row.column.clone(), row.rect, overlap))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no Columns row overlapped toast {toast_text:?} at {toast_rect:?}; rows: {:?}",
+                win.app.column_explorer_drawn().map(|d| {
+                    d.rows
+                        .iter()
+                        .map(|r| (&r.column, r.rect))
+                        .collect::<Vec<_>>()
+                })
+            )
+        });
+    assert!(
+        !win.app.column_explorer_state().open.contains(&column),
+        "{column} started open before clicking"
+    );
+
+    let click_at = overlap.center();
+    assert!(
+        toast_rect.contains(click_at) && row_rect.contains(click_at),
+        "click point {click_at:?} must lie inside both toast {toast_rect:?} and row {row_rect:?}"
+    );
+    win.click(click_at);
+
+    assert_eq!(
+        win.app.toasts().len(),
+        1,
+        "the toast must still be alive when the click lands"
+    );
+    assert!(
+        win.app.column_explorer_state().open.contains(&column),
+        "clicking {click_at:?} through toast {toast_text:?} ({toast_rect:?}) did not open \
+         Columns row {column:?} ({row_rect:?})"
+    );
 }

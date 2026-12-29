@@ -234,14 +234,15 @@ impl Window {
             .join("; ")
     }
 
-    /// Open the YAML editor on the ledger rail, focus it, and click into its text.
+    /// Open the YAML editor on the ledger rail, focus it, and click into its text, leaving the
+    /// caret at the start of a line.
     fn click_into_the_editor(&mut self) {
-        let tab = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, 3)
-            .expect("the ledger rail drew its editor tab")
-            .center();
-        self.click(tab);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Editor,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         assert!(
             self.app
                 .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR)),
@@ -259,6 +260,11 @@ impl Window {
             self.ctx.memory(|m| m.focused()).is_some(),
             "the click gave the editor's text the keyboard"
         );
+        // To the start of the line the click landed on: a comment typed there stands on a
+        // line of its own, where one typed mid-line would cut a line of the chart in two and
+        // could leave text that is no chart, by where the editor happens to be drawn.
+        self.run(vec![press(egui::Key::Home, egui::Modifiers::NONE)]);
+        self.settle();
     }
 }
 
@@ -498,6 +504,7 @@ impl Window {
 
     /// Step back to the version the close kept, from the Versions panel.
     fn step_back_to_the_kept_version(&mut self) {
+        crate::support::harness::open_console(self, |w| &w.app, |w, e| w.run(e));
         let tab = self
             .app
             .rail_name_rect(LEDGER_RAIL, 2)
@@ -506,9 +513,13 @@ impl Window {
         self.click(tab);
         self.settle();
         let listing = self.app.chart_doc().versions().listing().clone();
+        let cursor = self.app.chart_doc().versions().cursor().map(str::to_owned);
         assert!(
             self.app.chart_doc_mut().move_version_cursor(true),
-            "the panel lists the version the close kept: {listing:?}"
+            "the panel lists the version the close kept, with its cursor on {cursor:?}: \
+             {listing:?}; the chart says {:?}; the window says {}",
+            self.app.chart_doc().chart_fault(),
+            self.said()
         );
         assert!(
             self.app.chart_doc_mut().step_back_to_cursor(),
@@ -1147,15 +1158,15 @@ fn a_second_cmd_s_keeps_the_made_with_and_the_recorded_steps() {
     let manifest = win.manifest();
     let steps: Vec<String> = brightfield_protocol::parse_manifest_str(&manifest)
         .expect("the manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     let first_steps: Vec<String> = brightfield_protocol::parse_manifest_str(&first)
         .expect("the first manifest parses")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert!(
         first_steps.iter().all(|s| steps.contains(s)),
@@ -1204,6 +1215,16 @@ fn cmd_s_on_a_protocol_opened_as_a_folder_of_two_tables() {
     };
     win.app.open_queue().push(OpenRequest::Path(dir));
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        win.settle();
+    }
     assert!(
         win.app.model_pane().is_some(),
         "two tables open the model: {}",
@@ -2421,7 +2442,7 @@ fn dropping_a_materialised_join_removes_its_unshared_step_from_manifest() {
 
     let manifest = arc::spec::Manifest::load(&win.dir()).expect("manifest loads after drop");
     assert!(
-        !manifest.steps.iter().any(|s| s.name == step_name),
+        !manifest.top_level_steps().iter().any(|s| s.name == step_name),
         "dropping a materialised join and confirming step removal must remove its unshared step {step_name} from arcform.yaml"
     );
 }

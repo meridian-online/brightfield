@@ -414,8 +414,8 @@ fn check_contents(
         refuse("report", report)?;
     }
     for step in manifest
-        .steps
-        .iter()
+        .in_run_order()
+        .into_iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)
         .chain(&manifest.hooks.on_failure)
@@ -426,6 +426,30 @@ fn check_contents(
             .flatten()
         {
             refuse(&format!("step {}", step.name), sql)?;
+        }
+        if let Some(file) = step.for_each.as_ref().and_then(|f| f.file.as_deref()) {
+            if !remote(file) {
+                refuse(&format!("block {}", step.name), file)?;
+            }
+        }
+        if let Some(file) = step.wait.as_ref().and_then(|w| w.r#for.file.as_deref()) {
+            if !remote(file) {
+                refuse(&format!("step {}", step.name), file)?;
+            }
+        }
+        if let Some(sql) = step.only_if.as_deref() {
+            for literal in file_literals(sql) {
+                if !remote(&literal) {
+                    refuse(&format!("block {}", step.name), &literal)?;
+                }
+            }
+        }
+        if let Some(sql) = step.wait.as_ref().and_then(|w| w.r#for.query.as_deref()) {
+            for literal in file_literals(sql) {
+                if !remote(&literal) {
+                    refuse(&format!("step {}", step.name), &literal)?;
+                }
+            }
         }
     }
     let sql_files: Vec<PathBuf> = plan

@@ -1,17 +1,23 @@
 //! Mark SQL emission, DuckDB execution, unsampled fact measurement, and primitive count estimates.
 
+use std::sync::Arc;
+
+use brightfield_spec::ast::Spec;
+use brightfield_spec::transform::is_computed_column;
 use brightfield_sql::bar_sums::BarSumPass;
 use brightfield_sql::binding::{EmittedQuery, ParamValues};
-use brightfield_sql::emit::emit_query_keyed;
+use brightfield_sql::emit::{emit_query_keyed, without_filter_by};
 use brightfield_sql::ir::{SampleRate, SelectionPredicate};
 use brightfield_sql::passes::Pass;
+use duckdb::arrow::compute::cast;
 use duckdb::arrow::datatypes::SchemaRef;
+use duckdb::arrow::datatypes::{DataType, Schema, TimeUnit};
 use duckdb::arrow::record_batch::RecordBatch;
 
 use crate::error::EngineError;
 use crate::facts::{
-    band_columns, categorical_columns, facet_columns, positional_columns, read_categories,
-    read_facet_values, read_mark_facts, MarkFacts,
+    band_columns, categorical_columns, facet_columns, number_extent_sql, positional_columns,
+    read_categories, read_facet_values, read_mark_facts, read_number_extent, MarkFacts,
 };
 
 use super::load::error_is_network_shaped;
@@ -86,6 +92,33 @@ impl Session {
         self.execute_emitted(index, &mark_kind, &emitted)
     }
 
+    /// The rows the mark at `index` would draw if its `filterBy` were not
+    /// written, under the parameters and the zoom in force. `None` when the
+    /// mark names no selection, or the selection leaves its query as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_mark`].
+    pub fn execute_mark_unselected(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<Vec<RecordBatch>, EngineError>> {
+        let spec = without_filter_by(&self.spec, index)?;
+        let params = (!self.param_state.is_empty()).then_some(&self.param_state);
+        let emitted = match self.emit_for_mark_in(&spec, index, params, None) {
+            Ok(emitted) => emitted,
+            Err(e) => return Some(Err(e)),
+        };
+        if self
+            .emitted_sql_for_mark(index)
+            .is_ok_and(|sql| sql == emitted.sql)
+        {
+            return None;
+        }
+        let mark_kind = self.mark_kind_at(index);
+        Some(self.execute_emitted_unrecorded(index, &mark_kind, &emitted))
+    }
+
     /// The Arrow schema this mark's own draw query reports, without needing a
     /// single matching row: DuckDB's `Arrow::get_schema` reads the prepared
     /// statement's own result columns, so this is exact even when [`Self::execute_mark`]
@@ -124,14 +157,8 @@ impl Session {
         };
         let emitted = self.emit_for_mark(index, params, selections_ref)?;
         let mark_kind = self.mark_kind_at(index);
-        let mut stmt = self
-            .conn
-            .prepare(&emitted.sql)
-            .map_err(|e| self.classify_query_failure(index, &mark_kind, emitted.sql.clone(), e))?;
-        let arrow = stmt
-            .query_arrow(duckdb::params![])
-            .map_err(|e| self.classify_query_failure(index, &mark_kind, emitted.sql.clone(), e))?;
-        Ok(arrow.get_schema())
+        crate::query_arrow_schema(&self.conn, &emitted.sql)
+            .map_err(|e| self.classify_query_failure(index, &mark_kind, emitted.sql.clone(), e))
     }
 
     /// The one emit site every chart execution path goes through, so a re-query
@@ -148,6 +175,19 @@ impl Session {
         params: Option<&ParamValues>,
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, EngineError> {
+        self.emit_for_mark_in(&self.spec, index, params, selections)
+    }
+
+    /// [`Self::emit_for_mark`] over `spec`, which is the session's own but for
+    /// what a mark is filtered by.
+    fn emit_for_mark_in(
+        &self,
+        spec: &Spec,
+        index: usize,
+        params: Option<&ParamValues>,
+        selections: Option<&[SelectionPredicate]>,
+    ) -> Result<EmittedQuery, EngineError> {
+        self.require_extensions(index)?;
         let mut passes = self.navigation_passes(index);
         let mut sample = self.sample;
         if self.sums_bar_rows(index, params)? {
@@ -157,27 +197,28 @@ impl Session {
             }
         }
         emit_query_keyed(
-            &self.spec,
+            spec,
             index,
             params,
             selections,
             &passes,
             sample,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .map_err(|cause| EngineError::EmitFailed { cause })
     }
 
-    /// The pass that adds up the rows of the bar at `index`, or `None` when
-    /// the mark is not a bar that stacks its rows.
+    /// The pass that adds up the rows of the bar or area at `index`, or `None`
+    /// when the mark does not stack its rows.
     fn bar_sum_pass(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumPass> {
         let marks = brightfield_sql::emit::collect_marks(&self.spec);
         let facets = brightfield_sql::emit::enclosing_plot_facets(&self.spec, index);
         BarSumPass::for_mark(marks.get(index)?, params, &facets)
     }
 
-    /// Whether the bar at `index` has its rows added up in SQL, rather than
-    /// drawn one by one or sampled.
+    /// Whether the bar or area at `index` has its rows added up in SQL, rather
+    /// than drawn one by one or sampled. What holds for a bar here holds for the
+    /// places along an area whose series stack.
     ///
     /// A stacked bar ends at the total of its rows, so a bar over one row in
     /// sixteen ends at about a sixteenth of it, and nothing on the chart says
@@ -235,7 +276,7 @@ impl Session {
                 None,
                 passes,
                 None,
-                &self.geometry_keys,
+                &self.source_facts,
             )
         };
         let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
@@ -267,7 +308,7 @@ impl Session {
                     return Err(self.classify_query_failure(index, &mark_kind, sql, e));
                 }
                 Err(e) => {
-                    eprintln!("warning: cannot add up the rows of bar mark {index}: {e}");
+                    eprintln!("warning: cannot add up the rows of mark {index}: {e}");
                     None
                 }
             };
@@ -325,7 +366,36 @@ impl Session {
     /// # Errors
     /// Returns the DuckDB error if the facts query fails.
     pub fn unsampled_mark_facts(&mut self, index: usize) -> Option<Result<MarkFacts, EngineError>> {
+        self.measure_mark_facts(index, None)
+    }
+
+    /// [`Self::unsampled_mark_facts`] for the rows
+    /// [`Self::execute_mark_unselected`] draws a sample of. `None` when the
+    /// mark names no selection, and where that one answers `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsampled_mark_facts`].
+    pub fn unselected_mark_facts(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<MarkFacts, EngineError>> {
         self.sample?;
+        let spec = without_filter_by(&self.spec, index)?;
+        self.measure_mark_facts(index, Some(&spec))
+    }
+
+    /// The facts of the mark at `index`: under its selection, or over
+    /// `unselected`, the session's spec with that mark's `filterBy` taken off.
+    /// The two answers are kept apart, so a chart its selection has emptied
+    /// asks for neither again as it is redrawn.
+    fn measure_mark_facts(
+        &mut self,
+        index: usize,
+        unselected: Option<&Spec>,
+    ) -> Option<Result<MarkFacts, EngineError>> {
+        self.sample?;
+        let kept_as = (index, unselected.is_some());
         let params = if self.param_state.is_empty() {
             None
         } else {
@@ -338,53 +408,69 @@ impl Session {
             Ok(false) => {}
             Err(e) => return Some(Err(e)),
         }
-        let selections = self.selection_predicates_for_emit();
-        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
-            None
-        } else {
-            Some(selections.as_slice())
+        // A mark without its selection is asked for as
+        // [`Self::execute_mark_unselected`] asks, passing no selection. A
+        // `highlight` would otherwise write the live one into the statement,
+        // and each move of a brush would measure the same rows again
+        // (`a_moving_brush_does_not_re_measure_the_facts_without_it`).
+        let selections = match unselected {
+            Some(_) => Vec::new(),
+            None => self.selection_predicates_for_emit(),
         };
+        let selections_ref = (!selections.is_empty()).then_some(selections.as_slice());
         // Emitted with NO rate: this is the picture the sample is a sample OF.
         // The navigation passes are carried on BOTH sides of the comparison
         // below — the question is whether the RATE reached this mark, and a
         // navigated plot whose extent appeared on only one side would answer it
         // by accident.
         let nav = self.navigation_passes(index);
+        let spec = unselected.unwrap_or(&self.spec);
         let unsampled = match emit_query_keyed(
-            &self.spec,
+            spec,
             index,
             params,
             selections_ref,
             &nav,
             None,
-            &self.geometry_keys,
+            &self.source_facts,
         ) {
             Ok(eq) => eq,
             Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
         };
         // Did the rate reach this mark at all? Same emitter, same passes, one
         // with the rate and one without.
-        match self.emit_for_mark(index, params, selections_ref) {
+        match self.emit_for_mark_in(spec, index, params, selections_ref) {
             Ok(sampled) if sampled.sql == unsampled.sql => return None,
             Ok(_) => {}
             Err(e) => return Some(Err(e)),
         }
-        // Already measured over this exact statement. The lookup sits AFTER the
-        // rate comparison above rather than before it, so a mark the rate stops
-        // reaching still returns `None` from the one place that decides it —
-        // an entry left over from when the mark was sampled cannot answer for a
-        // mark that no longer is.
-        if let Some((_, facts)) = self
-            .facts_cache
-            .get(&index)
-            .filter(|(statement, _)| *statement == unsampled.sql)
-        {
-            return Some(Ok(facts.clone()));
-        }
         let (x_col, y_col) = positional_columns(&self.spec, index);
+        // An area whose series stack reaches their totals, not its rows' values.
+        // Rows with no place are not drawn, so they are no part of a total.
+        let stacked = brightfield_sql::emit::collect_marks(&self.spec)
+            .get(index)
+            .and_then(|mark| brightfield_spec::analysis::stacked_area(mark, params))
+            .map(|area| usize::from(area.value_key == "y"));
         let mut projections = vec!["count(*) AS \"__bf_rows\"".to_string()];
         for (i, col) in [&x_col, &y_col].into_iter().enumerate() {
-            if let Some(col) = col {
+            let place = if i == 0 { &y_col } else { &x_col };
+            if let (Some(value), Some(place), true) = (col, place, stacked == Some(i)) {
+                let keys: String = facet_columns(&self.spec, index)
+                    .into_iter()
+                    .map(|(_, facet)| format!(", {facet}"))
+                    .collect();
+                let totals = format!(
+                    "(SELECT sum(__bf_v) FILTER (WHERE isfinite(__bf_v)) AS total FROM \
+                     (SELECT *, TRY_CAST({value} AS DOUBLE) AS __bf_v FROM ({}) AS __bf_stack \
+                      WHERE {place} IS NOT NULL) \
+                     GROUP BY {place}{keys}, __bf_v < 0)",
+                    unsampled.sql
+                );
+                projections.push(format!(
+                    "(SELECT min(total) FROM {totals}) AS \"__bf_lo{i}\", \
+                     (SELECT max(total) FROM {totals}) AS \"__bf_hi{i}\""
+                ));
+            } else if let Some(col) = col {
                 // TRY_CAST, not CAST: a categorical positional column is a
                 // perfectly ordinary thing to plot, and its min/max are not
                 // numbers. Nulls here mean "no continuous domain to restore",
@@ -400,6 +486,19 @@ impl Session {
             projections.join(", "),
             unsampled.sql
         );
+        // Already measured by this exact statement, which holds the mark's own and
+        // says whether its values are measured as totals. The lookup sits AFTER the
+        // rate comparison above rather than before it, so a mark the rate stops
+        // reaching still returns `None` from the one place that decides it —
+        // an entry left over from when the mark was sampled cannot answer for a
+        // mark that no longer is.
+        if let Some((_, facts)) = self
+            .facts_cache
+            .get(&kept_as)
+            .filter(|(statement, _)| *statement == sql)
+        {
+            return Some(Ok(facts.clone()));
+        }
         self.preagg.log_sql(&sql);
         self.record_scan(&sql);
         let mut out =
@@ -422,9 +521,10 @@ impl Session {
         // `typeof(...) = 'VARCHAR'` is a filter rather than a guard around the
         // query: a non-string column yields no rows, which is exactly "no
         // categorical domain to restore" and needs no separate probe. A numeric
-        // colour column therefore costs one empty scan and supplies nothing,
-        // which is the right answer — a list of categories puts nothing back
-        // for a scale that is not built from one.
+        // colour column is not built from a list of categories but runs between
+        // the ends of its rows, so the empty answer is what asks for those
+        // ends. Asked second, the extent costs a string column no scan and a
+        // literal colour no second warning.
         for (channel, col) in categorical_columns(&self.spec, index) {
             let sql = format!(
                 "SELECT DISTINCT {col} AS \"__bf_cat\" FROM ({}) AS __bf_cats \
@@ -435,7 +535,18 @@ impl Session {
             self.record_scan(&sql);
             match read_categories(&self.conn, &sql, index) {
                 Ok(cats) if !cats.is_empty() => out.categories.push((channel, cats)),
-                Ok(_) => {}
+                Ok(_) => {
+                    let sql = number_extent_sql(&col, &unsampled.sql);
+                    self.preagg.log_sql(&sql);
+                    self.record_scan(&sql);
+                    match read_number_extent(&self.conn, &sql, index) {
+                        Ok(Some(extent)) => out.ramp_extents.push((channel, extent)),
+                        Ok(None) => {}
+                        Err(e) => {
+                            eprintln!("warning: unsampled colour extent for mark {index}: {e}");
+                        }
+                    }
+                }
                 Err(e) => eprintln!("warning: unsampled categories for mark {index}: {e}"),
             }
         }
@@ -505,7 +616,7 @@ impl Session {
         // the fact set is cached with that gap in it. That is the same answer
         // the next call would compute, and re-running a statement DuckDB has
         // just refused would spend the whole measurement to arrive back here.
-        self.facts_cache.insert(index, (unsampled.sql, out.clone()));
+        self.facts_cache.insert(kept_as, (sql, out.clone()));
         Some(Ok(out))
     }
 
@@ -585,7 +696,7 @@ impl Session {
                     selections_ref,
                     &nav,
                     rate,
-                    &self.geometry_keys,
+                    &self.source_facts,
                 )
                 .map_err(|cause| EngineError::EmitFailed { cause })
             };
@@ -684,10 +795,8 @@ impl Session {
             self.sql_cache.duckdb_execute_count += 1;
             self.preagg.log_sql(&cube_sql);
             self.record_scan(&cube_sql);
-            let served = self.conn.prepare(&cube_sql).and_then(|mut stmt| {
-                let arrow = stmt.query_arrow(duckdb::params![])?;
-                Ok(arrow.collect::<Vec<_>>())
-            });
+            let served = crate::query_arrow_batches(&self.conn, &cube_sql)
+                .map(|(_, batches)| batches.into_iter().map(drawable).collect::<Vec<_>>());
             match served {
                 Ok(batches) => {
                     self.preagg.stats.cube_hits += 1;
@@ -711,13 +820,8 @@ impl Session {
         self.sql_cache.duckdb_execute_count += 1;
         self.preagg.log_sql(&sql);
         self.record_scan(&sql);
-        let batches = self
-            .conn
-            .prepare(&sql)
-            .and_then(|mut stmt| {
-                let arrow = stmt.query_arrow(duckdb::params![])?;
-                Ok(arrow.collect::<Vec<_>>())
-            })
+        let batches = crate::query_arrow_batches(&self.conn, &sql)
+            .map(|(_, batches)| batches.into_iter().map(drawable).collect::<Vec<_>>())
             .map_err(|e| self.classify_query_failure(mark_index, mark_kind, sql.clone(), e))?;
 
         self.sql_cache.insert(sql, batches.clone());
@@ -725,6 +829,58 @@ impl Session {
             self.record_mark_query_ms(mark_index, started.elapsed().as_secs_f64() * 1000.0);
         }
         Ok(batches)
+    }
+}
+
+/// `batch` with each calculated column in a type the renderer draws. A column
+/// of the source keeps its own; an expression may give any type DuckDB has, and
+/// the ones that differ only in width are cast to the widest here. One that
+/// does not cast is left as it is.
+fn drawable(batch: RecordBatch) -> RecordBatch {
+    let schema = batch.schema();
+    let mut changed = false;
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    let mut columns = Vec::with_capacity(schema.fields().len());
+    for (field, column) in schema.fields().iter().zip(batch.columns()) {
+        let wider = if is_calculated(field.name()) {
+            drawn_type(field.data_type())
+        } else {
+            None
+        };
+        match wider.and_then(|to| cast(column, &to).ok().map(|cast| (to, cast))) {
+            Some((to, cast)) => {
+                changed = true;
+                fields.push(Arc::new(field.as_ref().clone().with_data_type(to)));
+                columns.push(cast);
+            }
+            None => {
+                fields.push(field.clone());
+                columns.push(column.clone());
+            }
+        }
+    }
+    if !changed {
+        return batch;
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap_or(batch)
+}
+
+fn is_calculated(column: &str) -> bool {
+    is_computed_column(column) || column.starts_with("__bf_bin_")
+}
+
+/// The type a calculated column of type `kind` is drawn from, when it is not
+/// `kind` itself.
+fn drawn_type(kind: &DataType) -> Option<DataType> {
+    match kind {
+        DataType::Float16 | DataType::Float32 | DataType::UInt64 => Some(DataType::Float64),
+        DataType::Int8 | DataType::UInt8 | DataType::UInt16 | DataType::UInt32 => {
+            Some(DataType::Int64)
+        }
+        DataType::Timestamp(unit, zone) if *unit != TimeUnit::Microsecond => {
+            Some(DataType::Timestamp(TimeUnit::Microsecond, zone.clone()))
+        }
+        _ => None,
     }
 }
 
@@ -746,7 +902,7 @@ data:
   t:
     - { x: 1 }
 plot:
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
@@ -766,7 +922,7 @@ plot:
     // --- execute_all with partial failure ---
     #[test]
     fn execute_all_partial_failure() {
-        // Mix a supported mark (dot with data.from) and an unsupported mark (voronoi)
+        // Mix a supported mark (dot with data.from) and an unsupported mark (rule)
         let yaml = r#"
 data:
   t:
@@ -774,7 +930,7 @@ data:
 plot:
   - mark: dot
     data: { from: t }
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
@@ -785,8 +941,8 @@ plot:
         assert_eq!(results.len(), 2);
         // dot with data.from succeeds via SimpleLowerer
         assert!(results[0].is_ok(), "dot with data.from should succeed");
-        // voronoi is unsupported
-        assert!(results[1].is_err(), "voronoi should be unsupported");
+        // rule is unsupported
+        assert!(results[1].is_err(), "rule should be unsupported");
     }
 
     // --- SimpleLowerer end-to-end via Session ---
@@ -1418,7 +1574,7 @@ data:
 plot:
   - mark: dot
     data: { from: t }
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
@@ -1430,7 +1586,7 @@ plot:
         assert!(ok_result.is_ok(), "mark 0 should succeed via SimpleLowerer");
         assert!(!ok_result.unwrap().is_empty());
 
-        // Mark 1 fails via execute_mark (voronoi is unsupported).
+        // Mark 1 fails via execute_mark (rule is unsupported).
         let err_result = session.execute_mark(1);
         assert!(err_result.is_err(), "mark 1 should fail (unsupported)");
         assert!(matches!(
@@ -1464,6 +1620,183 @@ plot:
         // Verify we got actual data.
         let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(total_rows, 2, "expected 2 rows from inline data");
+    }
+
+    // --- a stacked area under a rate and under a zoom ---
+
+    /// `times` rows for each of 512 places and two series, one unit each.
+    fn area_session(times: usize) -> Session {
+        bar_session(&format!(
+            "data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range({}) AS t(i)
+plot:
+  - mark: areaY
+    data: {{ from: t }}
+    x: k
+    y: v
+    fill: c
+",
+            times * 1024
+        ))
+    }
+
+    /// The total at each place mark 0 is drawn at.
+    fn place_totals(session: &mut Session) -> std::collections::BTreeMap<i64, f64> {
+        use duckdb::arrow::array::{AsArray, Float64Array};
+        use duckdb::arrow::compute::cast;
+        use duckdb::arrow::datatypes::{DataType, Float64Type};
+        let mut out = std::collections::BTreeMap::new();
+        for batch in session.execute_mark(0).expect("the area's rows") {
+            let numbers = |name: &str| -> Float64Array {
+                let column = batch.column_by_name(name).expect("the column");
+                cast(column, &DataType::Float64)
+                    .expect("numbers")
+                    .as_primitive::<Float64Type>()
+                    .clone()
+            };
+            let (k, v) = (numbers("k"), numbers("v"));
+            for i in 0..batch.num_rows() {
+                *out.entry(k.value(i) as i64).or_insert(0.0) += v.value(i);
+            }
+        }
+        out
+    }
+
+    /// Where many rows share a place and a series, the area is drawn from their
+    /// sums and claims no sample.
+    #[test]
+    fn a_stacked_area_over_repeated_places_is_summed_under_a_rate() {
+        let mut session = area_session(4);
+        session.set_sample(SampleRate::from_exponent(4));
+        let totals = place_totals(&mut session);
+        assert_eq!(totals.len(), 512);
+        assert!(totals.values().all(|total| *total == 8.0), "{totals:?}");
+        assert!(session.unsampled_mark_facts(0).is_none());
+    }
+
+    /// With one row for each place and series there is nothing to add up. The
+    /// places are sampled, each kept with both its series, and the axis reaches
+    /// the stack's total.
+    #[test]
+    fn a_sampled_stacked_area_keeps_each_place_whole() {
+        let mut session = area_session(1);
+        session.set_sample(SampleRate::from_exponent(2));
+        let totals = place_totals(&mut session);
+        assert!(
+            (32..=300).contains(&totals.len()),
+            "{} places",
+            totals.len()
+        );
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+        let facts = session
+            .unsampled_mark_facts(0)
+            .expect("it is sampled")
+            .expect("measured");
+        assert_eq!((facts.rows, facts.y_domain), (1024, Some((2.0, 2.0))));
+    }
+
+    /// Rows with no place along the area are not drawn, so their values are no
+    /// part of what the axis reaches.
+    #[test]
+    fn rows_with_no_place_do_not_stretch_a_sampled_areas_axis() {
+        let mut session = bar_session(
+            "data:
+  t:
+    query: |
+      SELECT CASE WHEN i < 1024 THEN i % 512 END AS k,
+        's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1500) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    fill: c
+",
+        );
+        session.set_sample(SampleRate::from_exponent(2));
+        let facts = session
+            .unsampled_mark_facts(0)
+            .expect("it is sampled")
+            .expect("measured");
+        assert_eq!((facts.rows, facts.y_domain), (1500, Some((2.0, 2.0))));
+    }
+
+    /// An area split by the column a param names is sampled and measured as one
+    /// split by that column, and as one plain area once the param holds `null`.
+    #[test]
+    fn an_area_split_through_a_param_stacks_while_the_param_names_a_column() {
+        let mut session = bar_session(
+            "params: { series: c }
+data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    z: $series
+",
+        );
+        session.set_sample(SampleRate::from_exponent(2));
+        let y_domain = |session: &mut Session| {
+            session
+                .unsampled_mark_facts(0)
+                .expect("it is sampled")
+                .expect("measured")
+                .y_domain
+        };
+        let totals = place_totals(&mut session);
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+        assert_eq!(y_domain(&mut session), Some((2.0, 2.0)));
+
+        session.set_param_state("series", brightfield_spec::ast::SpecValue::Null);
+        let totals = place_totals(&mut session);
+        assert!(totals.values().any(|total| *total == 1.0), "{totals:?}");
+        assert_eq!(y_domain(&mut session), Some((1.0, 1.0)));
+    }
+
+    /// A zoom along the totals of an area split through a param takes no row out
+    /// of its stack, and filters the rows of the one area a `null` param leaves.
+    #[test]
+    fn a_zoom_on_the_value_axis_keeps_a_stack_split_through_a_param() {
+        let mut session = bar_session(
+            "params: { series: c }
+data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    z: $series
+",
+        );
+        let plot = session.mark_plot_path(0).expect("the area is in a plot");
+        let totals_only = NavigationExtent {
+            x: None,
+            y: Some(AxisExtent {
+                column: "v".to_string(),
+                min: 1.5,
+                max: 2.5,
+            }),
+        };
+        session.navigate(&plot, totals_only);
+        let totals = place_totals(&mut session);
+        assert_eq!(totals.len(), 512);
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+
+        session.set_param_state("series", brightfield_spec::ast::SpecValue::Null);
+        assert!(place_totals(&mut session).is_empty());
     }
 
     // --- a stacked bar under a rate and under a zoom ---
@@ -1810,6 +2143,41 @@ plot:
             .all(|col| matches!(col.data_type(), DataType::Timestamp(..))));
     }
 
+    /// The ends a colour ramp runs between are the whole table's, without the
+    /// NaN row DuckDB sorts above every number, and a text column has none.
+    #[test]
+    fn a_number_colour_columns_extent_is_measured_over_the_unsampled_rows() {
+        let yaml = |fill: &str| {
+            format!(
+                "
+data:
+  t:
+    type: table
+    query: SELECT i AS a, i AS b, 'g' || (i % 3) AS name, i % 2 = 0 AS even,
+      CASE WHEN i = 500 THEN 'nan'::DOUBLE ELSE i - 2.5 END AS v FROM range(1024) AS t(i)
+plot:
+  - {{ mark: dot, data: {{ from: t }}, x: a, y: b, fill: {fill} }}
+"
+            )
+        };
+        let mut session = facts_session(&yaml("v"));
+        assert_eq!(
+            facts_of(&mut session).ramp_extents,
+            [(
+                "fill".to_string(),
+                crate::facts::NumberExtent {
+                    min: -2.5,
+                    max: 1020.5,
+                    least_positive: Some(0.5),
+                }
+            )]
+        );
+        let text = facts_of(&mut facts_session(&yaml("name")));
+        assert!(text.ramp_extents.is_empty() && !text.categories.is_empty());
+        let flag = facts_of(&mut facts_session(&yaml("even")));
+        assert!(flag.ramp_extents.is_empty(), "{:?}", flag.ramp_extents);
+    }
+
     /// A mark that names a column and is drawn whole all the same would
     /// otherwise add that column's values as panels with nothing in them.
     #[test]
@@ -1967,6 +2335,40 @@ plot:
             before.rows,
             after.rows
         );
+    }
+
+    /// The facts without a selection hold still as a brush moves, on a plot
+    /// that also highlights by it: the second brush measures nothing.
+    #[test]
+    fn a_moving_brush_does_not_re_measure_the_facts_without_it() {
+        let yaml = format!(
+            "{}  - select: highlight\n    by: $sel\n",
+            facts_fixture("warm", ", filterBy: $sel")
+        );
+        let mut session = facts_session(&yaml);
+        let mut measure = |brush: &str| {
+            session.propagate_selection(
+                "sel",
+                ComponentPath("plot0".to_string()),
+                Predicate::Expr(brush.to_string()),
+            );
+            let drawn = session.emitted_sql_for_mark(0).expect("the mark emits");
+            assert!(
+                drawn.contains("__bf_selected"),
+                "the fixture does not highlight, so this test proves nothing: {drawn}"
+            );
+            session.clear_executed_sql();
+            let facts = session
+                .unselected_mark_facts(0)
+                .expect("the mark is sampled and names a selection")
+                .expect("the facts query runs");
+            (facts.rows, session.executed_sql().len())
+        };
+
+        let (rows, statements) = measure("\"spread\" < -1");
+        assert_eq!(rows, 1024);
+        assert!(statements > 0, "the first brush measures the facts");
+        assert_eq!(measure("\"spread\" < -2"), (1024, 0));
     }
 
     /// **A navigation extent re-measures the facts, for the same reason.**

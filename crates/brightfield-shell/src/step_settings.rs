@@ -17,7 +17,7 @@ use serde_yaml::Value;
 
 use crate::design::Mode;
 use crate::edition::{Capability, Edition};
-use crate::manifest_edit::step_path;
+use crate::manifest_edit::step_path_in;
 use crate::operation::{steps_sequence_indent, yaml_scalar};
 use crate::protocol::ui_font;
 
@@ -43,6 +43,8 @@ const WAIT_PER_BACKOFF: f64 = 2.0;
 pub struct StepSettings {
     /// The step.
     pub step: String,
+    /// The block holding this step, when it is inside one.
+    block: Option<String>,
     /// What each of [`SETTING_KEYS`] holds as written, a key with no value as null.
     raw: serde_yaml::Mapping,
     /// The attempts the Protocol's `defaults.retry` gives a step with no retry of its own.
@@ -190,7 +192,8 @@ fn seconds(value: f64) -> String {
 }
 
 /// Whether arc runs `step` every time, whatever conditions it holds: a check, a
-/// measure, or an operator whose effect lies outside the Protocol. arc keeps
+/// measure, an operator whose effect lies outside the Protocol, or one that
+/// reads what may have changed outside it, as a store's listing does. arc keeps
 /// the operators' rule to itself, so this repeats it for the pinned arc.
 ///
 /// The step alone does not tell of a child Protocol in a folder that arc finds
@@ -202,7 +205,7 @@ fn runs_every_time(step: &arc::spec::Step) -> bool {
     // A step may name its operator with a version: `ducklake_write@1`.
     let op = step.op.as_deref().and_then(|op| op.split('@').next());
     match op {
-        Some("ducklake_write" | "lake_descriptor") => true,
+        Some("ducklake_write" | "lake_descriptor" | "opendal_list" | "opendal_put") => true,
         Some("run_protocol") => {
             let with = |key: &str| step.with.as_ref().and_then(|with| with.get(key));
             let gives = with("outputs")
@@ -228,22 +231,42 @@ impl StepSettings {
     /// Why the text does not load as a manifest.
     pub fn read(text: &str, step: &str) -> Result<Option<Self>, String> {
         let manifest = brightfield_protocol::parse_manifest_str(text).map_err(|e| e.to_string())?;
-        let Some(at) = manifest.steps.iter().position(|s| s.name == step) else {
+        let all_steps = manifest.in_run_order();
+        let Some(held) = all_steps.into_iter().find(|s| s.name == step) else {
             return Ok(None);
         };
+        let block = manifest.block_of(step).map(|b| b.name.clone());
         let written: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
-        let written = written
-            .get("steps")
-            .and_then(|steps| steps.get(at))
-            .and_then(Value::as_mapping);
+        let top_steps = written.get("steps").and_then(Value::as_sequence);
+        let written = if let Some(block_name) = block.as_deref() {
+            top_steps
+                .and_then(|seq| {
+                    seq.iter()
+                        .find(|s| s.get("name").and_then(Value::as_str) == Some(block_name))
+                })
+                .and_then(|b| b.get("steps"))
+                .and_then(Value::as_sequence)
+                .and_then(|seq| {
+                    seq.iter()
+                        .find(|s| s.get("name").and_then(Value::as_str) == Some(step))
+                })
+                .and_then(Value::as_mapping)
+        } else {
+            top_steps
+                .and_then(|seq| {
+                    seq.iter()
+                        .find(|s| s.get("name").and_then(Value::as_str) == Some(step))
+                })
+                .and_then(Value::as_mapping)
+        };
         let raw = SETTING_KEYS
             .iter()
             .filter_map(|key| Some((Value::from(*key), written?.get(*key)?.clone())))
             .collect();
-        let held = &manifest.steps[at];
         let retry = held.retry.as_ref();
         Ok(Some(Self {
             step: step.to_string(),
+            block,
             raw,
             inherited: manifest
                 .defaults
@@ -384,6 +407,8 @@ pub fn last_run_lines(step: &StepView) -> Vec<String> {
                 Some(SkipReason::PreconditionFresh | SkipReason::PreconditionModifiedAfter) => {
                     "its conditions for skipping held".to_string()
                 }
+                Some(SkipReason::ConditionNo) => "its block's condition said no".to_string(),
+                Some(SkipReason::UpstreamSkipped) => "a step it reads was skipped".to_string(),
                 Some(SkipReason::Other) | None => match step.skip_reason.as_deref() {
                     // Not a reason the contract reader takes as proof of fresh
                     // data, but the step's own conditions all the same.
@@ -559,12 +584,26 @@ impl MakingSettings {
         if let Some(fault) = self.skip.iter().find_map(|row| row.when.fault()) {
             return Err(fault.to_string());
         }
+        let skip = self
+            .skip
+            .iter()
+            .map(|row| {
+                if row
+                    .was
+                    .is_some_and(|at| self.opened.says.skip.get(at) == Some(&row.when))
+                {
+                    row.when.clone()
+                } else {
+                    row.when.trimmed()
+                }
+            })
+            .collect();
         Ok(Says {
             description: one_line(&self.description),
             attempts,
             wait: attempts.map(|_| wait.unwrap_or(DEFAULT_WAIT)),
             limit,
-            skip: self.skip.iter().map(|row| row.when.trimmed()).collect(),
+            skip,
         })
     }
 
@@ -599,7 +638,7 @@ impl MakingSettings {
         if wanted == *was {
             return Ok(Vec::new());
         }
-        let at = step_path(step, &[]);
+        let at = step_path_in(self.opened.block.as_deref(), step, &[]);
         let mut edits = Vec::new();
         if wanted.description != was.description {
             let value = (!wanted.description.is_empty()).then(|| yaml_scalar(&wanted.description));
@@ -650,8 +689,8 @@ impl MakingSettings {
         if (wanted.attempts, wanted.wait) == (was.attempts, was.wait) {
             return Vec::new();
         }
-        let step = step_path(&self.opened.step, &[]);
-        let retry = step_path(&self.opened.step, &["retry"]);
+        let step = step_path_in(self.opened.block.as_deref(), &self.opened.step, &[]);
+        let retry = step_path_in(self.opened.block.as_deref(), &self.opened.step, &["retry"]);
         let Some(attempts) = wanted.attempts else {
             return set(&step, "retry", self.opened.holds("retry"), None);
         };
@@ -694,8 +733,12 @@ impl MakingSettings {
 
     /// The edits to the step's conditions, a new one's dash `indent` spaces in.
     fn skip_edits(&self, wanted: &Says, indent: usize) -> Vec<SpecEdit> {
-        let step = step_path(&self.opened.step, &[]);
-        let list = step_path(&self.opened.step, &["preconditions"]);
+        let step = step_path_in(self.opened.block.as_deref(), &self.opened.step, &[]);
+        let list = step_path_in(
+            self.opened.block.as_deref(),
+            &self.opened.step,
+            &["preconditions"],
+        );
         let item = |at: usize| {
             let mut path = list.clone();
             path.push(at.into());
@@ -1119,6 +1162,11 @@ steps:
         assert_eq!(lines("run_protocol@1", publishes), every);
         let registry = "{protocol: acme/child@v1.0.0, outputs: {build/x.csv: build/x.csv}}";
         assert_eq!(lines("run_protocol@1", registry), every);
+        // A listing of a store may have changed, and a file sent to one is sent again.
+        let listing = "{from: 's3://bucket/raw/', to: raw/listing.parquet}";
+        assert_eq!(lines("opendal_list@1", listing), every);
+        let sending = "{from: build/a.csv, to: 's3://bucket/a.csv'}";
+        assert_eq!(lines("opendal_put@1", sending), every);
         for (op, with) in [
             (
                 "run_protocol@1",
@@ -1128,6 +1176,11 @@ steps:
                 "http_fetch@1",
                 "{url: 'https://data.example/a.csv', out: raw/a.csv}",
             ),
+            (
+                "opendal_fetch@1",
+                "{from: 's3://bucket/a.csv', to: raw/a.csv}",
+            ),
+            ("stata_write@1", "{input: a, dest: build/a.dta}"),
         ] {
             let said = lines(op, with);
             assert!(said[0].starts_with("Skipped when"), "{op}: {said:?}");
@@ -1272,5 +1325,104 @@ steps:
         let after = saved(&making, &text);
         let read = StepSettings::read(&after, "load").unwrap().unwrap();
         assert_eq!(read.lines(), ["Tried once"]);
+    }
+
+    #[test]
+    fn an_untouched_block_scalar_command_precondition_is_left_byte_for_byte() {
+        let two_line_block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+            "          test -f b\n",
+        );
+        let text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{two_line_block}"),
+        );
+        // Untouched form produces no edits.
+        assert_eq!(form(&text, "load").edits(&text), Ok(Vec::new()));
+
+        // Changing only attempts saves and leaves the two-line block scalar byte for byte.
+        let mut making = form(&text, "load");
+        making.attempts = "3".to_string();
+        let after = saved(&making, &text);
+        assert!(after.contains(two_line_block), "{after}");
+        let read = StepSettings::read(&after, "load").unwrap().unwrap();
+        assert_eq!(read.says.attempts, Some(3), "{after}");
+        assert_eq!(read.says, making.says().unwrap(), "{after}");
+
+        // Adding another condition trims the new row and leaves the block scalar byte for byte.
+        let mut making = form(&text, "load");
+        making.add_skip(SkipWhen::Recent {
+            path: "  data/b.csv  ".to_string(),
+            period: " 7d ".to_string(),
+        });
+        let after_add = saved(&making, &text);
+        assert!(after_add.contains(two_line_block), "{after_add}");
+        let read = StepSettings::read(&after_add, "load").unwrap().unwrap();
+        assert_eq!(read.says.skip.len(), 2, "{after_add}");
+        assert_eq!(read.says.skip[1], recent("data/b.csv"), "{after_add}");
+
+        // Removing the sibling condition leaves the block scalar byte for byte.
+        let mut making = form(&after_add, "load");
+        making.skip.remove(1);
+        let after_rm = saved(&making, &after_add);
+        assert!(after_rm.contains(two_line_block), "{after_rm}");
+        assert_eq!(
+            StepSettings::read(&after_rm, "load")
+                .unwrap()
+                .unwrap()
+                .says
+                .skip
+                .len(),
+            1,
+            "{after_rm}"
+        );
+
+        // One-line `command: |` also keeps its trailing newline untouched.
+        let one_line_block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+        );
+        let one_line_text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{one_line_block}"),
+        );
+        assert_eq!(
+            form(&one_line_text, "load").edits(&one_line_text),
+            Ok(Vec::new())
+        );
+        let mut making = form(&one_line_text, "load");
+        making.attempts = "2".to_string();
+        let after_one = saved(&making, &one_line_text);
+        assert!(after_one.contains(one_line_block), "{after_one}");
+    }
+
+    #[test]
+    fn an_edited_multiline_command_precondition_trims_and_round_trips() {
+        let block = concat!(
+            "    preconditions:\n",
+            "      - command: |\n",
+            "          test -f a\n",
+            "          test -f b\n",
+        );
+        let text = MANIFEST.replace(
+            "    sql: models/load.sql\n",
+            &format!("    sql: models/load.sql\n{block}"),
+        );
+        let mut making = form(&text, "load");
+        making.skip[0].when = SkipWhen::Command {
+            command: "  test -f a\ntest -f c  \n".to_string(),
+        };
+        let after = saved(&making, &text);
+        let read = StepSettings::read(&after, "load").unwrap().unwrap();
+        assert_eq!(
+            read.says.skip,
+            [SkipWhen::Command {
+                command: "test -f a\ntest -f c".to_string()
+            }],
+            "{after}"
+        );
     }
 }
