@@ -121,7 +121,11 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 .retain(|e| !(held && matches!(e, egui::Event::Copy)));
             i.events.len() != before || i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::C)
         }),
-        "cmd-o" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)),
+        // egui's key match lets a Shift or Alt the pattern leaves out through,
+        // and Control-Shift-O is overlay-geometry's chord off the Mac.
+        "cmd-o" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::O)
+        }),
         "cmd-\\" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)),
         // The open places. A US layout's Shift turns a bracket into a brace,
         // and egui reports the logical key, so either spelling is the chord.
@@ -146,7 +150,11 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-p" => ctx.input_mut(|i| {
             !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::P)
         }),
-        "cmd-n" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)),
+        // egui's key match lets a Shift or Alt the pattern leaves out through,
+        // and Control-Shift-N is grid-cell's chord off the Mac.
+        "cmd-n" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::N)
+        }),
         "cmd-," => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)),
         // egui's key match lets an ⌥ the pattern leaves out through, and ⌘⌥S is Share's.
         "cmd-s" => ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::S)),
@@ -158,7 +166,11 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // ⇧F2 is Rename chart's.
         "f2" => ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F2)),
         "shift-f2" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)),
-        "cmd-j" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)),
+        // egui's key match lets a Shift or Alt the pattern leaves out through,
+        // and Control-Shift-J is join-spatial's chord off the Mac.
+        "cmd-j" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::J)
+        }),
         // Control, not the command key, on every host: ⌘` cycles a Mac's
         // windows, and ⌃` is the key a Mac spreadsheet shows stored values on.
         "ctrl-`" => ctx.input_mut(|i| {
@@ -241,6 +253,68 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 && !i.modifiers.alt
                 && !i.modifiers.mac_cmd
                 && i.consume_key(Modifiers::CTRL, Key::F)
+        }),
+        // Map-operation chords: Control + Shift, refusing Alt and the Mac's
+        // Command key so they act on every platform without shadowing Cmd.
+        "ctrl-shift-g" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::G)
+        }),
+        "ctrl-shift-a" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::A)
+        }),
+        "ctrl-shift-f" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::F)
+        }),
+        "ctrl-shift-t" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::T)
+        }),
+        "ctrl-shift-o" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::O)
+        }),
+        "ctrl-shift-i" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::I)
+        }),
+        "ctrl-shift-k" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::K)
+        }),
+        "ctrl-shift-n" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::N)
+        }),
+        "ctrl-shift-w" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::W)
+        }),
+        "ctrl-shift-j" => ctx.input_mut(|i| {
+            i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::J)
         }),
         // The console's tabs.
         "cmd-shift-l" => {
@@ -1067,11 +1141,18 @@ impl MeridianApp {
                 labels.clear_selection();
             });
         }
-        // A shifted key before its bare letter: egui lets a held Shift the pattern does not name
-        // through, so a bare `l` taken first would take the `shift-l` that limits rows.
+        // A shifted or Control-Shift key before its bare or Control letter:
+        // egui lets a held Shift the pattern does not name through, so a bare
+        // `l` taken first would take the `shift-l` that limits rows.
         let mut bindings = self.grid_bindings.clone();
-        bindings
-            .sort_by_key(|(token, _)| (!token.starts_with("cmd-"), !token.starts_with("shift-")));
+        bindings.sort_by_key(|(token, _)| {
+            (
+                !token.starts_with("cmd-"),
+                !token.starts_with("ctrl-shift-"),
+                !token.starts_with("ctrl-"),
+                !token.starts_with("shift-"),
+            )
+        });
         for (token, longname) in bindings {
             // The keys that copy, or say what they need.
             if crate::grid_copy::COPY_VERBS.contains(&longname) {
@@ -1379,7 +1460,172 @@ impl MeridianApp {
 
 #[cfg(test)]
 mod tests {
-    use super::OverlayKeys;
+    use super::{consume_token, OverlayKeys};
+
+    fn synthetic_events_for_token(token: &str) -> (egui::Modifiers, Vec<egui::Event>) {
+        use egui::{Event, Key, Modifiers};
+        let key_press = |key: Key, modifiers: Modifiers| {
+            (
+                modifiers,
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+            )
+        };
+        let letter = |c: char| {
+            Key::from_name(&c.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| panic!("no egui::Key for {c}"))
+        };
+        match token {
+            "left" => key_press(Key::ArrowLeft, Modifiers::NONE),
+            "right" => key_press(Key::ArrowRight, Modifiers::NONE),
+            "up" => key_press(Key::ArrowUp, Modifiers::NONE),
+            "down" => key_press(Key::ArrowDown, Modifiers::NONE),
+            "-" => key_press(Key::Minus, Modifiers::NONE),
+            "=" => key_press(Key::Equals, Modifiers::NONE),
+            "[" => key_press(Key::OpenBracket, Modifiers::NONE),
+            "]" => key_press(Key::CloseBracket, Modifiers::NONE),
+            "," => key_press(Key::Comma, Modifiers::NONE),
+            "&" | "|" | "*" | "1" | "2" | "3" | "4" | "5" => {
+                (Modifiers::NONE, vec![Event::Text(token.to_string())])
+            }
+            "cmd-c" => key_press(Key::C, Modifiers::COMMAND),
+            "cmd-shift-c" => key_press(Key::C, Modifiers::COMMAND | Modifiers::SHIFT),
+            "cmd-alt-c" => key_press(Key::C, Modifiers::COMMAND | Modifiers::ALT),
+            s if s.starts_with("ctrl-shift-") => {
+                let c = s.chars().last().expect("letter");
+                key_press(letter(c), Modifiers::CTRL | Modifiers::SHIFT)
+            }
+            s if s.starts_with("ctrl-") => {
+                let c = s.chars().last().expect("letter");
+                key_press(letter(c), Modifiers::CTRL)
+            }
+            s if s.starts_with("shift-") => {
+                let c = s.chars().last().expect("letter");
+                key_press(letter(c), Modifiers::SHIFT)
+            }
+            bare => {
+                let c = bare.chars().next().expect("key");
+                key_press(letter(c), Modifiers::NONE)
+            }
+        }
+    }
+
+    fn run_consume(modifiers: egui::Modifiers, events: Vec<egui::Event>, token: &str) -> bool {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            modifiers,
+            events,
+            ..Default::default()
+        };
+        let mut hit = false;
+        let _ = ctx.run_ui(raw, |ui| {
+            hit = consume_token(ui.ctx(), token);
+        });
+        hit
+    }
+
+    /// Every Grid keystroke declared in the registry or on any operation
+    /// entry (built or unbuilt) is answered by `consume_token`.
+    #[test]
+    fn every_grid_keystroke_in_the_registry_is_consumed() {
+        let mut grid_tokens = std::collections::BTreeSet::new();
+        for verb in brightfield_keys::registry() {
+            for spec in &verb.binding_specs {
+                if spec.context == brightfield_keys::BindingContext::Grid {
+                    grid_tokens.insert(spec.keystrokes);
+                }
+            }
+        }
+        for (_, verb) in brightfield_keys::operations::all_operation_entries() {
+            for spec in &verb.binding_specs {
+                if spec.context == brightfield_keys::BindingContext::Grid {
+                    grid_tokens.insert(spec.keystrokes);
+                }
+            }
+        }
+        for token in grid_tokens {
+            let (mods, events) = synthetic_events_for_token(token);
+            assert!(
+                run_consume(mods, events, token),
+                "Grid token {token:?} was not consumed by consume_token"
+            );
+        }
+    }
+
+    /// Sending each map operation's Control-Shift chord as Linux and Windows
+    /// report it (Control, Command and Shift held, Mac Cmd unset) consumes the
+    /// operation's token and triggers no Global command; plain Cmd-O, Cmd-J
+    /// and Cmd-N still trigger theirs.
+    #[test]
+    fn ctrl_shift_map_chords_do_not_trigger_global_cmd_commands() {
+        use egui::{Event, Key, Modifiers};
+        let non_mac_ctrl_shift = Modifiers {
+            alt: false,
+            ctrl: true,
+            shift: true,
+            mac_cmd: false,
+            command: true,
+        };
+        let global_tokens: Vec<&str> = brightfield_keys::registry()
+            .into_iter()
+            .flat_map(|v| {
+                v.binding_specs
+                    .into_iter()
+                    .filter(|b| b.context == brightfield_keys::BindingContext::Global)
+                    .map(|b| b.keystrokes)
+            })
+            .collect();
+        let chords = [
+            ("ctrl-shift-g", Key::G),
+            ("ctrl-shift-a", Key::A),
+            ("ctrl-shift-f", Key::F),
+            ("ctrl-shift-t", Key::T),
+            ("ctrl-shift-o", Key::O),
+            ("ctrl-shift-i", Key::I),
+            ("ctrl-shift-k", Key::K),
+            ("ctrl-shift-n", Key::N),
+            ("ctrl-shift-w", Key::W),
+            ("ctrl-shift-j", Key::J),
+        ];
+        for (token, key) in chords {
+            let events = vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: non_mac_ctrl_shift,
+            }];
+            for &global in &global_tokens {
+                assert!(
+                    !run_consume(non_mac_ctrl_shift, events.clone(), global),
+                    "Global {global:?} must not consume {token:?} on Linux/Windows"
+                );
+            }
+            assert!(
+                run_consume(non_mac_ctrl_shift, events, token),
+                "{token:?} must be consumed on Linux/Windows"
+            );
+        }
+        // Plain Cmd-O, Cmd-J and Cmd-N still work without Shift.
+        for (token, key) in [("cmd-o", Key::O), ("cmd-j", Key::J), ("cmd-n", Key::N)] {
+            let events = vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }];
+            assert!(
+                run_consume(Modifiers::COMMAND, events, token),
+                "plain {token:?} must still be consumed"
+            );
+        }
+    }
 
     /// The overlay openers are read off the registry, not invented here — if
     /// a binding moves in `brightfield-keys`, the shell follows it.

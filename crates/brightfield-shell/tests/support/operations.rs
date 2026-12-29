@@ -893,7 +893,7 @@ impl OpWindow {
     }
 
     /// Press a registry key token: a bare letter or sign, `shift-<letter>`,
-    /// or `cmd-s`.
+    /// `ctrl-<letter>`, `ctrl-shift-<letter>`, or `cmd-s`.
     pub fn press(&mut self, token: &str) {
         let letter = |c: char| {
             egui::Key::from_name(&c.to_ascii_uppercase().to_string())
@@ -901,6 +901,10 @@ impl OpWindow {
         };
         match token {
             "cmd-s" => self.key_with(egui::Key::S, egui::Modifiers::COMMAND),
+            ctrl_shift if ctrl_shift.starts_with("ctrl-shift-") => {
+                let c = ctrl_shift.chars().last().expect("a letter");
+                self.key_with(letter(c), egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+            }
             ctrl if ctrl.starts_with("ctrl-") => {
                 let c = ctrl.chars().last().expect("a letter");
                 self.key_with(letter(c), egui::Modifiers::CTRL);
