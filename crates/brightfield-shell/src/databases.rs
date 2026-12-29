@@ -413,8 +413,9 @@ impl SavedDatabases {
         });
         let reused_connection = existing_conn_name.is_some();
 
-        // Snapshot existing Protocol bindings before changing anything so
-        // rollback restores them exactly and reuse preserves `allowed_steps`.
+        // Snapshot existing Protocol bindings before mutating so rollback
+        // restores them and reuse preserves `allowed_steps`
+        // (`use_in_reuse_preserves_allowed_steps_and_restores_prior_bindings_on_failure`).
         let existing_bindings: BTreeMap<String, crate::secrets::SecretBinding> = vault
             .bindings_for_protocol(dir)
             .cloned()
