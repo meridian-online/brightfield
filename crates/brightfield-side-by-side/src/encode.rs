@@ -403,6 +403,69 @@ fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded)
             }
         }
     }
+    if matches!(
+        mark.kind,
+        MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::GridFx
+            | MarkKind::GridFy
+    ) {
+        for key in [
+            "anchor",
+            "color",
+            "frameAnchor",
+            "inset",
+            "insetTop",
+            "insetBottom",
+            "insetLeft",
+            "insetRight",
+            "ticks",
+            "tickSpacing",
+            "tickSize",
+            "tickPadding",
+            "tickRotate",
+            "tickFormat",
+            "label",
+            "labelAnchor",
+            "labelArrow",
+            "labelOffset",
+            "fontSize",
+            "textStroke",
+            "textStrokeOpacity",
+            "textStrokeWidth",
+        ] {
+            if !mark_option_is_consumed_by(mark.kind.wire_name(), key) {
+                continue;
+            }
+            if let Some(val) = resolve(key) {
+                let encoded = match val {
+                    SpecValue::Null => Value::Null,
+                    SpecValue::Bool(b) => json!(b),
+                    SpecValue::Integer(n) => json!(n),
+                    SpecValue::Float(f) => json!(f),
+                    SpecValue::String(s) => json!(s),
+                    SpecValue::Array(items) => {
+                        let arr: Vec<Value> = items
+                            .iter()
+                            .filter_map(|item| match item {
+                                SpecValue::Integer(n) => Some(json!(n)),
+                                SpecValue::Float(f) => Some(json!(f)),
+                                SpecValue::String(s) => Some(json!(s)),
+                                _ => None,
+                            })
+                            .collect();
+                        Value::Array(arr)
+                    }
+                    _ => continue,
+                };
+                out.constants.insert(key.to_string(), encoded);
+            }
+        }
+    }
 }
 
 /// The paint and line options read from a column, with the column.

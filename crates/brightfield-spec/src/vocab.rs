@@ -183,14 +183,14 @@ vocab_enum! {
         ErrorbarY => ("errorbarY", Implemented),
         // Frame / axis / grid
         Frame => ("frame", Implemented),
-        AxisX => ("axisX", Unimplemented),
-        AxisY => ("axisY", Unimplemented),
-        AxisFx => ("axisFx", Unimplemented),
-        AxisFy => ("axisFy", Unimplemented),
-        GridX => ("gridX", Unimplemented),
-        GridY => ("gridY", Unimplemented),
-        GridFx => ("gridFx", Unimplemented),
-        GridFy => ("gridFy", Unimplemented),
+        AxisX => ("axisX", Implemented),
+        AxisY => ("axisY", Implemented),
+        AxisFx => ("axisFx", Implemented),
+        AxisFy => ("axisFy", Implemented),
+        GridX => ("gridX", Implemented),
+        GridY => ("gridY", Implemented),
+        GridFx => ("gridFx", Implemented),
+        GridFy => ("gridFy", Implemented),
         // Geo — projected GeoJSON basemap / choropleth (last mark).
         // GeoLowerer (near-clone of SimpleLowerer + ST_AsGeoJSON on a spatial
         // geometry column) feeds a render-side GeoRenderer that projects each
@@ -255,6 +255,14 @@ impl MarkKind {
                 | Self::RegressionY
                 | Self::RasterTile
                 | Self::Frame
+                | Self::AxisX
+                | Self::AxisY
+                | Self::AxisFx
+                | Self::AxisFy
+                | Self::GridX
+                | Self::GridY
+                | Self::GridFx
+                | Self::GridFy
                 | Self::Sphere
                 | Self::Graticule
         )
@@ -370,6 +378,10 @@ impl MarkKind {
                 | Self::DelaunayLink
                 | Self::Hull
                 | Self::Frame
+                | Self::AxisFx
+                | Self::AxisFy
+                | Self::GridFx
+                | Self::GridFy
                 | Self::Sphere
                 | Self::Graticule
         )
@@ -697,6 +709,14 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("cellX", RECT_BOX_KEYS),
     ("cellY", RECT_BOX_KEYS),
     ("frame", FRAME_KEYS),
+    ("axisX", AXIS_X_KEYS),
+    ("axisFx", AXIS_X_KEYS),
+    ("axisY", AXIS_Y_KEYS),
+    ("axisFy", AXIS_Y_KEYS),
+    ("gridX", GRID_X_KEYS),
+    ("gridFx", GRID_X_KEYS),
+    ("gridY", GRID_Y_KEYS),
+    ("gridFy", GRID_Y_KEYS),
     ("tickX", TICK_X_KEYS),
     ("tickY", TICK_Y_KEYS),
     ("ruleX", RULE_X_KEYS),
@@ -848,6 +868,92 @@ const FRAME_KEYS: &[&str] = &[
     "insetLeft",
     "rx",
     "ry",
+];
+
+/// Read by `AxisMarkRenderer` for horizontal axes (`axisX`, `axisFx`).
+const AXIS_X_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "frameAnchor",
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "ticks",
+    "tickSize",
+    "tickPadding",
+    "tickRotate",
+    "tickSpacing",
+    "tickFormat",
+    "labelAnchor",
+    "labelArrow",
+    "labelOffset",
+    "fontSize",
+    "fontStyle",
+    "fontWeight",
+    "monospace",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "rotate",
+    "textStroke",
+    "textStrokeOpacity",
+    "textStrokeWidth",
+];
+
+/// Read by `AxisMarkRenderer` for vertical axes (`axisY`, `axisFy`).
+const AXIS_Y_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "frameAnchor",
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "ticks",
+    "tickSize",
+    "tickPadding",
+    "tickRotate",
+    "tickSpacing",
+    "tickFormat",
+    "labelAnchor",
+    "labelArrow",
+    "labelOffset",
+    "fontSize",
+    "fontStyle",
+    "fontWeight",
+    "monospace",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "rotate",
+    "textStroke",
+    "textStrokeOpacity",
+    "textStrokeWidth",
+];
+
+/// Read by `AxisMarkRenderer` for vertical grids (`gridX`, `gridFx`).
+const GRID_X_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "ticks",
+    "tickSpacing",
+];
+
+/// Read by `AxisMarkRenderer` for horizontal grids (`gridY`, `gridFy`).
+const GRID_Y_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "ticks",
+    "tickSpacing",
 ];
 
 /// Read by `TickRenderer` for vertical ticks (`tickX`).

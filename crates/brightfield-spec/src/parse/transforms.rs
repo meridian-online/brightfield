@@ -768,7 +768,8 @@ pub(super) fn consumed_option_shape_is_readable(
         ("text" | "textX" | "textY", "dx" | "dy")
         | (
             "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame"
-            | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow",
+            | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow" | "axisX" | "axisY" | "axisFx"
+            | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
             "inset",
         ) => is_finite_number(val),
         ("frame", "anchor") => {
@@ -777,6 +778,79 @@ pub(super) fn consumed_option_shape_is_readable(
                     .as_str()
                     .is_some_and(|s| crate::layout::FrameEdge::from_wire(s).is_some())
         }
+        ("axisX" | "axisFx" | "gridX" | "gridFx", "anchor") => val.as_str().is_some_and(|s| {
+            matches!(
+                crate::layout::FrameEdge::from_wire(s),
+                Some(crate::layout::FrameEdge::Top | crate::layout::FrameEdge::Bottom)
+            )
+        }),
+        ("axisY" | "axisFy" | "gridY" | "gridFy", "anchor") => val.as_str().is_some_and(|s| {
+            matches!(
+                crate::layout::FrameEdge::from_wire(s),
+                Some(crate::layout::FrameEdge::Left | crate::layout::FrameEdge::Right)
+            )
+        }),
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
+            "ticks",
+        ) => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0),
+            serde_yaml::Value::Sequence(items) => items.iter().all(|item| {
+                matches!(
+                    item,
+                    serde_yaml::Value::Number(_) | serde_yaml::Value::String(_)
+                )
+            }),
+            _ => false,
+        },
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
+            "tickSpacing",
+        ) => val.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy",
+            "tickSize" | "tickPadding" | "tickRotate" | "labelOffset",
+        ) => is_finite_number(val),
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "tickFormat") => match val {
+            serde_yaml::Value::Null => true,
+            serde_yaml::Value::String(s) => matches!(
+                crate::layout::read_tick_format(&SpecValue::String(s.clone())),
+                crate::layout::TickFormatReading::Format(_)
+            ),
+            _ => false,
+        },
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "labelAnchor") => val
+            .as_str()
+            .is_some_and(|s| crate::layout::LabelAnchor::from_wire(s).is_some()),
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "labelArrow") => match val {
+            serde_yaml::Value::Null | serde_yaml::Value::Bool(_) => true,
+            serde_yaml::Value::String(s) => crate::layout::LabelArrow::from_wire(s).is_some(),
+            _ => false,
+        },
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
+            "color",
+        ) => val.as_str().is_some_and(crate::vocab::is_colour_literal),
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "textStroke") => {
+            matches!(val, serde_yaml::Value::Null)
+                || val.as_str().is_some_and(crate::vocab::is_colour_literal)
+        }
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "textStrokeOpacity") => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+            serde_yaml::Value::String(s) => s.trim().parse::<f64>().is_ok_and(f64::is_finite),
+            _ => false,
+        },
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "textStrokeWidth") => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0),
+            serde_yaml::Value::String(s) => s
+                .trim()
+                .strip_suffix("px")
+                .unwrap_or(s.trim())
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && v >= 0.0),
+            _ => false,
+        },
         (
             "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame",
             "rx" | "ry",
@@ -810,23 +884,31 @@ pub(super) fn consumed_option_shape_is_readable(
         // A hexbin is coloured by a summary of each hexagon's rows, and not by
         // one colour or by a column that splits them.
         ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
-        ("dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY", "frameAnchor") => val
+        (
+            "dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY" | "axisX" | "axisY"
+            | "axisFx" | "axisFy",
+            "frameAnchor",
+        ) => val
             .as_str()
             .is_some_and(|s| crate::layout::FrameAnchor::from_wire(s).is_some()),
-        ("text" | "textX" | "textY", "fontSize") => match val {
-            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
-            serde_yaml::Value::String(s) => {
-                let trimmed = s.trim();
-                let num = trimmed
-                    .strip_suffix("px")
-                    .or_else(|| trimmed.strip_suffix("pt"))
-                    .or_else(|| trimmed.strip_suffix("em"))
-                    .unwrap_or(trimmed)
-                    .trim();
-                num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
+        ("text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy", "fontSize") => {
+            match val {
+                serde_yaml::Value::Number(n) => {
+                    n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0)
+                }
+                serde_yaml::Value::String(s) => {
+                    let trimmed = s.trim();
+                    let num = trimmed
+                        .strip_suffix("px")
+                        .or_else(|| trimmed.strip_suffix("pt"))
+                        .or_else(|| trimmed.strip_suffix("em"))
+                        .unwrap_or(trimmed)
+                        .trim();
+                    num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         (_, "opacity") => {
             is_finite_number(val)
                 || names_a_transform(val)

@@ -137,6 +137,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | --- | --- |
 | `area.rs` | `AreaAxis` and `AreaRenderer` (`area`, `areaY`, and `areaX`). |
 | `arrow_mark.rs` | `ArrowRenderer` (`arrow` curved or straight shafts with chevron heads). |
+| `axis_mark.rs` | `AxisMarkKind`, `AxisMarkRenderer`, and `render_facet_axis_mark` (`axisX`, `axisY`, `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, and `gridFy`). |
 | `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
 | `cell.rs` | `CellAxis` and `CellRenderer` (`cell`, `cellX`, and `cellY` categorical grids). |
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |

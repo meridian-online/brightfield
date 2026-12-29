@@ -37,7 +37,7 @@ pub struct Tick {
 pub const LINE_REACH: f64 = 8.0;
 
 /// How far below its baseline a run of text hangs, as a fraction of its size.
-const DESCENT: f64 = 0.25;
+pub(crate) const DESCENT: f64 = 0.25;
 
 /// **The three parts of one axis a pointer can land on**, each a rect in the
 /// plot's own scene, whose origin is the tile's top-left corner.
@@ -77,10 +77,10 @@ fn cover(into: &mut Option<Rect>, rect: Rect) {
 // ink ([`ChartInk::label`]), which is a step closer to the primary.
 
 /// Tick mark length in pixels.
-const TICK_LENGTH: f64 = 5.0;
+pub(crate) const TICK_LENGTH: f64 = 5.0;
 
 /// Gap (px) between the tick-label band and an axis / plot title baseline.
-const TITLE_GAP: f64 = 4.0;
+pub(crate) const TITLE_GAP: f64 = 4.0;
 
 /// The y-axis title baseline's x, measured from the plot's left window edge: it
 /// sits in the leftmost grown-margin band, left of the (right-aligned) tick
@@ -1223,7 +1223,7 @@ fn labels_clear_horizontally(ticks: &[&Tick], size: f32, tile_width: f64) -> boo
 /// instead of drawing this candidate when even that pair collides AND there
 /// is room to rotate into; it degrades past this candidate instead when there
 /// is not — see [`rotated_label_room`].
-fn thinned_x_ticks(ticks: &[Tick], size: f32, tile_width: f64) -> Vec<&Tick> {
+pub(crate) fn thinned_x_ticks(ticks: &[Tick], size: f32, tile_width: f64) -> Vec<&Tick> {
     if ticks.len() < 2 {
         return ticks.iter().collect();
     }

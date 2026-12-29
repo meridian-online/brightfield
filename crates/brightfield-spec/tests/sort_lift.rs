@@ -199,7 +199,7 @@ fn each_refused_shape_earns_exactly_one_line() {
 /// options of a mark with no renderer is noise on top of the line that matters.
 #[test]
 fn an_unimplemented_mark_does_not_report_its_sort() {
-    let src = spec_with_sort("axisX", "  x: a\n  y: b\n", "{ y: -x }");
+    let src = spec_with_sort("rule", "  x: a\n  y: b\n", "{ y: -x }");
     let out = parse_spec(&src, Format::Yaml).expect("spec parses");
     assert!(
         out.warnings

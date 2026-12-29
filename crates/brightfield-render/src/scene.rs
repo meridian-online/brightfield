@@ -20,7 +20,7 @@ use crate::axis::{
     render_y_axis_with_reserves, y_title_right_edge, y_title_top_bound, AxisKind, PlotAxes,
     YAxisOptions,
 };
-use crate::channel::{Channel, ChannelMap};
+use crate::channel::{AxisMarkKind, Channel, ChannelMap, ImplicitAxisState};
 use crate::facet::{missing_split_column, FacetGrid};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
@@ -1007,23 +1007,35 @@ fn seed_written_empty_scales(
         let Some(pin) = pin else {
             continue;
         };
-        let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
+        let entry = entries.iter().find(|e| e.channel_map.has(channel));
+        let explicit_axis_or_grid = entry.is_none()
+            && entries.iter().any(|e| {
+                e.channel_map.axis_mark().is_some_and(|am| match channel {
+                    Channel::X => matches!(am.kind, AxisMarkKind::AxisX | AxisMarkKind::GridX),
+                    Channel::Y => matches!(am.kind, AxisMarkKind::AxisY | AxisMarkKind::GridY),
+                    _ => false,
+                })
+            });
+        if entry.is_none() && !explicit_axis_or_grid {
             continue;
-        };
+        }
         match pin {
             PinnedDomain::Linear(lo, hi) => {
                 if entries.iter().any(|e| e.channel_map.wants_band(channel)) {
                     continue;
                 }
-                let numeric_column = match entry.channel_map.get(channel) {
-                    Some(col) => axis_field(&entry.batch.schema(), channel, col)
-                        .is_some_and(|f| f.data_type().is_numeric()),
-                    None => entry.channel_map.literal(channel).is_some(),
+                let numeric_column = match entry {
+                    Some(entry) => match entry.channel_map.get(channel) {
+                        Some(col) => axis_field(&entry.batch.schema(), channel, col)
+                            .is_some_and(|f| f.data_type().is_numeric()),
+                        None => entry.channel_map.literal(channel).is_some(),
+                    },
+                    None => true,
                 };
                 if !numeric_column {
                     continue;
                 }
-                let scale_type = entry.channel_map.scale_type_for(channel);
+                let scale_type = entry.unwrap_or(first).channel_map.scale_type_for(channel);
                 if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
                     continue;
                 }
@@ -1041,16 +1053,19 @@ fn seed_written_empty_scales(
                 );
             }
             PinnedDomain::Time(lo, hi) => {
-                let temporal_column = entry.channel_map.get(channel).is_some_and(|col| {
-                    axis_field(&entry.batch.schema(), channel, col).is_some_and(|f| {
-                        matches!(
-                            f.data_type(),
-                            arrow::datatypes::DataType::Timestamp(_, _)
-                                | arrow::datatypes::DataType::Date32
-                                | arrow::datatypes::DataType::Date64
-                        )
-                    })
-                });
+                let temporal_column = match entry {
+                    Some(entry) => entry.channel_map.get(channel).is_some_and(|col| {
+                        axis_field(&entry.batch.schema(), channel, col).is_some_and(|f| {
+                            matches!(
+                                f.data_type(),
+                                arrow::datatypes::DataType::Timestamp(_, _)
+                                    | arrow::datatypes::DataType::Date32
+                                    | arrow::datatypes::DataType::Date64
+                            )
+                        })
+                    }),
+                    None => true,
+                };
                 if !temporal_column {
                     continue;
                 }
@@ -1066,20 +1081,23 @@ fn seed_written_empty_scales(
             }
             PinnedDomain::Band(categories) if !categories.is_empty() => {
                 let wants_band = entries.iter().any(|e| e.channel_map.wants_band(channel));
-                let band_column = entry.channel_map.get(channel).is_some_and(|col| {
-                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
-                        let dt = f.data_type();
-                        matches!(
-                            dt,
-                            arrow::datatypes::DataType::Utf8
-                                | arrow::datatypes::DataType::LargeUtf8
-                                | arrow::datatypes::DataType::Utf8View
-                                | arrow::datatypes::DataType::Boolean
-                        ) || (wants_band
-                            && (matches!(dt, arrow::datatypes::DataType::Date32)
-                                || dt.is_numeric()))
-                    })
-                });
+                let band_column = match entry {
+                    Some(entry) => entry.channel_map.get(channel).is_some_and(|col| {
+                        entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                            let dt = f.data_type();
+                            matches!(
+                                dt,
+                                arrow::datatypes::DataType::Utf8
+                                    | arrow::datatypes::DataType::LargeUtf8
+                                    | arrow::datatypes::DataType::Utf8View
+                                    | arrow::datatypes::DataType::Boolean
+                            ) || (wants_band
+                                && (matches!(dt, arrow::datatypes::DataType::Date32)
+                                    || dt.is_numeric()))
+                        })
+                    }),
+                    None => true,
+                };
                 if !band_column {
                     continue;
                 }
@@ -2009,6 +2027,46 @@ fn plot_graticule(
     })
 }
 
+/// Which implicit axes and grids a plot draws after applying explicit `axis*`
+/// and `grid*` mark suppression rules.
+#[derive(Clone, Copy, Debug)]
+struct ImplicitChrome {
+    x_axis: bool,
+    y_axis: bool,
+    fx_axis: bool,
+    fy_axis: bool,
+    x_grid: bool,
+    y_grid: bool,
+}
+
+fn implicit_chrome(entries: &[&ChartData<'_>], grid: GridLines) -> ImplicitChrome {
+    let has_mark = |kind: AxisMarkKind| {
+        entries
+            .iter()
+            .any(|e| e.channel_map.axis_mark().is_some_and(|am| am.kind == kind))
+    };
+    let overrides = entries
+        .first()
+        .map(|e| e.channel_map.plot_axis_overrides())
+        .unwrap_or_default();
+    let show_axis = |state: ImplicitAxisState, explicit_kind: AxisMarkKind| match state {
+        ImplicitAxisState::Off => false,
+        ImplicitAxisState::On => true,
+        ImplicitAxisState::Unset => !has_mark(explicit_kind),
+    };
+    let show_grid = |explicit: bool, default_on: bool, explicit_kind: AxisMarkKind| {
+        default_on && (explicit || !has_mark(explicit_kind))
+    };
+    ImplicitChrome {
+        x_axis: show_axis(overrides.x, AxisMarkKind::AxisX),
+        y_axis: show_axis(overrides.y, AxisMarkKind::AxisY),
+        fx_axis: show_axis(overrides.fx, AxisMarkKind::AxisFx),
+        fy_axis: show_axis(overrides.fy, AxisMarkKind::AxisFy),
+        x_grid: show_grid(overrides.x_grid_explicit, grid.x, AxisMarkKind::GridX),
+        y_grid: show_grid(overrides.y_grid_explicit, grid.y, AxisMarkKind::GridY),
+    }
+}
+
 /// Frame-drawing options shared across axis layout, gridlines, and multi-mark
 /// scene composition.
 #[derive(Clone, Copy, Debug)]
@@ -2054,44 +2112,51 @@ fn draw_axes(
     layout: &ChartLayout,
     scales: &ScaleSet,
     frame: &FrameOptions<'_>,
+    implicit: ImplicitChrome,
     ink: ChartInk,
 ) -> PlotAxes {
-    let x = scales.get(Channel::X).map(|x_scale| {
-        let x_ticks = compute_ticks_formatted(
-            x_scale,
-            frame.tick_counts.x_target(),
-            frame.tick_formats.x.as_ref(),
-        );
-        let reserves = axis_count_reserves(x_scale, frame.rows_past.x, true);
-        render_x_axis_with_reserves(
-            scene,
-            layout,
-            &x_ticks,
-            frame.titles.x.as_deref(),
-            reserves,
-            ink,
-        )
-    });
-    let y = scales.get(Channel::Y).map(|y_scale| {
-        let y_ticks = compute_ticks_formatted(
-            y_scale,
-            frame.tick_counts.y_target(),
-            frame.tick_formats.y.as_ref(),
-        );
-        let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
-        render_y_axis_with_options(
-            scene,
-            layout,
-            &y_ticks,
-            YAxisOptions {
-                title: frame.titles.y.as_deref(),
-                title_reserves: reserves,
-                title_bounds: y_title_bounds(layout, frame, x.as_ref().and_then(|a| a.title)),
-                ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
-            },
-            ink,
-        )
-    });
+    let x = scales
+        .get(Channel::X)
+        .filter(|_| implicit.x_axis)
+        .map(|x_scale| {
+            let x_ticks = compute_ticks_formatted(
+                x_scale,
+                frame.tick_counts.x_target(),
+                frame.tick_formats.x.as_ref(),
+            );
+            let reserves = axis_count_reserves(x_scale, frame.rows_past.x, true);
+            render_x_axis_with_reserves(
+                scene,
+                layout,
+                &x_ticks,
+                frame.titles.x.as_deref(),
+                reserves,
+                ink,
+            )
+        });
+    let y = scales
+        .get(Channel::Y)
+        .filter(|_| implicit.y_axis)
+        .map(|y_scale| {
+            let y_ticks = compute_ticks_formatted(
+                y_scale,
+                frame.tick_counts.y_target(),
+                frame.tick_formats.y.as_ref(),
+            );
+            let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
+            render_y_axis_with_options(
+                scene,
+                layout,
+                &y_ticks,
+                YAxisOptions {
+                    title: frame.titles.y.as_deref(),
+                    title_reserves: reserves,
+                    title_bounds: y_title_bounds(layout, frame, x.as_ref().and_then(|a| a.title)),
+                    ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
+                },
+                ink,
+            )
+        });
     PlotAxes { x, y }
 }
 
@@ -2160,6 +2225,7 @@ pub fn plot_axis_targets_with_rows_past(
         &first.layout,
         scales,
         &frame,
+        implicit_chrome(entries, frame.grid),
         scales.ink(),
     )
 }
@@ -2197,9 +2263,11 @@ fn draw_multi_mark_scene(
             .iter()
             .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
-    // Grid lines (behind marks), on each axis the plot did not switch off.
+    let implicit = implicit_chrome(entries, frame.grid);
+    // Grid lines (behind marks), on each axis the plot did not switch off or
+    // supersede with an explicit grid mark.
     if !suppress_frame {
-        if let Some(x_scale) = scales.get(Channel::X).filter(|_| frame.grid.x) {
+        if let Some(x_scale) = scales.get(Channel::X).filter(|_| implicit.x_grid) {
             let x_ticks = compute_ticks_formatted(
                 x_scale,
                 frame.tick_counts.x_target(),
@@ -2207,7 +2275,7 @@ fn draw_multi_mark_scene(
             );
             render_x_grid(&mut scene, layout, &x_ticks, ink);
         }
-        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| frame.grid.y) {
+        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| implicit.y_grid) {
             let y_ticks = compute_ticks_formatted(
                 y_scale,
                 frame.tick_counts.y_target(),
@@ -2273,7 +2341,7 @@ fn draw_multi_mark_scene(
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
     if !suppress_frame {
-        draw_axes(&mut scene, layout, scales, frame, ink);
+        draw_axes(&mut scene, layout, scales, frame, implicit, ink);
     }
     if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();

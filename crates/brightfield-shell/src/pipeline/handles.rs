@@ -867,7 +867,18 @@ pub(super) fn hover_layer(
             .find(|&&mi| {
                 !matches!(
                     marks[mi].kind,
-                    MarkKind::Frame | MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+                    MarkKind::Frame
+                        | MarkKind::AxisX
+                        | MarkKind::AxisY
+                        | MarkKind::AxisFx
+                        | MarkKind::AxisFy
+                        | MarkKind::GridX
+                        | MarkKind::GridY
+                        | MarkKind::GridFx
+                        | MarkKind::GridFy
+                        | MarkKind::Hexgrid
+                        | MarkKind::Sphere
+                        | MarkKind::Graticule
                 )
             })
             .copied()?

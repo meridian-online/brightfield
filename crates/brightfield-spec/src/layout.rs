@@ -84,9 +84,9 @@ pub use scale::{
     StackOffset, STACK_OFFSET_KEY,
 };
 pub use shape_words::{
-    ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
-    Marker, RowSelect, SortSpec, StackOrder, Symbol, SymbolOrColumn, TextAnchorWord, TextOverflow,
-    TimeIntervalUnit,
+    ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LabelAnchor, LabelArrow,
+    LineAnchor, MarkStackOffset, Marker, RowSelect, SortSpec, StackOrder, Symbol, SymbolOrColumn,
+    TextAnchorWord, TextOverflow, TimeIntervalUnit,
 };
 
 // ---------------------------------------------------------------------------

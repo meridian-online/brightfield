@@ -8,17 +8,21 @@ use kurbo::{Affine, Point, Rect, Stroke};
 use peniko::Fill;
 use vello::Scene;
 
-use super::{draw_overlays, plot_area_rect, render_background, render_entry, ChartData};
-use super::{FrameOptions, Scale};
+use super::{
+    draw_overlays, implicit_chrome, plot_area_rect, render_background, render_entry, ChartData,
+    FrameOptions, ImplicitChrome, Scale,
+};
 use crate::axis::{
     axis_kind, compute_ticks_formatted, ellipsize, render_x_axis_line, render_x_title,
     render_y_axis_line, render_y_title, AxisKind, AxisTargets, PlotAxes, Tick,
 };
-use crate::channel::Channel;
+use crate::channel::{AxisMarkKind, Channel};
 use crate::facet::{FacetGrid, PanelRows, NAME_GAP};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
-use crate::mark::{hold_opacity_ranges, HighlightState};
+use crate::mark::{
+    hold_opacity_ranges, render_facet_axis_mark, render_facet_grid_mark, HighlightState,
+};
 use crate::past_ends::axis_count_reserves;
 use crate::scale::ScaleSet;
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
@@ -43,15 +47,29 @@ pub(super) fn draw_grid(
     let mut scene = Scene::new();
     render_background(&mut scene, grid.outer(), ink);
 
+    let implicit = implicit_chrome(entries, frame.grid);
     let x_ticks = ticks(scales, Channel::X, frame);
     let y_ticks = ticks(scales, Channel::Y, frame);
     let backdrop =
-        (!frame.strip_chrome).then(|| panel_backdrop(frame, grid, &x_ticks, &y_ticks, ink));
+        (!frame.strip_chrome).then(|| panel_backdrop(implicit, grid, &x_ticks, &y_ticks, ink));
+    let is_outer_mark = |entry: &ChartData<'_>| {
+        entry
+            .channel_map
+            .axis_mark()
+            .is_some_and(|am| am.kind.is_facet() || am.kind.is_axis())
+    };
     let layers: Vec<Layer> = entries
         .iter()
-        .map(|e| Layer::draw(e, scales, grid))
+        .map(|e| {
+            if is_outer_mark(e) {
+                Layer::Whole(Box::new(Scene::new()))
+            } else {
+                Layer::draw(e, scales, grid)
+            }
+        })
         .collect();
 
+    let mut drawn_outside = vec![false; entries.len()];
     let first = grid.panel_layout(0, 0);
     let (columns, rows) = grid.drawn();
     for row in 0..rows {
@@ -80,11 +98,70 @@ pub(super) fn draw_grid(
         }
     }
 
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(am) = entry.channel_map.axis_mark() else {
+            continue;
+        };
+        if !am.kind.is_facet() && !am.kind.is_axis() {
+            continue;
+        }
+        let before = scene.encoding().draw_tags.len();
+        match am.kind {
+            AxisMarkKind::AxisFx | AxisMarkKind::AxisFy => {
+                render_facet_axis_mark(
+                    &mut scene,
+                    grid,
+                    entry.channel_map,
+                    entry.batch,
+                    am.kind,
+                    ink,
+                );
+            }
+            AxisMarkKind::GridFx | AxisMarkKind::GridFy => {
+                render_facet_grid_mark(
+                    &mut scene,
+                    grid,
+                    entry.channel_map,
+                    entry.batch,
+                    am.kind,
+                    ink,
+                );
+            }
+            AxisMarkKind::AxisX => {
+                for column in 0..columns {
+                    let place = Affine::translate(grid.offset(column, rows - 1));
+                    let mut part = Scene::new();
+                    render_entry(&mut part, entry, scales);
+                    scene.append(&part, Some(place));
+                }
+            }
+            AxisMarkKind::AxisY => {
+                for row in 0..rows {
+                    let place = Affine::translate(grid.offset(0, row));
+                    let mut part = Scene::new();
+                    render_entry(&mut part, entry, scales);
+                    scene.append(&part, Some(place));
+                }
+            }
+            AxisMarkKind::GridX | AxisMarkKind::GridY => {}
+        }
+        if scene.encoding().draw_tags.len() > before {
+            drawn_outside[i] = true;
+        }
+    }
+
     let axes = if frame.strip_chrome {
         PlotAxes::default()
     } else {
-        draw_names(&mut scene, grid, ink);
-        draw_axes(&mut scene, scales, frame, grid, (&x_ticks, &y_ticks))
+        draw_names(&mut scene, grid, implicit, ink);
+        draw_axes(
+            &mut scene,
+            scales,
+            frame,
+            grid,
+            implicit,
+            (&x_ticks, &y_ticks),
+        )
     };
     draw_overlays(&mut scene, grid.outer(), entries, frame, scales);
 
@@ -92,7 +169,9 @@ pub(super) fn draw_grid(
         .iter()
         .enumerate()
         .filter(|(i, layer)| {
-            layer.is_blank() && !entries[*i].channel_map.mark_projection().is_undrawable()
+            !drawn_outside[*i]
+                && layer.is_blank()
+                && !entries[*i].channel_map.mark_projection().is_undrawable()
         })
         .map(|(i, _)| i)
         .collect();
@@ -183,7 +262,7 @@ fn ticks(scales: &ScaleSet, channel: Channel, frame: &FrameOptions<'_>) -> Vec<T
 /// What sits behind the first panel's marks: its gridlines, and an outline
 /// that shows where a panel is when it has no rows or no gridlines.
 fn panel_backdrop(
-    frame: &FrameOptions<'_>,
+    implicit: ImplicitChrome,
     grid: &FacetGrid,
     x_ticks: &[Tick],
     y_ticks: &[Tick],
@@ -198,46 +277,50 @@ fn panel_backdrop(
         None,
         &plot_area_rect(&layout),
     );
-    if frame.grid.x {
+    if implicit.x_grid {
         render_x_grid(&mut scene, &layout, x_ticks, ink);
     }
-    if frame.grid.y {
+    if implicit.y_grid {
         render_y_grid(&mut scene, &layout, y_ticks, ink);
     }
     scene
 }
 
 /// Each column's name above it and each row's at its right.
-fn draw_names(scene: &mut Scene, grid: &FacetGrid, ink: ChartInk) {
+fn draw_names(scene: &mut Scene, grid: &FacetGrid, implicit: ImplicitChrome, ink: ChartInk) {
     let fit = |name: &str, room: f64| ellipsize(name, room, |s| measure_width(s, LABEL_SIZE));
-    for (column, name) in grid.column_names().into_iter().enumerate() {
-        let panel = grid.panel_rect(column, 0);
-        if let Some((name, _)) = fit(name, panel.width() + grid.gap().0 - 4.0) {
-            draw_text(
-                scene,
-                &name,
-                panel.center().x,
-                panel.y0 - NAME_GAP,
-                LABEL_SIZE,
-                ink.title,
-                TextAnchor::Middle,
-            );
+    if implicit.fx_axis {
+        for (column, name) in grid.column_names().into_iter().enumerate() {
+            let panel = grid.panel_rect(column, 0);
+            if let Some((name, _)) = fit(name, panel.width() + grid.gap().0 - 4.0) {
+                draw_text(
+                    scene,
+                    &name,
+                    panel.center().x,
+                    panel.y0 - NAME_GAP,
+                    LABEL_SIZE,
+                    ink.title,
+                    TextAnchor::Middle,
+                );
+            }
         }
     }
-    let last = grid.drawn().0 - 1;
-    for (row, name) in grid.row_names().into_iter().enumerate() {
-        let panel = grid.panel_rect(last, row);
-        let left = panel.x1 + NAME_GAP;
-        if let Some((name, _)) = fit(name, grid.outer().width - left - 2.0) {
-            draw_text(
-                scene,
-                &name,
-                left,
-                panel.center().y + f64::from(LABEL_SIZE) / 3.0,
-                LABEL_SIZE,
-                ink.title,
-                TextAnchor::Start,
-            );
+    if implicit.fy_axis {
+        let last = grid.drawn().0 - 1;
+        for (row, name) in grid.row_names().into_iter().enumerate() {
+            let panel = grid.panel_rect(last, row);
+            let left = panel.x1 + NAME_GAP;
+            if let Some((name, _)) = fit(name, grid.outer().width - left - 2.0) {
+                draw_text(
+                    scene,
+                    &name,
+                    left,
+                    panel.center().y + f64::from(LABEL_SIZE) / 3.0,
+                    LABEL_SIZE,
+                    ink.title,
+                    TextAnchor::Start,
+                );
+            }
         }
     }
 }
@@ -249,47 +332,62 @@ fn draw_axes(
     scales: &ScaleSet,
     frame: &FrameOptions<'_>,
     grid: &FacetGrid,
+    implicit: ImplicitChrome,
     (x_ticks, y_ticks): (&[Tick], &[Tick]),
 ) -> PlotAxes {
     let ink = scales.ink();
     let outer = grid.outer();
     let (columns, rows) = grid.drawn();
 
-    let x = scales.get(Channel::X).map(|scale| {
-        let mut drawn: Option<AxisTargets> = None;
-        for column in 0..columns {
-            let layout = grid.panel_layout(column, rows - 1);
-            let ticks = column_ticks(x_ticks, scale, grid, column);
-            let part = render_x_axis_line(scene, &layout, &ticks, frame.titles.x.is_some(), ink);
-            join(&mut drawn, part);
-        }
-        let reserves = axis_count_reserves(scale, frame.rows_past.x, true);
-        let title = render_x_title(scene, outer, frame.titles.x.as_deref(), reserves, ink);
-        titled(drawn, title)
-    });
-    let y = scales.get(Channel::Y).map(|scale| {
-        let mut drawn: Option<AxisTargets> = None;
-        for row in 0..rows {
-            let layout = grid.panel_layout(0, row);
-            let by = grid.offset(0, row).y;
-            let ticks: Vec<Tick> = y_ticks.iter().map(|t| moved(t, by)).collect();
-            let names = axis_kind(scale) == Some(AxisKind::Category);
-            let part =
-                render_y_axis_line(scene, &layout, &ticks, frame.titles.y.is_some(), names, ink);
-            join(&mut drawn, part);
-        }
-        let bounds = super::y_title_bounds(outer, frame, x.as_ref().and_then(|axis| axis.title));
-        let reserves = axis_count_reserves(scale, frame.rows_past.y, false);
-        let title = render_y_title(
-            scene,
-            outer,
-            frame.titles.y.as_deref(),
-            reserves,
-            bounds,
-            ink,
-        );
-        titled(drawn, title)
-    });
+    let x = scales
+        .get(Channel::X)
+        .filter(|_| implicit.x_axis)
+        .map(|scale| {
+            let mut drawn: Option<AxisTargets> = None;
+            for column in 0..columns {
+                let layout = grid.panel_layout(column, rows - 1);
+                let ticks = column_ticks(x_ticks, scale, grid, column);
+                let part =
+                    render_x_axis_line(scene, &layout, &ticks, frame.titles.x.is_some(), ink);
+                join(&mut drawn, part);
+            }
+            let reserves = axis_count_reserves(scale, frame.rows_past.x, true);
+            let title = render_x_title(scene, outer, frame.titles.x.as_deref(), reserves, ink);
+            titled(drawn, title)
+        });
+    let y = scales
+        .get(Channel::Y)
+        .filter(|_| implicit.y_axis)
+        .map(|scale| {
+            let mut drawn: Option<AxisTargets> = None;
+            for row in 0..rows {
+                let layout = grid.panel_layout(0, row);
+                let by = grid.offset(0, row).y;
+                let ticks: Vec<Tick> = y_ticks.iter().map(|t| moved(t, by)).collect();
+                let names = axis_kind(scale) == Some(AxisKind::Category);
+                let part = render_y_axis_line(
+                    scene,
+                    &layout,
+                    &ticks,
+                    frame.titles.y.is_some(),
+                    names,
+                    ink,
+                );
+                join(&mut drawn, part);
+            }
+            let bounds =
+                super::y_title_bounds(outer, frame, x.as_ref().and_then(|axis| axis.title));
+            let reserves = axis_count_reserves(scale, frame.rows_past.y, false);
+            let title = render_y_title(
+                scene,
+                outer,
+                frame.titles.y.as_deref(),
+                reserves,
+                bounds,
+                ink,
+            );
+            titled(drawn, title)
+        });
     PlotAxes { x, y }
 }
 

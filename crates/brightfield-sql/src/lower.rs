@@ -3027,6 +3027,40 @@ impl MarkLower for HexgridLowerer {
     }
 }
 
+/// Lowerer for explicit axis and grid marks (`axisX`/`axisY`/`axisFx`/`axisFy`,
+/// `gridX`/`gridY`/`gridFx`/`gridFy`). Emits a trivial singleton query when
+/// no `data:` is supplied, or delegates to `SimpleLowerer` when explicit data
+/// or scalar tick values are given.
+pub struct AxisGridLowerer;
+
+impl MarkLower for AxisGridLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        match &mark.data {
+            None => Ok(QueryPlan::Singleton {
+                columns: vec!["1 AS __bf_axis".to_string()],
+            }),
+            Some(MarkData::Inline(items)) if items.is_empty() => Ok(QueryPlan::Singleton {
+                columns: vec!["1 AS __bf_axis".to_string()],
+            }),
+            Some(MarkData::Inline(items)) if items.iter().all(is_rule_scalar) => {
+                if items.len() > MAX_INLINE_RULE_ITEMS {
+                    return Err(EmitError::InlineRowLimit { count: items.len() });
+                }
+                let rows = items
+                    .iter()
+                    .map(|v| vec![crate::emit::param_literal(v)])
+                    .collect();
+                let base = QueryPlan::InlineRows {
+                    columns: vec![RULE_VALUE_COL.to_string()],
+                    rows,
+                };
+                Ok(project_param_channels(mark, base, ctx.params))
+            }
+            Some(_) => SimpleLowerer.lower(mark, ctx),
+        }
+    }
+}
+
 /// The aggregate expression for a hexbin/cell fill aggregate, as a typed
 /// call. `count`, of rows or of a column's values, folds to the reserved
 /// `__bf_count`; a column aggregate
@@ -3186,6 +3220,16 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         // Hexgrid and frame — decorative dataless marks; emit a singleton row.
         (MarkKind::Hexgrid, Box::new(HexgridLowerer)),
         (MarkKind::Frame, Box::new(HexgridLowerer)),
+        // Explicit axis and grid marks — dataless by default, lowering `data:`
+        // when provided.
+        (MarkKind::AxisX, Box::new(AxisGridLowerer)),
+        (MarkKind::AxisY, Box::new(AxisGridLowerer)),
+        (MarkKind::AxisFx, Box::new(AxisGridLowerer)),
+        (MarkKind::AxisFy, Box::new(AxisGridLowerer)),
+        (MarkKind::GridX, Box::new(AxisGridLowerer)),
+        (MarkKind::GridY, Box::new(AxisGridLowerer)),
+        (MarkKind::GridFx, Box::new(AxisGridLowerer)),
+        (MarkKind::GridFy, Box::new(AxisGridLowerer)),
         // The globe's outline and graticule are drawn from the projection.
         (MarkKind::Sphere, Box::new(HexgridLowerer)),
         (MarkKind::Graticule, Box::new(HexgridLowerer)),
@@ -3899,10 +3943,18 @@ mod tests {
             MarkKind::TextY,
             MarkKind::ErrorbarX,
             MarkKind::ErrorbarY,
+            MarkKind::AxisX,
+            MarkKind::AxisY,
+            MarkKind::AxisFx,
+            MarkKind::AxisFy,
+            MarkKind::GridX,
+            MarkKind::GridY,
+            MarkKind::GridFx,
+            MarkKind::GridFy,
         ] {
             assert!(kinds.contains(&kind), "{kind:?}");
         }
-        assert_eq!(kinds.len(), 58);
+        assert_eq!(kinds.len(), 66);
     }
 
     #[test]

@@ -41,7 +41,18 @@ const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
 fn acts_on_nothing(mark: &str, key: &str) -> bool {
     let strokes_only = matches!(
         mark,
-        "ruleX" | "ruleY" | "tickX" | "tickY" | "errorbarX" | "errorbarY" | "arrow" | "hexgrid"
+        "ruleX"
+            | "ruleY"
+            | "tickX"
+            | "tickY"
+            | "errorbarX"
+            | "errorbarY"
+            | "arrow"
+            | "hexgrid"
+            | "gridX"
+            | "gridY"
+            | "gridFx"
+            | "gridFy"
     );
     // Drawn as one picture, which has no edge to stroke.
     let picture = matches!(mark, "heatmap" | "raster");
@@ -59,6 +70,14 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
             | "dotX"
             | "dotY"
             | "circle"
+            | "axisX"
+            | "axisY"
+            | "axisFx"
+            | "axisFy"
+            | "gridX"
+            | "gridY"
+            | "gridFx"
+            | "gridFy"
     );
     let closed = !matches!(
         mark,
@@ -76,6 +95,14 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
             | "contour"
             | "regressionX"
             | "regressionY"
+            | "axisX"
+            | "axisY"
+            | "axisFx"
+            | "axisFy"
+            | "gridX"
+            | "gridY"
+            | "gridFx"
+            | "gridFy"
     );
     // Lines, the least of which cross at their ends and not at corners.
     let mesh = matches!(mark, "voronoiMesh" | "delaunayMesh" | "delaunayLink");
@@ -100,14 +127,25 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         "tension" => mark == "link",
         // The column makes the axis a rule crosses from end to end, so another
         // column there leaves the rule where it was.
-        "y" => mark == "ruleX",
-        "x" => mark == "ruleY",
+        "y" => matches!(mark, "ruleX" | "gridX" | "gridFx" | "axisX" | "axisFx"),
+        "x" => matches!(mark, "ruleY" | "gridY" | "gridFy" | "axisY" | "axisFy"),
         // A fill and a stroke on one shape are what the order is about.
         "paintOrder" => {
             strokes_only
                 || picture
                 || regression
-                || matches!(mark, "line" | "lineX" | "lineY" | "link" | "contour")
+                || matches!(
+                    mark,
+                    "line"
+                        | "lineX"
+                        | "lineY"
+                        | "link"
+                        | "contour"
+                        | "axisX"
+                        | "axisY"
+                        | "axisFx"
+                        | "axisFy"
+                )
         }
         // Mosaic colours a regression's line and its band by `stroke`.
         "fill" if regression => true,
@@ -184,6 +222,8 @@ fn beside(key: &str) -> &'static str {
         "weight" => "pixelSize: 20",
         "round" => "unit: 1.5",
         "lineHeight" | "textOverflow" => "lineWidth: 3",
+        "textStrokeOpacity" | "textStrokeWidth" => "textStroke: white",
+        "labelAnchor" | "labelArrow" | "labelOffset" => "label: 'Axis Title'",
         _ => "",
     }
 }
@@ -219,7 +259,7 @@ fn values(key: &str) -> &'static [&'static str] {
         "r" => &["9", "n"],
         "fontSize" => &["20"],
         "x" | "y" => &["n", "d"],
-        "x1" | "y1" | "x2" | "y2" => &["m", "a"],
+        "x1" | "y1" | "x2" | "y2" => &["m", "a", "b"],
         "text" => &["d"],
         "geometry" => &["shape"],
         "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }"],
@@ -228,15 +268,28 @@ fn values(key: &str) -> &'static [&'static str] {
         "bins" => &["4"],
         "binWidth" => &["50"],
         "type" => &["pointy"],
-        "label" => &["value", "percent"],
+        "label" => &["value", "percent", "'Axis Title'"],
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
         "filter" => &["{ sql: a % 2 = 1 }"],
-        "frameAnchor" => &["top-left"],
+        "frameAnchor" => &["top-left", "bottom-right"],
         "length" | "width" | "height" => &["30"],
         "rotate" => &["45"],
         "shape" => &["arrow", "spike"],
-        "anchor" => &["top", "start", "end"],
+        "anchor" => &["top", "bottom", "left", "right", "start", "end"],
+        "color" => &["orange"],
+        "ticks" => &["2", "[1, 5]"],
+        "tickSize" => &["0", "12"],
+        "tickPadding" => &["14"],
+        "tickRotate" => &["45"],
+        "tickSpacing" => &["20", "120"],
+        "tickFormat" => &["'.2f'", "'%'"],
+        "labelAnchor" => &["left", "right", "top", "bottom", "center"],
+        "labelArrow" => &["up", "right", "down", "left", "true"],
+        "labelOffset" => &["60"],
+        "textStroke" => &["white", "orange"],
+        "textStrokeOpacity" => &["0.4"],
+        "textStrokeWidth" => &["2", "8"],
         "src" => &["d"],
         "preserveAspectRatio" => &["none"],
         "imageRendering" => &["pixelated"],
@@ -447,7 +500,10 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
             .any(|(k, _)| matches!(*k, "offset" | "order" | "reverse"));
     let data = if mark == "geo" {
         SHAPES
-    } else if matches!(mark, "text" | "textX" | "textY") {
+    } else if matches!(
+        mark,
+        "text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy"
+    ) {
         TEXT_DATA
     } else if uses_stack_data {
         STACK_DATA
@@ -489,9 +545,47 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if key == "fill" {
                 with.retain(|(name, _)| *name != "stroke");
             }
+            if key == "color" {
+                with.retain(|(name, _)| !matches!(*name, "fill" | "stroke"));
+            }
             // A label with a place on both axes has no use for the frame.
-            if key == "frameAnchor" {
+            if key == "frameAnchor" && !matches!(mark, "axisX" | "axisY" | "axisFx" | "axisFy") {
                 with.retain(|(name, _)| !matches!(*name, "x" | "y"));
+            }
+            // On axis marks, pair each inset side with the matching anchor edge
+            // and use multi-word band labels when probing wrapping/overflow/weight.
+            if matches!(mark, "axisX" | "axisY" | "axisFx" | "axisFy") {
+                match key {
+                    "insetTop" => with.push(("anchor", "top")),
+                    "insetBottom" => with.push(("anchor", "bottom")),
+                    "insetLeft" => with.push(("anchor", "left")),
+                    "insetRight" => with.push(("anchor", "right")),
+                    "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight" => {
+                        let ch = if matches!(mark, "axisX" | "axisFx") {
+                            "x"
+                        } else {
+                            "y"
+                        };
+                        with.retain(|(name, _)| *name != ch);
+                        with.push((ch, "lbl"));
+                    }
+                    _ => {}
+                }
+            }
+            // Facet axes default to `tickSize: 0`; enable ticks when probing
+            // stroke options so ticks/domain line are present to compare.
+            if matches!(mark, "axisFx" | "axisFy")
+                && matches!(
+                    key,
+                    "stroke"
+                        | "strokeOpacity"
+                        | "strokeWidth"
+                        | "strokeDasharray"
+                        | "strokeDashoffset"
+                        | "strokeLinecap"
+                )
+            {
+                with.push(("tickSize", "5"));
             }
             // A link or arrow with both x1 and x2 set has no fallback for `x`
             // (and symmetrically for `y`).

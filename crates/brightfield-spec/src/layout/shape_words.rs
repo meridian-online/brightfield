@@ -767,3 +767,92 @@ impl RowSelect {
         }
     }
 }
+
+/// Where an axis mark places its label relative to the plot frame
+/// (`labelAnchor:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelAnchor {
+    /// Top end of a vertical axis.
+    Top,
+    /// Bottom end of a vertical axis.
+    Bottom,
+    /// Left end of a horizontal axis.
+    Left,
+    /// Right end of a horizontal axis.
+    Right,
+    /// Centred along the axis.
+    Center,
+}
+
+impl LabelAnchor {
+    /// Parse a `labelAnchor` word (`top`, `bottom`, `left`, `right`, `center`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "center" | "centre" => Self::Center,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Center => "center",
+        }
+    }
+}
+
+/// Directional arrow appended to an axis mark's label (`labelArrow:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelArrow {
+    /// Pick an arrow from the axis orientation and direction for continuous scales.
+    Auto,
+    /// Upward arrow (`↑`).
+    Up,
+    /// Rightward arrow (`→`).
+    Right,
+    /// Downward arrow (`↓`).
+    Down,
+    /// Leftward arrow (`←`).
+    Left,
+    /// Suppress any directional arrow.
+    None,
+}
+
+impl LabelArrow {
+    /// Parse a `labelArrow` word (`auto`, `up`, `right`, `down`, `left`, `none`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "up" => Self::Up,
+            "right" => Self::Right,
+            "down" => Self::Down,
+            "left" => Self::Left,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Up => "up",
+            Self::Right => "right",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::None => "none",
+        }
+    }
+}

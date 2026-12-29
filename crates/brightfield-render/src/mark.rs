@@ -23,6 +23,7 @@ use crate::scale::{
 
 mod area;
 mod arrow_mark;
+mod axis_mark;
 mod bar;
 mod cell;
 mod contour;
@@ -58,6 +59,8 @@ mod waffle;
 pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub use arrow_mark::ArrowRenderer;
+pub(crate) use axis_mark::{render_facet_axis_mark, render_facet_grid_mark};
+pub use axis_mark::{AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use brightfield_spec::vocab::is_picture_address;
@@ -2037,6 +2040,54 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         (MarkKind::Hexbin, Box::new(HexbinRenderer::default())),
         (MarkKind::Hexgrid, Box::new(HexgridRenderer::default())),
         (MarkKind::Frame, Box::new(FrameRenderer)),
+        (
+            MarkKind::AxisX,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::AxisX,
+            }),
+        ),
+        (
+            MarkKind::AxisY,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::AxisY,
+            }),
+        ),
+        (
+            MarkKind::AxisFx,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::AxisFx,
+            }),
+        ),
+        (
+            MarkKind::AxisFy,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::AxisFy,
+            }),
+        ),
+        (
+            MarkKind::GridX,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::GridX,
+            }),
+        ),
+        (
+            MarkKind::GridY,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::GridY,
+            }),
+        ),
+        (
+            MarkKind::GridFx,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::GridFx,
+            }),
+        ),
+        (
+            MarkKind::GridFy,
+            Box::new(AxisMarkRenderer {
+                kind: ExplicitAxisKind::GridFy,
+            }),
+        ),
         (
             MarkKind::RegressionY,
             Box::new(RegressionRenderer::default()),
