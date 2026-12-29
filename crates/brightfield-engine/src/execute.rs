@@ -213,7 +213,8 @@ impl Session {
     fn bar_sum_pass(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumPass> {
         let marks = brightfield_sql::emit::collect_marks(&self.spec);
         let facets = brightfield_sql::emit::enclosing_plot_facets(&self.spec, index);
-        BarSumPass::for_mark(marks.get(index)?, params, &facets)
+        let plot_offset = brightfield_sql::emit::enclosing_plot_stack_offset(&self.spec, index);
+        BarSumPass::for_mark(marks.get(index)?, params, &facets, plot_offset)
     }
 
     /// Whether the bar or area at `index` has its rows added up in SQL, rather
@@ -449,9 +450,9 @@ impl Session {
         // not its rows' values. Rows with no place are not drawn, so they are
         // no part of a total.
         let stacked_marks = brightfield_sql::emit::collect_marks(&self.spec);
-        let mark_plots = brightfield_sql::emit::plot_of_each_mark(&self.spec);
+        let plot_offset = brightfield_sql::emit::enclosing_plot_stack_offset(&self.spec, index);
         let stacked = stacked_marks.get(index).and_then(|mark| {
-            let rect = brightfield_spec::analysis::stacked_rect(mark, params);
+            let rect = brightfield_spec::analysis::stacked_rect(mark, params, plot_offset);
             let stack = brightfield_spec::analysis::stacked_area(mark, params).or(rect.clone())?;
             let places = if rect.is_some() {
                 let (lo_key, hi_key) = if stack.value_key == "y" {
@@ -495,9 +496,7 @@ impl Session {
                         | brightfield_spec::vocab::MarkKind::RectX
                         | brightfield_spec::vocab::MarkKind::RectY
                 ) {
-                    let plot = mark_plots.get(index).copied().flatten()?;
-                    (brightfield_spec::layout::resolve_plot_stack_offset(plot)
-                        == brightfield_spec::layout::StackOffset::Normalize)
+                    (plot_offset == brightfield_spec::layout::StackOffset::Normalize)
                         .then_some(brightfield_spec::layout::MarkStackOffset::Normalize)
                 } else {
                     None
@@ -2819,6 +2818,61 @@ plot:
             bare_facts.y_domain,
             Some((1000.0, 1000.0)),
             "bare rect should report summed stack totals"
+        );
+
+        // 5. An unbinned `rectY` with NO series column that inherits plot-level
+        // `stackOffset: normalize` is recognised as stacking everywhere:
+        // (a) repeated spans compress via `BarSumPass` (no sampling needed);
+        // (b) unique spans fall through to sampling and report `y_domain: None`
+        //     rather than raw 500.0 values.
+        let unsplit_summed_yaml = "
+data:
+  t:
+    query: \"SELECT (range // 2) AS lo, (range // 2) + 1 AS hi, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x1: lo
+    x2: hi
+    y: v
+stackOffset: normalize
+";
+        let (us_spec, us_analysis) = parse_and_analyse(unsplit_summed_yaml);
+        let mut us_session = Engine::new()
+            .load_spec(us_spec, us_analysis, None)
+            .expect("loads")
+            .session;
+        us_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        assert!(
+            us_session.unsampled_mark_facts(0).is_none(),
+            "unsplit rectY with repeated spans under stackOffset: normalize should sum via BarSumPass"
+        );
+
+        let unsplit_sampled_yaml = "
+data:
+  t:
+    query: \"SELECT range AS lo, range + 1 AS hi, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x1: lo
+    x2: hi
+    y: v
+stackOffset: normalize
+";
+        let (un_spec, un_analysis) = parse_and_analyse(unsplit_sampled_yaml);
+        let mut un_session = Engine::new()
+            .load_spec(un_spec, un_analysis, None)
+            .expect("loads")
+            .session;
+        un_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        let un_facts = un_session
+            .unsampled_mark_facts(0)
+            .expect("sampled unsplit normalized rectY has facts")
+            .expect("facts succeed");
+        assert_eq!(
+            un_facts.y_domain, None,
+            "unsplit rectY inheriting plot stackOffset: normalize must report y_domain: None"
         );
     }
 }

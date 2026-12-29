@@ -15,7 +15,7 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
     mark_row_select, read_sort_spec, read_stack_order, MarkFacets, NumberOrColumn, SortSpec,
-    StackOrder,
+    StackOffset, StackOrder,
 };
 use brightfield_spec::transform::{channel_output, computed_column};
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
@@ -58,17 +58,18 @@ impl BarSumPass {
         mark: &Mark,
         params: Option<&ParamValues>,
         facets: &MarkFacets,
+        plot_offset: StackOffset,
     ) -> Option<Self> {
         if brightfield_spec::layout::resolve_mark_filter(mark).is_some()
             || mark_row_select(mark, params).is_some()
         {
             return None;
         }
-        let is_stacked_rect = stacked_rect(mark, params).is_some();
+        let is_stacked_rect = stacked_rect(mark, params, plot_offset).is_some();
         if is_stacked_rect && mark.options.contains_key("interval") {
             return None;
         }
-        let StackedRows { band, value, .. } = stacked_rows(mark, params)?;
+        let StackedRows { band, value, .. } = stacked_rows(mark, params, plot_offset)?;
         let mut keys = vec![band];
         // Unbinned stacked rects with explicit span bounds (`x1`/`x2` on
         // `rectY`, `y1`/`y2` on `rectX`) must keep both bound columns so
@@ -228,7 +229,8 @@ mod tests {
         let yaml = format!("plot:\n  - {{ data: {{ from: t }}, {mark} }}\n");
         let spec = parse_spec(&yaml, Format::Yaml).expect("it parses").spec;
         let marks = collect_marks(&spec);
-        BarSumPass::for_mark(marks[0], None, &MarkFacets::default()).map(|pass| pass.keys)
+        BarSumPass::for_mark(marks[0], None, &MarkFacets::default(), StackOffset::None)
+            .map(|pass| pass.keys)
     }
 
     #[test]
@@ -269,8 +271,17 @@ mod tests {
         .spec;
         let plain_mark = crate::emit::collect_marks(&plain)[0];
         let filtered_mark = crate::emit::collect_marks(&filtered)[0];
-        assert!(BarSumPass::for_mark(plain_mark, None, &MarkFacets::default()).is_some());
-        assert!(BarSumPass::for_mark(filtered_mark, None, &MarkFacets::default()).is_none());
+        assert!(
+            BarSumPass::for_mark(plain_mark, None, &MarkFacets::default(), StackOffset::None)
+                .is_some()
+        );
+        assert!(BarSumPass::for_mark(
+            filtered_mark,
+            None,
+            &MarkFacets::default(),
+            StackOffset::None
+        )
+        .is_none());
     }
 
     #[test]
@@ -331,8 +342,13 @@ mod tests {
             SpecValue::String("weight_col".to_string()),
         );
         assert_eq!(
-            BarSumPass::for_mark(marks[0], Some(&params), &MarkFacets::default())
-                .map(|pass| pass.keys),
+            BarSumPass::for_mark(
+                marks[0],
+                Some(&params),
+                &MarkFacets::default(),
+                StackOffset::None,
+            )
+            .map(|pass| pass.keys),
             Some(vec!["cat".to_string(), "weight_col".to_string()])
         );
     }

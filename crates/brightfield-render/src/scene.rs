@@ -26,7 +26,7 @@ use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
 use crate::legend::render_colour_legend;
-use crate::mark::{HighlightState, MarkRenderer};
+use crate::mark::{render_axis_mark_on_panel, HighlightState, MarkRenderer};
 use crate::past_ends::{axis_count_reserves, count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
@@ -2330,12 +2330,47 @@ fn draw_multi_mark_scene(
         if entry.channel_map.mark_projection().is_undrawable() {
             continue;
         }
+        // Facet axis and grid marks have no facet scale on an unsplit plot and
+        // emit no geometry; mark them blank without pushing an empty clip.
+        if entry
+            .channel_map
+            .axis_mark()
+            .is_some_and(|am| am.kind.is_facet())
+        {
+            blank.push(i);
+            continue;
+        }
         set_clip(
             &mut scene,
             entry.channel_map.frame_anchor().is_some() || !entry.renderer.clips_to_plot(),
         );
         let before = scene.encoding().draw_tags.len();
-        render_entry(&mut scene, entry, scales);
+        if let Some(am) = entry
+            .channel_map
+            .axis_mark()
+            .filter(|am| matches!(am.kind, AxisMarkKind::AxisX | AxisMarkKind::AxisY))
+        {
+            let fallback = if frame.strip_chrome {
+                None
+            } else {
+                match am.kind {
+                    AxisMarkKind::AxisX if !implicit.x_axis => frame.titles.x.as_deref(),
+                    AxisMarkKind::AxisY if !implicit.y_axis => frame.titles.y.as_deref(),
+                    _ => None,
+                }
+            };
+            render_axis_mark_on_panel(
+                &mut scene,
+                entry.batch,
+                entry.channel_map,
+                scales,
+                am.kind,
+                true,
+                fallback,
+            );
+        } else {
+            render_entry(&mut scene, entry, scales);
+        }
         if scene.encoding().draw_tags.len() == before {
             blank.push(i);
         }

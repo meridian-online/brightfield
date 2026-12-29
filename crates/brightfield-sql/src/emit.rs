@@ -484,7 +484,7 @@ fn collect_mark_plot_domains(
 /// The companion of [`enclosing_plot_scales`], walked the same way and for the
 /// same reason: the attribute sits on the plot and the mark's own options do
 /// not carry it.
-fn enclosing_plot_stack_offset(
+pub fn enclosing_plot_stack_offset(
     spec: &Spec,
     mark_index: usize,
 ) -> brightfield_spec::layout::StackOffset {
@@ -1421,9 +1421,10 @@ pub fn plan_for_mark_keyed(
     // stay unsampled, and skipped when a row-picking `select:` is active so the
     // mark picks from all rows.
     if let Some(rate) = sample {
-        let interval_stacked_rect = brightfield_spec::analysis::stacked_rect(mark, param_values)
-            .is_some()
-            && mark.options.contains_key("interval");
+        let plot_offset = enclosing_plot_stack_offset(spec, mark_index);
+        let interval_stacked_rect =
+            brightfield_spec::analysis::stacked_rect(mark, param_values, plot_offset).is_some()
+                && mark.options.contains_key("interval");
         if plan_returns_rows(&plan)
             && !interval_stacked_rect
             && brightfield_spec::layout::mark_row_select(mark, param_values).is_none()
@@ -1433,7 +1434,9 @@ pub fn plan_for_mark_keyed(
                 modulus: rate.modulus(),
                 // A stack missing some of its series' rows would end short.
                 whole: brightfield_spec::analysis::stacked_area(mark, param_values)
-                    .or_else(|| brightfield_spec::analysis::stacked_rect(mark, param_values))
+                    .or_else(|| {
+                        brightfield_spec::analysis::stacked_rect(mark, param_values, plot_offset)
+                    })
                     .map(|stack| stack.band),
             };
         }

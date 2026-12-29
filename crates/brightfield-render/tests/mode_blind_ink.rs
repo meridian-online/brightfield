@@ -98,6 +98,22 @@ const SILENT: &[(MarkKind, &str)] = &[
         MarkKind::Image,
         "paints the author's pictures, whose colours no mode changes",
     ),
+    (
+        MarkKind::AxisFx,
+        "facet axis drawn by scene::facet::draw_grid on split plots; swept by every_facet_axis_and_grid_mark_repaints_when_the_mode_changes",
+    ),
+    (
+        MarkKind::AxisFy,
+        "facet axis drawn by scene::facet::draw_grid on split plots; swept by every_facet_axis_and_grid_mark_repaints_when_the_mode_changes",
+    ),
+    (
+        MarkKind::GridFx,
+        "facet grid drawn by scene::facet::draw_grid on split plots; swept by every_facet_axis_and_grid_mark_repaints_when_the_mode_changes",
+    ),
+    (
+        MarkKind::GridFy,
+        "facet grid drawn by scene::facet::draw_grid on split plots; swept by every_facet_axis_and_grid_mark_repaints_when_the_mode_changes",
+    ),
 ];
 
 /// One way of driving a renderer: the batch it reads, the channels it is bound
@@ -679,4 +695,142 @@ fn the_marks_these_fixtures_drive_are_the_committed_set() {
              about it — and it is one of the two marks this file exists for"
         );
     }
+}
+
+/// Facet axis and grid marks (`axisFx`, `axisFy`, `gridFx`, `gridFy`) are
+/// rendered by `scene::facet::draw_grid` rather than `MarkRenderer::render`,
+/// so this test drives each of them on a faceted plot across `LIGHT` and `DARK`
+/// and checks that none emits mode-blind ink.
+#[test]
+fn every_facet_axis_and_grid_mark_repaints_when_the_mode_changes() {
+    use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
+    use brightfield_render::layout::ChartLayout;
+    use brightfield_render::mark::find_renderer;
+    use brightfield_render::scale::{ColourOverride, PinnedDomains};
+    use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
+    use brightfield_render::title::ResolvedTitles;
+    use brightfield_spec::ast::Component;
+    use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+    use brightfield_spec::parse::{parse_spec, Format};
+    use brightfield_sql::collect_marks;
+
+    let allowed = invariant_hexes();
+    let batch = batch();
+    let layout = ChartLayout::new(640.0, 480.0);
+    let registry = default_renderers();
+
+    let dot_spec = parse_spec(
+        "plot:\n  - { mark: dot, data: { from: t }, x: x, y: y, fx: cat, fy: label }\n",
+        Format::Yaml,
+    )
+    .expect("dot spec parses")
+    .spec;
+    let dot_plot = match &dot_spec.root {
+        Some(Component::Plot(p)) => Some(p),
+        _ => None,
+    };
+    let dot_mark = collect_marks(&dot_spec)[0];
+    let dot_map = ChannelMap::from_mark_in_spec(dot_mark, dot_plot, &dot_spec.params);
+    let dot_renderer = find_renderer(&registry, MarkKind::Dot).expect("dot renderer");
+
+    let facet_values = FacetValues::of([(&batch, dot_map.facets())], &MeasuredFacets::default())
+        .expect("faceted fixture");
+    let grid = FacetGrid::new(facet_values, layout);
+    let panel_layout = grid.panel_layout(0, 0);
+
+    let mut violations = Vec::new();
+    for (kind, wire) in [
+        (MarkKind::AxisFx, "axisFx"),
+        (MarkKind::AxisFy, "axisFy"),
+        (MarkKind::GridFx, "gridFx"),
+        (MarkKind::GridFy, "gridFy"),
+    ] {
+        let extra = if matches!(kind, MarkKind::AxisFx | MarkKind::AxisFy) {
+            ", tickSize: 5, label: 'Facet'"
+        } else {
+            ""
+        };
+        let facet_spec = parse_spec(
+            &format!("plot:\n  - {{ mark: {wire}{extra} }}\n"),
+            Format::Yaml,
+        )
+        .expect("facet mark spec parses")
+        .spec;
+        let facet_mark = collect_marks(&facet_spec)[0];
+        let facet_map = ChannelMap::from_mark(facet_mark);
+        let facet_renderer = find_renderer(&registry, kind).expect("facet mark renderer");
+
+        let draw_in = |ink: ChartInk| {
+            let dot_entry = ChartData {
+                batch: &batch,
+                channel_map: &dot_map,
+                renderer: dot_renderer,
+                layout: panel_layout,
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            };
+            let facet_entry = ChartData {
+                batch: &batch,
+                channel_map: &facet_map,
+                renderer: facet_renderer,
+                layout: panel_layout,
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            };
+            let opts = PlotOptions {
+                draw_inline_legend: false,
+                titles: &ResolvedTitles::default(),
+                domains: &UnsampledDomains::default(),
+                pins: &PinnedDomains::default(),
+                tick_counts: TickCounts::default(),
+                tick_formats: &TickFormats::default(),
+                grid: GridLines::default(),
+                axis_ends: AxisEnds::default(),
+                axis_reverse: AxisReverse::default(),
+                colour_override: &ColourOverride::default(),
+                colour_reverse: false,
+                ink,
+                strip_chrome: true,
+                facets: Some(&grid),
+            };
+            let base = draw_plot(&[&dot_entry], &opts);
+            let with_mark = draw_plot(&[&dot_entry, &facet_entry], &opts);
+            assert!(
+                !with_mark.blank.contains(&1),
+                "{kind:?} drew nothing on the faceted fixture in {ink:?}"
+            );
+            colours(&with_mark.scene)
+                .difference(&colours(&base.scene))
+                .copied()
+                .collect::<HashSet<u32>>()
+        };
+
+        let light = draw_in(ChartInk::LIGHT);
+        let dark = draw_in(ChartInk::DARK);
+        assert!(
+            !light.is_empty() || !dark.is_empty(),
+            "{kind:?} added no colours on the faceted fixture"
+        );
+        let mut both: Vec<u32> = light.intersection(&dark).copied().collect();
+        both.sort_unstable();
+        for packed in both {
+            let h = hex(packed);
+            if !allowed.contains_key(h.as_str()) {
+                violations.push(format!(
+                    "{kind:?} on the faceted fixture draws {h} in BOTH modes"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "mode-blind ink on facet axis/grid marks ({}):\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
 }

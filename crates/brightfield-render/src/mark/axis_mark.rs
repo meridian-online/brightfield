@@ -78,8 +78,16 @@ impl MarkRenderer for AxisMarkRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        // Facet axis and grid marks (`axisFx`, `axisFy`, `gridFx`, `gridFy`)
+        // belong to a faceted grid and are rendered by `scene::facet::draw_grid`
+        // via `render_facet_axis_mark` / `render_facet_grid_mark`. On an
+        // unsplit plot (including projected maps that do not split), they have
+        // no facet scale and must draw nothing.
+        if self.kind.is_facet() {
+            return;
+        }
         if self.kind.is_axis() {
-            render_axis_mark_on_panel(scene, batch, channel_map, scales, self.kind, true);
+            render_axis_mark_on_panel(scene, batch, channel_map, scales, self.kind, true, None);
         } else {
             let default_opts = AxisMarkOptions::default();
             let opts = channel_map
@@ -93,9 +101,10 @@ impl MarkRenderer for AxisMarkRenderer {
     }
 }
 
-/// Draw an explicit `axisX`, `axisY`, `axisFx`, or `axisFy` mark against a
-/// single panel's `scales`, optionally suppressing the axis title so faceted
-/// plots can draw one grid-wide title across the facet grid.
+/// Draw an explicit `axisX` or `axisY` mark against a single panel's `scales`,
+/// optionally suppressing the axis title so faceted plots can draw one
+/// grid-wide title across the facet grid. When `opts.label` is unspecified
+/// (`None`), falls back to `fallback_title`.
 pub(crate) fn render_axis_mark_on_panel(
     scene: &mut Scene,
     batch: &RecordBatch,
@@ -103,6 +112,7 @@ pub(crate) fn render_axis_mark_on_panel(
     scales: &ScaleSet,
     kind: AxisMarkKind,
     draw_title: bool,
+    fallback_title: Option<&str>,
 ) {
     let default_opts = AxisMarkOptions::default();
     let opts = channel_map
@@ -137,12 +147,14 @@ pub(crate) fn render_axis_mark_on_panel(
         ink: scales.ink(),
         draw_ticks_and_labels: true,
         draw_title,
+        fallback_title,
     };
     render_axis_geometry(scene, &ctx);
 }
 
-/// Draw the axis title (`label:`) of an explicit `axisX` or `axisY` mark once
-/// across the full [`FacetGrid`] outer span, without ticks or tick labels.
+/// Draw the axis title (`label:`, or `fallback_title` when `label:` is
+/// unspecified) of an explicit `axisX` or `axisY` mark once across the full
+/// [`FacetGrid`] outer span, without ticks or tick labels.
 pub(crate) fn render_axis_mark_title_only(
     scene: &mut Scene,
     grid: &FacetGrid,
@@ -150,6 +162,7 @@ pub(crate) fn render_axis_mark_title_only(
     batch: &RecordBatch,
     kind: AxisMarkKind,
     scales: &ScaleSet,
+    fallback_title: Option<&str>,
 ) {
     let Some(config) = channel_map.axis_mark() else {
         return;
@@ -195,6 +208,7 @@ pub(crate) fn render_axis_mark_title_only(
         ink: scales.ink(),
         draw_ticks_and_labels: false,
         draw_title: true,
+        fallback_title,
     };
     render_axis_geometry(scene, &ctx);
 }
@@ -252,6 +266,7 @@ pub(crate) fn render_facet_axis_mark(
         ink,
         draw_ticks_and_labels: !ticks.is_empty(),
         draw_title: true,
+        fallback_title: None,
     };
     render_axis_geometry(scene, &ctx);
 }
@@ -524,6 +539,7 @@ struct AxisDrawCtx<'a> {
     ink: ChartInk,
     draw_ticks_and_labels: bool,
     draw_title: bool,
+    fallback_title: Option<&'a str>,
 }
 
 /// Resolve the tile width in the same coordinate space as `tick.position` so
@@ -1075,11 +1091,16 @@ fn render_axis_geometry(scene: &mut Scene, ctx: &AxisDrawCtx<'_>) {
         }
 
         if ctx.draw_title {
-            if let Some(Some(raw_label)) = &ctx.opts.label {
+            let resolved_label = match &ctx.opts.label {
+                Some(Some(raw)) => Some(raw.as_str()),
+                Some(None) => None,
+                None => ctx.fallback_title,
+            };
+            if let Some(raw_label) = resolved_label {
                 if !raw_label.is_empty() {
                     let text = match arrow_suffix(ctx) {
                         Some(arrow) => format!("{raw_label}{arrow}"),
-                        None => raw_label.clone(),
+                        None => raw_label.to_string(),
                     };
                     let default_offset = tick_size.max(0.0)
                         + tick_padding
@@ -1223,11 +1244,16 @@ fn render_axis_geometry(scene: &mut Scene, ctx: &AxisDrawCtx<'_>) {
         }
 
         if ctx.draw_title {
-            if let Some(Some(raw_label)) = &ctx.opts.label {
+            let resolved_label = match &ctx.opts.label {
+                Some(Some(raw)) => Some(raw.as_str()),
+                Some(None) => None,
+                None => ctx.fallback_title,
+            };
+            if let Some(raw_label) = resolved_label {
                 if !raw_label.is_empty() {
                     let text = match arrow_suffix(ctx) {
                         Some(arrow) => format!("{raw_label}{arrow}"),
-                        None => raw_label.clone(),
+                        None => raw_label.to_string(),
                     };
                     let max_tick_w = ctx
                         .ticks

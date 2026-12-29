@@ -162,9 +162,13 @@ pub(super) fn draw_grid(
                         scales,
                         AxisMarkKind::AxisX,
                         false,
+                        None,
                     );
                     scene.append(&part, Some(place));
                 }
+                let fallback = (!frame.strip_chrome && !implicit.x_axis)
+                    .then_some(frame.titles.x.as_deref())
+                    .flatten();
                 render_axis_mark_title_only(
                     &mut scene,
                     grid,
@@ -172,6 +176,7 @@ pub(super) fn draw_grid(
                     entry.batch,
                     AxisMarkKind::AxisX,
                     scales,
+                    fallback,
                 );
             }
             AxisMarkKind::AxisY => {
@@ -192,9 +197,13 @@ pub(super) fn draw_grid(
                         scales,
                         AxisMarkKind::AxisY,
                         false,
+                        None,
                     );
                     scene.append(&part, Some(place));
                 }
+                let fallback = (!frame.strip_chrome && !implicit.y_axis)
+                    .then_some(frame.titles.y.as_deref())
+                    .flatten();
                 render_axis_mark_title_only(
                     &mut scene,
                     grid,
@@ -202,6 +211,7 @@ pub(super) fn draw_grid(
                     entry.batch,
                     AxisMarkKind::AxisY,
                     scales,
+                    fallback,
                 );
             }
             AxisMarkKind::GridX | AxisMarkKind::GridY => {}

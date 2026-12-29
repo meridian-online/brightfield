@@ -3464,10 +3464,11 @@ fn row_column(mark: &Mark, key: &str) -> Option<String> {
 pub fn stacked_rows(
     mark: &Mark,
     params: Option<&IndexMap<String, SpecValue>>,
+    plot_offset: crate::layout::StackOffset,
 ) -> Option<StackedRows> {
     stacked_bar(mark)
         .or_else(|| stacked_area(mark, params))
-        .or_else(|| stacked_rect(mark, params))
+        .or_else(|| stacked_rect(mark, params, plot_offset))
 }
 
 /// Whether `mark` writes either end of its `value` channel (`x` or `y`).
@@ -3511,8 +3512,9 @@ fn splits_into_series(mark: &Mark, params: Option<&IndexMap<String, SpecValue>>)
 pub fn stacked_axis(
     mark: &Mark,
     params: Option<&IndexMap<String, SpecValue>>,
+    plot_offset: crate::layout::StackOffset,
 ) -> Option<&'static str> {
-    if let Some(stacked) = stacked_rows(mark, params) {
+    if let Some(stacked) = stacked_rows(mark, params, plot_offset) {
         return Some(stacked.value_key);
     }
     let (value, band) = match mark.kind {
@@ -3571,12 +3573,14 @@ pub fn stacked_area(
 /// Matches the renderer's unbinned rect stacking rules: explicit value bounds
 /// (`y1`/`y2` on `rect`/`rectY`, `x1`/`x2` on `rectX`), binned band channels,
 /// `z: null`, and an `interval` consuming the value axis decline stacking; a
-/// series column, active `offset`, `order`, or `reverse` activates it
-/// (`stacked_area_rect_and_bar_interval_classification`).
+/// series column, active effective `offset` (mark `offset` when written,
+/// otherwise the enclosing plot's `stackOffset`), `order`, or `reverse`
+/// activates it (`stacked_area_rect_and_bar_interval_classification`).
 #[must_use]
 pub fn stacked_rect(
     mark: &Mark,
     params: Option<&IndexMap<String, SpecValue>>,
+    plot_offset: crate::layout::StackOffset,
 ) -> Option<StackedRows> {
     let (value_key, band_key, lo_key, hi_key) = match mark.kind {
         MarkKind::RectY => ("y", "x", "x1", "x2"),
@@ -3610,9 +3614,11 @@ pub fn stacked_rect(
     if matches!(Series::read(option_value(mark, "z", params)), Series::One) {
         return None;
     }
-    let has_active_offset = option_value(mark, "offset", params)
-        .and_then(crate::layout::read_stack_offset)
-        .is_some_and(|offset| !matches!(offset, crate::layout::MarkStackOffset::None));
+    let has_active_offset =
+        match option_value(mark, "offset", params).and_then(crate::layout::read_stack_offset) {
+            Some(offset) => !matches!(offset, crate::layout::MarkStackOffset::None),
+            None => plot_offset == crate::layout::StackOffset::Normalize,
+        };
     let has_order = option_value(mark, "order", params)
         .and_then(crate::layout::read_stack_order)
         .is_some();
@@ -7927,6 +7933,9 @@ vconcat:
             mark
         };
 
+        let none = crate::layout::StackOffset::None;
+        let normalize = crate::layout::StackOffset::Normalize;
+
         // Bare `area` stacks when none of x1/x2/y1/y2 is written and a series splits it.
         let bare =
             first_mark("plot:\n  - { mark: area, data: { from: t }, x: d, y: v, fill: s }\n");
@@ -7936,7 +7945,7 @@ vconcat:
             value_key: "y",
         });
         assert_eq!(stacked_area(&bare, None), expected_area);
-        assert_eq!(stacked_rows(&bare, None), expected_area);
+        assert_eq!(stacked_rows(&bare, None, none), expected_area);
 
         let bounded_area = first_mark(
             "plot:\n  - { mark: area, data: { from: t }, x: d, y: v, x1: a, fill: s }\n",
@@ -7944,12 +7953,13 @@ vconcat:
         assert_eq!(stacked_area(&bounded_area, None), None);
 
         // Unbinned `rect`, `rectY`, and `rectX` stack across series or explicit
-        // stack controls (`order`, `reverse`, active `offset`) unless excluded.
+        // stack controls (`order`, `reverse`, active `offset` or plot `stackOffset`)
+        // unless excluded.
         let bare_rect = first_mark(
             "plot:\n  - { mark: rect, data: { from: t }, x1: lo, x2: hi, y: v, fill: s }\n",
         );
         assert_eq!(
-            stacked_rect(&bare_rect, None),
+            stacked_rect(&bare_rect, None, none),
             Some(StackedRows {
                 band: "lo".to_string(),
                 value: "v".to_string(),
@@ -7959,12 +7969,34 @@ vconcat:
         let bounded_bare_rect = first_mark(
             "plot:\n  - { mark: rect, data: { from: t }, x1: lo, x2: hi, y1: a, y2: b, fill: s }\n",
         );
-        assert_eq!(stacked_rect(&bounded_bare_rect, None), None);
+        assert_eq!(stacked_rect(&bounded_bare_rect, None, none), None);
+
+        // Plot-level `stackOffset: normalize` activates stacking on an unsplit
+        // rect unless mark-level `offset: null` or `z: null` turns it off.
+        let unsplit_rect =
+            first_mark("plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v }\n");
+        assert_eq!(stacked_rect(&unsplit_rect, None, none), None);
+        assert_eq!(
+            stacked_rect(&unsplit_rect, None, normalize),
+            Some(StackedRows {
+                band: "lo".to_string(),
+                value: "v".to_string(),
+                value_key: "y",
+            })
+        );
+        let offset_null_rect = first_mark(
+            "plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v, offset: null }\n",
+        );
+        assert_eq!(stacked_rect(&offset_null_rect, None, normalize), None);
+        let z_null_rect = first_mark(
+            "plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v, z: null }\n",
+        );
+        assert_eq!(stacked_rect(&z_null_rect, None, normalize), None);
 
         let ordered_rect =
             first_mark("plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, order: sum }\n");
         assert_eq!(
-            stacked_rect(&ordered_rect, None),
+            stacked_rect(&ordered_rect, None, none),
             Some(StackedRows {
                 band: "k".to_string(),
                 value: "v".to_string(),
@@ -7974,11 +8006,11 @@ vconcat:
         let reversed_rect = first_mark(
             "plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, reverse: true }\n",
         );
-        assert!(stacked_rect(&reversed_rect, None).is_some());
+        assert!(stacked_rect(&reversed_rect, None, none).is_some());
         let z_null_ordered = first_mark(
             "plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, order: sum, z: null }\n",
         );
-        assert_eq!(stacked_rect(&z_null_ordered, None), None);
+        assert_eq!(stacked_rect(&z_null_ordered, None, none), None);
 
         let rect_xy =
             first_mark("plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, fill: s }\n");
@@ -7987,14 +8019,14 @@ vconcat:
             value: "v".to_string(),
             value_key: "y",
         });
-        assert_eq!(stacked_rect(&rect_xy, None), expected_rect);
-        assert_eq!(stacked_rows(&rect_xy, None), expected_rect);
+        assert_eq!(stacked_rect(&rect_xy, None, none), expected_rect);
+        assert_eq!(stacked_rows(&rect_xy, None, none), expected_rect);
 
         let rect_span = first_mark(
             "plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v, z: s }\n",
         );
         assert_eq!(
-            stacked_rect(&rect_span, None),
+            stacked_rect(&rect_span, None, none),
             Some(StackedRows {
                 band: "lo".to_string(),
                 value: "v".to_string(),
@@ -8006,7 +8038,7 @@ vconcat:
             "plot:\n  - { mark: rectX, data: { from: t }, y1: lo, y2: hi, x: v, stroke: s }\n",
         );
         assert_eq!(
-            stacked_rect(&rect_x, None),
+            stacked_rect(&rect_x, None, none),
             Some(StackedRows {
                 band: "lo".to_string(),
                 value: "v".to_string(),
@@ -8022,8 +8054,8 @@ vconcat:
             "plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v, fill: s, interval: 2 }\n",
         ] {
             let mark = first_mark(excluded);
-            assert_eq!(stacked_rect(&mark, None), None, "{excluded}");
-            assert_eq!(stacked_rows(&mark, None), None, "{excluded}");
+            assert_eq!(stacked_rect(&mark, None, none), None, "{excluded}");
+            assert_eq!(stacked_rows(&mark, None, none), None, "{excluded}");
         }
 
         // `barY`/`barX` with `interval` draw unstacked spans, not stacked totals.
@@ -8033,7 +8065,7 @@ vconcat:
         ] {
             let mark = first_mark(interval_bar);
             assert_eq!(stacked_bar(&mark), None, "{interval_bar}");
-            assert_eq!(stacked_rows(&mark, None), None, "{interval_bar}");
+            assert_eq!(stacked_rows(&mark, None, none), None, "{interval_bar}");
         }
     }
 

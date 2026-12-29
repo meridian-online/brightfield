@@ -257,7 +257,12 @@ impl Session {
             {
                 return None;
             }
-            match brightfield_spec::analysis::stacked_axis(mark, Some(&self.param_state)) {
+            let plot_offset = brightfield_sql::emit::enclosing_plot_stack_offset(&self.spec, index);
+            match brightfield_spec::analysis::stacked_axis(
+                mark,
+                Some(&self.param_state),
+                plot_offset,
+            ) {
                 Some("x") => x_col = None,
                 Some(_) => y_col = None,
                 None => {}

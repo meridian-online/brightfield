@@ -126,9 +126,17 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         ),
         "tension" => mark == "link",
         // The column makes the axis a rule crosses from end to end, so another
-        // column there leaves the rule where it was.
-        "y" => matches!(mark, "ruleX" | "gridX" | "gridFx" | "axisX" | "axisFx"),
-        "x" => matches!(mark, "ruleY" | "gridY" | "gridFy" | "axisY" | "axisFy"),
+        // column there leaves the rule where it was. Facet axis and grid marks
+        // take their tick positions from the plot's `fx`/`fy` grid rather than
+        // from `x`/`y`.
+        "y" => matches!(
+            mark,
+            "ruleX" | "gridX" | "gridFx" | "gridFy" | "axisX" | "axisFx" | "axisFy"
+        ),
+        "x" => matches!(
+            mark,
+            "ruleY" | "gridY" | "gridFx" | "gridFy" | "axisY" | "axisFx" | "axisFy"
+        ),
         // A fill and a stroke on one shape are what the order is about.
         "paintOrder" => {
             strokes_only
@@ -202,7 +210,7 @@ fn channels(mark: &str) -> &'static str {
         "waffleX" => "x: b, y: c",
         "waffleY" => "x: c, y: b",
         "image" => "x: a, y: b, src: c",
-        "sphere" | "graticule" => "",
+        "sphere" | "graticule" | "axisFx" | "axisFy" | "gridFx" | "gridFy" => "",
         _ => "x: a, y: b",
     }
 }
@@ -405,9 +413,20 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
         .zip(renderers)
         .map(|((batch, map), renderer)| (batch, map, renderer))
         .collect();
-    // The plot fits a globe to its frame, and there are no axes without it.
-    let globe = |kind| matches!(kind, MarkKind::Sphere | MarkKind::Graticule);
-    let scene = if split || marks.iter().any(|mark| globe(mark.kind)) {
+    // The plot fits a globe to its frame, and facet axis/grid marks only draw
+    // against a faceted grid built by `whole_plot`.
+    let needs_whole_plot = |kind| {
+        matches!(
+            kind,
+            MarkKind::Sphere
+                | MarkKind::Graticule
+                | MarkKind::AxisFx
+                | MarkKind::AxisFy
+                | MarkKind::GridFx
+                | MarkKind::GridFy
+        )
+    };
+    let scene = if split || marks.iter().any(|mark| needs_whole_plot(mark.kind)) {
         whole_plot(&layers, layout)
     } else {
         marks_alone(&layers, layout)
@@ -516,7 +535,34 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
     } else {
         ""
     };
-    format!("params:\n  p: {{ select: single }}\n{data}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}{plot}")
+    // Facet axis and grid marks only draw on a faceted plot; supply a sibling
+    // `dot` with matching `fx` or `fy` facets (using multi-word `lbl` when
+    // probing text wrapping/overflow/weight on facet axes).
+    let sibling = if matches!(mark, "axisFx" | "axisFy" | "gridFx" | "gridFy") {
+        let multi_word = matches!(mark, "axisFx" | "axisFy")
+            && kept.iter().any(|(k, _)| {
+                matches!(
+                    *k,
+                    "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight"
+                )
+            });
+        let facet_col = if multi_word {
+            "lbl"
+        } else if matches!(mark, "axisFx" | "gridFx") {
+            "a"
+        } else {
+            "b"
+        };
+        let facet_ch = if matches!(mark, "axisFx" | "gridFx") {
+            "fx"
+        } else {
+            "fy"
+        };
+        format!("  - {{ mark: dot, data: {{ from: t }}, x: a, y: b, {facet_ch}: {facet_col} }}\n")
+    } else {
+        String::new()
+    };
+    format!("params:\n  p: {{ select: single }}\n{data}plot:\n{sibling}  - mark: {mark}\n    data: {{ from: t }}\n{written}{plot}")
 }
 
 fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {
@@ -560,17 +606,22 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
                     "insetBottom" => with.push(("anchor", "bottom")),
                     "insetLeft" => with.push(("anchor", "left")),
                     "insetRight" => with.push(("anchor", "right")),
-                    "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight" => {
-                        let ch = if matches!(mark, "axisX" | "axisFx") {
-                            "x"
-                        } else {
-                            "y"
-                        };
+                    "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight"
+                        if matches!(mark, "axisX" | "axisY") =>
+                    {
+                        let ch = if mark == "axisX" { "x" } else { "y" };
                         with.retain(|(name, _)| *name != ch);
                         with.push((ch, "lbl"));
                     }
                     _ => {}
                 }
+            }
+            // On facet grid marks, `anchor` chooses which edge a single-bound
+            // gridline attaches to (`y` on `gridFx`, `x` on `gridFy`).
+            if key == "anchor" && mark == "gridFx" {
+                with.push(("y", "b"));
+            } else if key == "anchor" && mark == "gridFy" {
+                with.push(("x", "a"));
             }
             // Facet axes default to `tickSize: 0`; enable ticks when probing
             // stroke options so ticks/domain line are present to compare.

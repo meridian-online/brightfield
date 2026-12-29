@@ -12,7 +12,7 @@ use brightfield_render::scale::{ColourOverride, PinnedDomain, PinnedDomains};
 use brightfield_render::scene::{
     draw_plot, plot_axis_targets, ChartData, DrawnPlot, PlotOptions, UnsampledDomains,
 };
-use brightfield_render::title::ResolvedTitles;
+use brightfield_render::title::{resolve_titles, ResolvedTitles};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::ast::{Component, PlotNode};
 use brightfield_spec::layout::{
@@ -52,6 +52,19 @@ fn first_plot(spec: &brightfield_spec::Spec) -> Option<&PlotNode> {
 }
 
 fn render_spec(src: &str) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec<MarkKind>) {
+    render_spec_inner(src, false)
+}
+
+fn render_spec_with_titles(
+    src: &str,
+) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec<MarkKind>) {
+    render_spec_inner(src, true)
+}
+
+fn render_spec_inner(
+    src: &str,
+    with_titles: bool,
+) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec<MarkKind>) {
     let parsed = parse_spec(src, Format::Yaml).expect("spec parses");
     let analysis = analyse_spec(&parsed.spec).expect("spec analyses");
     let engine = Engine::new();
@@ -173,9 +186,16 @@ fn render_spec(src: &str) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec
     let axis_reverse = plot
         .map(|p| brightfield_spec::layout::resolve_axis_reverse_in(p, &parsed.spec.params))
         .unwrap_or_default();
+    let map_refs: Vec<&ChannelMap> = maps.iter().collect();
+    let titles = if with_titles {
+        plot.map(|p| resolve_titles(p, &map_refs))
+            .unwrap_or_default()
+    } else {
+        ResolvedTitles::default()
+    };
     let opts = PlotOptions {
         draw_inline_legend: false,
-        titles: &ResolvedTitles::default(),
+        titles: &titles,
         domains: &UnsampledDomains::default(),
         pins: &pins,
         tick_counts: TickCounts::default(),
@@ -192,7 +212,7 @@ fn render_spec(src: &str) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec
     let drawn = draw_plot(&refs, &opts);
     let axes = plot_axis_targets(
         &refs,
-        &ResolvedTitles::default(),
+        &titles,
         TickCounts::default(),
         &TickFormats::default(),
         &drawn.scales,
@@ -1002,5 +1022,192 @@ data:
         scene_fingerprint(&strings_drawn.scene),
         scene_fingerprint(&dates_drawn.scene),
         "string date ticks on axisX and gridX must match inline date ticks identically"
+    );
+}
+
+#[test]
+fn explicit_axis_mark_falls_back_to_plot_resolved_title_and_honours_null_and_override() {
+    let plain_data = "\
+data:
+  t:
+    - { speed: 10, power: 100 }
+    - { speed: 50, power: 400 }
+";
+    let facet_data = "\
+data:
+  t:
+    - { speed: 10, power: 100, col: A, row: R1 }
+    - { speed: 50, power: 400, col: B, row: R2 }
+";
+
+    for (label, data, facet_extra) in [
+        ("plain", plain_data, ""),
+        ("faceted", facet_data, ", fx: col, fy: row"),
+    ] {
+        // Unspecified `label` falls back to the plot's resolved title (`speed` / `power`).
+        let x_default = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5 }}\n"
+        );
+        let x_label_null = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5, label: null }}\n"
+        );
+        let x_plot_label = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5 }}\nxLabel: Speed\n"
+        );
+        let x_plot_label_null = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5 }}\nxLabel: null\n"
+        );
+        let x_override = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5, label: Custom }}\nxLabel: Speed\n"
+        );
+        let x_both_implicit_and_explicit = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5 }}\nxAxis: bottom\nxLabel: Speed\n"
+        );
+        let x_both_with_null = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisX, ticks: 5, label: null }}\nxAxis: bottom\nxLabel: Speed\n"
+        );
+
+        let (d_def, _, _) = render_spec_with_titles(&x_default);
+        let (d_null, _, _) = render_spec_with_titles(&x_label_null);
+        let (d_pl, _, _) = render_spec_with_titles(&x_plot_label);
+        let (d_pl_null, _, _) = render_spec_with_titles(&x_plot_label_null);
+        let (d_ovr, _, _) = render_spec_with_titles(&x_override);
+        let (d_both, _, _) = render_spec_with_titles(&x_both_implicit_and_explicit);
+        let (d_both_null, _, _) = render_spec_with_titles(&x_both_with_null);
+
+        assert!(
+            d_def.scene.encoding().resources.glyph_runs.len()
+                > d_null.scene.encoding().resources.glyph_runs.len(),
+            "{label} axisX without label must draw the derived x title"
+        );
+        assert!(
+            d_pl.scene.encoding().resources.glyph_runs.len()
+                > d_null.scene.encoding().resources.glyph_runs.len(),
+            "{label} axisX without label must draw xLabel"
+        );
+        assert_eq!(
+            scene_fingerprint(&d_pl_null.scene),
+            scene_fingerprint(&d_null.scene),
+            "{label} xLabel: null must keep axisX untitled"
+        );
+        assert_ne!(
+            scene_fingerprint(&d_ovr.scene),
+            scene_fingerprint(&d_pl.scene),
+            "{label} explicit axisX label must override xLabel"
+        );
+        assert_eq!(
+            scene_fingerprint(&d_both.scene),
+            scene_fingerprint(&d_both_null.scene),
+            "{label} explicit xAxis keeps implicit axis and must not print the x title twice"
+        );
+
+        // Same fallback/suppression contract for `axisY`.
+        let y_default = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisY, ticks: 5 }}\nyLabel: Power\n"
+        );
+        let y_label_null = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisY, ticks: 5, label: null }}\nyLabel: Power\n"
+        );
+        let y_plot_label_null = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisY, ticks: 5 }}\nyLabel: null\n"
+        );
+        let y_both = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisY, ticks: 5 }}\nyAxis: left\nyLabel: Power\n"
+        );
+        let y_both_null = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: speed, y: power{facet_extra} }}\n  - {{ mark: axisY, ticks: 5, label: null }}\nyAxis: left\nyLabel: Power\n"
+        );
+
+        let (dy_def, _, _) = render_spec_with_titles(&y_default);
+        let (dy_null, _, _) = render_spec_with_titles(&y_label_null);
+        let (dy_pl_null, _, _) = render_spec_with_titles(&y_plot_label_null);
+        let (dy_both, _, _) = render_spec_with_titles(&y_both);
+        let (dy_both_null, _, _) = render_spec_with_titles(&y_both_null);
+
+        assert!(
+            dy_def.scene.encoding().resources.glyph_runs.len()
+                > dy_null.scene.encoding().resources.glyph_runs.len(),
+            "{label} axisY without label must draw yLabel"
+        );
+        assert_eq!(
+            scene_fingerprint(&dy_pl_null.scene),
+            scene_fingerprint(&dy_null.scene),
+            "{label} yLabel: null must keep axisY untitled"
+        );
+        assert_eq!(
+            scene_fingerprint(&dy_both.scene),
+            scene_fingerprint(&dy_both_null.scene),
+            "{label} explicit yAxis keeps implicit axis and must not print the y title twice"
+        );
+    }
+}
+
+#[test]
+fn facet_axis_and_grid_marks_draw_nothing_on_unsplit_plots() {
+    let data = "\
+data:
+  t:
+    - { x: 1, y: 10 }
+    - { x: 2, y: 20 }
+    - { x: 3, y: 30 }
+";
+    let base_src = format!("{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n");
+    let (base, _, _) = render_spec(&base_src);
+    let base_fp = scene_fingerprint(&base.scene);
+
+    for mark in ["axisFx", "axisFy", "gridFx", "gridFy"] {
+        let with_facet = format!(
+            "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: {mark} }}\n"
+        );
+        let (drawn, _, _) = render_spec(&with_facet);
+        assert!(
+            drawn.blank.contains(&1),
+            "{mark} on an unsplit plot must record as blank: {:?}",
+            drawn.blank
+        );
+        assert_eq!(
+            scene_fingerprint(&drawn.scene),
+            base_fp,
+            "{mark} on an unsplit plot must emit no glyphs or geometry"
+        );
+    }
+
+    // A projected map with a `geo` backdrop suppresses implicit axes and does
+    // not split into facet panels even when a dot carries `fy`, so a companion
+    // `axisFy` (as in walmart-openings.yaml) must add no glyphs or geometry.
+    let map_base = r#"data:
+  outline:
+    - { geom: '{"type":"Polygon","coordinates":[[[-125,24],[-66,24],[-66,50],[-125,50],[-125,24]]]}' }
+  t:
+    - { lon: -98.0, lat: 39.0, decade: 1970 }
+    - { lon: -84.0, lat: 34.0, decade: 1980 }
+plot:
+  - { mark: geo, data: { from: outline }, geometry: geom }
+  - { mark: dot, data: { from: t }, x: lon, y: lat, fy: decade }
+projectionType: albers-usa
+"#;
+    let map_with_axis_fy = r#"data:
+  outline:
+    - { geom: '{"type":"Polygon","coordinates":[[[-125,24],[-66,24],[-66,50],[-125,50],[-125,24]]]}' }
+  t:
+    - { lon: -98.0, lat: 39.0, decade: 1970 }
+    - { lon: -84.0, lat: 34.0, decade: 1980 }
+plot:
+  - { mark: geo, data: { from: outline }, geometry: geom }
+  - { mark: dot, data: { from: t }, x: lon, y: lat, fy: decade }
+  - { mark: axisFy, tickFormat: d }
+projectionType: albers-usa
+"#;
+    let (map_base_drawn, _, _) = render_spec(map_base);
+    let (map_drawn, _, _) = render_spec(map_with_axis_fy);
+    assert!(
+        map_drawn.blank.contains(&2),
+        "axisFy on a projected map must record as blank: {:?}",
+        map_drawn.blank
+    );
+    assert_eq!(
+        scene_fingerprint(&map_drawn.scene),
+        scene_fingerprint(&map_base_drawn.scene),
+        "axisFy on a projected map must emit no coordinate numbers or geometry"
     );
 }
