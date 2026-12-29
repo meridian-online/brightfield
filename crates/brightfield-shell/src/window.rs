@@ -609,6 +609,9 @@ pub struct MeridianApp {
     /// directory sink's post-Run Inspector summary so `draw` never walks a
     /// directory tree on every frame.
     sink_output_dir_cache: Option<crate::protocol::SinkDirCache>,
+    /// One-entry cache of `(db_path, mtime, len, table) -> Option<ModelSummary>`
+    /// for trained linear model tables inspected in the Step section.
+    model_summary_cache: crate::model_summary::ModelSummaryCache,
     /// Last local output path requested via the Step section's **Reveal in
     /// Finder** button (test hook and per-document state).
     last_revealed_path: Option<PathBuf>,
@@ -1880,6 +1883,7 @@ impl MeridianApp {
             graph_reached_from: None,
             last_picked_step: None,
             sink_output_dir_cache: None,
+            model_summary_cache: crate::model_summary::ModelSummaryCache::default(),
             last_revealed_path: None,
             last_copied_uri: None,
             step_output_pick: None,
@@ -2541,6 +2545,8 @@ impl MeridianApp {
         self.step_sql_read = None;
         self.cte_measure.reset();
         self.sink_output_dir_cache = None;
+        self.model_summary_cache.clear();
+        self.operation.clear_kept_schemas();
         self.last_revealed_path = None;
         self.last_copied_uri = None;
         self.versions_hold = false;
@@ -3166,7 +3172,7 @@ impl MeridianApp {
     /// drift the workbench exists to end.
     fn pane_title_of(&self, item: ItemId) -> String {
         if item == arrangement::INSPECTOR {
-            return "Inspector".to_string();
+            return crate::window::explorer_rail::DETAILS_TAB.to_string();
         }
         let key = PaneKey::new(item);
         if let Some(pane) = self.protocol.items.get(&key) {
@@ -3841,10 +3847,16 @@ impl MeridianApp {
         }
         if let Some(foot) = doc.foot_drawn() {
             if foot.where_rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(foot.where_rect, "where"));
+                controls.push(chrome::NamedControl::labelled(
+                    foot.where_rect,
+                    crate::grid_foot::FootField::Where.word(),
+                ));
             }
             if foot.order_rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
+                controls.push(chrome::NamedControl::labelled(
+                    foot.order_rect,
+                    crate::grid_foot::FootField::OrderBy.word(),
+                ));
             }
         }
         if let Some(mini_map) = &self.explorer.mini_map_drawn {
@@ -4070,8 +4082,8 @@ mod draft_chart;
 mod draft_save;
 mod explorer_rail;
 pub use explorer_rail::{
-    RightRailTab, COLUMNS_TAB, FILTER_READING, MAKING_BODY, NOT_PROFILED_TITLE, NO_TABLE_BODY,
-    NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
+    RightRailTab, COLUMNS_TAB, DETAILS_TAB, FILTER_READING, MAKING_BODY, NOT_PROFILED_TITLE,
+    NO_TABLE_BODY, NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
 };
 mod export;
 mod filled;

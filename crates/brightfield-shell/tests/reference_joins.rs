@@ -1615,7 +1615,7 @@ fn model_inspector_column_inspector_and_open_card_render_all_five_facts_within_2
 
     // Click the Inspector tab on the right rail if the rail started on Columns.
     let texts = settle_text(&mut app, &ctx_insp);
-    if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "Inspector") {
+    if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "Details") {
         let _ = frame_with_text(
             &mut app,
             &ctx_insp,

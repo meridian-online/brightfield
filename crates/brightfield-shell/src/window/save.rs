@@ -907,6 +907,8 @@ impl MeridianApp {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
+                    self.operation
+                        .prune_kept_schemas(self.charts.doc.typed_steps());
                     let is_join_step = step.join_config.is_none()
                         && (step
                             .operation
@@ -1401,6 +1403,7 @@ impl MeridianApp {
                 }
                 self.bump_step_values_revision();
                 self.sink_output_dir_cache = None;
+                self.model_summary_cache.clear();
                 self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.hold_moved_node(false);
                 if let Some((step_name, produced)) = &newest {

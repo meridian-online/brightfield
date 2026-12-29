@@ -697,8 +697,9 @@ pub(super) fn draw_card(
         }
         if ref_items.len() > MAX_CARD_REF_JOINS {
             let more = format!(
-                "+{} more in Inspector",
-                ref_items.len() - MAX_CARD_REF_JOINS
+                "+{} more in {}",
+                ref_items.len() - MAX_CARD_REF_JOINS,
+                crate::window::DETAILS_TAB,
             );
             let galley = text_ink::fit(
                 &painter,

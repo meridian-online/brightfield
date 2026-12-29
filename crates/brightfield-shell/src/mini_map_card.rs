@@ -1,15 +1,17 @@
 //! **The auto-chart mini-map card**: a collapsible live preview of the active
-//! table's auto-generated hero chart pinned at the top of the right rail's
-//! `Columns` tab whenever the canvas shows Grid alone.
+//! table's auto-generated hero chart standing in its own rounded raised sheet
+//! above the right rail's `Columns | Details` sheet whenever the canvas shows
+//! Grid alone.
 //!
-//! When expanded, the card draws a 1-line header (`▾ Auto-map · lat × lon`
-//! with an `Expand ↗` action) over a 125-point live preview composed from
-//! `HERO_PLOT` with axes, titles, legends, and dense-region overlays stripped
-//! while keeping bundled geographic country backdrops and active `Coordinator`
-//! selections visible. Clicking the chevron collapses the card to a 26-point
-//! 1-line bar; clicking the preview or `Expand ↗` opens Split view (`⌘\`) with
-//! the full hero chart beside the Grid, auto-hiding the card until the window
-//! returns to Grid alone.
+//! When expanded, the card draws a 34-point header (`▾ latitude × longitude`
+//! with a link-blue `Open map` or `Open chart` action) over a 180-point live
+//! preview composed from `HERO_PLOT` with axes, titles, legends, and
+//! dense-region overlays stripped while keeping bundled geographic country
+//! backdrops and active `Coordinator` selections visible. Clicking the chevron
+//! collapses the card to its 34-point header bar; clicking the preview or
+//! `Open map` / `Open chart` opens Split view (`⌘\`) with the full hero chart
+//! beside the Grid, auto-hiding the card until the window returns to Grid
+//! alone.
 
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::chrome;
@@ -23,14 +25,14 @@ use crate::text_ink;
 
 /// Height of the mini-map card's header row (and total height when collapsed),
 /// in logical points.
-pub const HEADER_HEIGHT: f32 = 26.0;
+pub const HEADER_HEIGHT: f32 = 34.0;
 
 /// Height of the live auto-chart preview canvas when expanded, in logical
 /// points.
-pub const PREVIEW_HEIGHT: f32 = 125.0;
+pub const PREVIEW_HEIGHT: f32 = 180.0;
 
-/// Bottom padding between the preview canvas and the card's bottom hairline,
-/// in logical points.
+/// Bottom padding beneath the preview canvas inside its sheet, in logical
+/// points.
 pub const PREVIEW_PAD_BOTTOM: f32 = spacing::SPACE_3;
 
 /// Minimum vertical height reserved for the Column Explorer beneath an expanded
@@ -41,15 +43,18 @@ pub const MIN_EXPLORER_HEIGHT: f32 = 120.0;
 /// header bar in short windows (`short_body_budgets_card_height_for_explorer`).
 pub const MIN_PREVIEW_HEIGHT: f32 = 48.0;
 
-/// Label of the right-aligned header control that expands the preview into
-/// Split or Chart view.
-pub const EXPAND_LABEL: &str = "Expand \u{2197}";
+/// Label of the right-aligned header control that opens the map preview on the
+/// canvas.
+pub const OPEN_MAP_LABEL: &str = "Open map";
+
+/// Label of the right-aligned header control that opens a non-map chart preview
+/// on the canvas.
+pub const OPEN_CHART_LABEL: &str = "Open chart";
 
 /// Horizontal inset matching the Column Explorer below the card.
-const INSET_X: f32 = spacing::SPACE_4;
+const INSET_X: f32 = spacing::PANEL_PADDING;
 
-/// Gap between the chevron/title hit area and the right-aligned `Expand ↗`
-/// control.
+/// Gap between the chevron/title hit area and the right-aligned open control.
 const HEADER_GAP: f32 = spacing::SPACE_3;
 
 /// Session-scoped state for the pinned auto-chart mini-map card.
@@ -71,12 +76,14 @@ pub enum MiniMapCardAction {
 
 /// Inputs required to paint one frame of the mini-map card.
 pub struct MiniMapCardInput<'a> {
-    /// Header title (for example `Auto-map · latitude × longitude`).
+    /// Header title (for example `Map` or `mag × depth`).
     pub title: &'a str,
+    /// Right-aligned open action label (`Open map` or `Open chart`).
+    pub open_label: &'a str,
     /// Live rasterised texture of the stripped `HERO_PLOT`, if a GPU device
     /// backs the window.
     pub texture: Option<egui::TextureId>,
-    /// Whether clicking `Expand ↗` or the preview opens Split view (`⌘\`);
+    /// Whether clicking the open action or preview opens Split view (`⌘\`);
     /// when `false`, clicking opens Chart view (`⌥⌘C`).
     pub expand_opens_split: bool,
     /// Active colour mode.
@@ -162,12 +169,32 @@ fn visible_col(col: Option<&str>) -> Option<&str> {
     col.filter(|name| !name.starts_with("__"))
 }
 
-/// Derive a concise header title for `doc`'s auto-generated hero plot.
+/// Whether `doc`'s auto-generated hero plot is a geographic map.
+#[must_use]
+pub fn hero_is_map(doc: &ChartDoc) -> bool {
+    doc.composed
+        .plots
+        .first()
+        .is_some_and(|plot| plot.marks.contains(&MarkKind::Geo))
+}
+
+/// Action label for opening `doc`'s hero preview onto the canvas (`Open map`
+/// for a map, `Open chart` otherwise).
+#[must_use]
+pub fn hero_open_label(doc: &ChartDoc) -> &'static str {
+    if hero_is_map(doc) {
+        OPEN_MAP_LABEL
+    } else {
+        OPEN_CHART_LABEL
+    }
+}
+
+/// Derive a concise, plain-language header title for `doc`'s auto-generated
+/// hero plot without separator dots or internal jargon.
 #[must_use]
 pub fn hero_card_title(doc: &ChartDoc) -> String {
     let hero = doc.composed.plots.first();
-    let is_map = hero.is_some_and(|plot| plot.marks.contains(&MarkKind::Geo));
-    let prefix = if is_map { "Auto-map" } else { "Auto-chart" };
+    let is_map = hero_is_map(doc);
 
     if let Some(plot) = hero {
         let named = |column: &'_ Option<String>| {
@@ -176,13 +203,13 @@ pub fn hero_card_title(doc: &ChartDoc) -> String {
         };
         let (x, y) = (named(&plot.x_column), named(&plot.y_column));
         match (x, y) {
-            (Some(x), Some(y)) if is_map => return format!("{prefix} \u{b7} {y} \u{d7} {x}"),
-            (Some(x), Some(y)) => return format!("{prefix} \u{b7} {x} \u{d7} {y}"),
-            (Some(x), None) => return format!("{prefix} \u{b7} {x}"),
-            (None, Some(y)) => return format!("{prefix} \u{b7} {y}"),
+            (Some(x), Some(y)) if is_map => return format!("{y} \u{d7} {x}"),
+            (Some(x), Some(y)) => return format!("{x} \u{d7} {y}"),
+            (Some(x), None) => return x,
+            (None, Some(y)) => return y,
             (None, None) => {
                 if let Some(fill) = named(&plot.fill_column) {
-                    return format!("{prefix} \u{b7} {fill}");
+                    return fill;
                 }
             }
         }
@@ -190,24 +217,27 @@ pub fn hero_card_title(doc: &ChartDoc) -> String {
 
     if let Some(first) = doc.tile_columns().first() {
         if let Some(paired) = first.paired.as_deref() {
-            return format!("{prefix} \u{b7} {paired} \u{d7} {}", first.column);
+            return format!("{paired} \u{d7} {}", first.column);
         }
-        return format!("{prefix} \u{b7} {}", first.column);
+        return first.column.clone();
     }
 
-    prefix.to_owned()
+    if is_map {
+        "Map".to_owned()
+    } else {
+        "Chart".to_owned()
+    }
 }
 
 /// Resolved semantic colours for one frame of the mini-map card.
 #[derive(Clone, Copy, Debug)]
 struct Palette {
+    #[cfg(test)]
     ground: Rgba,
     preview_surface: Rgba,
     primary: Rgba,
     secondary: Rgba,
-    hairline: Rgba,
-    border_subtle: Rgba,
-    border_hover: Rgba,
+    link: Rgba,
     hover_ground: Rgba,
 }
 
@@ -216,13 +246,12 @@ impl Palette {
         let dark = mode.is_dark();
         let sem = semantic(dark);
         Self {
+            #[cfg(test)]
             ground: sem.surfaces.raised,
-            preview_surface: sem.surfaces.raised,
+            preview_surface: sem.surfaces.sunken,
             primary: sem.text.primary,
             secondary: sem.text.secondary,
-            hairline: sem.rows.row_border,
-            border_subtle: sem.borders.subtle,
-            border_hover: sem.borders.control,
+            link: sem.text.link,
             hover_ground: sem.rows.hover_background,
         }
     }
@@ -232,12 +261,23 @@ fn paint(c: Rgba) -> egui::Color32 {
     chrome::colour(c)
 }
 
-fn header_font() -> egui::FontId {
-    egui::FontId::proportional(typography::LABEL_SIZE)
+fn title_font(ui: &egui::Ui) -> egui::FontId {
+    let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
+    let family = if ui.fonts(|f| f.families().contains(&semibold)) {
+        semibold
+    } else {
+        egui::FontFamily::Proportional
+    };
+    egui::FontId::new(typography::CARD_TITLE_SIZE, family)
 }
 
-/// Draw the collapsible auto-chart mini-map card into `area` and return its
-/// drawn geometry plus any action triggered this frame.
+fn action_font() -> egui::FontId {
+    egui::FontId::proportional(typography::UI_SIZE)
+}
+
+/// Draw the collapsible auto-chart mini-map card into `area` (inside a raised
+/// sheet already painted by the caller) and return its drawn geometry plus any
+/// action triggered this frame.
 pub fn draw_mini_map_card(
     ui: &mut egui::Ui,
     area: egui::Rect,
@@ -261,11 +301,6 @@ pub fn draw_mini_map_card(
 
     let clip = area.intersect(ui.clip_rect());
     let painter = ui.painter().with_clip_rect(clip);
-    painter.rect_filled(area, 0.0, paint(palette.ground));
-    painter.line_segment(
-        [area.left_bottom(), area.right_bottom()],
-        egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
-    );
 
     let header_h = HEADER_HEIGHT.min(area.height());
     let header_rect = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), header_h));
@@ -273,13 +308,14 @@ pub fn draw_mini_map_card(
 
     let inner = header_rect.shrink2(egui::vec2(INSET_X, 0.0));
     let mut action = None;
+    let card_title_font = title_font(ui);
 
     if inner.width() > 0.0 && inner.height() > 0.0 {
-        // Right-aligned `Expand ↗` control; title takes whatever width remains.
+        // Right-aligned `Open map` / `Open chart` action; title takes what remains.
         let expand_w = painter
             .layout_no_wrap(
-                EXPAND_LABEL.to_owned(),
-                header_font(),
+                input.open_label.to_owned(),
+                action_font(),
                 egui::Color32::PLACEHOLDER,
             )
             .size()
@@ -287,21 +323,21 @@ pub fn draw_mini_map_card(
             + 2.0 * spacing::SPACE_2;
         let expand_w = expand_w.min(inner.width());
         let expand_rect = egui::Rect::from_min_max(
-            egui::pos2(inner.right() - expand_w, inner.top() + spacing::SPACE_1),
-            egui::pos2(inner.right(), inner.bottom() - spacing::SPACE_1),
+            egui::pos2(inner.right() - expand_w, inner.top() + spacing::SPACE_2),
+            egui::pos2(inner.right(), inner.bottom() - spacing::SPACE_2),
         );
         let toggle_right = (expand_rect.left() - HEADER_GAP).max(inner.left());
         let toggle_rect = egui::Rect::from_min_max(
-            egui::pos2(inner.left(), inner.top() + spacing::SPACE_1),
-            egui::pos2(toggle_right, inner.bottom() - spacing::SPACE_1),
+            egui::pos2(inner.left(), inner.top() + spacing::SPACE_2),
+            egui::pos2(toggle_right, inner.bottom() - spacing::SPACE_2),
         );
 
         let toggle_hit = toggle_rect.intersect(clip);
         if toggle_hit.width() > 0.0 && toggle_hit.height() > 0.0 {
             let toggle_hint = if state.collapsed {
-                "Expand auto-chart preview"
+                "Expand preview"
             } else {
-                "Collapse auto-chart preview"
+                "Collapse preview"
             };
             let response = ui
                 .interact(
@@ -325,7 +361,7 @@ pub fn draw_mini_map_card(
             if response.hovered() {
                 painter.rect_filled(toggle_rect, radius::CONTROL, paint(palette.hover_ground));
             }
-            let ink = if response.hovered() {
+            let chevron_ink = if response.hovered() {
                 palette.primary
             } else {
                 palette.secondary
@@ -342,14 +378,20 @@ pub fn draw_mini_map_card(
                 ),
                 egui::vec2(control::ICON_SM, control::ICON_SM),
             );
-            chevron_icon.paint(&painter, chevron_rect, paint(ink));
+            chevron_icon.paint(&painter, chevron_rect, paint(chevron_ink));
             let text_left = chevron_rect.right() + spacing::SPACE_2;
             let text_room = (toggle_rect.right() - text_left).max(0.0);
-            let galley = text_ink::fit(&painter, input.title, header_font(), text_room, paint(ink));
+            let galley = text_ink::fit(
+                &painter,
+                input.title,
+                card_title_font,
+                text_room,
+                paint(palette.primary),
+            );
             painter.galley(
                 egui::pos2(text_left, toggle_rect.center().y - galley.size().y * 0.5),
                 galley,
-                paint(ink),
+                paint(palette.primary),
             );
             meridian_egui::widgets::focus_ring_for(ui, &response);
             drawn.toggle_rect = Some(toggle_hit);
@@ -374,7 +416,7 @@ pub fn draw_mini_map_card(
                 .on_hover_text(expand_hint)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, EXPAND_LABEL)
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, input.open_label)
             });
             if response.clicked() {
                 action = Some(MiniMapCardAction::Expand);
@@ -382,28 +424,23 @@ pub fn draw_mini_map_card(
             if response.hovered() {
                 painter.rect_filled(expand_rect, radius::CONTROL, paint(palette.hover_ground));
             }
-            let ink = if response.hovered() {
-                palette.primary
-            } else {
-                palette.secondary
-            };
             let galley = text_ink::fit(
                 &painter,
-                EXPAND_LABEL,
-                header_font(),
+                input.open_label,
+                action_font(),
                 expand_rect.width(),
-                paint(ink),
+                paint(palette.link),
             );
             painter.galley(
                 expand_rect.center() - galley.size() * 0.5,
                 galley,
-                paint(ink),
+                paint(palette.link),
             );
             meridian_egui::widgets::focus_ring_for(ui, &response);
             drawn.expand_rect = Some(expand_hit);
             drawn
                 .controls
-                .push(chrome::NamedControl::labelled(expand_hit, EXPAND_LABEL));
+                .push(chrome::NamedControl::labelled(expand_hit, input.open_label));
         }
     }
 
@@ -419,13 +456,10 @@ pub fn draw_mini_map_card(
             let preview_hit = preview_rect.intersect(clip);
             if preview_hit.width() > 0.0 && preview_hit.height() > 0.0 {
                 let preview_hint = if input.expand_opens_split {
-                    format!(
-                        "{} \u{b7} Click to open in Split view (\u{2318}\\)",
-                        input.title
-                    )
+                    format!("{}: click to open in Split view (\u{2318}\\)", input.title)
                 } else {
                     format!(
-                        "{} \u{b7} Click to open Chart view (\u{2325}\u{2318}C)",
+                        "{}: click to open Chart view (\u{2325}\u{2318}C)",
                         input.title
                     )
                 };
@@ -453,17 +487,6 @@ pub fn draw_mini_map_card(
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     preview_painter.image(texture, preview_rect, uv, egui::Color32::WHITE);
                 }
-                let border = if response.hovered() {
-                    palette.border_hover
-                } else {
-                    palette.border_subtle
-                };
-                preview_painter.rect_stroke(
-                    preview_rect,
-                    radius::CONTROL,
-                    egui::Stroke::new(control::HAIRLINE, paint(border)),
-                    egui::StrokeKind::Inside,
-                );
                 meridian_egui::widgets::focus_ring_for(ui, &response);
                 drawn.preview_rect = Some(preview_hit);
                 drawn
@@ -518,7 +541,8 @@ mod tests {
             },
             |ui| {
                 let input = MiniMapCardInput {
-                    title: "Auto-map \u{b7} latitude \u{d7} longitude",
+                    title: "latitude \u{d7} longitude",
+                    open_label: OPEN_MAP_LABEL,
                     texture: None,
                     expand_opens_split: true,
                     mode: Mode::Light,

@@ -30,8 +30,8 @@ use crate::explorer_rebin::{
 };
 use crate::filter_profiles::{FilterAnswer, FilterProfileStatus};
 use crate::mini_map_card::{
-    budgeted_card_height, draw_mini_map_card, hero_card_title, preview_size_for_card,
-    MiniMapCardAction, MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
+    draw_mini_map_card, hero_card_title, hero_open_label, preview_size_for_card, MiniMapCardAction,
+    MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
 };
 use crate::typed_sql::{TypedProfile, TypedSource};
 
@@ -50,6 +50,9 @@ pub enum RightRailTab {
 
 /// The word the rail's strip and its collapsed stub name the Columns tab by.
 pub const COLUMNS_TAB: &str = "Columns";
+
+/// The word the rail's strip and its collapsed stub name the Details tab by.
+pub const DETAILS_TAB: &str = "Details";
 
 /// What the Columns tab says over the whole table's columns while a `where`
 /// holds and the rows it keeps could not be profiled.
@@ -919,14 +922,13 @@ pub(super) struct ColumnsTabDrawn {
     pub(super) said: Option<String>,
 }
 
-/// Inputs for drawing the `Columns` tab body (pinned mini-map card, optional
-/// notice line, and the Column Explorer list).
+/// Inputs for drawing the `Columns` tab body (optional notice line and the
+/// Column Explorer list).
 pub(super) struct ColumnsTabInputs<'a> {
     pub(super) feed: &'a ExplorerFeed,
     pub(super) catalogue: Option<&'a SchemaCatalogue>,
     pub(super) state: &'a mut ColumnExplorerState,
     pub(super) rebins: &'a ExplorerRebins,
-    pub(super) mini_map: Option<MiniMapDraw<'a>>,
     pub(super) mode: Mode,
     pub(super) takes_keys: bool,
     pub(super) reference_joins: Option<
@@ -937,9 +939,50 @@ pub(super) struct ColumnsTabInputs<'a> {
     >,
 }
 
-/// Draw the Columns tab into `body`: an optional pinned auto-chart mini-map
-/// card, a notice line where the feed owes one, and the explorer; or the
-/// reading line or empty state in its place.
+/// Draw the standalone top sheet holding the auto-map or main chart preview
+/// above the `Columns | Details` sheet in the right rail.
+pub(super) fn draw_mini_map_sheet(
+    ui: &mut egui::Ui,
+    sheet_rect: egui::Rect,
+    mini: MiniMapDraw<'_>,
+    mode: Mode,
+) -> (MiniMapCardDrawn, Option<ExplorerAction>) {
+    chrome::sheet(ui.painter(), sheet_rect, mode);
+    let MiniMapDraw {
+        doc,
+        state: card_state,
+        expand_opens_split,
+    } = mini;
+    let texture = if !card_state.collapsed {
+        if let Some(size) = preview_size_for_card(sheet_rect.width(), sheet_rect.height()) {
+            doc.compose_hero_mini_in(size.x, size.y, mode);
+            doc.present(ui.ctx().pixels_per_point(), mode);
+            doc.canvas_texture()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let title = hero_card_title(doc);
+    let open_label = hero_open_label(doc);
+    let input = MiniMapCardInput {
+        title: &title,
+        open_label,
+        texture,
+        expand_opens_split,
+        mode,
+    };
+    let (drawn_card, card_act) = draw_mini_map_card(ui, sheet_rect, &input, &card_state);
+    let action = card_act.map(|act| match act {
+        MiniMapCardAction::ToggleCollapsed => ExplorerAction::ToggleMiniMapCollapsed,
+        MiniMapCardAction::Expand => ExplorerAction::ExpandMiniMap,
+    });
+    (drawn_card, action)
+}
+
+/// Draw the Columns tab into `body`: a notice line where the feed owes one,
+/// and the explorer; or the reading line or empty state in its place.
 pub(super) fn draw_columns_tab(
     ui: &mut egui::Ui,
     body: egui::Rect,
@@ -950,7 +993,6 @@ pub(super) fn draw_columns_tab(
         catalogue,
         state,
         rebins,
-        mini_map,
         mode,
         takes_keys,
         reference_joins,
@@ -975,67 +1017,15 @@ pub(super) fn draw_columns_tab(
             // so no band is put in and taken out over the rows on each click.
             let banded =
                 notice.filter(|notice| !(explorer_filter.active() && *notice == FILTER_READING));
-            let mut mini_drawn = None;
-            let mut mini_action = None;
-            let below_mini = match mini_map {
-                Some(MiniMapDraw {
-                    doc,
-                    state: card_state,
-                    expand_opens_split,
-                }) => {
-                    let h = budgeted_card_height(card_state.collapsed, body.height());
-                    let card_rect =
-                        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), h));
-                    let texture = if !card_state.collapsed {
-                        if let Some(size) =
-                            preview_size_for_card(card_rect.width(), card_rect.height())
-                        {
-                            doc.compose_hero_mini_in(size.x, size.y, mode);
-                            doc.present(ui.ctx().pixels_per_point(), mode);
-                            doc.canvas_texture()
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    let title = hero_card_title(doc);
-                    let input = MiniMapCardInput {
-                        title: &title,
-                        texture,
-                        expand_opens_split,
-                        mode,
-                    };
-                    let (drawn_card, card_act) =
-                        draw_mini_map_card(ui, card_rect, &input, &card_state);
-                    mini_drawn = Some(drawn_card);
-                    mini_action = card_act.map(|act| match act {
-                        MiniMapCardAction::ToggleCollapsed => {
-                            ExplorerAction::ToggleMiniMapCollapsed
-                        }
-                        MiniMapCardAction::Expand => ExplorerAction::ExpandMiniMap,
-                    });
-                    egui::Rect::from_min_max(
-                        egui::pos2(body.left(), card_rect.bottom().min(body.bottom())),
-                        body.max,
-                    )
-                }
-                None => body,
-            };
             let area = match banded {
                 Some(notice) => {
-                    let band_h = control::HEIGHT_MD.min(below_mini.height().max(0.0));
-                    let band = egui::Rect::from_min_size(
-                        below_mini.min,
-                        egui::vec2(below_mini.width(), band_h),
-                    );
+                    let band_h = control::HEIGHT_MD.min(body.height().max(0.0));
+                    let band =
+                        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), band_h));
                     draw_notice(ui, band, notice, mode);
-                    egui::Rect::from_min_max(
-                        egui::pos2(below_mini.left(), band.bottom()),
-                        below_mini.max,
-                    )
+                    egui::Rect::from_min_max(egui::pos2(body.left(), band.bottom()), body.max)
                 }
-                None => below_mini,
+                None => body,
             };
             let columns = explorer_columns(profiles, facts, catalogue);
             // A filtered column's card is drawn over the rows the other
@@ -1075,10 +1065,10 @@ pub(super) fn draw_columns_tab(
                 reference_joins,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
-            let action = mini_action.or_else(|| drawn.action.clone());
+            let action = drawn.action.clone();
             ColumnsTabDrawn {
                 explorer: Some(drawn),
-                mini_map: mini_drawn,
+                mini_map: None,
                 action,
                 said: notice.map(str::to_owned),
             }

@@ -36,11 +36,13 @@ use crate::one_step::ColumnFacts;
 use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
+pub mod apply_model;
 pub mod buffer_geometry;
 pub mod build_features;
 pub mod cast_column;
 pub mod classify_neighbours;
 pub mod classify_text;
+pub mod cluster_rows;
 pub mod cluster_values;
 pub mod compare_tables;
 pub mod correlate_columns;
@@ -58,7 +60,7 @@ pub mod find_itemsets;
 pub mod find_outliers;
 pub mod find_similar;
 pub mod fit_regression;
-mod form;
+pub(crate) mod form;
 pub mod generate_rows;
 pub mod geocode_address;
 pub mod grid_cell;
@@ -114,8 +116,12 @@ pub mod sort_rows;
 pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
+pub mod test_counts;
 pub mod test_geometry_relation;
+pub mod test_groups;
+pub mod test_means;
 pub mod tokenise_text;
+pub mod train_linear_model;
 pub mod train_text_classifier;
 pub mod transform_geometry;
 pub mod transpose_table;
@@ -673,12 +679,12 @@ pub const OPERATIONS: [(&str, Slot); 98] = [
     ("read-elements", read_elements::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
-    ("train-linear-model", unbuilt),
-    ("apply-model", unbuilt),
-    ("cluster-rows", unbuilt),
-    ("test-means", unbuilt),
-    ("test-groups", unbuilt),
-    ("test-counts", unbuilt),
+    ("train-linear-model", train_linear_model::ui),
+    ("apply-model", apply_model::ui),
+    ("cluster-rows", cluster_rows::ui),
+    ("test-means", test_means::ui),
+    ("test-groups", test_groups::ui),
+    ("test-counts", test_counts::ui),
     ("simulate-rows", unbuilt),
     ("parse-address", parse_address::ui),
     ("embed-text", embed_text::ui),

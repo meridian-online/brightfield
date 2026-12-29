@@ -1815,22 +1815,12 @@ impl ProtocolModel {
         Some(vec![file, step, asset.label.clone()])
     }
 
-    /// The pane header's crumbs for `node`: the step that made it, then the
-    /// node itself (`rank › ranking`).
-    ///
-    /// A dashboard is made by no step, so its header names the table it
-    /// reads, then itself.
+    /// The pane header's title for `node`: the node's own label without a
+    /// preceding step breadcrumb (the spine and Esc carry navigation).
     #[must_use]
     pub fn header_crumbs(&self, node: &AssetId) -> Option<Vec<String>> {
         let asset = self.graph_full.nodes.get(node)?;
-        let made_by = match asset.step.clone() {
-            Some(step) => step,
-            None => {
-                let reads = self.graph_full.edges.iter().find(|edge| &edge.to == node)?;
-                self.graph_full.nodes.get(&reads.from)?.label.clone()
-            }
-        };
-        Some(vec![made_by, asset.label.clone()])
+        Some(vec![asset.label.clone()])
     }
 
     /// The display label of `node`, falling back to its raw id when absent.
@@ -1964,9 +1954,9 @@ impl ProtocolModel {
         })
     }
 
-    /// The pane header's right end for `node`: its kind, then its rows when a
-    /// run measured them or the session holds them (`held_rows`), such as
-    /// "table · 19,028 rows".
+    /// The pane header's size note beside the title for `node`: its measured or
+    /// held row count (`"19,028 rows"`), falling back to its kind label when no
+    /// row count is known.
     #[must_use]
     pub fn size_note(&self, node: &AssetId, held_rows: Option<u64>) -> Option<String> {
         let asset = self
@@ -1986,7 +1976,7 @@ impl ProtocolModel {
                     .flatten()
             });
         Some(match rows {
-            Some(rows) => format!("{kind} \u{b7} {}", rows_output(rows)),
+            Some(rows) => rows_output(rows),
             None => kind.to_string(),
         })
     }

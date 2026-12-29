@@ -211,8 +211,15 @@ pub(super) fn draw_canvas_chart_pane(
         body.min,
         egui::vec2(body.width(), chrome::header_band_height()),
     );
-    let room = super::grid_pane::grid_trailing_room(header, drawn.leading_end(), drawn.size_note);
-    super::grid_pane::draw_header_buttons(ui, room, buttons, (mode, 0.0), requests).1
+    let room = super::grid_pane::grid_trailing_room(header, drawn.leading_end(), drawn.switcher);
+    super::grid_pane::draw_header_buttons(
+        ui,
+        room,
+        buttons,
+        (mode, super::grid_pane::HeaderReserves::NONE),
+        requests,
+    )
+    .1
 }
 
 // ---------------------------------------------------------------------------
@@ -755,15 +762,21 @@ pub(super) fn draw_canvas_pane_group(
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     let hero_leading_end = hero_head.leading_end();
-    let hero_size_note = hero_head.size_note;
+    let hero_switcher = hero_head.switcher;
     head.keep(hero_head, requests);
     let map_header = pane_header_of(map_rect, hero_body);
     let mut buttons_drawn = super::grid_pane::HeaderButtonsDrawn::default();
     if !grid_here {
         let map_room =
-            super::grid_pane::grid_trailing_room(map_header, hero_leading_end, hero_size_note);
-        buttons_drawn =
-            super::grid_pane::draw_header_buttons(ui, map_room, buttons, (mode, 0.0), requests).1;
+            super::grid_pane::grid_trailing_room(map_header, hero_leading_end, hero_switcher);
+        buttons_drawn = super::grid_pane::draw_header_buttons(
+            ui,
+            map_room,
+            buttons,
+            (mode, super::grid_pane::HeaderReserves::NONE),
+            requests,
+        )
+        .1;
     }
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
     let map_pane = CanvasPane {
@@ -801,7 +814,7 @@ pub(super) fn draw_canvas_pane_group(
     // The grid: the same session read as rows rather than as marks, in the
     // pane beside the hero, under its own node header when the canvas is
     // split.
-    let (grid_body, grid_right, grid_size_note) =
+    let (grid_body, grid_right, grid_has_size_note, grid_switcher) =
         grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
     draw_hero_pane_body(
         ui,
@@ -831,19 +844,24 @@ pub(super) fn draw_canvas_pane_group(
         DATA,
     );
 
-    // What the grid could not fit, at the trailing end of that pane's own
+    // What the grid could not fit, beside the row count in that pane's own
     // band. Read off the cells the table drew (this frame's) rather than off
     // the widths it was handed.
     let grid_header = pane_header_of(grid_rect, grid_body);
-    let mut room = grid_trailing_room(grid_header, grid_right, grid_size_note);
+    let mut room = grid_trailing_room(grid_header, grid_right, grid_switcher);
     if !buttons_drawn.any() && !buttons.is_empty() {
         let keep = super::grid_pane::rows_note_reserve(ui, charts);
-        let (rest, drawn) =
-            super::grid_pane::draw_header_buttons(ui, room, buttons, (mode, keep), requests);
+        let (rest, drawn) = super::grid_pane::draw_header_buttons(
+            ui,
+            room,
+            buttons,
+            (mode, super::grid_pane::HeaderReserves::rows_note(keep)),
+            requests,
+        );
         room = rest;
         buttons_drawn = drawn;
     }
-    let rows_note = grid_rows_note(ui, charts, room, grid_right, mode);
+    let rows_note = grid_rows_note(ui, charts, room, grid_has_size_note, mode);
     (
         CanvasPanes {
             panes: vec![
@@ -933,7 +951,7 @@ pub(super) fn draw_canvas_standalone_split(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let (grid_body, grid_right, grid_size_note) =
+    let (grid_body, grid_right, grid_has_size_note, grid_switcher) =
         grid_pane_body(ui, rects.grid, grid_subject, None, requests, mode);
     draw_chart_body(
         ui,
@@ -950,8 +968,8 @@ pub(super) fn draw_canvas_standalone_split(
         DATA,
     );
     let grid_header = pane_header_of(rects.grid, grid_body);
-    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
-    let rows_note = grid_rows_note(ui, charts, room, grid_right, mode);
+    let room = grid_trailing_room(grid_header, grid_right, grid_switcher);
+    let rows_note = grid_rows_note(ui, charts, room, grid_has_size_note, mode);
     (
         CanvasPanes {
             panes: vec![

@@ -1272,7 +1272,7 @@ fn no_duplicate_encoding_or_column_list_controls_at_1440x900() {
         .app
         .named_controls()
         .iter()
-        .find(|c| c.name == "Inspector")
+        .find(|c| c.name == "Details")
         .map(|c| c.rect.center())
         .expect("right rail exposes the Inspector tab");
     win.click(inspector_tab);

@@ -76,11 +76,11 @@ fn the_header_draws_the_crumbs_in_place_of_the_title_then_the_switcher_then_the_
     assert_eq!(labels, ["rank", "ranking"]);
     let switcher = header.switcher.expect("the switcher was drawn");
     let note = header.size_note.expect("the size note was drawn");
-    assert!(header.crumbs[1].1.right() < switcher.left());
-    assert!(switcher.right() < note.left());
+    assert!(header.crumbs[1].1.right() < note.left());
+    assert!(note.right() < switcher.left());
     assert!(
-        note.right() <= 600.0 && note.right() > 560.0,
-        "the note is not at the right end: {note:?}"
+        switcher.right() <= 600.0 && switcher.right() > 480.0,
+        "the switcher is not at the right end: {switcher:?}"
     );
     assert!(
         switcher.height() <= chrome::header_band_height(),
@@ -207,7 +207,7 @@ fn a_narrow_header_drops_the_size_note_before_it_touches_the_switcher() {
     let switcher = header.switcher.expect("the switcher keeps its place");
     if let Some(note) = header.size_note {
         assert!(
-            note.left() > switcher.right(),
+            note.right() < switcher.left(),
             "the note {note:?} overlaps the switcher {switcher:?}"
         );
     }
@@ -333,5 +333,43 @@ fn a_long_plain_title_is_cut_short_of_the_trailing_reserve() {
     assert!(
         whole.width() > title.width(),
         "a wide header cut the title as short as a narrow one"
+    );
+}
+
+#[test]
+fn state_note_keeps_its_reserved_room_when_size_note_cannot_fit_beside_it() {
+    let mut subject = Subject::new("earthquakes_2025", Icon("table"), BindingContext::Workspace)
+        .with_size_note("8,502 rows, 8 columns")
+        .with_activities(choices(None), 0);
+    subject.state_note = Some((
+        "stale".to_owned(),
+        brightfield_workbench::subject::Tone::Warning,
+    ));
+
+    let wide = &frames(900.0, &subject, vec![vec![]])[0];
+    let size_rect = wide.size_note.expect("wide header draws size_note");
+    let state_rect = wide.state_note.expect("wide header draws state_note");
+    assert!(
+        size_rect.right() < state_rect.left(),
+        "size_note {size_rect:?} overlaps state_note {state_rect:?}"
+    );
+
+    // Sweep narrowing widths: there must be a width where both notes do not
+    // fit together, and at that width `size_note` gives way so `state_note`
+    // stays painted rather than being pushed off.
+    let mut dropped_size_kept_state = false;
+    for w in (260..600).step_by(8) {
+        let header = &frames(w as f32, &subject, vec![vec![]])[0];
+        if header.size_note.is_none() && header.state_note.is_some() {
+            dropped_size_kept_state = true;
+        }
+        assert!(
+            !(header.size_note.is_some() && header.state_note.is_none()),
+            "at width {w}, size_note consumed state_note's reserved room: {header:?}"
+        );
+    }
+    assert!(
+        dropped_size_kept_state,
+        "sweep never hit a tight width where size_note dropped while state_note stayed"
     );
 }

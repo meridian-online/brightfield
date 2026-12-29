@@ -1896,6 +1896,17 @@ impl MeridianTableDelegate<'_> {
                     role,
                     frame,
                 );
+                let hover_rect = ui.max_rect().intersect(ui.clip_rect());
+                if hover_rect.is_positive() {
+                    let _ = ui
+                        .interact(
+                            hover_rect,
+                            ui.id()
+                                .with(("grid-header-band-hover", cell.col_range.start)),
+                            egui::Sense::hover(),
+                        )
+                        .on_hover_text(drawn.hover_text.clone());
+                }
                 self.drawn.band.push(drawn);
                 return;
             }
@@ -6072,7 +6083,7 @@ mod tests {
             unit: Some("%".to_owned()),
             storage: None,
         };
-        assert_eq!(share.header_text_shown(false), "share · %");
+        assert_eq!(share.header_text_shown(false), "share %");
         assert_eq!(share.header_text_shown(true), "share");
     }
 

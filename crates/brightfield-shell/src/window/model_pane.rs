@@ -617,9 +617,9 @@ pub(super) fn draw_model_navigator_rail(
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             child.shrink_clip_rect(body);
-            // The model's open places stand above its spine, as a
-            // Protocol's stand above its own.
-            if protocol_doc.places.is_empty() {
+            // The model's open places stand above its spine once more than one
+            // place is open, matching a Protocol's spine.
+            if protocol_doc.places.len() <= 1 {
                 protocol_doc.spine_body = Some(body);
                 protocol_doc.places_drawn.clear();
             } else {

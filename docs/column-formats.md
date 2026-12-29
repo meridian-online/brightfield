@@ -150,7 +150,7 @@ With no format, a continuous number axis groups thousands (`12,000`, `1,234.5`),
 The grid (`crates/brightfield-shell/src/data_grid.rs`) formats only columns whose representation has a cell format: a labelled column with a display block, stored as a number or a date. An unlabelled column, or one whose label has no display block, keeps its old display, so an unlabelled identifier is never grouped as `1,234,567`.
 
 - A labelled number prints its full value in the file's convention: `£1,234.50`, `(£12.00)` for an accounting column, `45%`. A date prints through its date format. A timestamp is shown as stored, since its text carries a time of day the date format does not read back.
-- The header names the unit after the column, `revenue · £` or `share · %`, or a fixed currency's ISO code. The grid shows full values, so it never names a scale or a byte unit.
+- The header names the unit after the column with a space, `revenue £` or `share %`, or a fixed currency's ISO code. The grid shows full values, so it never names a scale or a byte unit.
 - Hovering a formatted cell shows the stored value wherever the two differ.
 - A cell is widened to keep the stored value's own decimals, up to four, for fixed and percent formats, so a fraction stored as `0.455` reads `45.5%`, not `46%`. Ticks and tooltips do not follow a stored value's decimals; they take theirs from the format and the tick or bin step.
 - The typed-filter preview reads the file through the casts the session's copy stood on, so a condition reads a cast column as the applied filter does (`share > 0.4` keeps the same rows in both), and it prints its rows the same way, so it never shows stored values under a unit header.

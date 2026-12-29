@@ -77,8 +77,8 @@ pub const NO_MATCH: &str = "No columns match";
 /// The word of the switch that puts example values in the closed rows.
 pub const EXAMPLES_LABEL: &str = "Examples";
 
-/// The word of the control that keeps the active filter as the grid's `where`.
-pub const KEEP_FILTER_LABEL: &str = "Keep as filter";
+/// The word of the control that keeps the active filter as a step.
+pub const KEEP_FILTER_LABEL: &str = "Keep as a step";
 
 /// The word of the control that lets go of the active filter.
 pub const CLEAR_FILTER_LABEL: &str = "Clear filter";
@@ -913,58 +913,47 @@ fn draw_sort(
     true
 }
 
-/// One word of the filter bar as a button: its click, its ink and its name.
+/// One word of the filter bar as a `meridian_egui::Button`: its click, weight,
+/// and name.
+#[allow(clippy::too_many_arguments)]
 fn bar_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     label: &'static str,
     hover: &str,
     enabled: bool,
-    palette: &Palette,
+    primary: bool,
     drawn: &mut ColumnExplorerDrawn,
 ) -> bool {
     let hit = rect.intersect(ui.clip_rect());
     if hit.width() <= 0.0 || hit.height() <= 0.0 {
         return false;
     }
-    // A control that cannot act takes no click and says why on hover.
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let ink = if enabled {
-        palette.primary
-    } else {
-        palette.secondary
-    };
-    let response = ui
-        .interact(
-            hit,
-            egui::Id::new(("column-explorer-filter-bar", label)),
-            sense,
-        )
-        .on_hover_text(hover);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    let painter = ui.painter().with_clip_rect(hit);
-    if enabled && (response.hovered() || response.has_focus()) {
-        painter.rect_filled(rect, radius::CONTROL, paint(palette.hover));
+    let mut button = meridian_egui::Button::new(label)
+        .weight(if primary && enabled {
+            meridian_egui::Weight::Primary
+        } else {
+            meridian_egui::Weight::Quiet
+        })
+        .dense();
+    if !enabled {
+        button = button.unavailable(hover);
     }
-    painter.rect_stroke(
-        rect,
-        radius::CONTROL,
-        egui::Stroke::new(control::HAIRLINE, paint(palette.control_border)),
-        egui::StrokeKind::Inside,
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("column-explorer-filter-bar", label))
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let galley = text_ink::fit(&painter, label, figure_font(), rect.width(), paint(ink));
-    painter.galley(rect.center() - galley.size() * 0.5, galley, paint(ink));
-    meridian_egui::widgets::focus_ring_for(ui, &response);
+    child.shrink_clip_rect(hit);
+    let result = meridian_egui::button(&mut child, button);
+    let _ = result.response.on_hover_text(hover);
     if enabled {
         drawn
             .controls
             .push(chrome::NamedControl::labelled(hit, label));
     }
-    enabled && response.clicked()
+    enabled && result.clicked
 }
 
 /// **The filter bar**, drawn under the sort words while a filter or a chart's
@@ -985,10 +974,10 @@ fn draw_filter_bar(
     let filter = &input.filter;
     let measure = |ui: &egui::Ui, text: &str| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), figure_font(), egui::Color32::PLACEHOLDER)
+            .layout_no_wrap(text.to_owned(), name_font(), egui::Color32::PLACEHOLDER)
             .size()
             .x
-            + 2.0 * spacing::SPACE_2
+            + 2.0 * spacing::SPACE_4
     };
     let clear_w = measure(ui, CLEAR_FILTER_LABEL).min(bar.width() / 2.0);
     let keep_w = measure(ui, KEEP_FILTER_LABEL).min(bar.width() / 2.0);
@@ -1127,9 +1116,9 @@ fn draw_filter_bar(
         KEEP_FILTER_LABEL,
         filter
             .keep_refusal
-            .unwrap_or("Keep the filter as the grid's where (\u{21e7}W)"),
+            .unwrap_or("Keep the filter as an unsaved step (\u{21e7}W)"),
         filter.keep_refusal.is_none(),
-        palette,
+        true,
         drawn,
     ) {
         drawn.action = Some(ExplorerAction::KeepFilter);
@@ -1140,7 +1129,7 @@ fn draw_filter_bar(
         CLEAR_FILTER_LABEL,
         "Show every row again",
         true,
-        palette,
+        false,
         drawn,
     ) {
         drawn.action = Some(ExplorerAction::ClearFilter);
@@ -2555,7 +2544,7 @@ mod tests {
         assert_eq!(cols[0].invalid, 100, "never more than the non-null rows");
         assert_eq!(cols[0].leaf.as_deref(), Some("amount"));
         assert_eq!(cols[0].title.as_deref(), Some("Amount"));
-        assert_eq!(cols[0].heading, "revenue \u{b7} £");
+        assert_eq!(cols[0].heading, "revenue £");
         assert_eq!(cols[1].source_index, 2);
         assert_eq!(cols[1].invalid, 0);
         assert_eq!(cols[1].heading, "opened");

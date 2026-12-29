@@ -522,6 +522,7 @@ impl MeridianApp {
         // Acquire the run guard right as `arc` spawns (past Download and
         // Secrets preflight sheets) so waiting on sheets never reports a run.
         let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
+        self.model_summary_cache.clear();
         let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
         let begin = match kind {
             asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first,
@@ -1132,6 +1133,7 @@ impl MeridianApp {
         // A run may have written or updated inputs that operator bounds count.
         self.bump_step_values_revision();
         self.sink_output_dir_cache = None;
+        self.model_summary_cache.clear();
         self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
         // A run may have updated tables, checks, measures, or run outcome backing a bound report.
         self.report_view_revision = self.report_view_revision.wrapping_add(1);

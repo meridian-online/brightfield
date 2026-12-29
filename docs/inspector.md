@@ -1,10 +1,10 @@
 # The inspector
 
-The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Inspector tab describes the selection in titled, collapsible sections stacked top to bottom; the Columns tab is the column explorer (`docs/column-explorer.md`). Read this before changing what the Inspector tab draws, which section opens when, or how a step's values or a run's checks and measures are shown.
+The right rail is one pane with two tabs, `Columns (N)` and `Details`. The Details tab describes the selection in titled, collapsible sections stacked top to bottom; the Columns tab is the column explorer (`docs/column-explorer.md`). Read this before changing what the Details tab draws, which section opens when, or how a step's values or a run's checks and measures are shown.
 
 ## Its tabs
 
-`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Inspector tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
+`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Details tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
 
 ## Its sections
 
@@ -31,6 +31,8 @@ The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Ins
 
    When the node was made by an operator's step, such as the Parquet a UMAP projection writes, the node's facts are followed by that step's values; see "An operator step's values" below.
 
+   When the selected table holds a trained linear model (`train-linear-model`, `sklearn_linear`, or a model loaded by `model_store`, carrying the nine-column model layout `algorithm`, `target`, `target_type`, `class`, `feature`, `parameter`, `value`, `library`, `library_version`), the Step section shows a read-only **Model** summary (`model_summary.rs`): the algorithm, target column and type, training library and exact version, bounded class and feature lists (up to 20 labels with an exact overflow count after Run), and a bounded scrollable list of wrapped parameter rows. Before Run it reads directly from the kept step's own preview page in memory (never from an unsaved draft or typed query), noting when the 128-row preview page cap is reached; after Run it reads read-only on a hardened, interruptible DuckDB connection (`ProtocolDbGate`-coordinated) on a background worker behind a metadata-stamped cache only while the Step section is open on a trusted, unrestricted Protocol, querying bounded class/feature lists plus exact counts while capping displayed parameter rows at 200.
+
    When the selected node is an expanded SQL CTE measured against the Protocol's DuckDB database (`brightfield_protocol::cte_measure`), the Step section shows **Estimated rows** (`~N rows (est.)`, from `EXPLAIN (FORMAT JSON)` without executing the CTE or forcing `AS MATERIALIZED`) and **Schema** (column count plus each column name and DuckDB type from `DESCRIBE`), keeping estimates separate from exact materialised row counts.
 
    Under the facts of a table the last run checked or measured come **Checks** and **Measures**; see "A table's checks and measures" below.
@@ -41,7 +43,7 @@ Every other section is open until the reader closes it. What the reader opened a
 
 ## The Change section
 
-A click on a part of a chart opens **Change** at the top of the Inspector tab: what that part could become, each as a row with a small picture of this chart changed that way. It answers someone who knows which thing on the chart they want different and not what the setting for it is called.
+A click on a part of a chart opens **Change** at the top of the Details tab: what that part could become, each as a row with a small picture of this chart changed that way. It answers someone who knows which thing on the chart they want different and not what the setting for it is called.
 
 - **What can be clicked** is the hero plot's marks, an axis's title, labels or line, the legend, the title, and the space where no mark is (`chart_item.rs`, `part_clicked`). A click is a press and a release within 3 points of each other, so a sweep is still a selection. A click on a mark that selects still selects, with the section opened beside it, and the keys stay with the chart so the selection's own keys work. A click on a row or a ramp of a legend that names a selection with `as:` filters and opens nothing (`docs/legends.md`). It needs the shelf band drawn, as an axis click did before: a published picture has no parts to change. Bars that a click selects are asked what is under the pointer, so a click beside a bar is one on the space, as it is for the selection. A plot with no hover, no shapes that answer and no click selection, such as bars by category in a new chart, takes every click on its plot area as one on the marks. On a plot that pans under a plain drag, a press is a click until the hand has moved 3 points, and a pan after that.
 - **From the keyboard** `Shift+E` (`change-chart`) opens it on the marks, and Tab and Shift+Tab step through the parts, which are also a row of buttons at the top. The arrows move down the list, Enter keeps, and Esc closes. With the section open and the keys on the chart, `Shift+E` gives the section the keys on the part it is on.
@@ -171,7 +173,7 @@ A Protocol can ask questions of its own data with two step kinds of arc's: a che
 
 ## How it is drawn
 
-The rail declares one pane, `inspector`, and its strip offers the two tabs. On the Inspector tab the window draws each section with the design system's `meridian_egui::section` header, and under it the body of the pane that drew it when the rail held three, through `PaneChrome::body_ui`: the pane's own drawing, empty state and focus on a press, with no frame and no header band, since the section header already names it. The three panes' ids (`protocol-inspector`, `chart-controls`, `operation-inspector`) stay in their documents' registries and stay published, so a layout saved when the rail held three panes loads whole and opens on the one inspector.
+The rail declares one pane, `inspector`, and its strip offers the two tabs (`Columns` and `Details`). On the Details tab the window draws each section with the design system's `meridian_egui::section` header, and under it the body of the pane that drew it when the rail held three, through `PaneChrome::body_ui`: the pane's own drawing, empty state and focus on a press, with no frame and no header band, since the section header already names it. The three panes' ids (`protocol-inspector`, `chart-controls`, `operation-inspector`) stay in their documents' registries and stay published, so a layout saved when the rail held three panes loads whole and opens on the one inspector.
 
 Each open body scrolls within the room the headers below it leave, so those headers stay in the rail where a click can reach them. That room also leaves each open section below its body's inset above and below, which it keeps however little room its body is given, so a chart's sections keep the Step header in a short rail.
 

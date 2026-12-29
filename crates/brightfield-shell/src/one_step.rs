@@ -198,8 +198,8 @@ impl ColumnFacts {
         !self.struct_path.is_empty()
     }
 
-    /// The header text the grid draws for the column: its name, then ` · ` and its unit where
-    /// the representation names one (`revenue · £`).
+    /// The header text the grid draws for the column: its name, then a space and its unit where
+    /// the representation names one (`revenue £`).
     #[must_use]
     pub fn header_name(&self) -> String {
         header_name(&self.column, self.representation.grid_unit().as_deref())
@@ -1363,10 +1363,10 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
     }
 }
 
-/// `name` with ` · ` and `unit` after it, where there is a unit.
+/// `name` followed by a space and `unit`, where there is a unit.
 #[must_use]
 pub fn header_name(name: &str, unit: Option<&str>) -> String {
-    unit.map_or_else(|| name.to_owned(), |unit| format!("{name} · {unit}"))
+    unit.map_or_else(|| name.to_owned(), |unit| format!("{name} {unit}"))
 }
 
 /// The columns the composition's **plots** draw, in the composition's own plot

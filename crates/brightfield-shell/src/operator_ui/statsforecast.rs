@@ -76,6 +76,7 @@ mod tests {
             table: Some("sales"),
             column: Some("sales"),
             columns: &columns,
+            facts: &[],
             taken: &[],
             protocol_name: None,
             protocol_dir: None,
