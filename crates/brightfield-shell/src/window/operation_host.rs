@@ -682,7 +682,20 @@ impl MeridianApp {
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {
             if let Some(table) = crate::generated::step_produced_table(step) {
                 if !tables.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
-                    tables.push((table, None));
+                    let known_cols = match &step.effect {
+                        crate::generated::StepEffect::Generated(op)
+                            if op == "train-text-classifier" =>
+                        {
+                            Some(
+                                crate::operation_ui::classify_text::CLASSIFIER_MODEL_COLUMNS
+                                    .iter()
+                                    .map(|c| (*c).to_string())
+                                    .collect(),
+                            )
+                        }
+                        _ => None,
+                    };
+                    tables.push((table, known_cols));
                 }
             }
         }
