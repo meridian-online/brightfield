@@ -132,16 +132,61 @@ fn awkward_names_are_quoted() {
 }
 
 #[test]
-fn fold_left_joins_with_prefix() {
+fn fold_left_joins_into_struct_column() {
+    // Without `fold_column`, the struct column falls back to the folded dataset's name.
     let sql = silver_sql(&retail(), "products", &transforms());
     assert!(
         sql.starts_with("CREATE OR REPLACE TABLE \"products\" AS"),
         "{sql}"
     );
     assert!(sql.contains("LEFT JOIN"), "{sql}");
-    assert!(sql.contains("AS \"categories_name\""), "{sql}");
-    // The join key is not repeated.
-    assert!(!sql.contains("categories_category_id"), "{sql}");
+    assert!(sql.contains("struct_pack("), "{sql}");
+    assert!(sql.contains("AS \"categories\""), "{sql}");
+    // The join key is not repeated inside the struct.
+    assert!(!sql.contains("\"category_id\" :="), "{sql}");
+
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE raw_products AS SELECT * FROM (VALUES \
+           ('f', NULL::VARCHAR, 1::BIGINT, 'BEV-001', 'Cold brew', 10, '$4.50'), \
+           ('f', NULL::VARCHAR, 2::BIGINT, 'UNK-001', 'Mystery', 99, '$1.00')) \
+           t(__source_file, __source_part, __source_row, sku, name, category_id, unit_price); \
+         CREATE TABLE raw_categories AS SELECT 'f' AS __source_file, NULL::VARCHAR AS __source_part, \
+           1::BIGINT AS __source_row, 10 AS category_id, 'Beverages' AS name;",
+    )
+    .unwrap();
+    conn.execute_batch(&sql).unwrap();
+    let rows: Vec<(String, Option<String>, bool)> = conn
+        .prepare(
+            "SELECT name, \"categories\".\"name\", \"categories\" IS NULL \
+             FROM products ORDER BY __source_row",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Cold brew".into(), Some("Beverages".into()), false),
+            // Unmatched LEFT JOIN rows yield a NULL struct rather than a struct of NULLs.
+            ("Mystery".into(), None, true),
+        ]
+    );
+}
+
+#[test]
+fn fold_uses_dovetail_fold_column_name() {
+    let mut model = retail();
+    let categories = model
+        .datasets
+        .iter_mut()
+        .find(|d| d.name == "categories")
+        .unwrap();
+    categories.meta.fold_column = Some("category".into());
+    let sql = silver_sql(&model, "products", &transforms());
+    assert!(sql.contains("END AS \"category\""), "{sql}");
 
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(
@@ -152,12 +197,15 @@ fn fold_left_joins_with_prefix() {
     )
     .unwrap();
     conn.execute_batch(&sql).unwrap();
-    let (name, cat): (String, String) = conn
-        .query_row("SELECT name, categories_name FROM products", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+    let (ty, cat): (String, String) = conn
+        .query_row(
+            "SELECT typeof(\"category\"), \"category\".\"name\" FROM products",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
-    assert_eq!((name.as_str(), cat.as_str()), ("Cold brew", "Beverages"));
+    assert_eq!(ty, "STRUCT(\"name\" VARCHAR)");
+    assert_eq!(cat, "Beverages");
 }
 
 #[test]
@@ -256,7 +304,7 @@ datasets:
     expression: {sql: x}
     custom_extensions:
     - {vendor_name: MERIDIAN, data: '{"finetype":"datetime.date.iso","decided_by":"dovetail"}'}
-  - name: look ups_note
+  - name: look ups
     expression: {sql: x}
   custom_extensions:
   - {vendor_name: MERIDIAN, data: '{"role":"event","decided_by":"dovetail","source_file":"i"}'}
@@ -296,7 +344,7 @@ fn awkward_db() -> Connection {
            ('i', NULL::VARCHAR, 1::BIGINT, '2024-01-02', 'k1', 'nope', 'mine'), \
            ('i', NULL::VARCHAR, 2::BIGINT, '2024-01-03', 'k2', '2024-05-06', 'mine'), \
            ('i', NULL::VARCHAR, 3::BIGINT, '2024-01-04', 'k9', NULL, 'mine')) \
-           t(__source_file, __source_part, __source_row, \"Order ID\", \"select\", \"a\"\"b\", \"look ups_note\"); \
+           t(__source_file, __source_part, __source_row, \"Order ID\", \"select\", \"a\"\"b\", \"look ups\"); \
          CREATE TABLE \"raw_look ups\" AS SELECT * FROM (VALUES \
            ('l', NULL::VARCHAR, 1::BIGINT, 'k1', 'first', '2024-02-02'), \
            ('l', NULL::VARCHAR, 2::BIGINT, 'k1', 'duplicate', 'garbled'), \
@@ -315,7 +363,7 @@ fn awkward_names_run_through_silver_and_failed() {
         .unwrap();
     conn.execute_batch(&failed_sql(&model, "items", &t))
         .unwrap();
-    // A folded name that repeats a column of the host takes a suffix.
+    // A folded struct name that repeats a column of the host takes a suffix.
     let cols: Vec<String> = conn
         .prepare("SELECT column_name FROM information_schema.columns WHERE table_name = 'items' ORDER BY ordinal_position")
         .unwrap()
@@ -323,10 +371,7 @@ fn awkward_names_run_through_silver_and_failed() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(
-        cols[cols.len() - 3..],
-        ["look ups_note", "look ups_note_2", "look ups_seen"]
-    );
+    assert_eq!(cols[cols.len() - 2..], ["look ups", "look ups_2"]);
 }
 
 #[test]
@@ -341,7 +386,7 @@ fn fold_keeps_one_row_per_host_row_when_folded_keys_repeat() {
     assert_eq!(n, 3);
     let note: String = conn
         .query_row(
-            "SELECT \"look ups_note_2\" FROM items WHERE __source_row = 1",
+            "SELECT \"look ups_2\".\"note\" FROM items WHERE __source_row = 1",
             [],
             |r| r.get(0),
         )
@@ -367,25 +412,25 @@ fn failures_inside_a_folded_dataset_are_kept() {
         rows,
         [
             ("i".into(), 1, "a\"b".into(), "nope".into()),
-            ("l".into(), 2, "look ups_seen".into(), "garbled".into()),
+            ("l".into(), 2, "look ups_2.seen".into(), "garbled".into()),
         ]
     );
 }
 
 #[test]
 fn colliding_folded_names_agree_in_silver_and_failed() {
-    // The folded `note` and `seen` columns are `look ups_note` and `look ups_seen`; a host column
-    // named `look ups_seen` in another case takes the first, so the folded one is suffixed.
+    // The folded struct column is `look ups`; a host column named `Look Ups` in another case takes
+    // the first, so the folded struct column is suffixed to `look ups_2` in both silver and failed.
     let mut model = awkward_model();
     let items = model
         .datasets
         .iter_mut()
         .find(|d| d.name == "items")
         .unwrap();
-    items.fields[3].name = "Look Ups_Seen".into();
+    items.fields[3].name = "Look Ups".into();
     let t = transforms();
     let conn = awkward_db();
-    conn.execute_batch("ALTER TABLE raw_items RENAME \"look ups_note\" TO \"Look Ups_Seen\"")
+    conn.execute_batch("ALTER TABLE raw_items RENAME \"look ups\" TO \"Look Ups\"")
         .unwrap();
     conn.execute_batch(&silver_sql(&model, "items", &t))
         .unwrap();
@@ -393,7 +438,7 @@ fn colliding_folded_names_agree_in_silver_and_failed() {
         .unwrap();
     let seen: Option<String> = conn
         .query_row(
-            "SELECT CAST(\"look ups_seen_2\" AS VARCHAR) FROM items WHERE __source_row = 1",
+            "SELECT CAST(\"look ups_2\".\"seen\" AS VARCHAR) FROM items WHERE __source_row = 1",
             [],
             |r| r.get(0),
         )
@@ -406,5 +451,5 @@ fn colliding_folded_names_agree_in_silver_and_failed() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(column, "look ups_seen_2");
+    assert_eq!(column, "look ups_2.seen");
 }

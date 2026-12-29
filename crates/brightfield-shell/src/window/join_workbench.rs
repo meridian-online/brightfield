@@ -3054,7 +3054,12 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         if let Some(node) = model.node_of_step_table(table) {
             if model.table() == Some(node) {
-                let cols: Vec<String> = model.columns().iter().map(|c| c.column.clone()).collect();
+                let cols: Vec<String> = model
+                    .columns()
+                    .iter()
+                    .filter(|c| !c.is_struct_field())
+                    .map(|c| c.column.clone())
+                    .collect();
                 if !cols.is_empty() {
                     return cols;
                 }

@@ -1508,6 +1508,8 @@ fn model_inspector_column_inspector_and_open_card_render_all_five_facts_within_2
             confidence: 0.99,
             check: ValueCheck::NoEntry,
         },
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     };
     let explorer_col = ExplorerColumn {
         profile: &profile,

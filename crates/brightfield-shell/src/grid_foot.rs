@@ -2582,6 +2582,7 @@ mod tests {
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
+            struct_path: Vec::new(),
         };
 
         let render_texts = |order: &str| -> Vec<String> {

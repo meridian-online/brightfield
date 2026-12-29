@@ -232,9 +232,15 @@ pub fn derived_name(column: &str, step: Step, taken: &[String]) -> String {
 /// and the zoned one onto the microsecond timestamp `strftime` reads.
 #[must_use]
 pub fn projection(column: &str, derived: &str, step: Step) -> String {
+    projection_expr(&crate::sql_ident::quote(column), derived, step)
+}
+
+/// [`projection`] over an arbitrary column or struct-field SQL expression
+/// (such as `"category"."created_at"`).
+#[must_use]
+pub fn projection_expr(source_sql: &str, derived: &str, step: Step) -> String {
     format!(
-        "strftime(CAST({} AS TIMESTAMP), '{}') AS {}",
-        crate::sql_ident::quote(column),
+        "strftime(CAST({source_sql} AS TIMESTAMP), '{}') AS {}",
         step.format(),
         crate::sql_ident::quote(derived)
     )
@@ -353,6 +359,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

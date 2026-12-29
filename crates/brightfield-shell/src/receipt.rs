@@ -321,6 +321,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -340,6 +342,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -406,6 +410,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
 
         for (profile, expected_valid) in [(&num, "80%"), (&temp, "99.9%"), (&text, "100%")] {
@@ -496,6 +502,8 @@ mod tests {
             example: Some("U".to_owned()),
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         assert_eq!(invalid_values(&text_col), 0);
         assert_eq!(valid_share_text(&text_col), "100%");
@@ -590,6 +598,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         assert_eq!(
             receipt_lines(&profile),
@@ -618,6 +628,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         assert_eq!(
             receipt_lines(&all_null),
@@ -656,6 +668,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         assert_eq!(
             range_text(&dt),
@@ -677,6 +691,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         assert_eq!(
             receipt_lines(&fallback_text),
@@ -705,6 +721,8 @@ mod tests {
             example: None,
             distinct_approximate: true,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let distinct = |p: &ColumnProfile| {
             receipt_lines(p)

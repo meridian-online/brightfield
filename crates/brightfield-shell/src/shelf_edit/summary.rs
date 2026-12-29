@@ -22,8 +22,9 @@ use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
 use super::own::{retyped, unlabelled, with_labels_off};
 use super::{
-    channel_key, classify_column, column_of, mark_cell_marks, marks_of, put_range_to_auto,
-    reads_selection, take_out_rule_written, ColClass, RuleWritten, ShelfRefusal, PROJECTION_KEY,
+    aggregate_value_for, channel_edit, channel_key, channel_value_for, classify_column,
+    column_name_of, mark_cell_marks, marks_of, put_range_to_auto, reads_selection,
+    take_out_rule_written, ColClass, RuleWritten, ShelfRefusal, PROJECTION_KEY,
 };
 
 /// What the summary row reads while the axis draws its column's own values.
@@ -70,19 +71,24 @@ impl AxisSummary {
     }
 }
 
-/// The aggregate `mark` holds on `channel`.
-fn aggregate_of<'a>(mark: &'a Mark, channel: &str) -> Option<(AggregateFunc, Option<&'a str>)> {
+/// The aggregate `mark` holds on `channel`, including a summary over a struct
+/// leaf field (`{ avg: { sql: '"category"."margin"', ... } }`).
+fn aggregate_of(mark: &Mark, channel: &str) -> Option<(AggregateFunc, Option<String>)> {
     match mark.options.get(channel) {
         Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column })) => {
-            Some((*func, column.as_deref()))
+            Some((*func, column.clone()))
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_simple_aggregate()
         }
         _ => None,
     }
 }
 
-/// The column `mark` draws on `channel`, plainly or through a summary.
-pub(super) fn column_drawn<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
-    column_of(mark, channel).or_else(|| aggregate_of(mark, channel).and_then(|(_, column)| column))
+/// The column or struct field `mark` draws on `channel`, plainly or through a summary.
+pub(super) fn column_drawn(mark: &Mark, channel: &str) -> Option<String> {
+    column_name_of(mark, channel)
+        .or_else(|| aggregate_of(mark, channel).and_then(|(_, column)| column))
 }
 
 /// What the summary row of `axis` reads on `layer_index` of `plot`, or `None`
@@ -108,19 +114,20 @@ pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Opti
     }
     let bar = kind.band_aggregate_axes().is_some();
     let facets = brightfield_spec::layout::resolve_mark_facets(mark, plot);
+    let other_col = column_name_of(mark, other(channel));
     let grouped_col =
-        |col: &str| column_of(mark, other(channel)) == Some(col) || facets.columns().contains(&col);
+        |col: &str| other_col.as_deref() == Some(col) || facets.columns().contains(&col);
     if let Some((func, column)) = aggregate_of(mark, channel) {
-        return (!column.is_some_and(grouped_col)).then(|| AxisSummary {
+        return (!column.as_deref().is_some_and(grouped_col)).then_some(AxisSummary {
             func: Some(func),
-            column: column.map(str::to_string),
+            column,
             bar,
         });
     }
-    let column = column_of(mark, channel)?;
-    (!grouped_col(column)).then(|| AxisSummary {
+    let column = column_name_of(mark, channel)?;
+    (!grouped_col(&column)).then_some(AxisSummary {
         func: None,
-        column: Some(column.to_string()),
+        column: Some(column),
         bar,
     })
 }
@@ -163,7 +170,7 @@ pub fn put_summary(
     table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     with_labels_off(spec, plot, table, |spec| {
-        summarise(spec, plot, layer_index, axis, func, old)
+        summarise(spec, plot, layer_index, axis, func, old, table)
     })
 }
 
@@ -175,6 +182,7 @@ fn summarise(
     axis: PlotAxis,
     func: Option<AggregateFunc>,
     old: &RuleWritten,
+    table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
@@ -192,10 +200,10 @@ fn summarise(
             let column = column_drawn(marks[i], channel)?;
             let facets = brightfield_spec::layout::resolve_mark_facets(marks[i], target);
             let collides = func.is_some_and(|f| f != AggregateFunc::Count)
-                && (column_of(marks[i], other(channel)) == Some(column)
-                    || facets.columns().contains(&column));
+                && (column_name_of(marks[i], other(channel)).as_deref() == Some(column.as_str())
+                    || facets.columns().contains(&column.as_str()));
             (!collides && aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
-                .then(|| write(plot, i, channel, func, column))
+                .then(|| write_preserving_label(plot, i, marks[i], channel, func, &column, table))
         })
         .collect();
     if edits.is_empty() {
@@ -213,6 +221,49 @@ fn summarise(
     Ok(edits)
 }
 
+/// Like [`write()`], preserving an existing struct channel's `(path, label)` when
+/// summarising or unsummarising it so a custom `label:` (such as `'Margin'`)
+/// survives the rewrite and the struct path stays intact.
+fn write_preserving_label(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    mark: &Mark,
+    channel: &str,
+    func: Option<AggregateFunc>,
+    column: &str,
+    table: &[ColumnProfile],
+) -> ChartEdit {
+    let existing_struct = match mark.options.get(channel) {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_struct_field().or_else(|| {
+                computed
+                    .as_aggregate_struct_field()
+                    .map(|(_, path, label)| (path, label))
+            })
+        }
+        _ => None,
+    };
+    if let Some((path, label)) = existing_struct {
+        let value = match func {
+            Some(func) => SpecValue::Transform(Box::new(
+                brightfield_spec::transform::ComputedChannel::aggregate_struct_field(
+                    func, &path, &label,
+                ),
+            )),
+            None => SpecValue::Transform(Box::new(
+                brightfield_spec::transform::ComputedChannel::struct_field(&path, &label),
+            )),
+        };
+        return ChartEdit::SetMarkOption {
+            plot: plot.clone(),
+            mark_ordinal,
+            key: channel.to_string(),
+            value,
+        };
+    }
+    write(plot, mark_ordinal, channel, func, column, table)
+}
+
 /// The edit that puts `column` on `channel` of the plot's mark `mark_ordinal`,
 /// as `func` or plainly.
 fn write(
@@ -221,23 +272,16 @@ fn write(
     channel: &str,
     func: Option<AggregateFunc>,
     column: &str,
+    table: &[ColumnProfile],
 ) -> ChartEdit {
     match func {
         Some(func) => ChartEdit::SetMarkOption {
             plot: plot.clone(),
             mark_ordinal,
             key: channel.to_string(),
-            value: SpecValue::Aggregate {
-                func,
-                column: Some(column.to_string()),
-            },
+            value: aggregate_value_for(func, column, table),
         },
-        None => ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: channel.to_string(),
-            column: column.to_string(),
-        },
+        None => channel_edit(plot, mark_ordinal, channel, column, table),
     }
 }
 
@@ -262,14 +306,14 @@ pub(super) fn column_edit(
     column: &str,
     table: &[ColumnProfile],
 ) -> Option<ChartEdit> {
-    if column_drawn(mark, channel) == Some(column) {
+    if column_drawn(mark, channel).as_deref() == Some(column) {
         return None;
     }
     let func = aggregate_of(mark, channel)
         .filter(|(_, held)| held.is_some())
         .map(|(func, _)| func)
         .filter(|_| classify_column(column, table) == ColClass::Numeric);
-    Some(write(plot, mark_ordinal, channel, func, column))
+    Some(write(plot, mark_ordinal, channel, func, column, table))
 }
 
 /// Put `mark`, a new mark over `table`, on the x and y `primary` draws, matching
@@ -281,24 +325,28 @@ pub(super) fn start_on(mark: &mut Mark, primary: &Mark, table: &[ColumnProfile])
     let named = |name: &str| {
         table
             .iter()
+            .chain(table.iter().flat_map(|c| c.struct_fields.iter()))
             .find(|c| c.name.eq_ignore_ascii_case(name))
             .map(|c| c.name.clone())
     };
     let held = |channel: &str| {
         if let Some((func, column)) = aggregate_of(primary, channel) {
             let column = match column {
-                Some(column) => Some(named(column)?),
+                Some(column) => Some(named(&column)?),
                 None => None,
             };
             let summarised = func == AggregateFunc::Count
                 || column
                     .as_deref()
                     .is_some_and(|c| classify_column(c, table) == ColClass::Numeric);
-            return summarised.then_some(SpecValue::Aggregate { func, column });
+            return summarised.then(|| match column {
+                Some(col) => aggregate_value_for(func, &col, table),
+                None => SpecValue::Aggregate { func, column: None },
+            });
         }
-        column_of(primary, channel)
-            .and_then(named)
-            .map(SpecValue::String)
+        column_name_of(primary, channel)
+            .and_then(|name| named(&name))
+            .map(|name| channel_value_for(&name, table))
     };
     let (Some(x), Some(y)) = (held("x"), held("y")) else {
         return;
@@ -345,27 +393,30 @@ pub(super) fn colour_follows(
         table,
         ..
     } = changed;
-    let named: Vec<(usize, &str)> = ordinals
+    let named: Vec<(usize, String)> = ordinals
         .iter()
         .filter_map(|&i| {
             let mark = before.get(i)?;
             aggregate_of(mark, other(channel))?;
-            let group = column_of(mark, channel).filter(|g| *g != column)?;
+            let group = column_name_of(mark, channel).filter(|g| g != column)?;
             mark_could_summarise(mark, other(channel)).then_some((i, group))
         })
         .collect();
     let filled: Vec<usize> = named
         .iter()
-        .filter(|&&(i, group)| column_of(&before[i], super::COLOUR_KEY) == Some(group))
-        .map(|&(i, _)| i)
+        .filter(|(i, group)| {
+            column_name_of(&before[*i], super::COLOUR_KEY).as_deref() == Some(group.as_str())
+        })
+        .map(|(i, _)| *i)
         .collect();
     // The plot has one colour scale. While another mark still paints by a column
     // of its own, the scale's domain and kind are that column's and stay, even
     // where that column is the one the groups now are.
     let shared = before.iter().enumerate().any(|(i, mark)| {
         [super::COLOUR_KEY, "stroke"].into_iter().any(|key| {
-            column_of(mark, key)
-                .is_some_and(|held| !is_colour_literal(held) && !named.contains(&(i, held)))
+            column_name_of(mark, key).is_some_and(|held| {
+                !is_colour_literal(&held) && !named.iter().any(|(idx, g)| *idx == i && g == &held)
+            })
         })
     });
     let mut edits = Vec::new();
@@ -374,13 +425,13 @@ pub(super) fn colour_follows(
         rest.extend(
             filled
                 .iter()
-                .map(|&i| write(plot, i, super::COLOUR_KEY, None, column)),
+                .map(|&i| write(plot, i, super::COLOUR_KEY, None, column, table)),
         );
     } else if !filled.is_empty() {
         edits.extend(super::paint_marks(spec, plot, &filled, column, table)?);
     } else if named
         .iter()
-        .any(|&(i, group)| column_of(&before[i], "stroke") == Some(group))
+        .any(|(i, group)| column_name_of(&before[*i], "stroke").as_deref() == Some(group.as_str()))
     {
         // The plot's colour keys set a stroke's scale as they set a fill's.
         let target =
@@ -396,8 +447,8 @@ pub(super) fn colour_follows(
     }
     for (i, group) in named {
         for key in ["stroke", "z"] {
-            if column_of(&before[i], key) == Some(group) {
-                rest.push(write(plot, i, key, None, column));
+            if column_name_of(&before[i], key).as_deref() == Some(group.as_str()) {
+                rest.push(write(plot, i, key, None, column, table));
             }
         }
     }
@@ -453,8 +504,12 @@ fn bar_of_rows(mark: &Mark, table: &[ColumnProfile]) -> bool {
     mark.kind
         .band_aggregate_axes()
         .is_some_and(|(value, group)| {
-            let (value, group) = (column_of(mark, value), column_of(mark, group));
-            group.is_some() && value != group && value.is_some_and(|c| !holds_no_numbers(c, table))
+            let (value, group) = (column_name_of(mark, value), column_name_of(mark, group));
+            group.is_some()
+                && value != group
+                && value
+                    .as_deref()
+                    .is_some_and(|c| !holds_no_numbers(c, table))
         })
 }
 
@@ -500,18 +555,25 @@ pub(super) fn settle(
     let mut edits = Vec::new();
     for &i in ordinals {
         let Some(mark) = marks.get(i) else { continue };
-        edits.extend(undrawable(plot, i, mark, mark.kind));
+        edits.extend(undrawable(plot, i, mark, mark.kind, table));
         let Some((value, group)) = mark.kind.band_aggregate_axes() else {
             continue;
         };
         let starts = !projected
             && all_could
             && !before.get(i).is_some_and(|m| bar_of_rows(m, table))
-            && column_of(mark, value) != column_of(mark, group);
-        if let Some(column) = column_of(mark, value)
+            && column_name_of(mark, value) != column_name_of(mark, group);
+        if let Some(column) = column_name_of(mark, value)
             .filter(|c| starts && classify_column(c, table) == ColClass::Numeric)
         {
-            edits.push(write(plot, i, value, Some(AggregateFunc::Avg), column));
+            edits.push(write(
+                plot,
+                i,
+                value,
+                Some(AggregateFunc::Avg),
+                &column,
+                table,
+            ));
         }
     }
     apply_all(spec, &edits)?;
@@ -526,6 +588,7 @@ pub(super) fn undrawable(
     mark_ordinal: usize,
     mark: &Mark,
     kind: MarkKind,
+    table: &[ColumnProfile],
 ) -> Vec<ChartEdit> {
     let retyped = retyped(mark, kind);
     ["x", "y"]
@@ -534,8 +597,8 @@ pub(super) fn undrawable(
             let (_, column) = aggregate_of(mark, channel)?;
             let column = column?;
             (!mark_could_summarise(&retyped, channel)
-                || column_of(mark, other(channel)) == Some(column))
-            .then(|| write(plot, mark_ordinal, channel, None, column))
+                || column_name_of(mark, other(channel)).as_deref() == Some(column.as_str()))
+            .then(|| write(plot, mark_ordinal, channel, None, &column, table))
         })
         .collect()
 }
@@ -543,7 +606,7 @@ pub(super) fn undrawable(
 /// Whether `column` on the colour of `mark` would split the groups of a summary
 /// it draws, which the chart cannot draw: `None` when it would not, and else
 /// whether the summary is a count of rows.
-pub(super) fn colour_splits(mark: &Mark, column: &str) -> Option<bool> {
+pub(super) fn colour_splits(mark: &Mark, column: &str, table: &[ColumnProfile]) -> Option<bool> {
     ["x", "y"].into_iter().find_map(|channel| {
         let (_, of) = aggregate_of(mark, channel)?;
         if !mark_could_summarise(mark, channel) {
@@ -552,7 +615,7 @@ pub(super) fn colour_splits(mark: &Mark, column: &str) -> Option<bool> {
         let mut coloured = mark.clone();
         coloured.options.insert(
             super::COLOUR_KEY.to_string(),
-            ValueOrParamRef::Value(SpecValue::String(column.to_string())),
+            ValueOrParamRef::Value(channel_value_for(column, table)),
         );
         (!mark_could_summarise(&coloured, channel)).then_some(of.is_none())
     })

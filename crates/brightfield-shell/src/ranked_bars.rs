@@ -80,6 +80,10 @@ const SLOTS: &[FieldSlot] = &[FieldSlot::required("category", &[FieldType::Categ
 pub struct RankedCategoryBars {
     /// The categorical column this module counts over.
     pub column: String,
+    /// Optional DuckDB SQL expression reading a struct leaf field (e.g.
+    /// `"category"."name"`). When `Some`, emitted as `{ sql: ..., label: ... }`
+    /// on `y:` instead of a bare column string.
+    pub sql_expr: Option<String>,
     /// How many bars survive the ranking.
     pub limit: usize,
     /// The number each bar prints on itself, or `None` for no label.
@@ -96,11 +100,21 @@ impl RankedCategoryBars {
     pub fn new(column: impl Into<String>) -> Self {
         Self {
             column: column.into(),
+            sql_expr: None,
             limit: DEFAULT_LIMIT,
             label: Some(LabelForm::Count),
             width: 360,
             height: 300,
         }
+    }
+
+    /// Read the categorical values from a DuckDB SQL expression (such as a
+    /// struct field `"category"."name"`) while keeping [`Self::column`] as the
+    /// axis label.
+    #[must_use]
+    pub fn with_sql_expr(mut self, sql_expr: Option<String>) -> Self {
+        self.sql_expr = sql_expr;
+        self
     }
 
     /// The same module with a different row cap.
@@ -137,13 +151,17 @@ impl RankedCategoryBars {
     pub fn plot_yaml(&self, table: &str, selection: &str, indent: usize) -> String {
         let pad = " ".repeat(indent);
         let col = yaml_string(&self.column);
+        let y_channel = match &self.sql_expr {
+            Some(expr) => format!("{{ sql: {}, label: {col} }}", yaml_string(expr)),
+            None => col.clone(),
+        };
         let mut out = String::new();
         let _ = writeln!(out, "{pad}- plot:");
         let _ = writeln!(out, "{pad}  - mark: barX");
         // No `filterBy:`. See this module's header for what writing one costs.
         let _ = writeln!(out, "{pad}    data: {{ from: {} }}", yaml_string(table));
         let _ = writeln!(out, "{pad}    x: {{ count: }}");
-        let _ = writeln!(out, "{pad}    y: {col}");
+        let _ = writeln!(out, "{pad}    y: {y_channel}");
         let _ = writeln!(
             out,
             "{pad}    sort: {{ y: -x, limit: {limit} }}",

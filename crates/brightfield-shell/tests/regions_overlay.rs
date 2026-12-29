@@ -422,6 +422,8 @@ fn text_profile(name: &str) -> ColumnProfile {
         moments: None,
         distinct_approximate: false,
         top_values: Vec::new(),
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     }
 }
 

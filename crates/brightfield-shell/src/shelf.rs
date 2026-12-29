@@ -158,7 +158,7 @@ use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint
 use crate::design::Mode;
 use crate::protocol::ui_font;
 use crate::shelf_edit::{
-    column_of, mark_cell_marks, marks_of, positioned_mark, primary_mark, reads_selection,
+    column_name_of, mark_cell_marks, marks_of, positioned_mark, primary_mark, reads_selection,
     shelf_layers, summary_word, LABEL_KEY, SIZE_KEY,
 };
 pub use crate::shelf_edit::{
@@ -453,9 +453,9 @@ fn own_channel(plot: &PlotNode, layer_index: usize) -> Option<(ShelfChannel, Bin
 /// column would put a hex code in the colour cell. The cell reads as empty, as
 /// a channel with no column does.
 fn binding(mark: &Mark, channel: &str) -> Binding {
-    match column_of(mark, channel) {
-        Some(name) if channel == COLOUR_KEY && is_colour_literal(name) => Binding::Unset,
-        Some(name) => Binding::Column(name.to_string()),
+    match column_name_of(mark, channel) {
+        Some(name) if channel == COLOUR_KEY && is_colour_literal(&name) => Binding::Unset,
+        Some(name) => Binding::Column(name),
         None => match mark.options.get(channel) {
             None | Some(ValueOrParamRef::Value(SpecValue::Null)) => Binding::Unset,
             Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column }))
@@ -464,6 +464,14 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
                 Binding::Summary {
                     func: *func,
                     column: column.clone(),
+                }
+            }
+            Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
+                if channel != COLOUR_KEY =>
+            {
+                match computed.as_simple_aggregate() {
+                    Some((func, column)) => Binding::Summary { func, column },
+                    None => Binding::Expression,
                 }
             }
             Some(_) => Binding::Expression,

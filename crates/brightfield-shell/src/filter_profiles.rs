@@ -38,7 +38,7 @@ use brightfield_engine::{ColumnProfile, PreviewOp, PreviewRefusal, PreviewStop};
 
 use crate::column_profiles::ProfileKey;
 use crate::data_grid::PreviewHooks;
-use crate::explorer_filter::quote_ident;
+use crate::explorer_filter::{quote_column_path, quote_ident};
 use crate::typed_sql::{on_warm, TypedSource, WarmAsk, WarmSlot};
 
 /// How long an ask made during a drag waits before it is read.
@@ -60,10 +60,10 @@ const ROWS_TABLE: &str = "__brightfield_grid_rows";
 pub(crate) struct FilterAsk {
     /// The whole condition.
     pub(crate) condition: String,
-    /// Each filtered column that some other condition also narrows, with
-    /// that other condition. A column nothing else narrows is not here: the
-    /// whole table's profile of it stands.
-    pub(crate) own: Vec<(String, String)>,
+    /// Each filtered column that some other condition also narrows, with its
+    /// optional struct leaf path and that other condition. A column nothing
+    /// else narrows is not here: the whole table's profile of it stands.
+    pub(crate) own: Vec<(String, Vec<String>, String)>,
 }
 
 /// What an answer is kept against.
@@ -393,18 +393,27 @@ fn profile(
     // opened with, which is the root table under its casts when it has any.
     let over = upstream.last().map_or(root, |(name, _)| name.as_str());
     let mut own = BTreeMap::new();
-    for (i, (column, condition)) in ask.own.iter().enumerate() {
+    for (i, (column, struct_path, condition)) in ask.own.iter().enumerate() {
         let table = format!("{ROWS_TABLE}_{i}");
+        let projection = if struct_path.is_empty() {
+            quote_ident(column)
+        } else {
+            format!(
+                "{} AS {}",
+                quote_column_path(column, struct_path),
+                quote_ident(column)
+            )
+        };
         let step = [(
             table.clone(),
             PreviewOp::Statement(format!(
-                "SELECT {} FROM {} WHERE (\n{condition}\n)",
-                quote_ident(column),
+                "SELECT {projection} FROM {} WHERE (\n{condition}\n)",
                 quote_ident(over),
             )),
         )];
         let (_, mut columns) = on_warm(warm, |preview| preview.chain_profile(&step, &table, stop))?;
-        if let Some(profile) = columns.pop() {
+        if let Some(mut profile) = columns.pop() {
+            profile.struct_path = struct_path.clone();
             own.insert(column.clone(), profile);
         }
     }

@@ -798,6 +798,8 @@ fn semantic_place_and_temporal_columns_upgrade_cell_ink_while_preserving_null_an
         temporal: None,
         top_values: Vec::new(),
         example: None,
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     };
 
     let cols = vec![

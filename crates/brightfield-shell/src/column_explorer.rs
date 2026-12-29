@@ -440,6 +440,9 @@ pub enum ExplorerAction {
     ToggleValue {
         /// The column the card is of.
         column: String,
+        /// Struct leaf field path when the card describes a field inside a
+        /// `STRUCT` column; empty for top-level columns.
+        struct_path: Vec<String>,
         /// The value clicked; `None` for the SQL NULL row.
         value: Option<String>,
     },
@@ -447,6 +450,9 @@ pub enum ExplorerAction {
     BrushRange {
         /// The column the card is of.
         column: String,
+        /// Struct leaf field path when the card describes a field inside a
+        /// `STRUCT` column; empty for top-level columns.
+        struct_path: Vec<String>,
         /// The range and its condition.
         range: RangeFilter,
     },
@@ -1185,6 +1191,8 @@ mod tests {
             top: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -2142,7 +2150,7 @@ mod tests {
             t_max,
         };
         let range = |rebin: &NumericRebin, moments, first, last| {
-            card::numeric_bins_range("price", moments, Some(rebin), first, last)
+            card::numeric_bins_range("price", &[], moments, Some(rebin), first, last)
         };
         let whole = range(&rebin, moments, 0, DISPLAY_BINS - 1).expect("a range");
         assert_eq!((whole.lo, whole.hi), (3.0, 14472.0));
@@ -2529,6 +2537,7 @@ mod tests {
                 title_unit: Some("£".to_owned()),
                 ..Representation::default()
             },
+            struct_path: Vec::new(),
         };
         let band = ColumnBandFacts::new(&[facts]);
         let cols = explorer_columns(&profiles, &band, None);
@@ -2572,6 +2581,8 @@ mod tests {
             title: None,
             icon: None,
             representation: Representation::default(),
+
+            struct_path: Vec::new(),
         };
         let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
             r#"[{"x-finetype-label": "finance.currency.amount", "pattern": ".+", "title": "Amount"}]"#,

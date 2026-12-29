@@ -482,18 +482,21 @@ pub(super) struct PlotEditSnapshot {
     pub(super) summary: String,
 }
 
-/// The single plain column binned by `channel` across `layer`'s marks on `plot`
-/// (`{ bin: col }`), or `None` when no mark in `layer` bins a plain column on `channel`, or when
-/// a mark binds a SQL expression or a different column.
+/// The single plain column (or unscaled struct leaf field) binned by `channel`
+/// across `layer`'s marks on `plot` (`{ bin: col }` or
+/// `{ bin: { sql: '"struct"."field"' } }`), or `None` when no mark in `layer`
+/// bins one, or when a mark binds a compound SQL expression or a different
+/// column.
 fn plain_bin_column<'a>(
     plot: &'a brightfield_spec::ast::PlotNode,
     layer: usize,
     channel: &str,
-) -> Option<&'a str> {
+) -> Option<std::borrow::Cow<'a, str>> {
     use brightfield_spec::ast::{BinOperand, SpecValue, ValueOrParamRef};
+    use std::borrow::Cow;
     let (_, ordinals) = crate::shelf_edit::mark_cell_marks(plot, layer)?;
     let marks = crate::shelf_edit::marks_of(plot);
-    let mut found: Option<&'a str> = None;
+    let mut found: Option<Cow<'a, str>> = None;
     for &i in &ordinals {
         let Some(mark) = marks.get(i) else {
             continue;
@@ -501,16 +504,21 @@ fn plain_bin_column<'a>(
         let Some(val) = mark.options.get(channel) else {
             continue;
         };
-        match val {
+        let col: Cow<'a, str> = match val {
             ValueOrParamRef::Value(SpecValue::Bin {
                 operand: BinOperand::Column(col),
                 ..
-            }) => match found {
-                None => found = Some(col.as_str()),
-                Some(prev) if prev == col => {}
-                Some(_) => return None,
-            },
+            }) => Cow::Borrowed(col.as_str()),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Expression(sql),
+                ..
+            }) => Cow::Owned(brightfield_spec::transform::parse_struct_sql_path(sql)?.join(".")),
             _ => return None,
+        };
+        match &found {
+            None => found = Some(col),
+            Some(prev) if prev.as_ref() == col.as_ref() => {}
+            Some(_) => return None,
         }
     }
     found
@@ -551,6 +559,7 @@ fn opened_on_log(plot: &brightfield_spec::ast::PlotNode, table: &[ColumnProfile]
     binned
         && table
             .iter()
+            .chain(table.iter().flat_map(|c| c.struct_fields.iter()))
             .any(|c| crate::dashboard::opens_on_log(c) && expression_names_only(plot, "x", &c.name))
 }
 
@@ -566,9 +575,19 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
             BinOperand::Column(name) => {
                 out.insert(name.clone());
             }
-            BinOperand::Expression(sql) => sql_columns(sql, out),
+            BinOperand::Expression(sql) => {
+                sql_columns_with_structs(sql, out, true);
+            }
         },
-        SpecValue::Transform(computed) => columns_named(&computed.written, out),
+        SpecValue::Transform(computed) => {
+            if let Some((path, _)) = computed.as_struct_field() {
+                out.insert(path.join("."));
+            } else if let Some((_, column)) = computed.as_simple_aggregate() {
+                out.extend(column);
+            } else {
+                columns_named(&computed.written, out);
+            }
+        }
         SpecValue::Expression(node) => node.spans.iter().for_each(|span| sql_columns(span, out)),
         SpecValue::Array(items) => items.iter().for_each(|v| columns_named(v, out)),
         SpecValue::Object(map) => {
@@ -589,6 +608,14 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
 /// SQL keywords and type names in its list. Text in single quotes is a literal, and a number,
 /// exponent and all, is no column.
 fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
+    sql_columns_with_structs(sql, out, false);
+}
+
+/// Scan `sql` for column references into `out`. When `join_quoted_paths` is
+/// true (used for `{ bin: { sql: ... } }` expressions such as
+/// `"category"."revenue" / 1e9`), consecutive double-quoted segments separated
+/// by `.` are recorded as one dotted struct leaf name (`category.revenue`).
+fn sql_columns_with_structs(sql: &str, out: &mut BTreeSet<String>, join_quoted_paths: bool) {
     const WORDS: [&str; 34] = [
         "and", "or", "not", "null", "case", "when", "then", "else", "end", "as", "cast", "is",
         "true", "false", "like", "ilike", "in", "between", "distinct", "interval", "exists",
@@ -602,29 +629,59 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             .find(|c| !c.is_whitespace())
             == Some(&want)
     };
+    let read_quoted = |from: usize, quote: char| -> (String, usize) {
+        let mut text = String::new();
+        let mut idx = from + 1;
+        while idx < chars.len() {
+            if chars[idx] == quote {
+                if chars.get(idx + 1) == Some(&quote) {
+                    text.push(quote);
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            text.push(chars[idx]);
+            idx += 1;
+        }
+        (text, (idx + 1).min(chars.len()))
+    };
     let mut at = 0;
     // The word after `::` or `AS` is a type.
     let mut typed = false;
     while at < chars.len() {
         match chars[at] {
             quote @ ('"' | '\'') => {
-                let mut text = String::new();
-                at += 1;
-                while at < chars.len() {
-                    if chars[at] == quote {
-                        if chars.get(at + 1) == Some(&quote) {
-                            text.push(quote);
-                            at += 2;
-                            continue;
+                let (text, next) = read_quoted(at, quote);
+                at = next;
+                if quote == '"' {
+                    if join_quoted_paths && next_is(at, '.') {
+                        let mut segments = vec![text];
+                        loop {
+                            let mut probe = at;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'.') {
+                                break;
+                            }
+                            probe += 1;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'"') {
+                                break;
+                            }
+                            let (seg, after_seg) = read_quoted(probe, '"');
+                            segments.push(seg);
+                            at = after_seg;
                         }
-                        break;
+                        if segments.len() >= 2 && !next_is(at, '.') {
+                            out.insert(segments.join("."));
+                        }
+                    } else if !next_is(at, '.') {
+                        out.insert(text);
                     }
-                    text.push(chars[at]);
-                    at += 1;
-                }
-                at += 1;
-                if quote == '"' && !next_is(at, '.') {
-                    out.insert(text);
                 }
                 typed = false;
             }
@@ -2898,9 +2955,9 @@ impl ChartDoc {
     ) -> (Option<String>, Option<String>) {
         (
             self.rule_column(plot, layer, node, &channels.x, "x")
-                .map(str::to_owned),
+                .map(std::borrow::Cow::into_owned),
             self.rule_column(plot, layer, node, &channels.y, "y")
-                .map(str::to_owned),
+                .map(std::borrow::Cow::into_owned),
         )
     }
 
@@ -2916,7 +2973,7 @@ impl ChartDoc {
         let rule = |axis: &Binding, key: &str| {
             let column = self.rule_column(plot, layer, node, axis, key)?;
             self.column_facts
-                .get(column)?
+                .get(column.as_ref())?
                 .representation
                 .tick_format
                 .clone()
@@ -2926,8 +2983,9 @@ impl ChartDoc {
 
     /// The column the rule reads for an axis of `node` on `layer`, the page's plot number `plot`,
     /// that holds `binding` under the channel `key`: the held column, a plain binned column
-    /// (`{ bin: col }`, even on draft or saved charts with no `tile_columns`), or, for a SQL
-    /// expression, the tile column when the expression names that column and no other.
+    /// (`{ bin: col }` or `{ bin: { sql: '"struct"."field"' } }`, even on draft or saved charts
+    /// with no `tile_columns`), or, for a compound SQL expression, the tile column when the
+    /// expression names that column and no other.
     fn rule_column<'a>(
         &'a self,
         plot: usize,
@@ -2935,20 +2993,22 @@ impl ChartDoc {
         node: &'a brightfield_spec::ast::PlotNode,
         binding: &'a Binding,
         key: &str,
-    ) -> Option<&'a str> {
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
         match binding {
-            Binding::Column(name) => Some(name.as_str()),
+            Binding::Column(name) => Some(Cow::Borrowed(name.as_str())),
             // A count is a number of rows, whatever its column holds.
             Binding::Summary {
                 func: brightfield_spec::ast::AggregateFunc::Count,
                 ..
             } => None,
-            Binding::Summary { column, .. } => column.as_deref(),
+            Binding::Summary { column, .. } => column.as_deref().map(Cow::Borrowed),
             Binding::Expression => plain_bin_column(node, layer, key).or_else(|| {
                 self.tile_columns()
                     .get(plot)
                     .map(|c| c.column.as_str())
                     .filter(|t| expression_names_only(node, key, t))
+                    .map(Cow::Borrowed)
             }),
             Binding::Unset => None,
         }
@@ -2985,12 +3045,15 @@ impl ChartDoc {
                 ..Default::default()
             };
         };
-        let shown = self.column_facts.get(column).map(|f| &f.representation);
+        let shown = self
+            .column_facts
+            .get(column.as_ref())
+            .map(|f| &f.representation);
         let mut titles = vec![column.to_string()];
         if let Some(unit) = shown.and_then(|r| r.title_unit.as_ref()) {
             titles.push(format!("{column} ({unit})"));
         }
-        if let Some(unit) = self.generated_title_unit(column) {
+        if let Some(unit) = self.generated_title_unit(&column) {
             let generated = format!("{column} ({unit})");
             if !titles.contains(&generated) {
                 titles.push(generated);
@@ -3371,6 +3434,18 @@ mod tests {
     fn an_sql_expression_names_its_columns_and_no_keyword_type_or_table() {
         assert_eq!(columns_of(r#""a""b" / 1e9"#), [r#"a"b"#]);
         assert!(names_only(r#"{ bin: { sql: '"a""b" / 1e9' } }"#, r#"a"b"#));
+        assert!(names_only(
+            r#"{ bin: { sql: '"category"."revenue" / 1e9' } }"#,
+            "category.revenue"
+        ));
+        assert!(!names_only(
+            r#"{ bin: { sql: '"category"."revenue" / 1e9' } }"#,
+            "revenue"
+        ));
+        assert!(!names_only(
+            r#"{ bin: { sql: '"category"."revenue" / "units"' } }"#,
+            "category.revenue"
+        ));
         assert_eq!(columns_of("revenue::FLOAT / 1e9"), ["revenue"]);
         assert_eq!(columns_of("CAST(revenue AS VARCHAR)"), ["revenue"]);
         assert_eq!(columns_of("CAST(revenue AS DECIMAL(18, 2))"), ["revenue"]);
@@ -3386,5 +3461,19 @@ mod tests {
             ["rev"],
             "an unclosed quote ends the text"
         );
+    }
+
+    #[test]
+    fn plain_bin_column_recognises_unscaled_struct_field_bin_only() {
+        let plain_struct = plot_with_x(r#"{ bin: { sql: '"category"."margin"' } }"#);
+        let plot = edit::plot_at_path(&plain_struct, "root").expect("plot");
+        assert_eq!(
+            super::plain_bin_column(plot, 0, "x").as_deref(),
+            Some("category.margin")
+        );
+
+        let scaled_struct = plot_with_x(r#"{ bin: { sql: '"category"."margin" / 1e9' } }"#);
+        let plot = edit::plot_at_path(&scaled_struct, "root").expect("plot");
+        assert_eq!(super::plain_bin_column(plot, 0, "x"), None);
     }
 }

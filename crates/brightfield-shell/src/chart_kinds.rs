@@ -326,6 +326,87 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
     serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
 }
 
+/// [`rebind_source`], also rewriting any mark channel or `bin:` operand that
+/// names a struct leaf field from `columns` into Mosaic's native
+/// `{ sql: '"struct"."field"', label: "struct.field" }` form.
+///
+/// # Errors
+///
+/// As [`rebind_source`].
+pub fn rebind_source_for_columns(
+    spec: &str,
+    table: &str,
+    columns: &[ColumnProfile],
+) -> Result<String, String> {
+    use serde_yaml::{Mapping, Value};
+
+    let bound = rebind_source(spec, table)?;
+    let expanded = ColumnProfile::expand_struct_fields(columns);
+    let struct_map: std::collections::BTreeMap<&str, String> = expanded
+        .iter()
+        .filter(|c| c.is_struct_field())
+        .map(|c| (c.name.as_str(), c.sql_expr()))
+        .collect();
+    if struct_map.is_empty() {
+        return Ok(bound);
+    }
+
+    fn rewrite_channels(value: &mut Value, map: &std::collections::BTreeMap<&str, String>) {
+        const CHANNELS: &[&str] = &["x", "y", "fill", "stroke", "z", "r", "text", "fx", "fy"];
+        match value {
+            Value::Mapping(m) => {
+                let is_mark = m.contains_key(Value::String("mark".to_string()));
+                for (k, v) in m.iter_mut() {
+                    if is_mark && k.as_str().is_some_and(|name| CHANNELS.contains(&name)) {
+                        match v {
+                            Value::String(name) => {
+                                if let Some(sql) = map.get(name.as_str()) {
+                                    let mut obj = Mapping::new();
+                                    obj.insert(
+                                        Value::String("sql".to_string()),
+                                        Value::String(sql.clone()),
+                                    );
+                                    obj.insert(
+                                        Value::String("label".to_string()),
+                                        Value::String(name.clone()),
+                                    );
+                                    *v = Value::Mapping(obj);
+                                }
+                            }
+                            Value::Mapping(inner) => {
+                                if let Some(Value::String(name)) =
+                                    inner.get(Value::String("bin".to_string()))
+                                {
+                                    if let Some(sql) = map.get(name.as_str()) {
+                                        let mut sql_obj = Mapping::new();
+                                        sql_obj.insert(
+                                            Value::String("sql".to_string()),
+                                            Value::String(sql.clone()),
+                                        );
+                                        inner.insert(
+                                            Value::String("bin".to_string()),
+                                            Value::Mapping(sql_obj),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        rewrite_channels(v, map);
+                    }
+                }
+            }
+            Value::Sequence(items) => items.iter_mut().for_each(|v| rewrite_channels(v, map)),
+            _ => {}
+        }
+    }
+
+    let mut doc: Value = serde_yaml::from_str(&bound).map_err(|e| format!("not YAML: {e}"))?;
+    rewrite_channels(&mut doc, &struct_map);
+    serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
+}
+
 /// A numeric column's distribution, **ghosted**: the unfiltered total behind
 /// the filtered subset.
 ///
@@ -695,6 +776,20 @@ pub fn point_map_tile_sized(
     point_map_tile_with(lon, lat, indent, width, height, backdrop, &[])
 }
 
+/// Format one point-map coordinate channel value: a plain YAML-quoted column
+/// name for top-level columns, or `{ sql: "...", label: "..." }` when `expr`
+/// supplies a struct field SQL expression.
+fn point_map_channel(column: &str, expr: Option<&str>) -> String {
+    match expr {
+        Some(sql) => format!(
+            "{{ sql: {}, label: {} }}",
+            yaml_quoted(sql),
+            yaml_quoted(column)
+        ),
+        None => yaml_quoted(column),
+    }
+}
+
 /// [`point_map_tile_sized`] with optional inferred identity columns attached to
 /// the subset `dot` layer via Mosaic's `channels:` option so hovering a point
 /// surfaces those fields alongside `lon` and `lat`.
@@ -708,8 +803,39 @@ pub(crate) fn point_map_tile_with(
     backdrop: Option<bool>,
     tooltip_columns: &[String],
 ) -> String {
+    point_map_tile_with_exprs(
+        lon,
+        None,
+        lat,
+        None,
+        indent,
+        width,
+        height,
+        backdrop,
+        tooltip_columns,
+    )
+}
+
+/// Like [`point_map_tile_with`], with optional DuckDB SQL expressions for
+/// struct leaf coordinate fields (`lon_expr`, `lat_expr`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn point_map_tile_with_exprs(
+    lon: &str,
+    lon_expr: Option<&str>,
+    lat: &str,
+    lat_expr: Option<&str>,
+    indent: usize,
+    width: u32,
+    height: u32,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
     let pad = " ".repeat(indent);
-    let (xq, yq) = (yaml_quoted(lon), yaml_quoted(lat));
+    let (xq, yq) = (
+        point_map_channel(lon, lon_expr),
+        point_map_channel(lat, lat_expr),
+    );
     let mut out = String::new();
     let _ = writeln!(out, "{pad}- plot:");
     // The land, first of all, so both clouds of points are drawn over it.
@@ -774,12 +900,28 @@ pub(crate) fn point_map_block(
     backdrop: Option<bool>,
     tooltip_columns: &[String],
 ) -> String {
+    point_map_block_with_exprs(lon, None, lat, None, backdrop, tooltip_columns)
+}
+
+/// Like [`point_map_block`], with optional DuckDB SQL expressions for struct
+/// leaf coordinate fields (`lon_expr`, `lat_expr`).
+#[must_use]
+pub(crate) fn point_map_block_with_exprs(
+    lon: &str,
+    lon_expr: Option<&str>,
+    lat: &str,
+    lat_expr: Option<&str>,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
     let mut out = String::from("params:\n");
     let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
     out.push_str("hconcat:\n");
-    out.push_str(&point_map_tile_with(
+    out.push_str(&point_map_tile_with_exprs(
         lon,
+        lon_expr,
         lat,
+        lat_expr,
         2,
         crate::dashboard::TILE_WIDTH,
         crate::dashboard::TILE_HEIGHT,
@@ -1225,6 +1367,8 @@ fn ranked_category_bars() -> ChartKind<String> {
 /// - everything else is a category.
 #[must_use]
 pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
+    let expanded = ColumnProfile::expand_struct_fields(columns);
+    let columns = expanded.as_slice();
     let usable = || {
         columns
             .iter()
@@ -1419,6 +1563,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

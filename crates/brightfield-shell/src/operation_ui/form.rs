@@ -761,6 +761,8 @@ pub(crate) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnF
         title: None,
         icon: None,
         representation: crate::representation::Representation::default(),
+
+        struct_path: Vec::new(),
     }
 }
 

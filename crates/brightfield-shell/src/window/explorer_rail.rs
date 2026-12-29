@@ -187,19 +187,23 @@ impl ShownRows {
         if let Some(listed) = &self.listed {
             return Arc::clone(listed);
         }
+        let expanded_rows = ColumnProfile::expand_struct_fields(&self.rows);
         let listed: Arc<[ColumnProfile]> = if self.excluding.is_empty() {
-            Arc::clone(&self.rows)
+            expanded_rows.into()
         } else {
-            self.rows
-                .iter()
+            let expanded_whole = ColumnProfile::expand_struct_fields(whole);
+            expanded_rows
+                .into_iter()
                 .map(|profile| {
                     match self.condition_of(&profile.name) {
-                        Some(Some(_)) => self.own.get(&profile.name),
-                        Some(None) => whole.iter().find(|w| w.name == profile.name),
+                        Some(Some(_)) => self.own.get(&profile.name).cloned(),
+                        Some(None) => expanded_whole
+                            .iter()
+                            .find(|w| w.name == profile.name)
+                            .cloned(),
                         None => None,
                     }
                     .unwrap_or(profile)
-                    .clone()
                 })
                 .collect()
         };
@@ -244,7 +248,7 @@ pub(super) enum ExplorerFeed {
         facts: Rc<ColumnBandFacts>,
         notice: Option<&'static str>,
         rebin: RebinFrom,
-        filter: FilterFeed,
+        filter: Box<FilterFeed>,
     },
     /// A count of the columns a hidden tab would list, known without a read.
     Counted(usize),
@@ -279,6 +283,23 @@ pub(super) fn columns_label(count: Option<usize>) -> String {
         || COLUMNS_TAB.to_owned(),
         |n| format!("{COLUMNS_TAB} ({n})"),
     )
+}
+
+/// Number of columns the explorer lists for `profiles`, counting each
+/// profiled `STRUCT` column's leaf fields in place of the parent struct.
+fn expanded_column_count(profiles: &[ColumnProfile]) -> usize {
+    profiles.iter().map(|c| c.struct_fields.len().max(1)).sum()
+}
+
+/// Expand `STRUCT` columns carrying profiled leaf fields into their leaf
+/// entries for the Column Explorer, sharing the existing `Arc` when no struct
+/// column needs expanding.
+fn expand_arc_profiles(profiles: &Arc<[ColumnProfile]>) -> Arc<[ColumnProfile]> {
+    if profiles.iter().any(|c| !c.struct_fields.is_empty()) {
+        ColumnProfile::expand_struct_fields(profiles).into()
+    } else {
+        Arc::clone(profiles)
+    }
 }
 
 /// What the window keeps of the right rail's tabs and its column explorer.
@@ -555,7 +576,10 @@ impl MeridianApp {
                     };
                     let table = ExplorerTable::Typed(serial);
                     if !inputs.draws {
-                        return (table, ExplorerFeed::Counted(profiles.len()));
+                        return (
+                            table,
+                            ExplorerFeed::Counted(expanded_column_count(profiles)),
+                        );
                     }
                     // The band's own facts for these rows: a column taken from
                     // one of the loaded table's keeps its type and invalid
@@ -584,11 +608,11 @@ impl MeridianApp {
                     return (
                         table,
                         ExplorerFeed::Columns {
-                            profiles: Arc::clone(profiles),
+                            profiles: expand_arc_profiles(profiles),
                             facts,
                             notice: None,
                             rebin,
-                            filter: FilterFeed::refused(STATEMENT_NOT_FILTERED),
+                            filter: Box::new(FilterFeed::refused(STATEMENT_NOT_FILTERED)),
                         },
                     );
                 }
@@ -617,7 +641,7 @@ impl MeridianApp {
             if !inputs.draws {
                 let count = match self.charts.column_profiles.peek_profiles(key) {
                     Some(PreviewProfilesRead::Read(read)) => {
-                        ExplorerFeed::Counted(read.profiles.len())
+                        ExplorerFeed::Counted(expanded_column_count(&read.profiles))
                     }
                     _ => ExplorerFeed::Reading(crate::inspector::reading_line(step)),
                 };
@@ -653,11 +677,11 @@ impl MeridianApp {
             );
             let feed = match read {
                 PreviewProfilesRead::Read(read) => ExplorerFeed::Columns {
-                    profiles: Arc::clone(&read.profiles),
+                    profiles: expand_arc_profiles(&read.profiles),
                     facts: Rc::new(ColumnBandFacts::default()),
                     notice: Some(UNRUN_NOTICE),
                     rebin: RebinFrom::Nowhere(NO_CONNECTION_PREVIEW),
-                    filter: FilterFeed::refused(RUN_TO_BRUSH),
+                    filter: Box::new(FilterFeed::refused(RUN_TO_BRUSH)),
                 },
                 PreviewProfilesRead::Reading => {
                     ExplorerFeed::Reading(crate::inspector::reading_line(step))
@@ -722,10 +746,10 @@ impl MeridianApp {
                 facts,
                 notice: (status == FilterProfileStatus::Loading).then_some(FILTER_READING),
                 rebin: self.held_rebin(self.charts.doc.grid_band_condition()),
-                filter,
+                filter: Box::new(filter),
             },
             None => ExplorerFeed::Columns {
-                profiles: Arc::clone(inputs.held),
+                profiles: expand_arc_profiles(inputs.held),
                 // The whole table's profiles, so the whole table's facts.
                 facts: self.charts.doc.column_facts(),
                 notice: if !filtered {
@@ -736,7 +760,7 @@ impl MeridianApp {
                     Some(FILTER_READING)
                 },
                 rebin: self.held_rebin(None),
-                filter,
+                filter: Box::new(filter),
             },
         };
         (table, feed)
@@ -793,14 +817,21 @@ impl MeridianApp {
                     }
                 };
                 let interrupt = reader.interrupt_handle();
-                let (table, column, condition, scale) = (
+                let (table, column, struct_path, condition, scale) = (
                     key.rows.table.clone(),
                     key.column.clone(),
+                    key.struct_path.clone(),
                     key.rows.condition.clone(),
                     key.scale,
                 );
                 let read: crate::explorer_rebin::RebinRead = Box::new(move || {
-                    reader.rebin_numeric_column(&table, &column, condition.as_deref(), scale)
+                    reader.rebin_numeric_path(
+                        &table,
+                        &column,
+                        &struct_path,
+                        condition.as_deref(),
+                        scale,
+                    )
                 });
                 Some((read, Some(interrupt)))
             },
@@ -825,11 +856,23 @@ impl MeridianApp {
             ExplorerAction::ToggleMiniMapCollapsed => {
                 self.explorer.mini_map.collapsed = !self.explorer.mini_map.collapsed;
             }
-            ExplorerAction::ToggleValue { column, value } => {
-                self.charts.doc.toggle_explorer_value(&column, value);
+            ExplorerAction::ToggleValue {
+                column,
+                struct_path,
+                value,
+            } => {
+                self.charts
+                    .doc
+                    .toggle_explorer_value_with_path(&column, &struct_path, value);
             }
-            ExplorerAction::BrushRange { column, range } => {
-                self.charts.doc.set_explorer_range(&column, range);
+            ExplorerAction::BrushRange {
+                column,
+                struct_path,
+                range,
+            } => {
+                self.charts
+                    .doc
+                    .set_explorer_range_with_path(&column, &struct_path, range);
             }
             ExplorerAction::ClearColumnFilter(column) => {
                 self.charts.doc.clear_explorer_column(&column);
@@ -1131,6 +1174,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -1157,6 +1202,8 @@ mod tests {
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
+
+            struct_path: Vec::new(),
         }
     }
 

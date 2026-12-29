@@ -416,6 +416,8 @@ fn statement_card_marks_follow_read_step_tables_without_leaking_loaded_table() {
             temporal: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }),
         facts_of_column(&ColumnProfile {
             name: "house_age".to_owned(),
@@ -432,6 +434,8 @@ fn statement_card_marks_follow_read_step_tables_without_leaking_loaded_table() {
             temporal: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }),
     ]);
 

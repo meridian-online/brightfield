@@ -395,17 +395,16 @@ fn with_unit(mut text: String, unit: &str) -> String {
     text
 }
 
-/// Whether `expr` is a simple division of `column` by `divisor`, such as
-/// `"revenue" / 1e9` or `revenue / 1000000000` (with optional outer parentheses).
+/// The positive finite divisor when `expr` is a simple division of `column`
+/// (plain identifier, double-quoted identifier, or dotted double-quoted struct
+/// path), such as `"revenue" / 1e9`, `revenue / 1000000000`, or
+/// `"category"."revenue" / 1e9`, with optional outer parentheses.
 #[must_use]
-pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool {
-    if !divisor.is_finite() || divisor == 0.0 {
-        return false;
-    }
+pub fn scale_expression_divisor(expr: &str, column: &str) -> Option<f64> {
     let mut s = expr.trim();
     while s.starts_with('(') && s.ends_with(')') {
         let inner = &s[1..s.len() - 1];
-        // Only strip outer parentheses if they actually match each other.
+        // Strip outer parentheses when they balance each other.
         let mut depth = 0i32;
         let mut balanced = true;
         for c in inner.chars() {
@@ -427,50 +426,76 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
             break;
         }
     }
-    let rest = if let Some(after_open) = s.strip_prefix('"') {
-        // Parse double-quoted SQL identifier, unescaping `""`.
-        let mut ident = String::new();
-        let mut chars = after_open.char_indices().peekable();
-        let mut end = None;
-        while let Some((idx, c)) = chars.next() {
-            if c == '"' {
-                if let Some(&(_, '"')) = chars.peek() {
-                    chars.next();
-                    ident.push('"');
+    let rest = if s.starts_with('"') {
+        // Parse a double-quoted SQL identifier, or a dotted sequence of
+        // double-quoted identifiers for a struct leaf (`"category"."revenue"`),
+        // unescaping `""` in each segment.
+        let mut cursor = s;
+        let mut segments = Vec::new();
+        loop {
+            let after_open = cursor.strip_prefix('"')?;
+            let mut ident = String::new();
+            let mut chars = after_open.char_indices().peekable();
+            let mut end = None;
+            while let Some((idx, c)) = chars.next() {
+                if c == '"' {
+                    if let Some(&(_, '"')) = chars.peek() {
+                        chars.next();
+                        ident.push('"');
+                    } else {
+                        end = Some(idx + 1);
+                        break;
+                    }
                 } else {
-                    end = Some(idx + 1);
-                    break;
+                    ident.push(c);
+                }
+            }
+            let end = end?;
+            if ident.is_empty() {
+                return None;
+            }
+            segments.push(ident);
+            cursor = &after_open[end..];
+            let trimmed = cursor.trim_start();
+            if let Some(after_dot) = trimmed.strip_prefix('.') {
+                cursor = after_dot.trim_start();
+                if !cursor.starts_with('"') {
+                    return None;
                 }
             } else {
-                ident.push(c);
+                break;
             }
         }
-        let Some(end) = end else {
-            return false;
-        };
-        if ident != column {
-            return false;
+        if segments.join(".") != column {
+            return None;
         }
-        &after_open[end..]
+        cursor
     } else if let Some(after) = s.strip_prefix(column) {
         if after
             .chars()
             .next()
             .is_some_and(|c| c.is_alphanumeric() || c == '_')
         {
-            return false;
+            return None;
         }
         after
     } else {
-        return false;
+        return None;
     };
-    let Some(rhs) = rest.trim_start().strip_prefix('/') else {
+    let rhs = rest.trim_start().strip_prefix('/')?;
+    let parsed = rhs.trim().parse::<f64>().ok()?;
+    (parsed.is_finite() && parsed > 0.0).then_some(parsed)
+}
+
+/// Whether `expr` is a simple division of `column` by `divisor`, such as
+/// `"revenue" / 1e9` or `revenue / 1000000000` (with optional outer parentheses).
+#[must_use]
+pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool {
+    if !divisor.is_finite() || divisor <= 0.0 {
         return false;
-    };
-    let Ok(parsed) = rhs.trim().parse::<f64>() else {
-        return false;
-    };
-    parsed.is_finite() && (parsed - divisor).abs() <= divisor.abs() * 1e-9
+    }
+    scale_expression_divisor(expr, column)
+        .is_some_and(|parsed| (parsed - divisor).abs() <= divisor.abs() * 1e-9)
 }
 
 /// Format a histogram bin's `[low, high)` range at the bin `step`'s precision,
@@ -1062,6 +1087,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -1626,6 +1653,31 @@ mod tests {
             1e9
         ));
         assert!(!matches_scale_expression("\"other\" / 1e9", "revenue", 1e9));
+        assert!(matches_scale_expression(
+            "\"category\".\"revenue\" / 1e9",
+            "category.revenue",
+            1e9
+        ));
+        assert!(matches_scale_expression(
+            "(\"category\".\"revenue\" / 1e9)",
+            "category.revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"category\".\"revenue\" / 1e9",
+            "revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"category\".\"revenue\" / 1e6",
+            "category.revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"category\".\"revenue\" * 2",
+            "category.revenue",
+            1e9
+        ));
     }
 
     #[test]

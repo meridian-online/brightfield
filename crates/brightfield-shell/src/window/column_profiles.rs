@@ -220,11 +220,18 @@ impl MeridianApp {
             return;
         };
         let excluding = self.charts.doc.rows_conditions_excluding();
+        let filter = self.charts.doc.explorer_filter();
         let ask = FilterAsk {
             condition: condition.clone(),
             own: excluding
                 .iter()
-                .filter_map(|(column, other)| Some((column.clone(), other.clone()?)))
+                .filter_map(|(column, other)| {
+                    Some((
+                        column.clone(),
+                        filter.sql_path_of(column).to_vec(),
+                        other.clone()?,
+                    ))
+                })
                 .collect(),
         };
         let hooks = self.charts.doc.preview_hooks().beside_the_grid();

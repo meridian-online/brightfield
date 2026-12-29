@@ -76,6 +76,8 @@ fn stub_profile(name: &str, type_name: &str, semantic: SemanticType) -> ColumnPr
         temporal: None,
         top_values: Vec::new(),
         example: None,
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     }
 }
 

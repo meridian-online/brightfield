@@ -3125,6 +3125,8 @@ vconcat:
                 moments: None,
                 distinct_approximate: false,
                 top_values: Vec::new(),
+                struct_path: Vec::new(),
+                struct_fields: Vec::new(),
             },
         )];
         assert!(doc.supports_plot_placements());
@@ -3170,6 +3172,8 @@ vconcat:
                 moments: None,
                 distinct_approximate: false,
                 top_values: Vec::new(),
+                struct_path: Vec::new(),
+                struct_fields: Vec::new(),
             },
         )];
         assert_eq!(

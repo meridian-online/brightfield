@@ -62,6 +62,14 @@ pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// A column name or struct leaf field path as a DuckDB SQL expression:
+/// `"col"` when `struct_path` is empty, `"category"."name"` when `struct_path`
+/// is `["category", "name"]`.
+#[must_use]
+pub fn quote_column_path(name: &str, struct_path: &[String]) -> String {
+    brightfield_engine::quote_column_path(name, struct_path)
+}
+
 /// A string as a DuckDB string literal. DuckDB's plain quoted string has no
 /// backslash escapes, so `\N` is the two characters it reads as, and the only
 /// character to double is the quote itself.
@@ -74,7 +82,19 @@ pub fn quote_literal(value: &str) -> String {
 /// range ends on the column's largest value, so the last bin keeps it.
 #[must_use]
 pub fn numeric_range(column: &str, lo: f64, hi: f64, closed: bool) -> RangeFilter {
-    let q = quote_ident(column);
+    numeric_range_path(column, &[], lo, hi, closed)
+}
+
+/// [`numeric_range`] for a top-level column or struct leaf field path.
+#[must_use]
+pub fn numeric_range_path(
+    column: &str,
+    struct_path: &[String],
+    lo: f64,
+    hi: f64,
+    closed: bool,
+) -> RangeFilter {
+    let q = quote_column_path(column, struct_path);
     let upper = if closed { "<=" } else { "<" };
     RangeFilter {
         lo,
@@ -131,7 +151,20 @@ pub fn temporal_range(
     hi_us: i64,
     closed: bool,
 ) -> RangeFilter {
-    let q = quote_ident(column);
+    temporal_range_path(column, &[], storage, lo_us, hi_us, closed)
+}
+
+/// [`temporal_range`] for a top-level column or struct leaf field path.
+#[must_use]
+pub fn temporal_range_path(
+    column: &str,
+    struct_path: &[String],
+    storage: &str,
+    lo_us: i64,
+    hi_us: i64,
+    closed: bool,
+) -> RangeFilter {
+    let q = quote_column_path(column, struct_path);
     let upper = if closed { "<=" } else { "<" };
     let sql = match (
         temporal_literal(storage, lo_us),
@@ -199,6 +232,9 @@ pub struct ExplorerFilterState {
     values: BTreeMap<String, BTreeSet<Option<String>>>,
     /// The range brushed on each numeric or temporal column.
     ranges: BTreeMap<String, RangeFilter>,
+    /// Optional struct leaf field path for filtered struct fields, keyed by
+    /// display name (e.g. `"category.name"` -> `["category", "name"]`).
+    sql_paths: BTreeMap<String, Vec<String>>,
 }
 
 impl ExplorerFilterState {
@@ -214,6 +250,13 @@ impl ExplorerFilterState {
         let mut out: BTreeSet<&str> = self.values.keys().map(String::as_str).collect();
         out.extend(self.ranges.keys().map(String::as_str));
         out.into_iter().collect()
+    }
+
+    /// Struct field identifier path recorded for `column`, or an empty slice
+    /// for a top-level column.
+    #[must_use]
+    pub fn sql_path_of(&self, column: &str) -> &[String] {
+        self.sql_paths.get(column).map_or(&[], Vec::as_slice)
     }
 
     /// Whether `column` holds a filter.
@@ -245,24 +288,57 @@ impl ExplorerFilterState {
     /// Choose `value` in `column`, or let it go when it is already chosen. A
     /// column whose last value is let go holds no filter.
     pub fn toggle_value(&mut self, column: &str, value: Option<String>) {
+        self.toggle_value_with_path(column, &[], value);
+    }
+
+    /// [`Self::toggle_value`], recording `struct_path` when `column` is a
+    /// struct leaf field so generated SQL reads `"struct"."field"`.
+    pub fn toggle_value_with_path(
+        &mut self,
+        column: &str,
+        struct_path: &[String],
+        value: Option<String>,
+    ) {
         let set = self.values.entry(column.to_owned()).or_default();
         if !set.remove(&value) {
             set.insert(value);
         }
         if set.is_empty() {
             self.values.remove(column);
+            if !self.ranges.contains_key(column) {
+                self.sql_paths.remove(column);
+            }
+        } else if !struct_path.is_empty() {
+            self.sql_paths
+                .insert(column.to_owned(), struct_path.to_vec());
         }
     }
 
     /// Keep `range` as `column`'s brush, in place of any it held.
     pub fn set_range(&mut self, column: &str, range: RangeFilter) {
+        self.set_range_with_path(column, &[], range);
+    }
+
+    /// [`Self::set_range`], recording `struct_path` when `column` is a struct
+    /// leaf field.
+    pub fn set_range_with_path(
+        &mut self,
+        column: &str,
+        struct_path: &[String],
+        range: RangeFilter,
+    ) {
         self.ranges.insert(column.to_owned(), range);
+        if !struct_path.is_empty() {
+            self.sql_paths
+                .insert(column.to_owned(), struct_path.to_vec());
+        }
     }
 
     /// Let go of `column`'s filter. Returns whether it held one.
     pub fn clear_column(&mut self, column: &str) -> bool {
         let values = self.values.remove(column).is_some();
         let range = self.ranges.remove(column).is_some();
+        self.sql_paths.remove(column);
         values || range
     }
 
@@ -270,6 +346,7 @@ impl ExplorerFilterState {
     pub fn clear(&mut self) {
         self.values.clear();
         self.ranges.clear();
+        self.sql_paths.clear();
     }
 
     /// **The rows `values` of `column` keep, as DuckDB SQL**: `=` for one
@@ -279,7 +356,18 @@ impl ExplorerFilterState {
     /// is `''`.
     #[must_use]
     pub fn format_equality_clause(column: &str, values: &BTreeSet<Option<String>>) -> String {
-        let q = quote_ident(column);
+        Self::format_equality_clause_path(column, &[], values)
+    }
+
+    /// [`Self::format_equality_clause`] for a top-level column or struct leaf
+    /// field path.
+    #[must_use]
+    pub fn format_equality_clause_path(
+        column: &str,
+        struct_path: &[String],
+        values: &BTreeSet<Option<String>>,
+    ) -> String {
+        let q = quote_column_path(column, struct_path);
         let texts: Vec<String> = values
             .iter()
             .flatten()
@@ -303,10 +391,11 @@ impl ExplorerFilterState {
     /// The condition `column`'s own filter is, when it holds one.
     #[must_use]
     pub fn column_sql(&self, column: &str) -> Option<String> {
+        let path = self.sql_path_of(column);
         let values = self
             .values
             .get(column)
-            .map(|set| Self::format_equality_clause(column, set));
+            .map(|set| Self::format_equality_clause_path(column, path, set));
         let range = self.ranges.get(column).map(|range| range.sql.clone());
         match (values, range) {
             (Some(values), Some(range)) => Some(format!("{values} AND {range}")),
@@ -520,5 +609,29 @@ mod tests {
             temporal_range("at", "TIME", 3_600_000_000, 3_661_500_000, true).sql,
             "\"at\" >= TIME '01:00:00.000000' AND \"at\" <= TIME '01:01:01.500000'"
         );
+    }
+
+    #[test]
+    fn struct_field_filters_quote_each_path_segment_separately() {
+        let path = vec!["category".to_string(), "name".to_string()];
+        let num_path = vec!["look ups".to_string(), "a\"b".to_string()];
+        let mut state = ExplorerFilterState::default();
+        state.toggle_value_with_path("category.name", &path, Some("Beverages".into()));
+        state.set_range_with_path(
+            "look ups.a\"b",
+            &num_path,
+            numeric_range_path("look ups.a\"b", &num_path, 1.0, 5.0, true),
+        );
+        assert_eq!(state.sql_path_of("category.name"), path.as_slice());
+        assert_eq!(
+            state.column_sql("category.name").as_deref(),
+            Some("\"category\".\"name\" = 'Beverages'")
+        );
+        assert_eq!(
+            state.column_sql("look ups.a\"b").as_deref(),
+            Some("\"look ups\".\"a\"\"b\" >= 1 AND \"look ups\".\"a\"\"b\" <= 5")
+        );
+        state.clear_column("category.name");
+        assert!(state.sql_path_of("category.name").is_empty());
     }
 }

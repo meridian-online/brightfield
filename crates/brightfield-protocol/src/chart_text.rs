@@ -1337,10 +1337,45 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
         let limit = limit.map_or_else(String::new, |n| format!(", limit: {n}"));
         return Ok(format!("{{ {channel}: {sign}{by}{limit} }}"));
     }
+    // A computed channel (such as `{ sql: '"category"."name"', label: "category.name" }`
+    // or `{ avg: { sql: ... } }`) is written as a single-line flow mapping so
+    // the line-by-line splice keeps valid YAML.
+    if let SpecValue::Transform(computed) = value {
+        return flow_value(&computed.written).ok_or_else(not_one_line);
+    }
     let spelled = serialise_value(value).map_err(|_| not_one_line())?;
     match spelled.strip_suffix('\n') {
         Some(line) if !line.contains('\n') => Ok(line.to_string()),
         _ => Err(not_one_line()),
+    }
+}
+
+/// Format a [`SpecValue`] (including nested mappings and arrays) as a single-line
+/// YAML flow expression, or `None` when it cannot be represented on one line.
+fn flow_value(item: &SpecValue) -> Option<String> {
+    match item {
+        SpecValue::Object(map) => {
+            let mut entries = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                let key = if !k.is_empty()
+                    && k.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    k.clone()
+                } else {
+                    serde_json::to_string(k).ok()?
+                };
+                let val = flow_value(v)?;
+                entries.push(format!("{key}: {val}"));
+            }
+            Some(format!("{{ {} }}", entries.join(", ")))
+        }
+        SpecValue::Array(items) => {
+            let spelled = items.iter().map(flow_value).collect::<Option<Vec<_>>>()?;
+            Some(format!("[{}]", spelled.join(", ")))
+        }
+        SpecValue::Transform(computed) => flow_value(&computed.written),
+        other => flow_scalar(other),
     }
 }
 

@@ -540,6 +540,8 @@ fn tile_facts(column: &str) -> brightfield_shell::one_step::ColumnFacts {
         title: None,
         icon: None,
         representation: brightfield_shell::representation::Representation::default(),
+
+        struct_path: Vec::new(),
     }
 }
 

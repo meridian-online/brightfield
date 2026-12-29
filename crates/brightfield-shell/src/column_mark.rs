@@ -1711,6 +1711,8 @@ mod tests {
             top: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

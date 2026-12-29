@@ -399,11 +399,20 @@ impl Facts<'_> {
     /// The table's columns a chart is offered, which are those the shelf lists:
     /// where a staged row came from is not among them.
     fn offered(&self) -> impl Iterator<Item = &ColumnProfile> {
-        self.table.iter().filter(|p| {
-            !brightfield_ossie::LINEAGE
-                .iter()
-                .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
-        })
+        self.table
+            .iter()
+            .flat_map(|p| {
+                if p.struct_fields.is_empty() {
+                    std::slice::from_ref(p).iter()
+                } else {
+                    p.struct_fields.iter()
+                }
+            })
+            .filter(|p| {
+                !brightfield_ossie::LINEAGE
+                    .iter()
+                    .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
+            })
     }
 
     fn plot(&self) -> Option<&PlotNode> {
@@ -440,7 +449,7 @@ impl Facts<'_> {
             ShelfChannel::Mark | ShelfChannel::Label | ShelfChannel::Size => return None,
         };
         let name = binding.column()?;
-        self.table.iter().find(|p| p.name == name)
+        shelf_edit::find_column(self.table, name)
     }
 
     /// Whether a number can be read off `channel`'s axis, so a line can stand
@@ -880,9 +889,10 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let measure_cols: Vec<String> = facts
         .offered()
         .filter(|p| {
-            !kept_bound_cols
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&p.name))
+            !p.is_struct_field()
+                && !kept_bound_cols
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&p.name))
                 && !shelf_edit::holds_no_numbers(&p.name, facts.table)
         })
         .map(|p| p.name.clone())
@@ -1076,26 +1086,29 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
     let Some((_, primary)) = marks.first() else {
         return;
     };
+    let col_sql = |name: &str| {
+        shelf_edit::find_column(facts.table, name)
+            .map_or_else(|| quote_sql(name), ColumnProfile::sql_expr)
+    };
+    let agg_sql = |func: AggregateFunc, col: Option<&str>| -> String {
+        match (func, col) {
+            (AggregateFunc::Avg, Some(c)) => format!("avg({})", col_sql(c)),
+            (AggregateFunc::Min, Some(c)) => format!("min({})", col_sql(c)),
+            (AggregateFunc::Max, Some(c)) => format!("max({})", col_sql(c)),
+            (AggregateFunc::Sum, Some(c)) => format!("sum({})", col_sql(c)),
+            (AggregateFunc::Count, Some(c)) => format!("count({})", col_sql(c)),
+            _ => "count(*)".to_string(),
+        }
+    };
     let rank_from_option = |opt: Option<&ValueOrParamRef<SpecValue>>| -> String {
         match opt {
-            Some(ValueOrParamRef::Value(SpecValue::Aggregate {
-                func,
-                column: Some(c),
-                ..
-            })) => {
-                let q = quote_sql(c);
-                match func {
-                    AggregateFunc::Avg => format!("avg({q})"),
-                    AggregateFunc::Min => format!("min({q})"),
-                    AggregateFunc::Max => format!("max({q})"),
-                    AggregateFunc::Sum => format!("sum({q})"),
-                    AggregateFunc::Count => format!("count({q})"),
-                }
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column, .. })) => {
+                agg_sql(*func, column.as_deref())
             }
             Some(ValueOrParamRef::Value(SpecValue::Object(map))) if map.len() == 1 => {
                 let (k, v) = map.iter().next().expect("len == 1");
                 let col = match v {
-                    SpecValue::String(c) if !c.is_empty() => Some(quote_sql(c)),
+                    SpecValue::String(c) if !c.is_empty() => Some(col_sql(c)),
                     _ => None,
                 };
                 match (k.as_str(), col) {
@@ -1108,21 +1121,12 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
                 }
             }
             Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
-                if let SpecValue::Object(map) = &computed.written {
-                    if map.len() == 1 {
-                        let (k, v) = map.iter().next().expect("len == 1");
-                        let col = match v {
-                            SpecValue::String(c) if !c.is_empty() => Some(quote_sql(c)),
-                            _ => None,
-                        };
-                        match (k.as_str(), col) {
-                            ("avg", Some(q)) => format!("avg({q})"),
-                            ("min", Some(q)) => format!("min({q})"),
-                            ("max", Some(q)) => format!("max({q})"),
-                            ("sum", Some(q)) => format!("sum({q})"),
-                            ("count", Some(q)) => format!("count({q})"),
-                            _ => "count(*)".to_string(),
-                        }
+                if let Some((func, col)) = computed.as_simple_aggregate() {
+                    agg_sql(func, col.as_deref())
+                } else if let Some((path, _)) = computed.as_struct_field() {
+                    let name = path.join(".");
+                    if !shelf_edit::holds_no_numbers(&name, facts.table) {
+                        format!("sum({})", col_sql(&name))
                     } else {
                         "count(*)".to_string()
                     }
@@ -1133,7 +1137,7 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
             Some(ValueOrParamRef::Value(SpecValue::String(c)))
                 if !shelf_edit::holds_no_numbers(c, facts.table) =>
             {
-                format!("sum({})", quote_sql(c))
+                format!("sum({})", col_sql(c))
             }
             _ => "count(*)".to_string(),
         }
@@ -1167,10 +1171,7 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
             let colour_key = ["stroke", "fill"]
                 .into_iter()
                 .find(|k| {
-                    matches!(
-                        primary.options.get(*k),
-                        Some(ValueOrParamRef::Value(SpecValue::String(s))) if s == &p.name
-                    )
+                    shelf_edit::column_name_of(primary, k).as_deref() == Some(p.name.as_str())
                 })
                 .unwrap_or("fill");
             let value_key = primary
@@ -1214,7 +1215,7 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
     };
     let step_name = facts.free_step_name(&format!("{on}_top_five"), &on);
     let new_col = facts.free_column_name(&format!("{cat_col}_top_5"), &[]);
-    let q_cat = quote_sql(&cat_col);
+    let q_cat = col_sql(&cat_col);
     let q_on = quote_sql(&on);
     let expr = format!(
         "CASE WHEN {q_cat} IS NULL THEN NULL \
@@ -1239,10 +1240,7 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
         // does not split the `Other` bar back into the dropped categories.
         for key in ["fill", "stroke"] {
             if key != cat_channel
-                && matches!(
-                    mark.options.get(key),
-                    Some(ValueOrParamRef::Value(SpecValue::String(s))) if s == &cat_col
-                )
+                && shelf_edit::column_name_of(mark, key).as_deref() == Some(cat_col.as_str())
             {
                 colour_moved = true;
                 edits.push(ChartEdit::SetChannel {
@@ -1474,6 +1472,10 @@ fn order(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         matches!(
             m.options.get(value),
             Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+        ) || matches!(
+            m.options.get(value),
+            Some(ValueOrParamRef::Value(SpecValue::Transform(c)))
+                if c.as_simple_aggregate().is_some()
         )
     }) {
         return;
@@ -1765,14 +1767,11 @@ fn colour_by(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let marks = facts.marks();
     for p in facts.offered() {
         let on_stroke = marks.iter().any(|(_, m)| {
-            matches!(
-                m.options.get("stroke"),
-                Some(ValueOrParamRef::Value(SpecValue::String(s))) if s == &p.name
-            )
+            shelf_edit::column_name_of(m, "stroke").as_deref() == Some(p.name.as_str())
         });
         if held == Some(p.name.as_str())
             || on_stroke
-            || !shelf_edit::takes_colour(plot, facts.layer, &p.name)
+            || !shelf_edit::takes_colour(plot, facts.layer, &p.name, facts.table)
         {
             continue;
         }

@@ -1101,8 +1101,60 @@ impl ChartDoc {
         condition: &str,
         extra_dropped: &[String],
     ) -> bool {
+        struct FilteredSchema {
+            table: String,
+            top_level: Vec<String>,
+            struct_paths: Vec<Vec<String>>,
+        }
+        impl FilteredSchema {
+            fn from_profiles(table: &str, profiles: &[brightfield_engine::ColumnProfile]) -> Self {
+                let mut top_level = Vec::new();
+                let mut struct_paths = Vec::new();
+                for col in profiles {
+                    if col.is_struct_field() {
+                        struct_paths
+                            .push(col.struct_path.iter().map(|s| s.to_lowercase()).collect());
+                    } else {
+                        top_level.push(col.name.to_lowercase());
+                        for leaf in &col.struct_fields {
+                            struct_paths
+                                .push(leaf.struct_path.iter().map(|s| s.to_lowercase()).collect());
+                        }
+                    }
+                }
+                Self {
+                    table: table.to_lowercase(),
+                    top_level,
+                    struct_paths,
+                }
+            }
+
+            fn matches_parts(&self, parts: &[String]) -> bool {
+                match parts {
+                    [single] => self.top_level.contains(single),
+                    [_, ..] => self.struct_paths.iter().any(|sp| sp == parts),
+                    [] => false,
+                }
+            }
+
+            fn contains_ref(&self, parts: &[String], grid_table: Option<&str>) -> bool {
+                if self.matches_parts(parts) {
+                    return true;
+                }
+                // Allow a leading table qualifier naming either this source or
+                // the held grid table.
+                if parts.len() >= 2
+                    && (parts[0] == self.table || grid_table.is_some_and(|g| parts[0] == g))
+                {
+                    return self.matches_parts(&parts[1..]);
+                }
+                false
+            }
+        }
+
         let mut dropped: Vec<String> = extra_dropped.to_vec();
-        let mut filtered_schemas: Vec<Vec<String>> = Vec::new();
+        let mut filtered_schemas: Vec<FilteredSchema> = Vec::new();
+        let grid_table = self.grid_condition_held.as_deref().map(str::to_lowercase);
         let grid_cols: Vec<&str> = self
             .grid_condition_held
             .as_deref()
@@ -1152,28 +1204,28 @@ impl ChartDoc {
                 }
                 cur = step.parent_table.as_str();
             }
-            // Collect known column names for this filtered mark's source so
-            // unrecorded grid filters on columns absent from a saved or
-            // chained unpivoted table are skipped too.
-            let known_cols: Option<Vec<String>> = step_for(source)
-                .map(|s| s.profiles.iter().map(|c| c.name.to_lowercase()).collect())
+            // Collect known top-level columns and struct leaf paths for this
+            // filtered mark's source so unrecorded grid filters on columns
+            // absent from a saved or chained unpivoted table are skipped too.
+            let known_schema: Option<FilteredSchema> = step_for(source)
+                .map(|s| FilteredSchema::from_profiles(source, &s.profiles))
                 .or_else(|| {
                     self.layer_profiles
                         .get(&source.to_lowercase())
                         .and_then(Option::as_ref)
-                        .map(|cols| cols.iter().map(|c| c.name.to_lowercase()).collect())
+                        .map(|cols| FilteredSchema::from_profiles(source, cols))
                 });
-            if let Some(cols) = known_cols {
-                if !cols.is_empty() {
+            if let Some(schema) = known_schema {
+                if !schema.top_level.is_empty() || !schema.struct_paths.is_empty() {
                     if !grid_cols.is_empty() {
                         for gcol in &grid_cols {
                             let lower = gcol.to_lowercase();
-                            if !cols.contains(&lower) {
+                            if !schema.top_level.contains(&lower) {
                                 dropped.push((*gcol).to_string());
                             }
                         }
                     }
-                    filtered_schemas.push(cols);
+                    filtered_schemas.push(schema);
                 }
             }
         }
@@ -1183,24 +1235,36 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return true;
         };
-        // Ask DuckDB's own SQL parser (`Session::condition_columns`) which
-        // columns `condition` references so non-ASCII column names match
-        // accurately and SQL function names (such as `year(day)`) are not
-        // mistaken for a dropped column of the same name
+        // Ask DuckDB's own SQL parser (`Session::condition_column_paths`) for
+        // the full `COLUMN_REF` segment paths `condition` references so struct
+        // paths (`category.margin`), non-ASCII column names, and SQL function
+        // names (`year(day)`) are distinguished accurately
         // (`unpivot_under_grid_filter_skips_dropped_column_clause`). An
         // unparseable condition is skipped when columns were dropped.
-        let Ok(referenced) = live.session().condition_columns(condition) else {
+        let Ok(referenced) = live.session().condition_column_paths(condition) else {
             return dropped.is_empty();
         };
         let dropped_lower: Vec<String> = dropped.iter().map(|c| c.to_lowercase()).collect();
-        for col in &referenced {
-            let lower = col.to_lowercase();
-            if dropped_lower.contains(&lower) {
+        let is_dropped = |parts: &[String]| -> bool {
+            match parts {
+                [single] => dropped_lower.contains(single),
+                [first, second, ..] => {
+                    dropped_lower.contains(first)
+                        || ((grid_table.as_deref() == Some(first.as_str())
+                            || filtered_schemas.iter().any(|s| s.table == *first))
+                            && dropped_lower.contains(second))
+                }
+                [] => false,
+            }
+        };
+        for raw_parts in &referenced {
+            let parts: Vec<String> = raw_parts.iter().map(|s| s.to_lowercase()).collect();
+            if is_dropped(&parts) {
                 return false;
             }
             if filtered_schemas
                 .iter()
-                .any(|schema| !schema.contains(&lower))
+                .any(|schema| !schema.contains_ref(&parts, grid_table.as_deref()))
             {
                 return false;
             }
@@ -1399,5 +1463,96 @@ impl ChartDoc {
             self.tables_filed += 1;
         }
         self.table_drawn = drawn;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_engine::{ColumnProfile, SemanticType};
+    use brightfield_spec::{parse_spec, Format};
+
+    fn plain_col(name: &str, ty: &str) -> ColumnProfile {
+        ColumnProfile {
+            name: name.to_string(),
+            type_name: ty.to_string(),
+            non_null: 4,
+            nulls: 0,
+            distinct: 4,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic: SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+            top_values: Vec::new(),
+            example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
+        }
+    }
+
+    fn waiting_step(name: &str, profiles: Vec<ColumnProfile>) -> super::super::WaitingChartStep {
+        super::super::WaitingChartStep {
+            name: name.to_string(),
+            request: crate::operation::StepRequest {
+                long_name: "filter-rows".to_string(),
+                on: Some("products".to_string()),
+                reads: Vec::new(),
+                args: Vec::new(),
+            },
+            model: String::new(),
+            summary: String::new(),
+            parent_table: "products".to_string(),
+            preview_parquet: std::path::PathBuf::new(),
+            profiles,
+        }
+    }
+
+    #[test]
+    fn grid_condition_applies_to_struct_field_over_waiting_step_and_rejects_flat_collision() {
+        let yaml = r#"
+params:
+  sel: { select: intersect }
+data:
+  products_no_zeros:
+    - { unit_price: 10.0 }
+plot:
+  - mark: dot
+    data: { from: products_no_zeros, filterBy: $sel }
+    x: unit_price
+    y: unit_price
+"#;
+        let spec = parse_spec(yaml, Format::Yaml).expect("parse").spec;
+        let live = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("live");
+        let mut doc = ChartDoc::empty();
+        doc.live = Some(live);
+
+        let mut leaf = plain_col("category.margin", "DOUBLE");
+        leaf.struct_path = vec!["category".to_string(), "margin".to_string()];
+        let mut category = plain_col("category", "STRUCT(\"margin\" DOUBLE)");
+        category.struct_fields = vec![leaf];
+
+        // Waiting step retaining `category` struct accepts `category.margin > 10`.
+        doc.waiting_steps = vec![waiting_step(
+            "products_no_zeros",
+            vec![plain_col("unit_price", "DOUBLE"), category],
+        )];
+        assert!(doc.grid_condition_applies_to_spec(&spec, "category.margin > 10", &[]));
+        assert!(doc.grid_condition_applies_to_spec(&spec, "\"category\".\"margin\" > 10", &[]));
+        assert!(!doc.grid_condition_applies_to_spec(&spec, "category.missing > 10", &[]));
+
+        // A table with only flat `margin` and no `category` struct rejects
+        // `category.margin > 10` rather than falsely matching `margin`.
+        doc.waiting_steps = vec![waiting_step(
+            "products_no_zeros",
+            vec![
+                plain_col("unit_price", "DOUBLE"),
+                plain_col("margin", "DOUBLE"),
+            ],
+        )];
+        assert!(!doc.grid_condition_applies_to_spec(&spec, "category.margin > 10", &[]));
+        assert!(doc.grid_condition_applies_to_spec(&spec, "margin > 10", &[]));
     }
 }

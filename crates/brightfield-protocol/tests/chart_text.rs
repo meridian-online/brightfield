@@ -2734,3 +2734,44 @@ plot:
         assert!(written.contains("y: { max: "), "{written}");
     }
 }
+
+#[test]
+fn struct_field_transform_and_aggregate_write_in_one_line_and_round_trip() {
+    use brightfield_spec::transform::ComputedChannel;
+
+    let text = "\
+data:
+  products: { file: products.parquet }
+plot:
+  - mark: barY
+    data: { from: products }
+    x: sku
+    y: unit_price
+";
+    let set_x = ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "x".to_string(),
+        value: SpecValue::Transform(Box::new(ComputedChannel::struct_field(
+            &["category".to_string(), "name".to_string()],
+            "category.name",
+        ))),
+    };
+    let after_x = write_chart_edit(text, &set_x).expect("struct field x writes");
+    assert_eq!(after_x.lines().count(), text.lines().count(), "{after_x}");
+    assert!(after_x.contains("x: { sql:"), "{after_x}");
+
+    let set_y = ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "y".to_string(),
+        value: SpecValue::Transform(Box::new(ComputedChannel::aggregate_struct_field(
+            AggregateFunc::Avg,
+            &["category".to_string(), "margin".to_string()],
+            "category.margin",
+        ))),
+    };
+    let after_y = write_chart_edit(&after_x, &set_y).expect("struct field aggregate y writes");
+    assert_eq!(after_y.lines().count(), text.lines().count(), "{after_y}");
+    assert!(after_y.contains("y: { avg: { sql:"), "{after_y}");
+}

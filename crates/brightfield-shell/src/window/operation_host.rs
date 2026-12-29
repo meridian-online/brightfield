@@ -612,6 +612,7 @@ impl OperationHost {
                     title: None,
                     icon: None,
                     representation: crate::representation::Representation::default(),
+                    struct_path: Vec::new(),
                 })
             })
             .collect();
@@ -780,7 +781,12 @@ impl MeridianApp {
                     cell: rows && cursor_column.is_some(),
                     view_unrecorded: loaded && doc.grid_view_unrecorded(),
                     facts: if loaded {
-                        model.columns().to_vec()
+                        model
+                            .columns()
+                            .iter()
+                            .filter(|c| !c.is_struct_field())
+                            .cloned()
+                            .collect()
                     } else {
                         Vec::new()
                     },
@@ -795,7 +801,14 @@ impl MeridianApp {
         if let Some(source) = source {
             tables.push((
                 source.name.clone(),
-                Some(source.columns.iter().map(|c| c.column.clone()).collect()),
+                Some(
+                    source
+                        .columns
+                        .iter()
+                        .filter(|c| !c.is_struct_field())
+                        .map(|c| c.column.clone())
+                        .collect(),
+                ),
             ));
         }
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {
@@ -1163,9 +1176,14 @@ impl MeridianApp {
                     .source()
                     .filter(|s| s.name.eq_ignore_ascii_case(on_table))
                 {
-                    let cols: Vec<String> =
-                        source.columns.iter().map(|c| c.column.clone()).collect();
-                    (on_table.to_string(), cols, source.columns.clone())
+                    let facts: Vec<crate::one_step::ColumnFacts> = source
+                        .columns
+                        .iter()
+                        .filter(|c| !c.is_struct_field())
+                        .cloned()
+                        .collect();
+                    let cols: Vec<String> = facts.iter().map(|c| c.column.clone()).collect();
+                    (on_table.to_string(), cols, facts)
                 } else if self
                     .protocol
                     .doc
@@ -1174,15 +1192,28 @@ impl MeridianApp {
                     .is_some_and(|label| label.eq_ignore_ascii_case(on_table))
                     && !self.protocol.doc.model.columns().is_empty()
                 {
-                    let facts = self.protocol.doc.model.columns().to_vec();
+                    let facts: Vec<crate::one_step::ColumnFacts> = self
+                        .protocol
+                        .doc
+                        .model
+                        .columns()
+                        .iter()
+                        .filter(|c| !c.is_struct_field())
+                        .cloned()
+                        .collect();
                     let cols: Vec<String> = facts.iter().map(|c| c.column.clone()).collect();
                     (on_table.to_string(), cols, facts)
                 } else if let Some(facts) = self
                     .peek_column_profile(on_table)
                     .filter(|facts| !facts.is_empty())
                 {
+                    let facts: Vec<crate::one_step::ColumnFacts> = facts
+                        .iter()
+                        .filter(|c| !c.is_struct_field())
+                        .cloned()
+                        .collect();
                     let cols: Vec<String> = facts.iter().map(|c| c.column.clone()).collect();
-                    (on_table.to_string(), cols, facts.to_vec())
+                    (on_table.to_string(), cols, facts)
                 } else if let Some((cols, facts)) = self
                     .operation
                     .kept_output_schemas
@@ -1445,6 +1476,7 @@ impl MeridianApp {
                     title: None,
                     icon: None,
                     representation: crate::representation::Representation::default(),
+                    struct_path: Vec::new(),
                 })
             })
             .collect()
@@ -5026,6 +5058,7 @@ impl MeridianApp {
                             title: None,
                             icon: None,
                             representation: crate::representation::Representation::default(),
+                            struct_path: Vec::new(),
                         })
                     })
                     .collect();

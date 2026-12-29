@@ -978,6 +978,8 @@ fn a_labelled_column_sends_its_leaf_to_the_rail_and_its_whole_label_to_the_inspe
         moments: None,
         distinct_approximate: false,
         top_values: Vec::new(),
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     };
     let path = Path::new("/data/california_housing.parquet");
     let dashboard = Dashboard::of(path, std::slice::from_ref(&profile));

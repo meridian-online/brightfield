@@ -106,6 +106,215 @@ pub struct ColumnProfile {
     /// of their picture to give the sense of the data a row gives. `None` for
     /// nested and binary types, and for a column with no non-null row.
     pub example: Option<String>,
+    /// Path of identifier segments reaching a leaf field inside a `STRUCT`
+    /// column (e.g. `["category", "name"]` for `"category"."name"`). Empty for
+    /// top-level table columns.
+    pub struct_path: Vec<String>,
+    /// Profiled leaf fields of a named `STRUCT(...)` column, in field order.
+    /// Empty for non-struct columns or structs whose field count exceeds the
+    /// profiling cap.
+    pub struct_fields: Vec<ColumnProfile>,
+}
+
+/// Quote a top-level column name or struct field path for DuckDB SQL:
+/// `"col"` when `path` is empty, `"category"."name"` when `path` is
+/// `["category", "name"]`.
+#[must_use]
+pub fn quote_column_path(name: &str, path: &[String]) -> String {
+    if path.is_empty() {
+        format!("\"{}\"", crate::escape_ident(name))
+    } else {
+        path.iter()
+            .map(|part| format!("\"{}\"", crate::escape_ident(part)))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+}
+
+impl ColumnProfile {
+    /// The SQL expression that reads this column or struct leaf field in
+    /// DuckDB: `"col"` for a top-level column, `"category"."name"` for a
+    /// struct field.
+    #[must_use]
+    pub fn sql_expr(&self) -> String {
+        quote_column_path(&self.name, &self.struct_path)
+    }
+
+    /// Whether this profile describes a leaf field extracted from a `STRUCT`
+    /// column.
+    #[must_use]
+    pub fn is_struct_field(&self) -> bool {
+        !self.struct_path.is_empty()
+    }
+
+    /// Replace each `STRUCT` column that carries profiled leaf fields with
+    /// those leaf fields in table order; all other columns pass through
+    /// unchanged.
+    #[must_use]
+    pub fn expand_struct_fields(profiles: &[Self]) -> Vec<Self> {
+        let mut out = Vec::with_capacity(profiles.len());
+        for col in profiles {
+            if col.struct_fields.is_empty() {
+                out.push(col.clone());
+            } else {
+                out.extend(col.struct_fields.iter().cloned());
+            }
+        }
+        out
+    }
+}
+
+/// Maximum nesting depth when expanding `STRUCT(...)` columns into leaf fields.
+const MAX_STRUCT_DEPTH: usize = 8;
+
+/// Maximum leaf fields expanded from one top-level `STRUCT(...)` column. A
+/// wider struct stays opaque so profiling stays bounded.
+const MAX_STRUCT_LEAVES: usize = 64;
+
+/// Parse a DuckDB named `STRUCT(field1 TYPE1, "field 2" TYPE2, ...)` type
+/// string (as returned by `DESCRIBE`) into `(field_name, field_type)` pairs.
+/// Returns `None` for non-struct types (including arrays of structs like
+/// `STRUCT(a INT)[]` and unnamed `TUPLE(...)` types) or malformed entries.
+#[must_use]
+pub fn parse_struct_fields(duckdb_type: &str) -> Option<Vec<(String, String)>> {
+    let trimmed = duckdb_type.trim();
+    if !trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"STRUCT("))
+        || !trimmed.ends_with(')')
+    {
+        return None;
+    }
+    let inner = &trimmed[7..trimmed.len() - 1];
+    if inner.trim().is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    let mut in_double = false;
+    let mut in_single = false;
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' if !in_single => {
+                if in_double && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_double = !in_double;
+            }
+            b'\'' if !in_double => {
+                if in_single && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = !in_single;
+            }
+            b'(' if !in_double && !in_single => depth += 1,
+            b')' if !in_double && !in_single => {
+                depth = depth.checked_sub(1)?;
+            }
+            b',' if !in_double && !in_single && depth == 0 => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if in_double || in_single || depth != 0 {
+        return None;
+    }
+    parts.push(&inner[start..]);
+
+    let mut fields = Vec::with_capacity(parts.len());
+    for raw in parts {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            return None;
+        }
+        let (name, ty) = if let Some(after_open) = entry.strip_prefix('"') {
+            let mut name = String::new();
+            let mut chars = after_open.char_indices().peekable();
+            let mut end_idx = None;
+            while let Some((idx, ch)) = chars.next() {
+                if ch == '"' {
+                    if chars.peek().is_some_and(|&(_, next)| next == '"') {
+                        chars.next();
+                        name.push('"');
+                    } else {
+                        end_idx = Some(idx + 1);
+                        break;
+                    }
+                } else {
+                    name.push(ch);
+                }
+            }
+            let end = end_idx?;
+            let ty = after_open[end..].trim();
+            (name, ty)
+        } else {
+            let split = entry.find(char::is_whitespace)?;
+            let name = entry[..split].to_string();
+            let ty = entry[split..].trim();
+            (name, ty)
+        };
+        if name.is_empty() || ty.is_empty() {
+            return None;
+        }
+        fields.push((name, ty.to_string()));
+    }
+    Some(fields)
+}
+
+/// Recursively collect leaf `(display_name, sql_path, duckdb_type)` entries
+/// for a top-level `STRUCT(...)` column. Returns an empty `Vec` for non-struct
+/// columns or when the struct exceeds [`MAX_STRUCT_LEAVES`] leaf fields.
+pub(crate) fn collect_struct_leaves(
+    root: &str,
+    duckdb_type: &str,
+) -> Vec<(String, Vec<String>, String)> {
+    fn walk(
+        path: &mut Vec<String>,
+        duckdb_type: &str,
+        depth: usize,
+        out: &mut Vec<(String, Vec<String>, String)>,
+    ) -> bool {
+        let Some(fields) = parse_struct_fields(duckdb_type) else {
+            return true;
+        };
+        for (name, ty) in fields {
+            path.push(name);
+            let nested = depth < MAX_STRUCT_DEPTH && parse_struct_fields(&ty).is_some();
+            if nested {
+                if !walk(path, &ty, depth + 1, out) {
+                    return false;
+                }
+            } else {
+                if out.len() >= MAX_STRUCT_LEAVES {
+                    return false;
+                }
+                let display = path.join(".");
+                out.push((display, path.clone(), ty));
+            }
+            path.pop();
+        }
+        true
+    }
+
+    if parse_struct_fields(duckdb_type).is_none() {
+        return Vec::new();
+    }
+    let mut path = vec![root.to_string()];
+    let mut out = Vec::new();
+    if walk(&mut path, duckdb_type, 1, &mut out) {
+        out
+    } else {
+        Vec::new()
+    }
 }
 
 /// One categorical value and its exact row count from the profile's follow-up pass.
@@ -1201,5 +1410,75 @@ mod tests {
         assert!(is_internal_column("__bf_count"));
         assert!(!is_internal_column("delay"));
         assert!(!is_internal_column("bf_count"));
+    }
+
+    #[test]
+    fn parse_struct_fields_handles_quoted_nested_and_non_structs() {
+        assert_eq!(
+            parse_struct_fields(
+                r#"STRUCT(a DECIMAL(18,3), b TIMESTAMP WITH TIME ZONE, c VARCHAR[], d STRUCT(e INTEGER, "f, g" INTEGER), "h)i" INTEGER, "a""b" DATE)"#
+            ),
+            Some(vec![
+                ("a".into(), "DECIMAL(18,3)".into()),
+                ("b".into(), "TIMESTAMP WITH TIME ZONE".into()),
+                ("c".into(), "VARCHAR[]".into()),
+                ("d".into(), r#"STRUCT(e INTEGER, "f, g" INTEGER)"#.into()),
+                ("h)i".into(), "INTEGER".into()),
+                ("a\"b".into(), "DATE".into()),
+            ])
+        );
+        assert_eq!(parse_struct_fields("TUPLE(INTEGER, VARCHAR)"), None);
+        assert_eq!(parse_struct_fields("STRUCT(x INTEGER)[]"), None);
+        assert_eq!(parse_struct_fields("VARCHAR"), None);
+        assert_eq!(parse_struct_fields("STRUCT()"), None);
+        assert_eq!(parse_struct_fields("éééé"), None);
+        assert_eq!(
+            parse_struct_fields("STRUCT(status ENUM('a)b', 'c,d', 'it''s'), x INTEGER)"),
+            Some(vec![
+                ("status".into(), "ENUM('a)b', 'c,d', 'it''s')".into()),
+                ("x".into(), "INTEGER".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn collect_struct_leaves_expands_nested_paths_and_caps_width() {
+        let leaves = collect_struct_leaves(
+            "category",
+            r#"STRUCT("name" VARCHAR, meta STRUCT("tier" INTEGER, "a""b" DATE))"#,
+        );
+        assert_eq!(
+            leaves,
+            vec![
+                (
+                    "category.name".into(),
+                    vec!["category".into(), "name".into()],
+                    "VARCHAR".into()
+                ),
+                (
+                    "category.meta.tier".into(),
+                    vec!["category".into(), "meta".into(), "tier".into()],
+                    "INTEGER".into()
+                ),
+                (
+                    "category.meta.a\"b".into(),
+                    vec!["category".into(), "meta".into(), "a\"b".into()],
+                    "DATE".into()
+                ),
+            ]
+        );
+        assert_eq!(
+            quote_column_path("category.meta.a\"b", &leaves[2].1),
+            r#""category"."meta"."a""b""#
+        );
+
+        let too_wide = format!(
+            "STRUCT({})",
+            (0..=MAX_STRUCT_LEAVES)
+                .map(|i| format!("f{i} INTEGER"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(collect_struct_leaves("wide", &too_wide).is_empty());
     }
 }

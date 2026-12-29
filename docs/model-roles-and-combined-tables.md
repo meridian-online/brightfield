@@ -23,6 +23,14 @@ Split, in the inspector or on `Shift+S` (`split-combined-table`), takes the comb
 - **A table folded into the combined one** must be unfolded first.
 - **A step already made from the combined table** is left in the Protocol, as it is when a table is left out, though the table it reads is gone. The explorer changes or removes it.
 
+## Folded reference struct columns
+
+A reference dataset folded into a host table (`folded_into`) is joined onto the host's silver table as one `STRUCT` column named by its `fold_column` (falling back to the folded dataset's name when `fold_column` is absent, with `_2`, `_3` suffixes on case-insensitive collisions with lineage, host columns, or earlier folds).
+
+- **Unmatched `LEFT JOIN` rows yield a `NULL` struct** (`CASE WHEN fold_n.<key> IS NOT NULL THEN struct_pack(...) END`) rather than a struct of nulls, and a fold whose fields are all join keys emits no empty struct column.
+- **Cast failures in a folded dataset** are recorded in `<host>__failed` under `<fold_column>.<field>`.
+- **Charts, filters, and column cards** read each profiled struct leaf field (`category.name`, `category.margin`) individually: the profiler expands named `STRUCT(...)` columns within the same `SCANS_PER_SOURCE = 3` pass, explorer filters and `log`/`symlog` re-binning query `"category"."name"`, and the chart shelf, generated dashboards, and four-square suggestions bind struct fields using Mosaic's native `{ sql: '"category"."name"', label: "category.name" }` (and `{ avg: { sql: ... } }` / `{ bin: { sql: ... } }`) channel syntax.
+
 ## Rulings
 
 - **The parts are the explorer's after a split, and that is what records it.** `merge_discovery` drops a proposed combination when the model does not hold it and one of its parts stands alone by the explorer's decision. Taking it would put that part's rows in two tables. No new key is written to the Ossie file.

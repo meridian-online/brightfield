@@ -789,6 +789,7 @@ mod tests {
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
+            struct_path: Vec::new(),
         };
         let cell = egui::Rect::from_min_size(egui::pos2(16.0, 20.0), egui::vec2(140.0, 64.0));
         let frame = column_header_frame(GridDensity::Compact, Mode::Light);

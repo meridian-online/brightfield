@@ -143,9 +143,11 @@ fn a_folded_combination_picks_the_same_row_on_every_build() {
     for _ in 0..2 {
         conn.execute_batch(&sql).unwrap();
         let (rows, region): (i64, String) = conn
-            .query_row("SELECT count(*), any_value(ab_region) FROM host", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT count(*), any_value(\"ab\".\"region\") FROM host",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(rows, 1);
         picks.push(region);

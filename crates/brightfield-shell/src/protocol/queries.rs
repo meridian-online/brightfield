@@ -1437,8 +1437,25 @@ impl ProtocolModel {
     /// Open the list of `channel`'s columns, headed with `tile`, the
     /// cursor on the column `channels` binds to the channel.
     pub fn open_column_list(&mut self, tile: &str, channel: ShelfChannel, channels: ShelfChannels) {
-        let columns = self
+        // Omit parent `STRUCT(...)` entries when their profiled leaf fields
+        // (`<parent>.<field>`) are listed beside them, matching
+        // `active_layer_profiles` and `list_columns_from_profiles`.
+        let is_expanded_parent = |c: &ColumnFacts| {
+            brightfield_engine::parse_struct_fields(&c.storage).is_some()
+                && self.columns.iter().any(|other| {
+                    other
+                        .column
+                        .strip_prefix(c.column.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+                })
+        };
+        let chartable: Vec<ColumnFacts> = self
             .columns
+            .iter()
+            .filter(|c| !is_expanded_parent(c))
+            .cloned()
+            .collect();
+        let columns = chartable
             .iter()
             .map(|c| ListColumn {
                 name: c.column.clone(),
@@ -1446,7 +1463,7 @@ impl ProtocolModel {
                 moments: c.moments.clone(),
             })
             .collect();
-        let marks = crate::column_mark::ColumnMarkIndex::from_facts(&self.columns);
+        let marks = crate::column_mark::ColumnMarkIndex::from_facts(&chartable);
         self.open_column_list_with_columns(tile, channel, channels, columns);
         self.set_column_list_column_marks(marks);
     }

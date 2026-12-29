@@ -3027,6 +3027,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let f = field(&column);
         assert_eq!(f["type"], "string");
@@ -3066,6 +3068,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let make_field = |name: &str, label: Option<&str>, decided_by: DecidedBy| Field {
             name: name.into(),

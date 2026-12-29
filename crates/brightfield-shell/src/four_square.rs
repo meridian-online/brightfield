@@ -25,7 +25,7 @@ use brightfield_workbench::{chrome, ItemId, PaneKey, Subject};
 use meridian_design::{semantic, spacing};
 
 use crate::canvas::EguiCanvasHost;
-use crate::chart_kinds::{self, rebind_source};
+use crate::chart_kinds::{self, rebind_source, rebind_source_for_columns};
 use crate::dashboard::{coordinate_pair, Dashboard};
 use crate::design::Mode;
 use crate::panel_tiles::{viewport, RESIZE_SETTLE, TILE_GAP};
@@ -89,6 +89,8 @@ pub fn suggestions(
     path: &Path,
     protocol: Option<&Path>,
 ) -> [Cell; 4] {
+    let expanded = ColumnProfile::expand_struct_fields(columns);
+    let columns = expanded.as_slice();
     let fields = chart_kinds::fields_of(columns);
     let allow_backdrop = crate::boundaries::backdrop_allowed(protocol, table);
     let mut cells: Vec<Cell> = Vec::new();
@@ -106,14 +108,26 @@ pub fn suggestions(
         if kind.id == chart_kinds::POINT_MAP {
             match coordinate_pair(columns) {
                 Some((lon_i, lat_i, _)) if cells.len() < CHART_CELLS => {
-                    let lon = &columns[lon_i].name;
-                    let lat = &columns[lat_i].name;
-                    let backdrop = allow_backdrop
-                        .then(|| crate::dashboard::reaches_below_60s(&columns[lat_i]));
+                    let lon_col = &columns[lon_i];
+                    let lat_col = &columns[lat_i];
+                    let lon = &lon_col.name;
+                    let lat = &lat_col.name;
+                    let lon_expr = lon_col.is_struct_field().then(|| lon_col.sql_expr());
+                    let lat_expr = lat_col.is_struct_field().then(|| lat_col.sql_expr());
+                    let backdrop =
+                        allow_backdrop.then(|| crate::dashboard::reaches_below_60s(lat_col));
                     let tooltip = crate::dashboard::point_map_tooltip_columns(columns, lon, lat);
-                    let built = rebind_source(
-                        &chart_kinds::point_map_block(lon, lat, backdrop, &tooltip),
+                    let built = rebind_source_for_columns(
+                        &chart_kinds::point_map_block_with_exprs(
+                            lon,
+                            lon_expr.as_deref(),
+                            lat,
+                            lat_expr.as_deref(),
+                            backdrop,
+                            &tooltip,
+                        ),
                         table,
+                        columns,
                     );
                     match built {
                         Ok(spec) => cells.push(Cell::Chart {
@@ -142,7 +156,7 @@ pub fn suggestions(
             Ok(binding) if cells.len() < CHART_CELLS => {
                 let built = kind
                     .spec(&binding, &kind.options())
-                    .and_then(|spec| rebind_source(&spec, table));
+                    .and_then(|spec| rebind_source_for_columns(&spec, table, columns));
                 match built {
                     Ok(spec) => cells.push(Cell::Chart {
                         kind: kind.id,
@@ -1106,6 +1120,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
