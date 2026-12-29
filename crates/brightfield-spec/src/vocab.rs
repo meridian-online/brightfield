@@ -657,12 +657,15 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ///   plus `interval` on `textX`/`textY`) — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
 ///   drawn by `brightfield_render::mark::TextRenderer`.
-/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`, `cellX`, `cellY`:
-///   `RECT_BOX_KEYS` (`inset`, `insetTop`, `insetRight`, `insetBottom`,
-///   `insetLeft`, `rx`, `ry`) — read via `ChannelMap::inset` and `MarkStyle`
-///   into `mark_side_insets` and `rect_radii`, and applied by `BarRenderer`,
-///   `RectRenderer` and `CellRenderer`
+/// - `barX`, `barY`, `rect`, `rectX`, `rectY`: `STACK_RECT_KEYS` (`inset`,
+///   `insetTop`, `insetRight`, `insetBottom`, `insetLeft`, `rx`, `ry`, `z`,
+///   `offset`, `order`, `reverse`, `interval`) — read via `ChannelMap::inset`
+///   and `MarkStyle`, and applied by `BarRenderer` and `RectRenderer`
 ///   (`bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects`).
+/// - `cell`, `cellX`, `cellY`: `RECT_BOX_KEYS` (`inset`, `insetTop`,
+///   `insetRight`, `insetBottom`, `insetLeft`, `rx`, `ry`) — read via
+///   `ChannelMap::inset` and `MarkStyle` into `mark_side_insets` and
+///   `rect_radii`, and applied by `CellRenderer`.
 /// - `frame`: `FRAME_KEYS` (`RECT_BOX_KEYS` plus `anchor`) — read by
 ///   `FrameRenderer` via `mark_side_insets`, `rect_radii` and `MarkStyle::anchor`.
 /// - `tickX`, `tickY`: `TICK_X_KEYS` / `TICK_Y_KEYS` (cross-axis insets) —
@@ -676,13 +679,14 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
 ///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
 ///   `ChannelMap::inset` and `MarkStyle`.
-/// - `dot`: `r` — read by `brightfield_render::channel::ChannelMap::from_mark`
-///   as `Channel::R` (a constant pixel radius or a data column mapped through a
-///   square-root scale in `brightfield_render::scale`), and drawn by
-///   `brightfield_render::mark::DotRenderer`.
-/// - `dot`: `channels` — read by `brightfield_shell::pipeline`'s hover layer
-///   as additional `(label, column)` pairs included in the hover readout
-///   alongside the mark's encoded channels.
+/// - `dot`, `dotX`, `dotY`, `circle`: `DOT_KEYS` (`r`, `channels`, `symbol`,
+///   `rotate`, `frameAnchor`, `z`), `DOT_XY_KEYS` (`r`, `symbol`, `rotate`,
+///   `frameAnchor`, `z`, `interval`), and `CIRCLE_KEYS` (`r`, `rotate`,
+///   `frameAnchor`, `z`) — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
+///   drawn by `brightfield_render::mark::DotRenderer` (with `channels` read by
+///   `brightfield_shell::pipeline`'s hover layer as additional `(label, column)`
+///   pairs).
 ///
 /// `fx`, `fy` and `facet` are the same three keys on each of the kinds
 /// [`crate::layout::mark_kind_splits`] names, and `filter` is read on each of

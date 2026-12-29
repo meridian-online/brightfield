@@ -15,7 +15,7 @@ This note records what each legend draws and from what, where a plot's legends s
 - **A legend is drawn from the scale the marks wear.** The swatches are the palette the marks were painted with and the labels are the scale's own categories, so a legend cannot say something the chart does not draw. `LegendSpec` holds what a legend says with no drawing type in it, so a unit test can assert it.
 - **The "Other" row.** Brightfield's own palette has eight colours and is never started again. A colour with more names than that keeps the first seven and folds the rest into one last row named "Other", or "Other (2)" beside a real name "Other" (DEV-0004). The row stands for several names, so a click on it chooses nothing. A palette the plot writes as `colorRange` cycles, with a row for every name.
 - **A symbol legend's shapes.** The shapes are the plot's `symbolRange` when each of its entries names one. Otherwise they are taken in turn from seven filled shapes (circle, cross, diamond, square, star, triangle, wye) when the first mark that sets `symbol:` is drawn filled in, and from seven outlined ones (circle, plus, times, triangle2, asterisk, square2, diamond2) when it is drawn as a ring or the plot has no such mark, starting again when the names outnumber them. The renderer that draws the mark says which (`mark_is_filled`): a dot is filled in unless it names a stroke and no fill. A row wears its name's colour when the column that picks the shape picks the colour too, and the legend's ink otherwise. `brightfield-render/src/symbol.rs` holds the fourteen outlines, each with the area of a circle of the same radius, or close to it for the ones made of lines.
-- **The legend draws the shapes; the marks do not yet.** A dot is drawn as a circle whatever its `symbol:` says. The symbol legend still tells the names apart and can be clicked, and the recorded differences from Mosaic say that no symbol scale is made for the mark.
+- **Marks and the symbol legend share one scale.** `DotRenderer` draws each dot (`dot`, `dotX`, `dotY`) using the shape from the plot's `Scale::Symbol`, so the legend and the marks share `symbolDomain`, `symbolRange` and the filled or outlined choice (`mark_is_filled`).
 - **A legend's name.** Its `label:` when it writes one, and no name for `label: null` or an empty one. Without a `label:`, a colour legend takes the plot's `colorLabel`, then the column's name, then `count` or `density` for a colour a transform made. An opacity legend takes the name of the opacity column, and a symbol legend the name of the symbol column.
 
 ## A plot with no marks
@@ -119,7 +119,6 @@ A legend with `as:` and no `for:`, in a file where no plot draws a plain column 
 
 ## Where it differs from Mosaic
 
-- **A dot's shape.** The symbol legend draws each shape, and the dots themselves are circles.
 - **A legend over a channel that is no plain column selects nothing** and says so. Mosaic's published wind map has such a legend, and there it selects.
 - **"Other".** Names past the palette's seventh share one row that takes no click (DEV-0004).
 - **Where a legend stands.** A plot's legend is drawn in the band at the plot's right or under the plot, never over the data area. A standalone legend for a plot with marks is drawn there too, and not in the box the layout keeps where it is written.
@@ -138,5 +137,5 @@ A legend with `as:` and no `for:`, in a file where no plot draws a plain column 
 - **The "Other" row takes no click.** It stands for several names and so names no one value to publish.
 - **A stepped legend takes no click and no brush**, because Mosaic's takes neither.
 - **Rows are read for a legend only when one could be drawn.** Listing a column's different values on every composition, for a page with no symbol legend, was work thrown away.
-- **Symbol shapes are drawn on the legend first.** Drawing a mark's `symbol:` belongs with the marks' other options and is separate work. The legend reads `symbolDomain` and `symbolRange` and draws the shapes itself until then.
+- **Marks and the symbol legend share one scale.** Both read `symbolDomain`, `symbolRange` and the filled or outlined choice (`mark_is_filled`), so the legend and the marks cannot disagree on which shape a name wears.
 - **Not offered in the window.** The chart shelf, the ribbon and the palette offer no opacity or symbol legend and no `as:`. A file declares them, as it declares an interaction (`docs/chart-interactions.md`).

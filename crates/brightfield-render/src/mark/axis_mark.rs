@@ -431,17 +431,6 @@ fn filter_and_format_facet_ticks(
     batch: &RecordBatch,
     opts: &AxisMarkOptions,
 ) -> Vec<Tick> {
-    let format_label = |raw: &str| match &opts.tick_format {
-        Some(AxisFormat::Number(fmt)) => raw
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map_or_else(|| raw.to_string(), |v| fmt.format(v)),
-        Some(AxisFormat::Date(fmt)) => {
-            iso_date_micros(raw).map_or_else(|| raw.to_string(), |us| fmt.format(us))
-        }
-        None => raw.to_string(),
-    };
     let all: Vec<(&str, Tick)> = raw_names
         .iter()
         .zip(positions)
@@ -451,7 +440,7 @@ fn filter_and_format_facet_ticks(
                 raw,
                 Tick {
                     value: i as f64,
-                    label: format_label(raw),
+                    label: format_band_tick_label(raw, opts),
                     position,
                 },
             )
@@ -647,6 +636,20 @@ fn tick_for_number(scale: &Scale, value: f64, opts: &AxisMarkOptions) -> Option<
     })
 }
 
+fn format_band_tick_label(raw: &str, opts: &AxisMarkOptions) -> String {
+    match &opts.tick_format {
+        Some(AxisFormat::Number(fmt)) => raw
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map_or_else(|| raw.to_string(), |v| fmt.format(v)),
+        Some(AxisFormat::Date(fmt)) => {
+            iso_date_micros(raw).map_or_else(|| raw.to_string(), |us| fmt.format(us))
+        }
+        None => raw.to_string(),
+    }
+}
+
 fn ticks_from_column(
     batch: &RecordBatch,
     column: &str,
@@ -662,20 +665,9 @@ fn ticks_from_column(
                     continue;
                 }
                 if let Some(position) = scale.map_category(&raw) {
-                    let label = match &opts.tick_format {
-                        Some(AxisFormat::Number(fmt)) => raw
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|v| v.is_finite())
-                            .map_or_else(|| raw.clone(), |v| fmt.format(v)),
-                        Some(AxisFormat::Date(fmt)) => {
-                            iso_date_micros(&raw).map_or_else(|| raw.clone(), |us| fmt.format(us))
-                        }
-                        None => raw.clone(),
-                    };
                     out.push(Tick {
                         value: out.len() as f64,
-                        label,
+                        label: format_band_tick_label(&raw, opts),
                         position,
                     });
                     if out.len() >= MAX_TICK_COUNT {
@@ -740,7 +732,7 @@ fn resolve_ticks(
                     } else if let Some(position) = scale.map_category(s) {
                         out.push(Tick {
                             value: out.len() as f64,
-                            label: s.clone(),
+                            label: format_band_tick_label(s, opts),
                             position,
                         });
                     }

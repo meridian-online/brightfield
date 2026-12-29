@@ -1211,3 +1211,32 @@ projectionType: albers-usa
         "axisFy on a projected map must emit no coordinate numbers or geometry"
     );
 }
+
+#[test]
+fn explicit_band_text_ticks_apply_tick_format() {
+    let data = "\
+data:
+  t:
+    - { day: '2024-01-01', v: 10 }
+    - { day: '2024-06-01', v: 20 }
+    - { day: '2025-01-01', v: 30 }
+";
+    let raw_src = format!(
+        "{data}plot:\n  - {{ mark: barY, data: {{ from: t }}, x: day, y: v }}\n  - {{ mark: axisX, ticks: ['2024-01-01', '2025-01-01'] }}\n"
+    );
+    let formatted_src = format!(
+        "{data}plot:\n  - {{ mark: barY, data: {{ from: t }}, x: day, y: v }}\n  - {{ mark: axisX, ticks: ['2024-01-01', '2025-01-01'], tickFormat: '%Y' }}\n"
+    );
+    let (raw_drawn, _, _) = render_spec(&raw_src);
+    let (fmt_drawn, _, _) = render_spec(&formatted_src);
+    assert_ne!(
+        scene_fingerprint(&raw_drawn.scene),
+        scene_fingerprint(&fmt_drawn.scene),
+        "explicit band text ticks must honour tickFormat"
+    );
+    assert!(
+        fmt_drawn.scene.encoding().resources.glyphs.len()
+            < raw_drawn.scene.encoding().resources.glyphs.len(),
+        "formatting ISO dates as '%Y' should emit fewer glyphs than raw ISO strings"
+    );
+}
