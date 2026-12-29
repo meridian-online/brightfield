@@ -393,6 +393,9 @@ pub enum ChosenBy {
 pub struct Tile {
     kind: ChartKindId,
     column: String,
+    /// Optional DuckDB SQL expression for a struct leaf field (e.g.
+    /// `"category"."name"`). `None` for top-level columns.
+    sql_expr: Option<String>,
     field: Field,
     block: String,
     chosen_by: ChosenBy,
@@ -586,6 +589,8 @@ impl Dashboard {
     /// earned a picture.
     #[must_use]
     pub fn of(path: &Path, columns: &[ColumnProfile]) -> Self {
+        let expanded = ColumnProfile::expand_struct_fields(columns);
+        let columns = expanded.as_slice();
         let mut tiles = Vec::new();
         let mut omitted = Vec::new();
         let taken: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
@@ -765,6 +770,11 @@ impl Dashboard {
         Look {
             tick_format: shown.tick_format.clone(),
             scale: shown.scale,
+            sql_expr: tile
+                .resampled
+                .is_none()
+                .then(|| tile.sql_expr.clone())
+                .flatten(),
             title: shown
                 .title_unit
                 .as_ref()
@@ -1033,8 +1043,10 @@ impl Dashboard {
         let derived: Vec<String> = std::iter::once(hero_tile)
             .chain(column_tiles.iter().copied())
             .filter_map(|tile| {
-                tile.resampled
-                    .map(|step| resample::projection(&tile.column, tile.drawn_column(), step))
+                tile.resampled.map(|step| match &tile.sql_expr {
+                    Some(expr) => resample::projection_expr(expr, tile.drawn_column(), step),
+                    None => resample::projection(&tile.column, tile.drawn_column(), step),
+                })
             })
             .collect();
         let mut out = String::new();
@@ -1089,8 +1101,10 @@ impl Dashboard {
         self.tiles
             .iter()
             .filter_map(|tile| {
-                tile.resampled
-                    .map(|step| resample::projection(&tile.column, tile.drawn_column(), step))
+                tile.resampled.map(|step| match &tile.sql_expr {
+                    Some(expr) => resample::projection_expr(expr, tile.drawn_column(), step),
+                    None => resample::projection(&tile.column, tile.drawn_column(), step),
+                })
             })
             .collect()
     }
@@ -1190,6 +1204,7 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
     Ok(Tile {
         kind: kind.id,
         column: column.name.clone(),
+        sql_expr: column.is_struct_field().then(|| column.sql_expr()),
         field,
         block,
         chosen_by,
@@ -1260,6 +1275,7 @@ fn year_tile_for(column: &ColumnProfile, role: ColumnRole) -> Result<Tile, Omiss
     Ok(Tile {
         kind: kind.id,
         column: column.name.clone(),
+        sql_expr: column.is_struct_field().then(|| column.sql_expr()),
         field,
         block,
         chosen_by: ChosenBy::Meaning {
@@ -1672,6 +1688,7 @@ fn point_map_tile_for(
     Tile {
         kind: chart_kinds::POINT_MAP,
         column: lon.name.clone(),
+        sql_expr: lon.is_struct_field().then(|| lon.sql_expr()),
         field: x,
         block,
         chosen_by: ChosenBy::CoordinatePair {
@@ -1873,6 +1890,7 @@ fn tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height: u32) -
         }
         Some(TileForm::RankedBars) => {
             let mut out = RankedCategoryBars::new(tile.drawn_column())
+                .with_sql_expr(look.sql_expr.clone())
                 .with_size(width, height)
                 .plot_yaml(SOURCE, SELECTION, indent);
             // The category's title, with its unit when the rule gives one.
@@ -1963,6 +1981,9 @@ struct Look {
     /// The divisor the column's bin applies, so the bins and ticks are in the unit the title
     /// names.
     scale: Option<Scale>,
+    /// Optional DuckDB SQL expression reading a struct leaf field (e.g.
+    /// `"category"."name"`).
+    sql_expr: Option<String>,
     /// The axis title with its unit: `revenue (£bn)`.
     title: Option<String>,
     /// The run of years a year tile lists as its x domain.
@@ -2001,14 +2022,15 @@ impl Look {
     /// What the column's bin reads: the column itself, quoted, or for a scaled column an
     /// expression dividing it, in the `{ sql: … }` form Mosaic's `bin` takes.
     fn bin_operand(&self, column: &str) -> String {
-        match self.scale {
-            None => yaml_string(column),
-            Some(scale) => {
-                let sql = format!(
-                    "\"{}\" / {}",
-                    column.replace('"', "\"\""),
-                    divisor_text(scale.divisor)
+        match (&self.sql_expr, self.scale) {
+            (None, None) => yaml_string(column),
+            (Some(expr), None) => format!("{{ sql: {} }}", yaml_string(expr)),
+            (expr, Some(scale)) => {
+                let target = expr.as_deref().map_or_else(
+                    || format!("\"{}\"", column.replace('"', "\"\"")),
+                    str::to_owned,
                 );
+                let sql = format!("{target} / {}", divisor_text(scale.divisor));
                 format!("{{ sql: '{}' }}", sql.replace('\'', "''"))
             }
         }
@@ -2224,12 +2246,16 @@ fn time_bars_tile_framed(
 ) -> String {
     let pad = " ".repeat(indent);
     let col = yaml_string(column);
+    let x_channel = match &look.sql_expr {
+        Some(expr) => format!("{{ sql: {}, label: {col} }}", yaml_string(expr)),
+        None => col.clone(),
+    };
     let table = yaml_string(SOURCE);
     let mut out = String::new();
     let _ = writeln!(out, "{pad}- plot:");
     let _ = writeln!(out, "{pad}  - mark: barY");
     let _ = writeln!(out, "{pad}    data: {{ from: {table} }}");
-    let _ = writeln!(out, "{pad}    x: {col}");
+    let _ = writeln!(out, "{pad}    x: {x_channel}");
     let _ = writeln!(out, "{pad}    y: {{ count: }}");
     // The producer: a click on a date's band publishes it into the selection.
     let _ = writeln!(out, "{pad}  - select: toggleX");
@@ -2334,6 +2360,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -3825,6 +3853,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let source = Dashboard::of(&csv, std::slice::from_ref(&profile)).to_spec();
         let composed = crate::pipeline::compose_spec_str(&source, None)

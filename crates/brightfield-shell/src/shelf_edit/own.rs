@@ -23,7 +23,10 @@ use brightfield_spec::edit::{plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::vocab::MarkKind;
 
 use super::summary::{apply_all, column_drawn};
-use super::{classify_column, column_of, is_backdrop, mark_cell_marks, marks_of};
+use super::{
+    aggregate_value_for, channel_value_for, classify_column, column_name_of, find_column,
+    is_backdrop, mark_cell_marks, marks_of,
+};
 use super::{ColClass, ShelfRefusal};
 
 /// The option a `text` mark's label is written under, as Mosaic spells it.
@@ -49,11 +52,14 @@ fn value_of<'a>(mark: &'a Mark, key: &str) -> Option<&'a SpecValue> {
 }
 
 /// The summary `mark` draws on an axis, and the column its groups are of.
-fn figure(mark: &Mark) -> Option<(AggregateFunc, Option<&str>)> {
+fn figure(mark: &Mark) -> Option<(AggregateFunc, Option<String>)> {
     [("y", "x"), ("x", "y")]
         .into_iter()
         .find_map(|(value, group)| match value_of(mark, value) {
-            Some(SpecValue::Aggregate { func, .. }) => Some((*func, column_of(mark, group))),
+            Some(SpecValue::Aggregate { func, .. }) => Some((*func, column_name_of(mark, group))),
+            Some(SpecValue::Transform(computed)) => computed
+                .as_aggregate_struct_field()
+                .map(|(func, _, _)| (func, column_name_of(mark, group))),
             _ => None,
         })
 }
@@ -79,15 +85,21 @@ pub(super) fn starting_label(mark: &Mark, table: &[ColumnProfile]) -> Option<Spe
     if let Some(summary) = axes
         .iter()
         .filter_map(|axis| value_of(mark, axis))
-        .find(|value| matches!(value, SpecValue::Aggregate { .. }))
+        .find(|value| {
+            matches!(value, SpecValue::Aggregate { .. })
+                || matches!(
+                    value,
+                    SpecValue::Transform(c) if c.as_aggregate_struct_field().is_some()
+                )
+        })
     {
         return Some(summary.clone());
     }
-    let columns = || axes.iter().filter_map(|axis| column_of(mark, axis));
+    let columns = || axes.iter().filter_map(|axis| column_name_of(mark, axis));
     columns()
         .find(|c| classify_column(c, table) == ColClass::Numeric)
         .or_else(|| columns().find(|c| prints(c, table)))
-        .map(|c| SpecValue::String(c.to_string()))
+        .map(|c| channel_value_for(&c, table))
 }
 
 /// The function a column of numbers is summarised by on a label: `held`, the
@@ -102,25 +114,27 @@ fn label_func(held: Option<AggregateFunc>) -> AggregateFunc {
 /// the mark draws one figure a group, that column's figure for the group.
 fn label_of(mark: &Mark, column: &str, table: &[ColumnProfile]) -> Result<SpecValue, ShelfRefusal> {
     let Some((axis_func, group)) = figure(mark) else {
-        return Ok(SpecValue::String(column.to_string()));
+        return Ok(channel_value_for(column, table));
     };
-    if group == Some(column) {
-        return Ok(SpecValue::String(column.to_string()));
+    if group.as_deref() == Some(column) {
+        return Ok(channel_value_for(column, table));
     }
     if classify_column(column, table) != ColClass::Numeric {
         return Err(ShelfRefusal::LabelSplitsSummary);
     }
     let held = match value_of(mark, LABEL_KEY) {
         Some(SpecValue::Aggregate { func, .. }) => Some(*func),
+        Some(SpecValue::Transform(c)) => c.as_aggregate_struct_field().map(|(func, _, _)| func),
         _ => None,
     };
-    Ok(SpecValue::Aggregate {
-        func: label_func(
+    Ok(aggregate_value_for(
+        label_func(
             held.filter(|f| *f != AggregateFunc::Count)
                 .or(Some(axis_func)),
         ),
-        column: Some(column.to_string()),
-    })
+        column,
+        table,
+    ))
 }
 
 /// The edit that writes `value` under `key` of the plot's mark `mark_ordinal`.
@@ -191,7 +205,7 @@ pub fn put_label_layer(
     column: &str,
     table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     if !prints(column, table) {
@@ -199,7 +213,7 @@ pub fn put_label_layer(
     }
     let mut edits = Vec::new();
     for (i, mark) in marks_of_kind(spec, plot, layer_index, MarkKind::Text)? {
-        if column_drawn(mark, LABEL_KEY) != Some(column) {
+        if column_drawn(mark, LABEL_KEY).as_deref() != Some(column) {
             edits.push(write(plot, i, LABEL_KEY, label_of(mark, column, table)?));
         }
     }
@@ -227,7 +241,7 @@ pub fn put_size_layer(
     column: &str,
     table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     if classify_column(column, table) != ColClass::Numeric {
@@ -244,8 +258,8 @@ pub fn put_size_layer(
             });
             return Err(ShelfRefusal::SizeSplitsSummary { counts_rows });
         }
-        if column_of(mark, SIZE_KEY) != Some(column) {
-            edits.push(write(plot, i, SIZE_KEY, SpecValue::String(column.into())));
+        if column_name_of(mark, SIZE_KEY).as_deref() != Some(column) {
+            edits.push(write(plot, i, SIZE_KEY, channel_value_for(column, table)));
         }
     }
     let mut edited = spec.clone();
@@ -283,7 +297,7 @@ fn left_behind(mark: &Mark, kind: MarkKind) -> Vec<&'static str> {
             .filter_map(|(key, goes)| goes.then_some(key))
             .collect()
         }
-        MarkKind::Dot if column_of(mark, SIZE_KEY).is_some() => vec![SIZE_KEY],
+        MarkKind::Dot if column_name_of(mark, SIZE_KEY).is_some() => vec![SIZE_KEY],
         _ => Vec::new(),
     }
 }
@@ -387,6 +401,11 @@ fn label_after(
     let printed = |value: &ValueOrParamRef<SpecValue>| match value {
         ValueOrParamRef::Value(SpecValue::String(column)) => prints(column, table),
         ValueOrParamRef::Value(SpecValue::Aggregate { .. }) => true,
+        ValueOrParamRef::Value(SpecValue::Transform(c)) => {
+            c.as_aggregate_struct_field().is_some()
+                || c.as_struct_field()
+                    .is_some_and(|(_, label)| prints(&label, table))
+        }
         _ => false,
     };
     if let Some(axis) = ["y", "x"]
@@ -403,18 +422,45 @@ fn label_after(
     let figure = figure(after);
     match (held, figure) {
         (ValueOrParamRef::Value(SpecValue::Aggregate { .. }), Some(_)) => Some(held.clone()),
+        (ValueOrParamRef::Value(SpecValue::Transform(c)), Some(_))
+            if c.as_aggregate_struct_field().is_some() =>
+        {
+            Some(held.clone())
+        }
         (ValueOrParamRef::Value(SpecValue::Aggregate { column, .. }), None) => match column {
             Some(column) => Some(ValueOrParamRef::Value(SpecValue::String(column.clone()))),
             None => start(),
         },
+        (ValueOrParamRef::Value(SpecValue::Transform(c)), None)
+            if c.as_aggregate_struct_field().is_some() =>
+        {
+            let (_, _, label) = c.as_aggregate_struct_field()?;
+            Some(ValueOrParamRef::Value(channel_value_for(&label, table)))
+        }
         (ValueOrParamRef::Value(SpecValue::String(column)), Some((func, group))) => {
-            if group == Some(column.as_str()) {
+            if group.as_deref() == Some(column.as_str()) {
                 Some(held.clone())
             } else if classify_column(column, table) == ColClass::Numeric {
                 Some(ValueOrParamRef::Value(SpecValue::Aggregate {
                     func: label_func(Some(func)),
                     column: Some(column.clone()),
                 }))
+            } else {
+                start()
+            }
+        }
+        (ValueOrParamRef::Value(SpecValue::Transform(c)), Some((func, group)))
+            if c.as_struct_field().is_some() =>
+        {
+            let (_, label) = c.as_struct_field()?;
+            if group.as_deref() == Some(label.as_str()) {
+                Some(held.clone())
+            } else if classify_column(&label, table) == ColClass::Numeric {
+                Some(ValueOrParamRef::Value(aggregate_value_for(
+                    label_func(Some(func)),
+                    &label,
+                    table,
+                )))
             } else {
                 start()
             }

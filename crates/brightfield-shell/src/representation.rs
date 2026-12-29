@@ -1062,6 +1062,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

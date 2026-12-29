@@ -65,13 +65,15 @@ use brightfield_engine::ColumnProfile;
 use brightfield_render::scale::SequentialScheme;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{
-    declared_table, Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
+    declared_table, AggregateFunc, Component, Mark, MarkData, PlotNode, Spec, SpecValue,
+    ValueOrParamRef,
 };
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
     literal_attribute, resolve_colour_scale_diverging, resolve_colour_scale_quantile,
     resolve_colour_scale_quantize, DomainReading, PlotAxis,
 };
+use brightfield_spec::transform::ComputedChannel;
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
 
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
@@ -353,7 +355,7 @@ pub fn put_column_over(
     table: &[ColumnProfile],
     old: &RuleWritten,
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     own::with_labels_off(spec, plot, table, |spec| {
@@ -480,7 +482,7 @@ pub fn put_column_layer(
     if layers.len() <= 1 && layer_index == 0 {
         return put_column_over(spec, plot, axis, column, table, old);
     }
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     own::with_labels_off(spec, plot, table, |spec| {
@@ -899,7 +901,7 @@ pub fn put_colour_layer(
     column: &str,
     table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     let target =
@@ -908,7 +910,7 @@ pub fn put_colour_layer(
     let marks = marks_of(target);
     if let Some(counts_rows) = painted
         .iter()
-        .find_map(|&i| summary::colour_splits(marks[i], column))
+        .find_map(|&i| summary::colour_splits(marks[i], column, table))
     {
         return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
     }
@@ -952,12 +954,17 @@ fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, She
 
 /// Whether [`put_colour_layer`] takes `column` on the layer at `layer_index` of
 /// `plot`, rather than refusing it for splitting the layer's summary.
-pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) -> bool {
+pub(crate) fn takes_colour(
+    plot: &PlotNode,
+    layer_index: usize,
+    column: &str,
+    table: &[ColumnProfile],
+) -> bool {
     let marks = marks_of(plot);
     colour_painted(plot, layer_index).is_ok_and(|painted| {
         painted
             .iter()
-            .all(|&i| summary::colour_splits(marks[i], column).is_none())
+            .all(|&i| summary::colour_splits(marks[i], column, table).is_none())
     })
 }
 
@@ -1045,10 +1052,7 @@ fn scale_leaves_column(
             edits.push(unset("colorRange"));
         }
     } else if diverging {
-        let moments = table
-            .iter()
-            .find(|c| c.name == column)
-            .and_then(|c| c.moments.as_ref());
+        let moments = find_column(table, column).and_then(|c| c.moments.as_ref());
         edits.push(match moments {
             Some(moments) => ChartEdit::SetPlotAttribute {
                 plot: plot.clone(),
@@ -1063,10 +1067,7 @@ fn scale_leaves_column(
 
 /// Whether `table` holds `column` as one the colour paints along a ramp.
 fn is_ramp_column(column: &str, table: &[ColumnProfile]) -> bool {
-    table
-        .iter()
-        .find(|c| c.name == column)
-        .is_some_and(|c| is_ramp_type(&c.type_name))
+    find_column(table, column).is_some_and(|c| is_ramp_type(&c.type_name))
 }
 
 /// Put `column` on the colour of the plot's marks `painted`, with what follows
@@ -1085,13 +1086,8 @@ fn paint_marks(
     let mut edits: Vec<ChartEdit> = painted
         .iter()
         .copied()
-        .filter(|&i| column_of(marks[i], COLOUR_KEY) != Some(column))
-        .map(|mark_ordinal| ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: COLOUR_KEY.to_string(),
-            column: column.to_string(),
-        })
+        .filter(|&i| column_name_of(marks[i], COLOUR_KEY).as_deref() != Some(column))
+        .map(|mark_ordinal| channel_edit(plot, mark_ordinal, COLOUR_KEY, column, table))
         .collect();
 
     let ramp = is_ramp_column(column, table);
@@ -1713,7 +1709,13 @@ pub fn put_mark_layer(
     for &mark_ordinal in &ordinals {
         let mark = marks[mark_ordinal];
         edits.extend(own::leave_behind(plot, mark_ordinal, mark, new_kind));
-        edits.extend(summary::undrawable(plot, mark_ordinal, mark, new_kind));
+        edits.extend(summary::undrawable(
+            plot,
+            mark_ordinal,
+            mark,
+            new_kind,
+            table,
+        ));
         if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
             mark.options.get("sort")
         {
@@ -2066,7 +2068,7 @@ impl ChannelState {
 }
 
 fn classify_column(name: &str, table: &[ColumnProfile]) -> ColClass {
-    let Some(profile) = table.iter().find(|c| c.name == name) else {
+    let Some(profile) = find_column(table, name) else {
         return ColClass::Unknown;
     };
     if is_binnable_type(&profile.type_name) {
@@ -2088,6 +2090,15 @@ fn channel_state(mark: &Mark, key: &str, table: &[ColumnProfile]) -> ChannelStat
         None | Some(ValueOrParamRef::Value(SpecValue::Null)) => ChannelState::Unset,
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
             ChannelState::Column(classify_column(name, table))
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            if let Some((_, name)) = computed.as_struct_field() {
+                ChannelState::Column(classify_column(&name, table))
+            } else if computed.as_aggregate_struct_field().is_some() {
+                ChannelState::Aggregate
+            } else {
+                ChannelState::Other
+            }
         }
         Some(ValueOrParamRef::Value(SpecValue::Integer(_) | SpecValue::Float(_))) => {
             ChannelState::Literal
@@ -2391,11 +2402,90 @@ pub(crate) fn reads_selection(mark: &Mark) -> bool {
     )
 }
 
+/// Look up `name` in `table`, checking both top-level columns and profiled
+/// `STRUCT` leaf fields.
+pub(crate) fn find_column<'a>(table: &'a [ColumnProfile], name: &str) -> Option<&'a ColumnProfile> {
+    table.iter().find(|c| c.name == name).or_else(|| {
+        table
+            .iter()
+            .flat_map(|c| c.struct_fields.iter())
+            .find(|c| c.name == name)
+    })
+}
+
+/// The Mosaic [`SpecValue`] that binds `column` onto a channel: a plain string
+/// for a top-level column, or `{ sql: '"struct"."field"', label: "struct.field" }`
+/// for a profiled struct leaf field.
+pub(crate) fn channel_value_for(column: &str, table: &[ColumnProfile]) -> SpecValue {
+    match find_column(table, column) {
+        Some(profile) if !profile.struct_path.is_empty() => SpecValue::Transform(Box::new(
+            ComputedChannel::struct_field(&profile.struct_path, &profile.name),
+        )),
+        _ => SpecValue::String(column.to_string()),
+    }
+}
+
+/// The Mosaic [`SpecValue`] that summarises `column` with `func`: a lifted
+/// `SpecValue::Aggregate` for a top-level column, or a nested
+/// `{ avg: { sql: '"struct"."field"', label: "struct.field" } }` transform for
+/// a struct leaf field.
+pub(crate) fn aggregate_value_for(
+    func: AggregateFunc,
+    column: &str,
+    table: &[ColumnProfile],
+) -> SpecValue {
+    match find_column(table, column) {
+        Some(profile) if !profile.struct_path.is_empty() => SpecValue::Transform(Box::new(
+            ComputedChannel::aggregate_struct_field(func, &profile.struct_path, &profile.name),
+        )),
+        _ => SpecValue::Aggregate {
+            func,
+            column: Some(column.to_string()),
+        },
+    }
+}
+
+/// The [`ChartEdit`] that binds `column` onto `channel` of `mark_ordinal`.
+pub(crate) fn channel_edit(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    channel: &str,
+    column: &str,
+    table: &[ColumnProfile],
+) -> ChartEdit {
+    match channel_value_for(column, table) {
+        SpecValue::String(column) => ChartEdit::SetChannel {
+            plot: plot.clone(),
+            mark_ordinal,
+            channel: channel.to_string(),
+            column,
+        },
+        value => ChartEdit::SetMarkOption {
+            plot: plot.clone(),
+            mark_ordinal,
+            key: channel.to_string(),
+            value,
+        },
+    }
+}
+
 /// The column a mark binds `channel` to, when it binds it to a plain column
 /// name rather than to an aggregate, a transform or a param.
 pub(crate) fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
     match mark.options.get(channel) {
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The column or struct field display name a mark binds `channel` to: a plain
+/// `SpecValue::String` or a `{ sql: '"struct"."field"', ... }` struct access.
+pub(crate) fn column_name_of(mark: &Mark, channel: &str) -> Option<String> {
+    match mark.options.get(channel) {
+        Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.clone()),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_struct_field().map(|(_, label)| label)
+        }
         _ => None,
     }
 }
@@ -2609,6 +2699,8 @@ mod layer_tests {
             top: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

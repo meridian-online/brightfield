@@ -735,7 +735,9 @@ fn colour_by(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     };
     let held = facts.channels.colour.column();
     for p in facts.offered() {
-        if held == Some(p.name.as_str()) || !shelf_edit::takes_colour(plot, facts.layer, &p.name) {
+        if held == Some(p.name.as_str())
+            || !shelf_edit::takes_colour(plot, facts.layer, &p.name, facts.table)
+        {
             continue;
         }
         out.push(Outcome::writes(

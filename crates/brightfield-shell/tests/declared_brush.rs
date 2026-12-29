@@ -80,6 +80,8 @@ fn adding_a_layer_from_another_table_leaves_an_existing_brush_on_its_original_co
         top: None,
         top_values: Vec::new(),
         example: None,
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     };
 
     const SPEC: &str = "\

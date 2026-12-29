@@ -1228,7 +1228,21 @@ pub fn settled(path: &Path) -> Settled {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let fields = protocol_fields(&protocol, &resource);
+        let mut fields = protocol_fields(&protocol, &resource);
+        if let Ok(text) = std::fs::read_to_string(protocol.join("model.ossie.yaml")) {
+            if let Ok(model) = brightfield_ossie::read(&text) {
+                for fold in brightfield_protocol::silver::fold_columns(&model, &resource) {
+                    let folded_fields = protocol_fields(&protocol, &fold.dataset);
+                    for field in &fold.fields {
+                        if let Some(record) = folded_fields.get(field) {
+                            fields
+                                .entry(format!("{}.{}", fold.column, field))
+                                .or_insert_with(|| record.clone());
+                        }
+                    }
+                }
+            }
+        }
         return Settled {
             given_labels: labels_of(&fields),
             already_cast: true,

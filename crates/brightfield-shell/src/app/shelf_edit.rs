@@ -501,9 +501,23 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
             BinOperand::Column(name) => {
                 out.insert(name.clone());
             }
-            BinOperand::Expression(sql) => sql_columns(sql, out),
+            BinOperand::Expression(sql) => {
+                if let Some(path) = brightfield_spec::transform::parse_struct_sql_path(sql) {
+                    out.insert(path.join("."));
+                } else {
+                    sql_columns(sql, out);
+                }
+            }
         },
-        SpecValue::Transform(computed) => columns_named(&computed.written, out),
+        SpecValue::Transform(computed) => {
+            if let Some((_, label)) = computed.as_struct_field() {
+                out.insert(label);
+            } else if let Some((_, _, label)) = computed.as_aggregate_struct_field() {
+                out.insert(label);
+            } else {
+                columns_named(&computed.written, out);
+            }
+        }
         SpecValue::Expression(node) => node.spans.iter().for_each(|span| sql_columns(span, out)),
         SpecValue::Array(items) => items.iter().for_each(|v| columns_named(v, out)),
         SpecValue::Object(map) => {

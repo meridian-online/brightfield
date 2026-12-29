@@ -86,8 +86,9 @@ pub use preview::{
     GEOMETRY_ALWAYS_XY_LINE, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
-    Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
-    ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
+    parse_struct_fields, quote_column_path, Bars, ColumnMoments, ColumnProfile, Distribution,
+    NumericRebin, ProfileOutcome, RebinScale, ScanTally, SourceProfile, StatementScans,
+    TemporalDistribution, TemporalQuantiles, TopValue,
 };
 pub use rows::{
     CellLiteral, DistinctValues, RegionReader, RowsView, TableInputColumn, TableInputPage,

@@ -728,6 +728,8 @@ fn profile_rows(
                 top_values: Vec::new(),
                 example: None,
                 moments: None,
+                struct_path: Vec::new(),
+                struct_fields: Vec::new(),
             })
         })
         .collect()

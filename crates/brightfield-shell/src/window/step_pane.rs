@@ -3662,6 +3662,8 @@ mod tests {
             temporal: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
 
         // Plain preview profiles (no FineType labels) plus a cast column (`casted_city` -> INTEGER).

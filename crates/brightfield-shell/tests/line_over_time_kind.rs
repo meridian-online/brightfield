@@ -30,6 +30,8 @@ fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
         moments: None,
         distinct_approximate: false,
         top_values: Vec::new(),
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     }
 }
 

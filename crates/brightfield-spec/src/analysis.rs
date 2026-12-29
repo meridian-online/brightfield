@@ -3549,12 +3549,31 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
         return false;
     };
-    let Some(ValueOrParamRef::Value(SpecValue::String(group_column))) = mark.options.get(group)
-    else {
-        return false;
+    enum GroupKey<'a> {
+        Column(&'a str),
+        Computed(&'a crate::transform::ComputedChannel),
+    }
+    let group_key = match mark.options.get(group) {
+        Some(ValueOrParamRef::Value(SpecValue::String(col))) => GroupKey::Column(col.as_str()),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
+            if computed.as_bin().is_none() && !computed.expr.aggregates() =>
+        {
+            GroupKey::Computed(computed)
+        }
+        _ => return false,
     };
     let facets = crate::layout::named_mark_facets(mark);
-    let is_grouped_col = |col: &str| col == group_column || facets.columns().contains(&col);
+    let matches_group_value = |val: &SpecValue| match (&group_key, val) {
+        (GroupKey::Column(g), SpecValue::String(col)) => {
+            col == g || facets.columns().contains(&col.as_str())
+        }
+        (GroupKey::Computed(g), SpecValue::Transform(other)) => other.expr == g.expr,
+        (GroupKey::Computed(g), SpecValue::Object(map)) => {
+            SpecValue::Object(map.clone()) == g.written
+        }
+        (_, SpecValue::String(col)) => facets.columns().contains(&col.as_str()),
+        _ => false,
+    };
     // `{sum: wind}` over the group `wind` is computed under a name of its own, so
     // it is read here as the map the spec wrote.
     let written = match mark.options.get(value) {
@@ -3562,18 +3581,18 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         Some(ValueOrParamRef::Value(value)) => Some(value),
         _ => None,
     };
-    let names_group = match written {
-        Some(SpecValue::String(col)) => is_grouped_col(col),
-        Some(SpecValue::Aggregate { func, column }) => {
-            *func != AggregateFunc::Count && column.as_deref().is_some_and(is_grouped_col)
+    let names_group = match (mark.options.get(value), written) {
+        (Some(ValueOrParamRef::Value(val)), _) if matches_group_value(val) => true,
+        (_, Some(SpecValue::Aggregate { func, column })) => {
+            *func != AggregateFunc::Count
+                && column
+                    .as_deref()
+                    .is_some_and(|col| matches_group_value(&SpecValue::String(col.to_string())))
         }
-        Some(SpecValue::Object(map)) if map.len() == 1 => {
+        (_, Some(SpecValue::Object(map))) if map.len() == 1 => {
             map.iter().next().is_some_and(|(k, v)| {
-                matches!(
-                    (AggregateFunc::from_wire(k), v),
-                    (Some(func), SpecValue::String(col))
-                        if func != AggregateFunc::Count && is_grouped_col(col)
-                )
+                AggregateFunc::from_wire(k)
+                    .is_some_and(|func| func != AggregateFunc::Count && matches_group_value(v))
             })
         }
         _ => false,
@@ -3591,8 +3610,9 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         .iter()
         .any(|key| match mark.options.get(*key) {
             None => false,
+            Some(ValueOrParamRef::Value(val)) if matches_group_value(val) => false,
             Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
-                s != group_column && (*key == "z" || !crate::vocab::is_colour_literal(s))
+                *key == "z" || !crate::vocab::is_colour_literal(s)
             }
             Some(_) => true,
         });
@@ -3607,8 +3627,17 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
                 {
                     false
                 }
-                Some(ValueOrParamRef::Value(SpecValue::String(s)))
-                    if mark.kind == MarkKind::Text && *key == "text" && s == group_column =>
+                Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
+                    if mark.kind == MarkKind::Text
+                        && *key == "text"
+                        && computed.expr.aggregates() =>
+                {
+                    false
+                }
+                Some(ValueOrParamRef::Value(val))
+                    if mark.kind == MarkKind::Text
+                        && *key == "text"
+                        && matches_group_value(val) =>
                 {
                     false
                 }

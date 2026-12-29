@@ -1161,7 +1161,14 @@ fn yaml_quoted(value: &str) -> String {
 /// *tile*, not the *column*, and [`tiles_in_plot_order`] answers it directly
 /// through [`build_facts`] rather than through [`facts_for`].
 pub(crate) fn facts(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
-    columns.iter().map(|p| facts_for(p, dashboard)).collect()
+    let mut out = Vec::with_capacity(columns.len());
+    for col in columns {
+        out.push(facts_for(col, dashboard));
+        for leaf in &col.struct_fields {
+            out.push(facts_for(leaf, dashboard));
+        }
+    }
+    out
 }
 
 /// One column's facts, at the **column** level: the facts of whichever tile
@@ -1535,6 +1542,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -1664,6 +1673,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let facts = facts_of_column(&profile);
         assert_eq!(facts.label, None);

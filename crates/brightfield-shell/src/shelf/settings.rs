@@ -31,7 +31,7 @@ use brightfield_workbench::channel::ShelfChannel;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{
-    axis_summary, column_of, holds_no_numbers, mark_cell_marks, marks_of, number_value,
+    axis_summary, column_name_of, holds_no_numbers, mark_cell_marks, marks_of, number_value,
     reads_selection, summary_word, NO_SUMMARY, SUMMARY_STEPS,
 };
 
@@ -1849,7 +1849,7 @@ fn mark_rows(plot: &PlotNode, layer: usize) -> Vec<SettingRow> {
         _ => None,
     };
     let dots = mark_option_is_consumed_by(kind.wire_name(), "r");
-    let size_left = if column_of(mark, "r").is_some() {
+    let size_left = if column_name_of(mark, "r").is_some() {
         SIZE_A_COLUMN
     } else {
         SIZE_THE_FILES

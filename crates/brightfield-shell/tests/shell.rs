@@ -119,6 +119,7 @@ mod filter_condition_edit;
 mod finetype_helper;
 mod first_launch_protocols_folder;
 mod fixed_domain;
+mod folded_struct_fields;
 mod four_square;
 mod front_door_open;
 mod gallery_start_navigation;

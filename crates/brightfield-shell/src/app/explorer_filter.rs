@@ -47,14 +47,40 @@ impl ChartDoc {
     /// keeps the fault for the window's banner. Returns whether the filter
     /// changed.
     pub fn toggle_explorer_value(&mut self, column: &str, value: Option<String>) -> bool {
-        self.change_explorer_filter(|filter| filter.toggle_value(column, value))
+        self.toggle_explorer_value_with_path(column, &[], value)
+    }
+
+    /// [`Self::toggle_explorer_value`] for a top-level column or struct leaf
+    /// field path.
+    pub fn toggle_explorer_value_with_path(
+        &mut self,
+        column: &str,
+        struct_path: &[String],
+        value: Option<String>,
+    ) -> bool {
+        self.change_explorer_filter(|filter| {
+            filter.toggle_value_with_path(column, struct_path, value);
+        })
     }
 
     /// Keep `range` as `column`'s brush in the explorer's filter, in place of
     /// any it held, and publish the result. Returns whether the filter
     /// changed.
     pub fn set_explorer_range(&mut self, column: &str, range: RangeFilter) -> bool {
-        self.change_explorer_filter(|filter| filter.set_range(column, range))
+        self.set_explorer_range_with_path(column, &[], range)
+    }
+
+    /// [`Self::set_explorer_range`] for a top-level column or struct leaf
+    /// field path.
+    pub fn set_explorer_range_with_path(
+        &mut self,
+        column: &str,
+        struct_path: &[String],
+        range: RangeFilter,
+    ) -> bool {
+        self.change_explorer_filter(|filter| {
+            filter.set_range_with_path(column, struct_path, range);
+        })
     }
 
     /// Let go of `column`'s filter in the explorer, and publish the result.

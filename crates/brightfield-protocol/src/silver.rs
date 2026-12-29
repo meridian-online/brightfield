@@ -3,7 +3,8 @@
 //! Each column the model labels is cast by the SQL its label carries, wrapped in `TRY(...)` so a
 //! value that does not cast becomes NULL and the table still builds. The raw value of every such
 //! failure is kept in a `<dataset>__failed` companion table, so nothing is lost by the cast. A
-//! dataset folded into another is joined onto it, its columns prefixed with its name.
+//! dataset folded into another is joined onto it as one `STRUCT` column named by its `fold_column`
+//! (or its dataset name when `fold_column` is absent), with its join keys left out.
 //!
 //! The contracts are FineType's, vendored at the tag the rest of the app stages FineType from (see
 //! `vendor/finetype/README.md`), so the cast and the classifier that chose the labels agree.
@@ -277,33 +278,71 @@ fn folds_of<'m>(model: &'m Model, host: &str) -> Vec<Fold<'m>> {
         .collect()
 }
 
-/// The names the columns of each fold take in the host's silver table, in `folds` order: the
-/// folded dataset's name, an underscore and the field's name, with the fold's key columns left
-/// out. A name that matches one already taken (compared without regard to case, as DuckDB does)
-/// takes a `_2`, `_3` suffix. Both [`silver_sql`] and [`failed_sql`] name columns by this.
-fn fold_names(host: &Dataset, folds: &[Fold]) -> Vec<Vec<(String, String)>> {
+/// One folded dataset's column shape in its host's silver table: the struct column name and the
+/// non-key fields packed inside it, in dataset field order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldColumn {
+    /// The folded dataset's name in the model.
+    pub dataset: String,
+    /// The `STRUCT` column name emitted on the host's silver table (deduped against lineage, host
+    /// fields, and earlier folds).
+    pub column: String,
+    /// The folded dataset's non-key field names packed into the struct. Empty when every field of
+    /// the folded dataset is part of the join key, in which case no struct column is projected.
+    pub fields: Vec<String>,
+}
+
+/// The `STRUCT` column name each fold takes in `host`'s silver table, in `folds` order: the folded
+/// dataset's `fold_column` when present and non-empty, otherwise its dataset name. A name that
+/// matches a lineage column, a host field, or an earlier fold's column (compared without regard to
+/// case, as DuckDB does) takes a `_2`, `_3` suffix. Both [`silver_sql`] and [`failed_sql`] name
+/// folded columns by this.
+fn fold_columns_for(host: &Dataset, folds: &[Fold]) -> Vec<FoldColumn> {
     let mut taken: HashSet<String> = LINEAGE.iter().map(|c| (*c).to_string()).collect();
     taken.extend(host.fields.iter().map(|f| f.name.to_lowercase()));
     folds
         .iter()
         .map(|fold| {
-            fold.dataset
+            let fields: Vec<String> = fold
+                .dataset
                 .fields
                 .iter()
                 .filter(|f| !fold.keys.contains(&f.name))
-                .map(|f| {
-                    let base = format!("{}_{}", fold.dataset.name, f.name);
-                    let mut name = base.clone();
-                    let mut suffix = 2;
-                    while !taken.insert(name.to_lowercase()) {
-                        name = format!("{base}_{suffix}");
-                        suffix += 1;
-                    }
-                    (f.name.clone(), name)
-                })
-                .collect()
+                .map(|f| f.name.clone())
+                .collect();
+            let base = fold
+                .dataset
+                .meta
+                .fold_column
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&fold.dataset.name);
+            let mut column = base.to_string();
+            if !fields.is_empty() {
+                let mut suffix = 2;
+                while !taken.insert(column.to_lowercase()) {
+                    column = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+            }
+            FoldColumn {
+                dataset: fold.dataset.name.clone(),
+                column,
+                fields,
+            }
         })
         .collect()
+}
+
+/// The `STRUCT` columns [`silver_sql`] emits on `dataset`'s silver table for datasets folded into
+/// it, in model order. Empty when `dataset` gets no silver table or has no joinable folds.
+#[must_use]
+pub fn fold_columns(model: &Model, dataset: &str) -> Vec<FoldColumn> {
+    let Some(d) = silver_dataset(model, dataset) else {
+        return Vec::new();
+    };
+    let folds = folds_of(model, dataset);
+    fold_columns_for(d, &folds)
 }
 
 /// The dataset `dataset` names, when it gets silver tables.
@@ -319,10 +358,12 @@ fn silver_dataset<'m>(model: &'m Model, dataset: &str) -> Option<&'m Dataset> {
 /// dataset that is excluded, folded into another, or not in the model.
 ///
 /// The table has the lineage columns, then each field's cast under its own name, then each
-/// dataset folded into this one, joined on the relationship between them with its cast columns
-/// named `<folded>_<column>` and its join key left out. A folded dataset is reduced to its first
-/// row (by source file and row) for each cast key before the join, so the table has a row for each
-/// row of the raw one; a name that would repeat a column already there takes a `_2`, `_3` suffix.
+/// dataset folded into this one, joined on the relationship between them as one `STRUCT` column
+/// named by `fold_column` (or the folded dataset's name when `fold_column` is absent) holding its
+/// non-key cast fields. Unmatched `LEFT JOIN` rows yield a `NULL` struct rather than a struct of
+/// nulls. A folded dataset is reduced to its first row (by source file and row) for each cast key
+/// before the join, so the table has a row for each row of the raw one; a struct column name that
+/// would repeat a column already there takes a `_2`, `_3` suffix.
 #[must_use]
 pub fn silver_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms) -> String {
     let Some(d) = silver_dataset(model, dataset) else {
@@ -334,10 +375,10 @@ pub fn silver_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms)
         source(d, transforms)
     )];
     let folds = folds_of(model, dataset);
-    let names = fold_names(d, &folds);
+    let fold_cols = fold_columns_for(d, &folds);
     let mut select = vec!["host.*".to_string()];
     let mut joins = Vec::new();
-    for (n, fold) in folds.iter().enumerate() {
+    for (n, (fold, info)) in folds.iter().zip(&fold_cols).enumerate() {
         let alias = format!("fold_{n}");
         let partition: Vec<String> = fold.keys.iter().map(|k| quoted(k)).collect();
         ctes.push(format!(
@@ -355,8 +396,21 @@ pub fn silver_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms)
             .map(|(h, f)| format!("host.{} = {alias}.{}", quoted(h), quoted(f)))
             .collect();
         joins.push(format!("LEFT JOIN {alias} ON {}", on.join(" AND ")));
-        for (field, name) in &names[n] {
-            select.push(format!("{alias}.{} AS {}", quoted(field), quoted(name)));
+        if !info.fields.is_empty() {
+            let entries: Vec<String> = info
+                .fields
+                .iter()
+                .map(|field| {
+                    let q = quoted(field);
+                    format!("{q} := {alias}.{q}")
+                })
+                .collect();
+            let first_key = quoted(&fold.keys[0]);
+            select.push(format!(
+                "CASE WHEN {alias}.{first_key} IS NOT NULL THEN struct_pack({}) END AS {}",
+                entries.join(", "),
+                quoted(&info.column)
+            ));
         }
     }
     format!(
@@ -399,7 +453,7 @@ fn failures(
 /// table. It holds one row per value that was present in a raw table and did not cast: the row's
 /// lineage columns, the `column` it was in and its raw `value`. The values of the datasets folded
 /// into this one are listed too, with the folded dataset's own lineage and the column named
-/// `<folded>_<column>`.
+/// `<fold_column>.<field>`.
 #[must_use]
 pub fn failed_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms) -> String {
     let Some(d) = silver_dataset(model, dataset) else {
@@ -409,16 +463,10 @@ pub fn failed_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms)
     let mut ctes = vec![format!("src AS ({})", source(d, transforms))];
     let mut parts = failures(d, "src", &|field| field.to_string(), transforms);
     let folds = folds_of(model, dataset);
-    let names = fold_names(d, &folds);
-    for (n, fold) in folds.iter().enumerate() {
+    let fold_cols = fold_columns_for(d, &folds);
+    for (n, (fold, info)) in folds.iter().zip(&fold_cols).enumerate() {
         let alias = format!("fold_src_{n}");
-        // A key column is not in the silver table, so it keeps the plain `<folded>_<field>`.
-        let name_of = |field: &str| {
-            names[n].iter().find(|(f, _)| f == field).map_or_else(
-                || format!("{}_{field}", fold.dataset.name),
-                |(_, name)| name.clone(),
-            )
-        };
+        let name_of = |field: &str| format!("{}.{field}", info.column);
         let found = failures(fold.dataset, &alias, &name_of, transforms);
         if !found.is_empty() {
             ctes.push(format!("{alias} AS ({})", source(fold.dataset, transforms)));

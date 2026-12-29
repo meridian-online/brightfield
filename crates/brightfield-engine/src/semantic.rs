@@ -240,6 +240,21 @@ pub trait TypeSource: Send + Sync {
     /// out of its SELECT.
     fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String>;
 
+    /// Like [`TypeSource::typing_expr`], for a struct leaf field read through
+    /// `sql_expr` (e.g. `"category"."name"`) with field header hint `header`.
+    ///
+    /// # Errors
+    ///
+    /// Names why the struct field cannot be typed by this source.
+    fn typing_expr_for_path(
+        &self,
+        _header: &str,
+        _sql_expr: &str,
+        _duckdb_type: &str,
+    ) -> Result<String, String> {
+        Err("struct field typing is not supported by this type source".to_string())
+    }
+
     /// Read back one cell produced by [`TypeSource::typing_expr`], classify it
     /// if the cell carried a sample, and check the values behind the resulting
     /// label.
@@ -272,6 +287,23 @@ pub trait TypeSource: Send + Sync {
         _ctx: TypingContext,
     ) -> SemanticType {
         self.read_and_check(conn, view, column, cell, row)
+    }
+
+    /// Like [`TypeSource::read_and_check_with_context`], for a struct leaf
+    /// field read through `sql_expr` with field header hint `header`.
+    #[allow(clippy::too_many_arguments)]
+    fn read_and_check_for_path(
+        &self,
+        _conn: &Connection,
+        _view: &str,
+        _header: &str,
+        _sql_expr: &str,
+        _duckdb_type: &str,
+        _cell: &dyn Array,
+        _row: usize,
+        _ctx: TypingContext,
+    ) -> SemanticType {
+        SemanticType::NotAsked
     }
 }
 
@@ -923,27 +955,33 @@ impl FinetypeBundle {
     /// bundle. The cap only means anything if it reaches the SQL.
     #[must_use]
     pub fn check_sql(view: &str, column: &str) -> String {
-        let v = crate::escape_ident(view);
         let c = crate::escape_ident(column);
+        Self::check_sql_expr(view, &format!("\"{c}\""))
+    }
+
+    /// [`Self::check_sql`] for an arbitrary column or struct-field SQL
+    /// expression (e.g. `"category"."name"`).
+    fn check_sql_expr(view: &str, col_sql: &str) -> String {
+        let v = crate::escape_ident(view);
         format!(
             "SELECT CAST(count(*) AS BIGINT), \
              CAST(count(*) FILTER (WHERE NOT v.valid) AS BIGINT), \
              min(v.message) FILTER (WHERE NOT v.valid) \
-             FROM (SELECT finetype_validate_text(CAST(\"{c}\" AS VARCHAR), ?::VARCHAR) AS v \
-             FROM \"{v}\" WHERE \"{c}\" IS NOT NULL LIMIT {}) s",
+             FROM (SELECT finetype_validate_text(CAST({col_sql} AS VARCHAR), ?::VARCHAR) AS v \
+             FROM \"{v}\" WHERE {col_sql} IS NOT NULL LIMIT {}) s",
             Self::CHECK_ROWS
         )
     }
 
-    /// Count how many of a column's first [`Self::CHECK_ROWS`] non-null values
-    /// fail `schema`.
-    fn count_failures(
+    /// Count how many of a column or struct field's first [`Self::CHECK_ROWS`]
+    /// non-null values fail `schema`.
+    fn count_failures_expr(
         conn: &Connection,
         view: &str,
-        column: &str,
+        col_sql: &str,
         schema: &str,
     ) -> Result<(u64, u64, Option<String>), String> {
-        let sql = Self::check_sql(view, column);
+        let sql = Self::check_sql_expr(view, col_sql);
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let batches: Vec<_> = stmt
             .query_arrow(duckdb::params![schema])
@@ -1440,18 +1478,17 @@ fn is_string_type(duckdb_type: &str) -> bool {
     matches!(base, "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR")
 }
 
-/// Filter predicate keeping only non-empty values of `column` for semantic
+/// Filter predicate keeping only non-empty values of `col_sql` for semantic
 /// sampling.
-fn sample_value_filter(column: &str, duckdb_type: &str) -> String {
-    let c = crate::escape_ident(column);
+fn sample_value_filter_expr(col_sql: &str, duckdb_type: &str) -> String {
     if is_string_type(duckdb_type) {
         // Skip empty or ASCII-whitespace-only strings so blanks do not
         // crowd out real values in the fixed-size sample.
         format!(
-            "\"{c}\" IS NOT NULL AND trim(\"{c}\", concat(' ', chr(9), chr(10), chr(13))) <> ''"
+            "{col_sql} IS NOT NULL AND trim({col_sql}, concat(' ', chr(9), chr(10), chr(13))) <> ''"
         )
     } else {
-        format!("\"{c}\" IS NOT NULL")
+        format!("{col_sql} IS NOT NULL")
     }
 }
 
@@ -1475,9 +1512,15 @@ impl FinetypeBundle {
     #[must_use]
     pub fn sample_sql(column: &str, duckdb_type: &str) -> String {
         let c = crate::escape_ident(column);
-        let filter = sample_value_filter(column, duckdb_type);
+        Self::sample_sql_expr(&format!("\"{c}\""), duckdb_type)
+    }
+
+    /// [`Self::sample_sql`] over a pre-quoted column or struct-field SQL
+    /// expression (e.g. `"category"."name"`).
+    fn sample_sql_expr(col_sql: &str, duckdb_type: &str) -> String {
+        let filter = sample_value_filter_expr(col_sql, duckdb_type);
         format!(
-            "{{'v': CAST(arg_min(\"{c}\", \"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
+            "{{'v': CAST(arg_min({col_sql}, \"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
              FILTER (WHERE {filter}) AS VARCHAR[]), \
              'k': CAST(coalesce(len(list_distinct(min(\"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
              FILTER (WHERE {filter}))), 0) AS BIGINT)}}"
@@ -1510,19 +1553,29 @@ impl FinetypeBundle {
     ///
     /// Samples from the first [`RESERVOIR_FALLBACK_LIMIT`] qualifying rows in
     /// scan order so view fallback latency stays bounded.
+    #[cfg(test)]
     fn repeatable_reservoir_sample(
         conn: &Connection,
         view: &str,
         column: &str,
         duckdb_type: &str,
     ) -> Result<Vec<String>, String> {
-        let v = crate::escape_ident(view);
         let c = crate::escape_ident(column);
-        let filter = sample_value_filter(column, duckdb_type);
+        Self::repeatable_reservoir_sample_expr(conn, view, &format!("\"{c}\""), duckdb_type)
+    }
+
+    fn repeatable_reservoir_sample_expr(
+        conn: &Connection,
+        view: &str,
+        col_sql: &str,
+        duckdb_type: &str,
+    ) -> Result<Vec<String>, String> {
+        let v = crate::escape_ident(view);
+        let filter = sample_value_filter_expr(col_sql, duckdb_type);
         let seed = SAMPLE_SEED & (i64::MAX as u64);
         let sql = format!(
-            "SELECT CAST(\"{c}\" AS VARCHAR) \
-             FROM (SELECT \"{c}\" FROM \"{v}\" WHERE {filter} LIMIT {RESERVOIR_FALLBACK_LIMIT}) \
+            "SELECT CAST(__bf_val AS VARCHAR) \
+             FROM (SELECT {col_sql} AS __bf_val FROM \"{v}\" WHERE {filter} LIMIT {RESERVOIR_FALLBACK_LIMIT}) \
              USING SAMPLE reservoir({SAMPLE_ROWS} ROWS) REPEATABLE ({seed})"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -1679,6 +1732,21 @@ impl TypeSource for FinetypeBundle {
         Ok(Self::sample_sql(column, duckdb_type))
     }
 
+    fn typing_expr_for_path(
+        &self,
+        _header: &str,
+        sql_expr: &str,
+        duckdb_type: &str,
+    ) -> Result<String, String> {
+        if is_nested_type(duckdb_type) {
+            return Err(format!(
+                "nested {duckdb_type} column — unnest, extract or to_json it before asking \
+                 what it means"
+            ));
+        }
+        Ok(Self::sample_sql_expr(sql_expr, duckdb_type))
+    }
+
     fn read_and_check(
         &self,
         conn: &Connection,
@@ -1708,6 +1776,30 @@ impl TypeSource for FinetypeBundle {
         row: usize,
         ctx: TypingContext,
     ) -> SemanticType {
+        let c = crate::escape_ident(column);
+        self.read_and_check_for_path(
+            conn,
+            view,
+            column,
+            &format!("\"{c}\""),
+            duckdb_type,
+            cell,
+            row,
+            ctx,
+        )
+    }
+
+    fn read_and_check_for_path(
+        &self,
+        conn: &Connection,
+        view: &str,
+        header: &str,
+        sql_expr: &str,
+        duckdb_type: &str,
+        cell: &dyn Array,
+        row: usize,
+        ctx: TypingContext,
+    ) -> SemanticType {
         let (mut samples, distinct_keys) = match read_sample_cell(cell, row) {
             Ok(pair) => pair,
             Err(reason) => return SemanticType::Unanswered { reason },
@@ -1722,13 +1814,13 @@ impl TypeSource for FinetypeBundle {
         // repeatable reservoir over the first RESERVOIR_FALLBACK_LIMIT
         // qualifying rows for this column.
         if Self::should_fallback_to_reservoir(samples.len(), distinct_keys, ctx) {
-            match Self::repeatable_reservoir_sample(conn, view, column, duckdb_type) {
+            match Self::repeatable_reservoir_sample_expr(conn, view, sql_expr, duckdb_type) {
                 Ok(reservoir) if !reservoir.is_empty() => samples = reservoir,
                 Ok(_) => return SemanticType::Unlabelled,
                 Err(reason) => return SemanticType::Unanswered { reason },
             }
         }
-        let (label, confidence) = match Self::classify_sample(conn, column, &samples) {
+        let (label, confidence) = match Self::classify_sample(conn, header, &samples) {
             Ok(Some(res)) => res,
             Ok(None) => return SemanticType::Unlabelled,
             Err(reason) => return SemanticType::Unanswered { reason },
@@ -1749,7 +1841,7 @@ impl TypeSource for FinetypeBundle {
                 check,
             };
         };
-        match FinetypeBundle::count_failures(conn, view, column, schema) {
+        match FinetypeBundle::count_failures_expr(conn, view, sql_expr, schema) {
             Err(reason) => SemanticType::Unanswered { reason },
             Ok((checked, failed, first_failure)) => {
                 FinetypeBundle::verdict(label, confidence, checked, failed, first_failure)

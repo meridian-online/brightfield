@@ -326,6 +326,87 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
     serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
 }
 
+/// [`rebind_source`], also rewriting any mark channel or `bin:` operand that
+/// names a struct leaf field from `columns` into Mosaic's native
+/// `{ sql: '"struct"."field"', label: "struct.field" }` form.
+///
+/// # Errors
+///
+/// As [`rebind_source`].
+pub fn rebind_source_for_columns(
+    spec: &str,
+    table: &str,
+    columns: &[ColumnProfile],
+) -> Result<String, String> {
+    use serde_yaml::{Mapping, Value};
+
+    let bound = rebind_source(spec, table)?;
+    let expanded = ColumnProfile::expand_struct_fields(columns);
+    let struct_map: std::collections::BTreeMap<&str, String> = expanded
+        .iter()
+        .filter(|c| c.is_struct_field())
+        .map(|c| (c.name.as_str(), c.sql_expr()))
+        .collect();
+    if struct_map.is_empty() {
+        return Ok(bound);
+    }
+
+    fn rewrite_channels(value: &mut Value, map: &std::collections::BTreeMap<&str, String>) {
+        const CHANNELS: &[&str] = &["x", "y", "fill", "stroke", "z", "r", "text", "fx", "fy"];
+        match value {
+            Value::Mapping(m) => {
+                let is_mark = m.contains_key(Value::String("mark".to_string()));
+                for (k, v) in m.iter_mut() {
+                    if is_mark && k.as_str().is_some_and(|name| CHANNELS.contains(&name)) {
+                        match v {
+                            Value::String(name) => {
+                                if let Some(sql) = map.get(name.as_str()) {
+                                    let mut obj = Mapping::new();
+                                    obj.insert(
+                                        Value::String("sql".to_string()),
+                                        Value::String(sql.clone()),
+                                    );
+                                    obj.insert(
+                                        Value::String("label".to_string()),
+                                        Value::String(name.clone()),
+                                    );
+                                    *v = Value::Mapping(obj);
+                                }
+                            }
+                            Value::Mapping(inner) => {
+                                if let Some(Value::String(name)) =
+                                    inner.get(Value::String("bin".to_string()))
+                                {
+                                    if let Some(sql) = map.get(name.as_str()) {
+                                        let mut sql_obj = Mapping::new();
+                                        sql_obj.insert(
+                                            Value::String("sql".to_string()),
+                                            Value::String(sql.clone()),
+                                        );
+                                        inner.insert(
+                                            Value::String("bin".to_string()),
+                                            Value::Mapping(sql_obj),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        rewrite_channels(v, map);
+                    }
+                }
+            }
+            Value::Sequence(items) => items.iter_mut().for_each(|v| rewrite_channels(v, map)),
+            _ => {}
+        }
+    }
+
+    let mut doc: Value = serde_yaml::from_str(&bound).map_err(|e| format!("not YAML: {e}"))?;
+    rewrite_channels(&mut doc, &struct_map);
+    serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
+}
+
 /// A numeric column's distribution, **ghosted**: the unfiltered total behind
 /// the filtered subset.
 ///
@@ -1225,6 +1306,8 @@ fn ranked_category_bars() -> ChartKind<String> {
 /// - everything else is a category.
 #[must_use]
 pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
+    let expanded = ColumnProfile::expand_struct_fields(columns);
+    let columns = expanded.as_slice();
     let usable = || {
         columns
             .iter()
@@ -1419,6 +1502,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

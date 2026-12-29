@@ -547,7 +547,7 @@ impl ColumnBandFacts {
     #[must_use]
     pub fn narrowed(&self, profiles: &[brightfield_engine::ColumnProfile]) -> Self {
         let mut narrowed = self.clone();
-        for profile in profiles {
+        let mut update = |profile: &brightfield_engine::ColumnProfile| {
             if let Some(facts) = narrowed.by_name.get_mut(&profile.name) {
                 let had = facts.rows.saturating_sub(facts.nulls);
                 facts.invalid = invalid_share_of(facts.invalid, had, profile.non_null);
@@ -560,6 +560,12 @@ impl ColumnBandFacts {
                 facts.distinct_approximate = profile.distinct_approximate;
                 facts.top_values.clone_from(&profile.top_values);
                 facts.temporal.clone_from(&profile.temporal);
+            }
+        };
+        for profile in profiles {
+            update(profile);
+            for leaf in &profile.struct_fields {
+                update(leaf);
             }
         }
         narrowed
@@ -1898,6 +1904,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let narrowed = band.narrowed(&[profile(800)]);
         let kept = narrowed.by_name.get("n").expect("the column");

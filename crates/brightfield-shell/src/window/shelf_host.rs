@@ -647,19 +647,20 @@ fn profile_layer_file(
 }
 
 /// Convert a layer table's column profiles into shelf [`ListColumn`] entries,
-/// excluding internal staging lineage metadata columns.
+/// expanding profiled `STRUCT` columns into their leaf fields and excluding
+/// internal staging lineage metadata columns.
 fn list_columns_from_profiles(profiles: &[brightfield_engine::ColumnProfile]) -> Vec<ListColumn> {
-    profiles
-        .iter()
+    brightfield_engine::ColumnProfile::expand_struct_fields(profiles)
+        .into_iter()
         .filter(|p| {
             !brightfield_ossie::LINEAGE
                 .iter()
                 .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
         })
         .map(|p| ListColumn {
-            name: p.name.clone(),
-            kind: p.type_name.clone(),
-            moments: p.moments.clone(),
+            name: p.name,
+            kind: p.type_name,
+            moments: p.moments,
         })
         .collect()
 }
@@ -814,20 +815,32 @@ impl MeridianApp {
         let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
         if self.reads_held_table(layer_table) {
             let held = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-            return (held.to_vec(), true);
+            return (
+                brightfield_engine::ColumnProfile::expand_struct_fields(held),
+                true,
+            );
         }
         if let Some(table_name) = layer_table.map(str::to_owned) {
             if let Some(profiles) = self.charts.doc.layer_table_profiles(&table_name) {
-                return (profiles.to_vec(), false);
+                return (
+                    brightfield_engine::ColumnProfile::expand_struct_fields(profiles),
+                    false,
+                );
             }
             if let Some(source) = self.protocol.doc.model.source() {
                 if source.name.eq_ignore_ascii_case(&table_name) {
-                    return (source.profiles.clone(), false);
+                    return (
+                        brightfield_engine::ColumnProfile::expand_struct_fields(&source.profiles),
+                        false,
+                    );
                 }
             }
         }
         let held = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-        (held.to_vec(), true)
+        (
+            brightfield_engine::ColumnProfile::expand_struct_fields(held),
+            true,
+        )
     }
 
     /// Rebind the shelf to a keep that landed after its page loaded on a
@@ -2019,6 +2032,8 @@ mod tests {
             temporal: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
