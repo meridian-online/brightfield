@@ -2617,6 +2617,43 @@ height: 300
         "saved unpivoted chart marks must stay fault-free under north > 12: {:?}",
         win.app.chart_doc().composed.mark_faults
     );
+    let grid_contributor = brightfield_spec::analysis::ComponentPath(
+        brightfield_shell::app::GRID_CONTRIBUTOR.to_string(),
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .held_clause("sel", &grid_contributor)
+            .is_none(),
+        "dropped-column filter north > 12 must not be published into $sel"
+    );
+
+    // 4. A grid filter on the retained column `day` still publishes into `$sel`
+    //    on the saved unpivoted chart with no faults.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("day >= DATE '2026-01-02'".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "retained-column filter on day must not fault saved unpivoted chart: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc().composed.mark_faults.is_empty(),
+        "retained-column filter on day must leave marks fault-free: {:?}",
+        win.app.chart_doc().composed.mark_faults
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .held_clause("sel", &grid_contributor)
+            .is_some(),
+        "retained-column filter on day must publish into $sel"
+    );
 }
 
 /// Running a waiting step on a generated dashboard without saving

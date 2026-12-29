@@ -920,10 +920,9 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        if let Some(dir) = shown.snapshot_dir {
-            self.kept_step_dirs.push(dir);
-        }
+        let snapshot_dir = shown.snapshot_dir;
         self.put_back(shown.kept, shown.kept_drags);
+        drop(snapshot_dir);
         true
     }
 
@@ -1371,5 +1370,40 @@ vconcat:
                 "snapshot_dir must be returned to keep temp Parquet alive"
             );
         }
+
+        // 4. Previewing a version backed by a run-table snapshot via
+        //    `show_version` and calling `return_to_now` drops the temporary
+        //    snapshot directory instead of keeping it in `kept_step_dirs`.
+        const BASE_SPEC: &str = "data:\n  base:\n    - { x: 1, y: 2 }\nplot:\n  - mark: dot\n    data: { from: base }\n    x: x\n    y: y\n";
+        let mut live =
+            crate::pipeline::LiveDashboard::load_str(BASE_SPEC, None).expect("initial live");
+        let composed = live.present().expect("initial present");
+        let mut doc = super::ChartDoc::empty();
+        doc.open(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_file);
+        assert!(doc.show_version(
+            "v_snap",
+            std::time::SystemTime::UNIX_EPOCH,
+            brightfield_protocol::chart_history::HistoryKind::Save,
+            safe_yaml,
+        ));
+        let snap_path = doc
+            .version_shown
+            .as_ref()
+            .and_then(|s| s.snapshot_dir.as_ref())
+            .map(|d| d.path().to_path_buf())
+            .expect("preview should hold snapshot_dir");
+        assert!(snap_path.is_dir(), "snapshot dir exists during preview");
+        assert!(doc.kept_step_dirs.is_empty());
+        assert!(doc.return_to_now());
+        assert!(
+            doc.kept_step_dirs.is_empty(),
+            "return_to_now must not push preview snapshot_dir into kept_step_dirs"
+        );
+        assert!(
+            !snap_path.exists(),
+            "return_to_now must drop and remove preview snapshot_dir"
+        );
     }
 }
