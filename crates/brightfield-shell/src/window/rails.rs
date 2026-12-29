@@ -318,7 +318,7 @@ pub(super) fn draw_inspector_sections(
     );
     outer.shrink_clip_rect(body);
     let subject = brightfield_workbench::Subject::new(
-        "Inspector",
+        super::explorer_rail::DETAILS_TAB,
         brightfield_workbench::Icon("info-panel"),
         brightfield_keys::BindingContext::Workspace,
     );

@@ -106,16 +106,26 @@ fn compact_band_reads_title_and_icon_by_text() {
     let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 220.0, Mode::Light);
     assert_eq!(drawn.title.as_deref(), Some(title));
     assert!(
-        texts.iter().any(|t| t == title),
-        "the band painted no galley reading {title:?}; it painted {texts:?}"
+        drawn.hover_text.contains(title),
+        "the band's hover tooltip must name {title:?}; got {:?}",
+        drawn.hover_text
+    );
+    assert!(
+        !texts.iter().any(|t| t == title),
+        "the compact band keeps the FineType title on hover rather than at rest; it painted {texts:?}"
     );
     // The catalogue's icon leads the cell, in place of the `user` icon the
     // label's family would otherwise give it.
     assert_eq!(drawn.glyph, "mail");
+    assert!(
+        drawn.missing_mark.is_some(),
+        "a column with missing values draws an amber mark at rest"
+    );
 
     // An unlabelled column names no type.
     let (plain, texts) = draw(&facts("note", None), 220.0, Mode::Light);
     assert_eq!(plain.title, None);
+    assert!(!plain.hover_text.contains(title));
     assert!(!texts.iter().any(|t| t == title));
 }
 
@@ -129,84 +139,61 @@ fn a_label_the_catalogue_names_no_icon_for_takes_its_family_icon() {
     let (drawn, texts) = draw(&facts("sender", Some(FULL_NAME)), 220.0, Mode::Light);
     assert_eq!(drawn.glyph, "user");
     assert_eq!(drawn.icon, None);
-    // The title has a row of its own under the name and the validity band,
-    // starting at the cell's leading inset, the same edge the icon leads from.
-    let rect = drawn.title_rect.expect("the title was drawn");
+    assert!(drawn.title_rect.is_none());
     assert!(
-        (rect.left() - (drawn.cell.left() + spacing::SPACE_4)).abs() < 0.5,
-        "title starts at {} where the leading inset is {}",
-        rect.left(),
-        drawn.cell.left() + spacing::SPACE_4
+        drawn.hover_text.contains("Full Name"),
+        "the family-icon column carries its catalogue title on hover: {:?}",
+        drawn.hover_text
     );
     assert!(
-        rect.top() >= drawn.validity.bottom(),
-        "the title row sits under the validity band"
+        texts.iter().any(|t| t == "sender"),
+        "the name is drawn at rest: {texts:?}"
     );
-    let name_and_title = texts
-        .iter()
-        .filter(|t| *t == "sender" || *t == "Full Name")
-        .count();
-    assert_eq!(name_and_title, 2);
+    assert!(
+        drawn.missing_mark.is_some(),
+        "missing values show the amber mark at rest"
+    );
 }
 
-/// A dashboard's grid pane draws its columns near their floor. The title once
-/// had to fit beside the name there and gave way, leaving the icon alone to
-/// name the type; on its own row it is drawn in a narrow column too, cut short
-/// with an ellipsis rather than left out, and the name stays whole.
 #[test]
 fn a_narrow_column_still_names_its_type_by_title() {
-    let (wide, texts) = draw(&facts("reply_to", Some(EMAIL)), 220.0, Mode::Light);
-    assert!(texts.iter().any(|t| t == "Email Address"));
-    let whole = wide.title_rect.expect("the wide column drew its title");
-
-    let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 78.0, Mode::Light);
+    let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 96.0, Mode::Light);
     assert_eq!(drawn.title.as_deref(), Some("Email Address"));
+    assert_eq!(drawn.glyph, "mail");
     assert!(texts.iter().any(|t| t == "reply_to"), "the name is whole");
-    let rect = drawn.title_rect.expect("the narrow column drew its title");
     assert!(
-        rect.right() <= drawn.cell.right() - spacing::SPACE_4 + 0.5,
-        "the title stays inside the cell's trailing inset"
+        drawn.hover_text.contains("Email Address") && drawn.hover_text.contains("missing"),
+        "the hover tooltip carries both the title and missing count: {:?}",
+        drawn.hover_text
     );
+    let dot = drawn.missing_mark.expect("the amber mark was drawn");
     assert!(
-        rect.width() < whole.width() && rect.width() > 0.0,
-        "the title was cut short, {} points of its whole {}",
-        rect.width(),
-        whole.width()
-    );
-    assert!(
-        texts
-            .iter()
-            .any(|t| t.starts_with('E') && t.ends_with('\u{2026}')),
-        "the title was cut short with an ellipsis; the band painted {texts:?}"
+        dot.right() <= drawn.cell.right() - spacing::SPACE_2 + 0.5,
+        "the amber mark stays inside the cell's trailing inset"
     );
 }
 
-/// **The width a column claims covers its title**, so a dashboard's columns
-/// are sized to name their type whole rather than elide it by default.
+/// **The compact band claims width for the amber missing-value mark** when a
+/// column has missing or invalid rows, without widening columns for hover-only
+/// FineType titles.
 #[test]
 fn the_width_a_compact_column_claims_covers_its_title() {
     let frame = column_header_frame(GridDensity::Compact, Mode::Light);
-    let titled = facts("id", Some(EMAIL));
-    let mut untitled = titled.clone();
-    untitled.title = None;
+    let with_missing = facts("id", Some(EMAIL));
+    let mut clean = with_missing.clone();
+    clean.nulls = 0;
     let ctx = egui::Context::default();
     let mut widths = None;
     let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
         widths = Some((
-            band_content_width(ui.painter(), &titled, &frame),
-            band_content_width(ui.painter(), &untitled, &frame),
+            band_content_width(ui.painter(), &with_missing, &frame),
+            band_content_width(ui.painter(), &clean, &frame),
         ));
     });
     let (with, without) = widths.expect("measured");
     assert!(
         with > without,
-        "the title widens the claim: {with} with it, {without} without"
-    );
-    // At the width it claims, the column draws its title whole.
-    let (_, texts) = draw(&titled, with, Mode::Light);
-    assert!(
-        texts.iter().any(|t| t == "Email Address"),
-        "at its claimed {with} points the band painted {texts:?}"
+        "the amber missing mark widens the claim: {with} with it, {without} without"
     );
 }
 

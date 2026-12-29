@@ -263,13 +263,10 @@ fn the_model_holds_the_canvas_as_a_place_of_its_own() {
     use brightfield_shell::spine::ModelPlace;
     let mut win = scenes::own_files();
     assert!(win.app.model_pane().is_some() && !win.app.is_model_behind_grid());
-    let labels: Vec<String> = win
-        .app
-        .places_drawn()
-        .iter()
-        .map(|p| p.label.clone())
-        .collect();
-    assert_eq!(labels, ["Protocol \u{b7} Model"]);
+    assert!(
+        win.app.places_drawn().is_empty(),
+        "a lone open place stays hidden above the spine until a second place opens"
+    );
     for verb in [NEXT_PLACE, PREV_PLACE, CLOSE_PLACE] {
         assert_eq!(
             win.app.availability_of(verb),

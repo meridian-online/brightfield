@@ -366,7 +366,7 @@ fn keep_brush_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
     Some(StatusEntry {
         id: KEEP_BRUSH_STATUS_ID,
         side: StatusSide::Leading,
-        text: "Keep as filter".to_owned(),
+        text: "Keep as a step".to_owned(),
         tone: Tone::Accent,
         hide: HideAffordance::Verb(Verb::new(KEEP_SELECTION_AS_FILTER)),
     })

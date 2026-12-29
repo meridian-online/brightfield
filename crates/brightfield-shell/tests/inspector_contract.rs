@@ -201,13 +201,13 @@ fn the_inspector_rail_draws_one_pane_on_its_inspector_tab() {
     let (app, _ctx) = settled_open();
     assert_eq!(
         app.rail_pane_title(INSPECTOR_RAIL).as_deref(),
-        Some("Inspector")
+        Some("Details")
     );
     assert_eq!(
         app.right_rail_tab(),
         brightfield_shell::window::RightRailTab::Inspector
     );
-    assert_eq!(app.right_rail_labels()[1], "Inspector");
+    assert_eq!(app.right_rail_labels()[1], "Details");
     assert!(app.right_rail_labels()[0].starts_with("Columns"));
     assert!(
         !app.inspector_sections().is_empty(),

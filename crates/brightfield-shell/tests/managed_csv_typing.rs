@@ -332,7 +332,7 @@ fn opening_a_csv_populates_semantic_column_types_and_surfaces_failed_cast_rows()
     let inspector_tab = app
         .named_controls()
         .iter()
-        .find(|c| c.name == "Inspector")
+        .find(|c| c.name == "Details")
         .map(|c| c.rect.center())
         .expect("right rail exposes the Inspector tab");
     let click = |pressed| egui::Event::PointerButton {

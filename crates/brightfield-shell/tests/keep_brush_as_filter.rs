@@ -612,7 +612,7 @@ fn shift_w_with_no_selection_refuses_cleanly_without_opening_where() {
     assert_eq!(
         win.app.availability_of(KEEP_SELECTION_AS_FILTER),
         Some(Availability::Missing(
-            "Keep as filter needs a selection. Drag across the chart to select part of it first."
+            "Keep as a step needs a selection. Drag across the chart to select part of it first."
                 .to_owned()
         ))
     );

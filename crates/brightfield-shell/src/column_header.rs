@@ -159,48 +159,37 @@ const VALIDITY_ROW: f32 = 12.0;
 /// rather than a bar chart, so it reads as one line at any cell width.
 const VALIDITY_BAND: f32 = 3.0;
 
-/// The row carrying the type: the finetype leaf and the storage type at the
-/// full density, the leaf's catalogue title at the compact one.
-///
-/// The compact density gives the title a row of its own rather than the room
-/// left beside the name: a dashboard's grid pane draws its columns near their
-/// floor, where a title that had to fit beside the name gave way in nearly
-/// every column and left the icon naming the type alone. A taller band is the
-/// price of naming the type in every column.
+/// The row carrying the type at the full density: the finetype leaf and the
+/// storage type. At the compact density, the catalogue title and storage type
+/// move to the hover tooltip rather than taking a row of their own.
 const TYPES_ROW: f32 = 13.0;
 
-/// The row the rug is drawn in, at the compact density.
-const RUG_ROW: f32 = 12.0;
+/// The row the bar distribution is drawn in at the compact density.
+const COMPACT_PLOT_ROW: f32 = 26.0;
 
-/// How tall the rug is inside that row.
+/// Radius of the amber dot shown at rest in a compact column header when the
+/// column has missing or invalid values.
+const AMBER_DOT_RADIUS: f32 = 2.5;
+
+/// Horizontal room reserved at the trailing edge of the compact name row when
+/// the amber missing/invalid mark is drawn.
+const AMBER_DOT_SLOT: f32 = 10.0;
+
+/// How tall a rug or category bar strip is.
 const RUG_HEIGHT: f32 = 8.0;
 
 /// The row the bar distribution is drawn in, at the full density. It fills its
 /// row, with the rule under it drawn on the row's own bottom edge.
 const DISTRIBUTION_ROW: f32 = 28.0;
 
-/// The row carrying the minimum and the maximum, at each density.
-///
-/// The full density's is the frame's own 11. The compact density's is 9: the
-/// frame paints the compact range with no increment at all, so the rows the
-/// original contract ratified sum to 48 against its constant of 57, and the
-/// nine points that constant implies are this row. See the pull request for
-/// the fork. That 57 was the compact total before this file's distinct row
-/// existed; [`DISTINCT_ROW`] is what moved it to 70, and the compact
-/// density's own [`TYPES_ROW`] to 83.
+/// The row carrying the minimum and the maximum (or categorical/distinct
+/// summary at the compact density).
 const RANGE_ROW_FULL: f32 = 11.0;
-const RANGE_ROW_COMPACT: f32 = 9.0;
+const RANGE_ROW_COMPACT: f32 = 14.0;
 
 /// One caption row — *mean* and *nulls*, *median* and *sd*, *n distinct* — at
 /// the full density.
 const CAPTION_ROW: f32 = 13.0;
-
-/// The row carrying the distinct count, at the compact density's own row
-/// below the range. Sized the same as [`CAPTION_ROW`] because it is the same
-/// face at the same padding, drawn solo rather than paired the way the full
-/// density's rows are — the width a compact column has at its floor is not
-/// wide enough to set two captions side by side without them colliding.
-const DISTINCT_ROW: f32 = 13.0;
 
 /// How many of them the full density stacks.
 const CAPTION_ROWS: usize = 3;
@@ -354,26 +343,25 @@ impl ColumnHeaderFrame {
     /// the inset above the first and below the last.
     #[must_use]
     pub fn extent(&self) -> f32 {
-        let stacked = NAME_ROW
-            + VALIDITY_ROW
-            + TYPES_ROW
-            + self.plot_row()
-            + self.range_row()
-            + if self.density.is_full() {
-                CAPTION_ROWS as f32 * CAPTION_ROW
-            } else {
-                DISTINCT_ROW
-            };
+        let stacked = if self.density.is_full() {
+            NAME_ROW
+                + VALIDITY_ROW
+                + TYPES_ROW
+                + self.plot_row()
+                + self.range_row()
+                + CAPTION_ROWS as f32 * CAPTION_ROW
+        } else {
+            NAME_ROW + self.plot_row() + self.range_row()
+        };
         2.0f32.mul_add(INSET_Y, stacked)
     }
 
-    /// The row the picture of the distribution is drawn in: the rug's at the
-    /// compact density, the bar chart's at the full one.
+    /// The row the picture of the distribution is drawn in.
     #[must_use]
     pub const fn plot_row(&self) -> f32 {
         match self.density {
             GridDensity::Full => DISTRIBUTION_ROW,
-            GridDensity::Compact => RUG_ROW,
+            GridDensity::Compact => COMPACT_PLOT_ROW,
         }
     }
 
@@ -607,7 +595,9 @@ pub struct BandParts {
     /// The column's type: its leaf and storage type, else its title, else its
     /// glyph. `None` for a column that drew no such thing.
     pub kind: Option<egui::Rect>,
-    /// The validity band with its share of valid values.
+    /// The validity band with its share of valid values at the full density, or
+    /// the amber missing/invalid dot at the compact density (`egui::Rect::NOTHING`
+    /// when a compact column has neither missing nor invalid values).
     pub missing: egui::Rect,
 }
 
@@ -664,10 +654,11 @@ pub struct ColumnBandDrawn {
     /// The density this cell drew at.
     pub density: GridDensity,
     /// The catalogue title naming the column's type, at the compact density,
-    /// when the catalogue had one. Drawn on a row of its own under the
-    /// validity band, elided when the column is narrower than it.
+    /// when the catalogue had one. Carried on [`Self::hover_text`] rather than
+    /// painted on a row of its own, so [`Self::title_rect`] stays `None`.
     pub title: Option<String>,
-    /// Where [`Self::title`] was painted.
+    /// Where [`Self::title`] was painted, if it was drawn in its own row
+    /// (`None` at the compact density, where [`Self::hover_text`] carries it).
     pub title_rect: Option<egui::Rect>,
     /// Legacy field kept empty because the catalogue icon is now drawn as the
     /// leading [`Self::glyph`] rather than separately before [`Self::title`].
@@ -691,7 +682,14 @@ pub struct ColumnBandDrawn {
     pub segments: [egui::Rect; 3],
     /// The count at its trailing end.
     pub count_text: String,
-    /// The rug's rect, at the compact density.
+    /// Amber dot painted in the compact header when the column has missing or
+    /// invalid values (`None` when neither count is positive or at full
+    /// density).
+    pub missing_mark: Option<egui::Rect>,
+    /// Hover tooltip text carrying the column's FineType label/title, storage
+    /// type, valid share, and distinct count.
+    pub hover_text: String,
+    /// The rug's rect, when a rug was painted.
     pub rug: Option<egui::Rect>,
     /// One alpha per rug column, in the order they were painted.
     pub rug_alphas: Vec<f32>,
@@ -716,13 +714,14 @@ pub struct ColumnBandDrawn {
     /// question instead: is the leaf's own string among the text painted at
     /// its own end of the row, independent of what the other end drew.
     pub type_rects: Option<(egui::Rect, egui::Rect)>,
-    /// One rect per bar of the distribution, at the full density: the distinct
-    /// count of them where that is at most
-    /// [`VALUE_BAR_LIMIT`](brightfield_engine::profile::VALUE_BAR_LIMIT), and
-    /// [`DISPLAY_BINS`](brightfield_engine::profile::DISPLAY_BINS) otherwise. A
-    /// bin holding no row is a zero-height rect and is still here, so the count
-    /// is the shape of the distribution rather than a count of what happened
-    /// to be non-empty.
+    /// One rect per bar of the distribution, at both the compact and full
+    /// densities: for numeric columns, the distinct count where that is at most
+    /// [`VALUE_BAR_LIMIT`](brightfield_engine::profile::VALUE_BAR_LIMIT) and
+    /// [`DISPLAY_BINS`](brightfield_engine::profile::DISPLAY_BINS) otherwise;
+    /// for temporal columns, one rect per temporal distribution bin. A bin
+    /// holding no row is a zero-height rect and is still here, so the count is
+    /// the shape of the distribution rather than a count of what happened to be
+    /// non-empty.
     pub bars: Vec<egui::Rect>,
     /// The statistics rows, at the full density.
     pub stats: Option<BandStats>,
@@ -736,17 +735,16 @@ pub struct ColumnBandDrawn {
     /// is what notices — the distinct row was that block, and nothing could
     /// have failed for it.
     pub stacked: f32,
-    /// The distinct count, at the compact density's own row. `None` for a
-    /// column with no moments, and `None` at the full density too, whose
-    /// [`Self::stats`] carries the same number on its own `distinct` field
-    /// instead.
+    /// The distinct count carried by the compact density's summary row for a
+    /// column without a min..max range (categorical, text, boolean, or constant
+    /// columns). `None` when the range row is drawn, and `None` at the full
+    /// density too, whose [`Self::stats`] carries the same number on its own
+    /// `distinct` field instead.
     pub distinct: Option<u64>,
     /// The text [`Self::distinct`] was painted as.
     pub distinct_text: Option<String>,
-    /// Where [`Self::distinct_text`] was painted — the compact density's own
-    /// row, below the range and never over the rug, which
-    /// `the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug`
-    /// holds. `None` under the same conditions as [`Self::distinct`].
+    /// Where [`Self::distinct_text`] was painted in the compact density's
+    /// summary row. `None` under the same conditions as [`Self::distinct`].
     pub distinct_rect: Option<egui::Rect>,
 }
 
@@ -928,23 +926,62 @@ pub fn validity_segments(
 // The paint.
 // ---------------------------------------------------------------------------
 
+/// Hover tooltip for a column header: FineType title and label (when known),
+/// storage type, share of valid values (with missing and invalid counts when
+/// non-zero), and distinct count.
+#[must_use]
+pub fn header_tooltip(facts: &ColumnFacts) -> String {
+    let type_line = match (facts.title.as_deref(), facts.label.as_deref()) {
+        (Some(title), Some(label)) => format!("{title} ({label}), {}", facts.storage),
+        (None, Some(label)) => format!("{label}, {}", facts.storage),
+        _ => facts.storage.clone(),
+    };
+    let missing = facts.nulls;
+    let invalid = facts.invalid.min(facts.rows.saturating_sub(missing));
+    let valid = facts.rows.saturating_sub(invalid).saturating_sub(missing);
+    let share = crate::receipt::share_text(valid, facts.rows);
+    let mut detail = format!("{share} valid");
+    match (missing, invalid) {
+        (0, 0) => {}
+        (m, 0) => detail.push_str(&format!(" ({} missing)", thousands(m))),
+        (0, inv) => detail.push_str(&format!(" ({} invalid)", thousands(inv))),
+        (m, inv) => {
+            detail.push_str(&format!(
+                " ({} missing, {} invalid)",
+                thousands(m),
+                thousands(inv)
+            ));
+        }
+    }
+    let non_null = facts.rows.saturating_sub(facts.nulls);
+    let distinct = facts
+        .moments
+        .as_ref()
+        .map_or(facts.distinct, |m| m.distinct)
+        .min(non_null);
+    if distinct > 0 {
+        let tilde = if facts.moments.is_none() && facts.distinct_approximate {
+            "~"
+        } else {
+            ""
+        };
+        detail.push_str(&format!(", {tilde}{} distinct", thousands(distinct)));
+    }
+    format!("{}\n{type_line}\n{detail}", facts.column)
+}
+
 /// How wide one cell's band content wants to be, before the density's floor
 /// and the cells beneath it are considered.
 ///
 /// The header's own claim on the column's width: the glyph and the name on one
-/// row, at the full density the leaf and the storage type on another, and at
-/// the compact density the catalogue title (up to `RANGE_CLAIM_MAX`, past
-/// which it elides) and the distinct count, each on a row of its own.
+/// row (plus the amber missing-value dot at the compact density when missing or
+/// invalid values are present), and at the full density the leaf and storage
+/// type.
 ///
 /// **A row that can be wider than the name has to be in this sum**, or the
-/// column is sized for a header it does not have —
-/// `the_width_a_column_claims_covers_its_distinct_row` is what holds that for
-/// the row it was missing. The distinct row was not in it:
-/// `1,234,567 distinct` lays out at 97 points against the 80 of content a
-/// column at the compact floor has, so a seven-figure count ran into the
-/// column beside it. It is the row here with no way to give way — the
-/// two-ended rows elide through [`text_ink::row_ends`] when the column is
-/// narrow, and a lone left-aligned label just keeps going.
+/// column is sized for a header it does not have. The two-ended rows elide
+/// through [`text_ink::row_ends`] when the column is narrow, while a lone
+/// left-aligned label runs past the cell edge if unmeasured.
 #[must_use]
 pub fn band_content_width(
     painter: &egui::Painter,
@@ -961,31 +998,21 @@ pub fn band_content_width(
                 .x
         }
     };
-    let name = control::ICON_XS + spacing::SPACE_3 + width_of(&frame.name_of(facts), name_font());
+    let has_missing_mark = !frame.density.is_full() && (facts.nulls > 0 || facts.invalid > 0);
+    let name = control::ICON_XS
+        + spacing::SPACE_3
+        + width_of(&frame.name_of(facts), name_font())
+        + if has_missing_mark {
+            AMBER_DOT_SLOT
+        } else {
+            0.0
+        };
     let types = if frame.density.is_full() {
         width_of(&facts.leaf, detail_font())
             + spacing::SPACE_4
             + width_of(&facts.storage, detail_font())
     } else {
-        // The title elides when the column is narrower, so its claim stops at
-        // the same limit as the range row's rather than widen a column for a
-        // long title.
-        facts.title.as_deref().map_or(0.0, |title| {
-            width_of(title, detail_font()).min(RANGE_CLAIM_MAX)
-        })
-    };
-    let non_null = facts.rows.saturating_sub(facts.nulls);
-    let distinct = if frame.density.is_full() {
-        // The full density states its distinct count inside the caption rows,
-        // which are two-ended and elide.
         0.0
-    } else {
-        facts.moments.as_ref().map_or(0.0, |moments| {
-            width_of(
-                &format!("{} distinct", thousands(moments.distinct.min(non_null))),
-                detail_font(),
-            )
-        })
     };
     // Both bounds whole with the range row's gap between them, up to a limit:
     // past it the row elides its lower bound rather than widen the column.
@@ -993,7 +1020,57 @@ pub fn band_content_width(
         (width_of(&min, detail_font()) + RANGE_ROW_GAP + width_of(&max, detail_font()))
             .min(RANGE_CLAIM_MAX)
     });
-    2.0f32.mul_add(INSET_X, name.max(types).max(distinct).max(range))
+    let summary = if !frame.density.is_full() && range == 0.0 {
+        compact_summary(facts, frame).map_or(0.0, |(_, text, _)| {
+            width_of(&text, detail_font()).min(RANGE_CLAIM_MAX)
+        })
+    } else {
+        0.0
+    };
+    2.0f32.mul_add(INSET_X, name.max(types).max(range).max(summary))
+}
+
+/// Concise one-line summary for a compact column that has no min..max range
+/// (categorical, text, or constant): `(distinct_count, label, ink)`.
+fn compact_summary(
+    facts: &ColumnFacts,
+    frame: &ColumnHeaderFrame,
+) -> Option<(u64, String, egui::Color32)> {
+    let non_null = facts.rows.saturating_sub(facts.nulls);
+    if non_null == 0 || (facts.distinct == 0 && facts.top_values.is_empty()) {
+        return None;
+    }
+    let shade = semantic(frame.mode.is_dark()).column_shading;
+    let is_constant = facts.distinct == 1
+        || (facts.top_values.len() == 1 && facts.top_values[0].count == non_null);
+    if is_constant {
+        return Some((1, "1 const".to_owned(), frame.caption));
+    }
+    if let Some(top) = facts
+        .top_values
+        .first()
+        .filter(|t| t.count > 1 && t.count.saturating_mul(TOP_SHARE_FROM) >= facts.rows)
+    {
+        let share = crate::receipt::share_text(top.count, facts.rows);
+        let label = crate::column_explorer::value_label(&top.value);
+        let ink = if is_known_sentinel(&top.value) {
+            chrome::colour(shade.sentinel_ink)
+        } else {
+            frame.caption
+        };
+        return Some((
+            facts.distinct.min(non_null),
+            format!("{label} {share}"),
+            ink,
+        ));
+    }
+    let count = facts.distinct.min(non_null);
+    let tilde = if facts.distinct_approximate { "~" } else { "" };
+    Some((
+        count,
+        format!("{tilde}{} distinct", thousands(count)),
+        frame.caption,
+    ))
 }
 
 /// Paint one column's band cell into `cell` at resting shading
@@ -1062,10 +1139,20 @@ pub fn draw_column_band_with_role(
     let inner = cell.shrink2(egui::vec2(INSET_X, INSET_Y));
     let mut y = inner.top();
 
+    let missing = facts.nulls;
+    let invalid = facts.invalid.min(facts.rows.saturating_sub(missing));
+    let valid = facts.rows.saturating_sub(invalid).saturating_sub(missing);
+    let count_text = format!("{} valid", crate::receipt::share_text(valid, facts.rows));
+    let hover_text = header_tooltip(facts);
+
     // 1. The glyph and the name, painted through the shared ColumnMark component.
+    //    In compact density, an amber dot at the trailing edge marks missing or
+    //    invalid values at rest, while FineType label and valid share live on hover.
+    let show_amber_dot = !frame.density.is_full() && (missing > 0 || invalid > 0);
+    let name_width = (inner.width() - if show_amber_dot { AMBER_DOT_SLOT } else { 0.0 }).max(0.0);
     let name_slot = egui::Rect::from_min_size(
         egui::pos2(inner.left(), y),
-        egui::vec2(inner.width().max(0.0), NAME_ROW),
+        egui::vec2(name_width, NAME_ROW),
     );
     let mark_drawn = mark.paint(
         painter,
@@ -1074,133 +1161,113 @@ pub fn draw_column_band_with_role(
     );
     let glyph_rect = mark_drawn.glyph_rect;
     let name_rect = mark_drawn.name_rect;
+    let mut missing_mark = None;
+    if show_amber_dot && inner.width() >= AMBER_DOT_SLOT {
+        let centre = egui::pos2(inner.right() - AMBER_DOT_RADIUS - 1.0, y + NAME_ROW / 2.0);
+        painter.circle_filled(
+            centre,
+            AMBER_DOT_RADIUS,
+            chrome::colour(viz::STATUS.warning),
+        );
+        missing_mark = Some(egui::Rect::from_center_size(
+            centre,
+            egui::vec2(AMBER_DOT_SLOT, NAME_ROW),
+        ));
+    }
     y += NAME_ROW;
 
-    // 2. The validity band, with its count at the trailing end.
-    //
-    // The count is the share of the column's rows that hold a value valid for
-    // its FineType type: present, and not failing the type's check. Nulls and
-    // failed values both count against it, so it is the one figure where the
-    // band once named the missing rows and the statistics the nulls. A column
-    // nothing checked has no invalid values, and its share is the rows that
-    // carry a value.
-    let missing = facts.nulls;
-    let invalid = facts.invalid.min(facts.rows.saturating_sub(missing));
-    let valid = facts.rows.saturating_sub(invalid).saturating_sub(missing);
-    let count_text = format!("{} valid", crate::receipt::share_text(valid, facts.rows));
-    let count_width = painter
-        .layout_no_wrap(count_text.clone(), count_font(), egui::Color32::PLACEHOLDER)
-        .size()
-        .x;
-    let validity = egui::Rect::from_min_size(
-        egui::pos2(inner.left(), (VALIDITY_ROW - VALIDITY_BAND) / 2.0 + y),
-        egui::vec2(
-            (inner.width() - count_width - spacing::SPACE_3).max(0.0),
-            VALIDITY_BAND,
-        ),
-    );
-    // The validity row whole, the band and its count: where a gesture on the
-    // column's missing values lands.
-    let missing_row = egui::Rect::from_min_max(
-        egui::pos2(inner.left(), y),
-        egui::pos2(inner.right(), y + VALIDITY_ROW),
-    );
-    let segments = validity_segments(validity, valid, invalid, missing);
-    for (rect, ink) in segments
-        .iter()
-        .zip([frame.valid, frame.invalid, frame.missing])
-    {
-        painter.rect_filled(*rect, 0.0, ink);
-    }
-    painter.text(
-        egui::pos2(inner.right(), y + VALIDITY_ROW / 2.0),
-        egui::Align2::RIGHT_CENTER,
-        &count_text,
-        count_font(),
-        frame.count,
-    );
-    y += VALIDITY_ROW;
-
-    // 3. The type: the finetype leaf and the storage type at the full density,
-    // the catalogue title at the compact one.
-    let (mut title, icon, mut title_rect) = (None, None, None);
-    let (leaf, storage, type_rects) = if frame.density.is_full() {
-        // The same two-ended row as the range and the statistics below it. No
-        // fixture in this repository makes these two collide — a full-density
-        // cell is wide — but the shape is the one that collided at three other
-        // sites, and a narrow column with a long storage type is the case
-        // nobody has opened yet.
-        let ends = text_ink::row_ends(
-            painter,
-            egui::Rect::from_min_max(
+    // 2. Full density carries the validity band and the leaf/storage type row;
+    //    compact density leaves FineType label and valid share to hover.
+    let (validity, segments, missing_row, title, icon, title_rect, leaf, storage, type_rects) =
+        if frame.density.is_full() {
+            let count_width = painter
+                .layout_no_wrap(count_text.clone(), count_font(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x;
+            let validity = egui::Rect::from_min_size(
+                egui::pos2(inner.left(), (VALIDITY_ROW - VALIDITY_BAND) / 2.0 + y),
+                egui::vec2(
+                    (inner.width() - count_width - spacing::SPACE_3).max(0.0),
+                    VALIDITY_BAND,
+                ),
+            );
+            let missing_row = egui::Rect::from_min_max(
                 egui::pos2(inner.left(), y),
-                egui::pos2(inner.right(), y + TYPES_ROW),
-            ),
-            &text_ink::TwoEndedRow {
-                leading: &facts.leaf,
-                trailing: &facts.storage,
-                font: detail_font(),
-                gap: RANGE_GAP,
-                leading_ink: frame.leaf,
-                trailing_ink: frame.storage,
-            },
-        );
-        y += TYPES_ROW;
-        (
-            Some(facts.leaf.clone()),
-            Some(facts.storage.clone()),
-            Some((ends.leading, ends.trailing)),
-        )
-    } else {
-        // The title on a row of its own, elided when the column is narrower
-        // than it. A column with no title, such as one opened with no
-        // catalogue, leaves the row empty: the frame reserves it for every
-        // column, so the rows under it line up across the band.
-        if let Some(text) = facts.title.as_deref() {
-            let galley = text_ink::fit(painter, text, detail_font(), inner.width(), frame.caption);
-            let pos = egui::pos2(inner.left(), y + (TYPES_ROW - galley.size().y) / 2.0);
-            title_rect = Some(egui::Rect::from_min_size(pos, galley.size()));
-            painter.galley(pos, galley, frame.caption);
-            title = Some(text.to_owned());
-        }
-        y += TYPES_ROW;
-        (None, None, None)
-    };
+                egui::pos2(inner.right(), y + VALIDITY_ROW),
+            );
+            let segments = validity_segments(validity, valid, invalid, missing);
+            for (rect, ink) in segments
+                .iter()
+                .zip([frame.valid, frame.invalid, frame.missing])
+            {
+                painter.rect_filled(*rect, 0.0, ink);
+            }
+            painter.text(
+                egui::pos2(inner.right(), y + VALIDITY_ROW / 2.0),
+                egui::Align2::RIGHT_CENTER,
+                &count_text,
+                count_font(),
+                frame.count,
+            );
+            y += VALIDITY_ROW;
 
-    // 4. The picture of the distribution: a bar chart at the full density, a
-    //    rug at the compact one for numeric columns, a 24-bin histogram for
-    //    temporal columns, and a top-value / cardinality / constant proportion
-    //    bar for categorical/text columns.
+            let ends = text_ink::row_ends(
+                painter,
+                egui::Rect::from_min_max(
+                    egui::pos2(inner.left(), y),
+                    egui::pos2(inner.right(), y + TYPES_ROW),
+                ),
+                &text_ink::TwoEndedRow {
+                    leading: &facts.leaf,
+                    trailing: &facts.storage,
+                    font: detail_font(),
+                    gap: RANGE_GAP,
+                    leading_ink: frame.leaf,
+                    trailing_ink: frame.storage,
+                },
+            );
+            y += TYPES_ROW;
+            (
+                validity,
+                segments,
+                missing_row,
+                None,
+                None,
+                None,
+                Some(facts.leaf.clone()),
+                Some(facts.storage.clone()),
+                Some((ends.leading, ends.trailing)),
+            )
+        } else {
+            let empty_segs = [egui::Rect::NOTHING; 3];
+            let missing_hit = missing_mark.unwrap_or(egui::Rect::NOTHING);
+            (
+                egui::Rect::NOTHING,
+                empty_segs,
+                missing_hit,
+                facts.title.clone(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+
+    // 3. The picture of the distribution: bar histograms for numeric and
+    //    temporal columns at both densities, and proportion bars for
+    //    categorical/text columns.
     let plot = egui::Rect::from_min_size(
         egui::pos2(inner.left(), y),
         egui::vec2(inner.width(), frame.plot_row()),
     );
     let mut bars = Vec::new();
-    let mut rug = None;
-    let mut rug_alphas = Vec::new();
+    let rug = None;
+    let rug_alphas = Vec::new();
     let mut category_bars = Vec::new();
     let non_null = facts.rows.saturating_sub(facts.nulls);
-    if frame.density.is_full() {
-        if let Some(moments) = facts.moments.as_ref() {
-            bars = draw_bars(painter, plot, moments, chrome::colour(inks.bar));
-        } else if let Some(dist) = facts
-            .temporal
-            .as_ref()
-            .and_then(|t| t.distribution.as_ref())
-            .filter(|_| non_null > 0)
-        {
-            bars = draw_temporal_bars(painter, plot, &dist.bins, chrome::colour(inks.bar), frame);
-        } else {
-            category_bars = draw_category_bars(painter, plot, facts, kind, frame);
-        }
-        painter.line_segment(
-            [plot.left_bottom(), plot.right_bottom()],
-            egui::Stroke::new(1.0, frame.rule),
-        );
-    } else if let Some(moments) = facts.moments.as_ref() {
-        let drawn = draw_rug_in_colour(painter, plot, moments, frame, inks.bar);
-        rug = Some(drawn.rect);
-        rug_alphas = drawn.alphas;
+    if let Some(moments) = facts.moments.as_ref() {
+        bars = draw_bars(painter, plot, moments, chrome::colour(inks.bar));
     } else if let Some(dist) = facts
         .temporal
         .as_ref()
@@ -1211,16 +1278,21 @@ pub fn draw_column_band_with_role(
     } else {
         category_bars = draw_category_bars(painter, plot, facts, kind, frame);
     }
+    if frame.density.is_full() {
+        painter.line_segment(
+            [plot.left_bottom(), plot.right_bottom()],
+            egui::Stroke::new(1.0, frame.rule),
+        );
+    }
     y += frame.plot_row();
 
-    // 5. The range.
+    // 4. The range (or concise categorical/distinct summary at compact density
+    //    when the column carries no min..max range).
+    let mut distinct = None;
+    let mut distinct_text = None;
+    let mut distinct_rect = None;
     let (range_texts, range_rects) = match range_bounds(facts) {
         Some((min, max)) => {
-            // The upper bound is laid out first and the lower one fitted to
-            // what is left. Drawn at fixed anchors this row put
-            // `2026-02-02` on top of `2026-02-07` on a date column at the
-            // compact width, which `no_two_texts_are_drawn_into_one_place`
-            // measured at 28 points of shared ink.
             let ends = text_ink::row_ends(
                 painter,
                 egui::Rect::from_min_max(
@@ -1238,11 +1310,27 @@ pub fn draw_column_band_with_role(
             );
             (Some((min, max)), Some((ends.leading, ends.trailing)))
         }
-        None => (None, None),
+        None => {
+            if !frame.density.is_full() {
+                if let Some((count, text, ink)) = compact_summary(facts, frame) {
+                    let galley = text_ink::fit(painter, &text, detail_font(), inner.width(), ink);
+                    let pos = egui::pos2(
+                        inner.left(),
+                        y + (frame.range_row() - galley.size().y) / 2.0,
+                    );
+                    let rect = egui::Rect::from_min_size(pos, galley.size());
+                    painter.galley(pos, galley, ink);
+                    distinct = Some(count);
+                    distinct_text = Some(text);
+                    distinct_rect = Some(rect);
+                }
+            }
+            (None, None)
+        }
     };
     y += frame.range_row();
 
-    // 6. The statistics — the full density's alone.
+    // 5. The statistics — the full density's alone.
     let stats = if frame.density.is_full() {
         let non_null = facts.rows.saturating_sub(facts.nulls);
         let stats = facts.moments.as_ref().map(|moments| {
@@ -1301,11 +1389,6 @@ pub fn draw_column_band_with_role(
             stats
         });
         if stats.is_none() {
-            // The rows belong to the frame, not to the column. A column with
-            // no moments states nothing in them and the band still reserves
-            // them, so the cursor moves whether or not anything was painted —
-            // otherwise the next row lands on top of this one the day a row is
-            // added below.
             let reserved = CAPTION_ROWS as f32 * CAPTION_ROW;
             y += reserved;
         }
@@ -1314,76 +1397,8 @@ pub fn draw_column_band_with_role(
         None
     };
 
-    // 7. The distinct / top-value summary — the compact density's own row,
-    //    below the range. The full density does not draw this a second time:
-    //    its own distinct count is already inside `stats`, painted above.
-    let mut distinct = None;
-    let mut distinct_text = None;
-    let mut distinct_rect = None;
-    if !frame.density.is_full() {
-        let non_null = facts.rows.saturating_sub(facts.nulls);
-        if let Some(moments) = facts.moments.as_ref() {
-            let count = moments.distinct.min(non_null);
-            let text = format!("{} distinct", thousands(count));
-            let rect = painter.text(
-                egui::pos2(inner.left(), y + DISTINCT_ROW / 2.0),
-                egui::Align2::LEFT_CENTER,
-                &text,
-                detail_font(),
-                frame.caption,
-            );
-            distinct = Some(count);
-            distinct_text = Some(text);
-            distinct_rect = Some(rect);
-        } else if non_null > 0 && (facts.distinct > 0 || !facts.top_values.is_empty()) {
-            let shade = semantic(frame.mode.is_dark()).column_shading;
-            let is_constant = facts.distinct == 1
-                || (facts.top_values.len() == 1 && facts.top_values[0].count == non_null);
-            let (count, text, ink) = if is_constant {
-                (1u64, "1 const".to_owned(), frame.caption)
-            } else if let Some(top) = facts
-                .top_values
-                .first()
-                .filter(|t| t.count > 1 && t.count.saturating_mul(TOP_SHARE_FROM) >= facts.rows)
-            {
-                let share = crate::receipt::share_text(top.count, facts.rows);
-                let label = crate::column_explorer::value_label(&top.value);
-                let ink = if is_known_sentinel(&top.value) {
-                    chrome::colour(shade.sentinel_ink)
-                } else {
-                    frame.caption
-                };
-                (
-                    facts.distinct.min(non_null),
-                    format!("{label} {share}"),
-                    ink,
-                )
-            } else {
-                let count = facts.distinct.min(non_null);
-                let tilde = if facts.distinct_approximate { "~" } else { "" };
-                (
-                    count,
-                    format!("{tilde}{} distinct", thousands(count)),
-                    frame.caption,
-                )
-            };
-            let galley = text_ink::fit(painter, &text, detail_font(), inner.width(), ink);
-            let pos = egui::pos2(inner.left(), y + (DISTINCT_ROW - galley.size().y) / 2.0);
-            let rect = egui::Rect::from_min_size(pos, galley.size());
-            painter.galley(pos, galley, ink);
-            distinct = Some(count);
-            distinct_text = Some(text);
-            distinct_rect = Some(rect);
-        }
-        // Reserved by the frame, so advanced past whether or not this column
-        // had a count to put in it.
-        y += DISTINCT_ROW;
-    }
-
     // The type, as a place to act: the leaf and storage row at the full
-    // density, the title row at the compact one, and the glyph where neither
-    // was drawn. One of them and not their union, which would reach across the
-    // name or the validity row between them.
+    // density, and the glyph at the compact density.
     let kind_part = type_rects
         .map(|(leaf, storage)| leaf.union(storage))
         .or(title_rect)
@@ -1415,6 +1430,8 @@ pub fn draw_column_band_with_role(
         validity,
         segments,
         count_text,
+        missing_mark,
+        hover_text,
         rug,
         rug_alphas,
         range: range_texts,
@@ -1559,9 +1576,9 @@ fn draw_temporal_bars(
     if peak == 0 || plot.width() <= 0.0 || bins.is_empty() {
         return Vec::new();
     }
-    let band = egui::Rect::from_center_size(
-        plot.center(),
-        egui::vec2(plot.width(), plot.height().min(RUG_HEIGHT)),
+    let band = egui::Rect::from_min_max(
+        egui::pos2(plot.left(), plot.top() + 2.0),
+        egui::pos2(plot.right(), plot.bottom()),
     );
     painter.line_segment(
         [band.left_bottom(), band.right_bottom()],
@@ -1649,15 +1666,13 @@ pub struct RugDrawn {
     pub alphas: Vec<f32>,
 }
 
-/// The rug a column of `moments` draws, inside `row`: the compact band's own
-/// Paint the rug's columns in `base_colour` (the column kind's bar colour) at
-/// [`ColumnHeaderFrame::rug_alpha`].
+/// Paint the rug a column of `moments` draws inside `row`, using `base_colour`
+/// (the column kind's bar colour) at [`ColumnHeaderFrame::rug_alpha`].
 ///
-/// `row` is the whole row the rug sits in — [`RUG_ROW`] tall in the grid head,
-/// [`spacing::ROW_DENSE`] tall in the Outline — and the rug is [`RUG_HEIGHT`]
-/// tall and centred in it, the full width of it. `frame` is the compact
-/// density's, from [`column_header_frame`], so the two surfaces take the rug's
-/// ink and alpha from one place.
+/// `row` is the whole row the rug sits in ([`spacing::ROW_DENSE`] tall in the
+/// Outline), and the rug is [`RUG_HEIGHT`] tall and centred in it, the full
+/// width of it. `frame` is the compact density's, from [`column_header_frame`],
+/// so the surface takes the rug's ink and alpha from one place.
 pub(crate) fn draw_rug_in_colour(
     painter: &egui::Painter,
     row: egui::Rect,
@@ -1920,7 +1935,7 @@ mod tests {
         let formatted = column_header_frame(GridDensity::Compact, Mode::Light);
         let mut stored = formatted.clone();
         stored.stored = true;
-        assert_eq!(formatted.name_of(&facts), "revenue · £");
+        assert_eq!(formatted.name_of(&facts), "revenue £");
         assert_eq!(stored.name_of(&facts), "revenue");
         assert!(
             band_content_width(&painter, &facts, &stored)
@@ -1970,31 +1985,25 @@ mod tests {
         );
     }
 
-    /// **The width a column claims covers the distinct row it draws.**
-    ///
-    /// The compact band states the distinct count on a row of its own, and
-    /// that row is a lone left-aligned label: the two-ended rows elide when
-    /// the column is narrow and this one just keeps going into the column
-    /// beside it. So the count has to be in the width claim, and it was not —
-    /// `1,234,567 distinct` needs 97 points against the 80 of content a column
-    /// at the compact floor has.
-    ///
-    /// Driven through the width function rather than through a frame, because
-    /// reaching a seven-figure count in a frame means a fixture with a million
-    /// rows in it.
+    /// **The compact band claims width for a text column's distinct summary**
+    /// (up to `RANGE_CLAIM_MAX`), while numeric columns show their min..max
+    /// bounds on the range row instead of a separate distinct row.
     #[test]
     fn the_width_a_column_claims_covers_its_distinct_row() {
         let painter = painter();
         let compact = column_header_frame(GridDensity::Compact, Mode::Light);
-        let facts = facts(1_234_567);
+        let mut facts = facts(1_234_567);
+        facts.storage = "VARCHAR".to_owned();
+        facts.leaf = "VARCHAR".to_owned();
+        facts.min = None;
+        facts.max = None;
+        facts.moments = None;
         let text = format!("{} distinct", thousands(1_234_567));
         let wanted = painter
             .layout_no_wrap(text.clone(), detail_font(), egui::Color32::PLACEHOLDER)
             .size()
             .x;
 
-        // The case has to be one the floor does not already cover, or this
-        // test passes on a width nothing claimed.
         assert!(
             2.0f32.mul_add(INSET_X, wanted) > compact.floor(),
             "{text:?} lays out at {wanted} points, which fits inside the \
@@ -2007,37 +2016,72 @@ mod tests {
         assert!(
             claimed - 2.0 * INSET_X >= wanted,
             "the column claims {claimed} points, which leaves {} of content \
-             for a distinct row that needs {wanted}",
+             for a distinct summary that needs {wanted}",
             claimed - 2.0 * INSET_X,
         );
 
-        // …and the full density does not pay for it, because there the count
-        // is a clause of a caption row that elides.
         let full = column_header_frame(GridDensity::Full, Mode::Light);
         assert!(
             band_content_width(&painter, &facts, &full) < claimed,
             "the full density claimed as much width for the distinct count as \
-             the compact one, where it has no row of its own"
+             the compact one, where it has no summary on the range row"
+        );
+    }
+
+    /// **The compact band shows an amber mark at rest only when values are
+    /// missing or invalid, and carries FineType label and valid share on hover.**
+    #[test]
+    fn compact_band_shows_amber_mark_when_missing_and_puts_details_on_hover() {
+        let painter = painter();
+        let compact = column_header_frame(GridDensity::Compact, Mode::Light);
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, compact.extent()));
+
+        let mut clean = facts(100);
+        clean.column = "mag".to_owned();
+        clean.label = Some("representation.numeric.decimal_number".to_owned());
+        clean.title = Some("Decimal Number".to_owned());
+        let drawn_clean = draw_column_band(&painter, cell, 0, &clean, 0, &compact);
+        assert!(
+            drawn_clean.missing_mark.is_none(),
+            "100% valid column must not draw an amber missing mark"
+        );
+        assert!(
+            drawn_clean.hover_text.contains("Decimal Number")
+                && drawn_clean.hover_text.contains("100% valid"),
+            "hover tooltip must name the FineType title and valid share: {:?}",
+            drawn_clean.hover_text
+        );
+
+        let mut incomplete = clean.clone();
+        incomplete.nulls = 5;
+        incomplete.invalid = 2;
+        let drawn_incomplete = draw_column_band(&painter, cell, 0, &incomplete, 0, &compact);
+        assert!(
+            drawn_incomplete.missing_mark.is_some(),
+            "column with missing/invalid values must draw an amber mark at rest"
+        );
+        assert!(
+            drawn_incomplete.hover_text.contains("93% valid")
+                && drawn_incomplete.hover_text.contains("5 missing")
+                && drawn_incomplete.hover_text.contains("2 invalid"),
+            "hover tooltip must name valid share and counts: {:?}",
+            drawn_incomplete.hover_text
         );
     }
 
     /// **The two extents are the rows the density stacks**, added up here.
     ///
-    /// The ratified frames hard-code 57 and 127. This file adds its rows up
-    /// and reaches 83 and 127 — the full density still agrees with its frame,
-    /// and the compact one deliberately does not: it gained its own
-    /// distinct-count row and its own type row after the frames were drawn,
-    /// and 57 + 13 (`DISTINCT_ROW`) + 13 (`TYPES_ROW`) is 83. The assertion is
-    /// what makes a row changing height a change this reports rather than one
-    /// it absorbs.
+    /// Compact stacks name, bar distribution, and range/summary (`64` pt),
+    /// while Full keeps validity, type, distribution, range, and three
+    /// statistics rows (`127` pt).
     #[test]
     fn the_band_extents_are_the_sums_of_the_rows_each_density_stacks() {
         let compact = column_header_frame(GridDensity::Compact, Mode::Light);
         let full = column_header_frame(GridDensity::Full, Mode::Light);
         assert!(
-            (compact.extent() - 83.0).abs() < f32::EPSILON,
+            (compact.extent() - 64.0).abs() < f32::EPSILON,
             "the compact band is {} points, where the rows this file stacks \
-             come to 83",
+             come to 64",
             compact.extent()
         );
         assert!(
@@ -2045,14 +2089,11 @@ mod tests {
             "the full band is {} points, and the ratified frame is 127",
             full.extent()
         );
-        // What the full density adds over the compact one: the bar chart over
-        // the rug, two more points of range row, and three caption rows — less
-        // the one row the compact density has that the full density does not,
-        // its own solo distinct-count row. Both stack the type row.
-        let added = (DISTRIBUTION_ROW - RUG_ROW)
+        let added = VALIDITY_ROW
+            + TYPES_ROW
+            + (DISTRIBUTION_ROW - COMPACT_PLOT_ROW)
             + (RANGE_ROW_FULL - RANGE_ROW_COMPACT)
-            + CAPTION_ROWS as f32 * CAPTION_ROW
-            - DISTINCT_ROW;
+            + CAPTION_ROWS as f32 * CAPTION_ROW;
         assert!(
             (full.extent() - compact.extent() - added).abs() < f32::EPSILON,
             "full {} less compact {} is not the {added} points the contract adds",
@@ -2269,17 +2310,25 @@ mod tests {
     #[test]
     fn band_clamps_distinct_count_to_non_null_rows() {
         let painter = painter();
-        let mut column = facts(120);
-        column.rows = 100;
-        column.nulls = 10;
+        let mut text_column = facts(120);
+        text_column.storage = "VARCHAR".to_owned();
+        text_column.leaf = "VARCHAR".to_owned();
+        text_column.min = None;
+        text_column.max = None;
+        text_column.moments = None;
+        text_column.rows = 100;
+        text_column.nulls = 10;
 
         let compact = column_header_frame(GridDensity::Compact, Mode::Light);
         let compact_cell =
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, compact.extent()));
-        let drawn_compact = draw_column_band(&painter, compact_cell, 0, &column, 0, &compact);
+        let drawn_compact = draw_column_band(&painter, compact_cell, 0, &text_column, 0, &compact);
         assert_eq!(drawn_compact.distinct, Some(90));
         assert_eq!(drawn_compact.distinct_text.as_deref(), Some("90 distinct"));
 
+        let mut column = facts(120);
+        column.rows = 100;
+        column.nulls = 10;
         let full = column_header_frame(GridDensity::Full, Mode::Light);
         let full_cell =
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, full.extent()));

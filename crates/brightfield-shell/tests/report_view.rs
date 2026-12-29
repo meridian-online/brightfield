@@ -344,12 +344,20 @@ fn selecting_report_node_renders_preview_pages_on_worker() {
         "Report place must open: {:?}",
         win.app.open_places().places()
     );
+    let current_place = win
+        .app
+        .open_places()
+        .current()
+        .and_then(|idx| win.app.open_places().places().get(idx));
+    assert_eq!(
+        current_place,
+        Some(&Place::Report(report_id.clone())),
+        "Report place must be current: {:?}",
+        win.app.open_places().places()
+    );
     assert!(
-        win.app
-            .places_drawn()
-            .iter()
-            .any(|p| p.label.ends_with(" · Report") && p.current),
-        "open places must show '<title> · Report': {:?}",
+        win.app.places_drawn().is_empty(),
+        "a lone open report place hides the open places strip: {:?}",
         win.app.places_drawn()
     );
 

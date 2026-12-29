@@ -178,7 +178,7 @@ impl Window {
             self.settle();
         }
         if self.last_text.iter().any(|(_, t)| t == "Columns") {
-            if let Some(pos) = self.text_pos("Inspector") {
+            if let Some(pos) = self.text_pos("Details") {
                 self.click(pos);
             }
         }

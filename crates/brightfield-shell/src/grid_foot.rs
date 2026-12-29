@@ -141,8 +141,8 @@ impl FootField {
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
-            Self::Where => "where",
-            Self::OrderBy => "order by",
+            Self::Where => "Filter",
+            Self::OrderBy => "Sort",
         }
     }
 
@@ -937,7 +937,7 @@ impl ChartDoc {
         let Some(brush_sql) = self.brush_filter_sql() else {
             if self.selection_active() {
                 return Err(
-                    "Keep as filter applies to crossfilter or intersect selections.".to_owned(),
+                    "Keep as a step applies to crossfilter or intersect selections.".to_owned(),
                 );
             }
             return Ok(false);
@@ -1167,6 +1167,10 @@ enum IdleSegment {
         char_start: usize,
         galley: std::sync::Arc<egui::Galley>,
     },
+    /// Substituted plain-language text (such as `newest first` over `DESC`)
+    /// whose display length differs from the underlying SQL; any click inside
+    /// it lands at a fixed SQL offset (`caret`).
+    Substituted { rect: egui::Rect, caret: usize },
     Chip {
         rect: egui::Rect,
         name_rect: egui::Rect,
@@ -1197,6 +1201,11 @@ fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: us
                     return (char_start + local).min(total_chars);
                 }
             }
+            IdleSegment::Substituted { rect, caret } => {
+                if click_x <= rect.right() {
+                    return (*caret).min(total_chars);
+                }
+            }
             IdleSegment::Chip {
                 rect,
                 name_rect,
@@ -1220,6 +1229,64 @@ fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: us
         }
     }
     total_chars
+}
+
+/// Classify a DuckDB storage type name into the three sort-word families.
+/// Other storage types (such as `BOOLEAN`, `BLOB`, or nested values) return
+/// `None` so the SQL `ASC`/`DESC` stays as written.
+fn sort_storage_family(storage: &str) -> Option<SortStorageFamily> {
+    let base = storage
+        .trim()
+        .split(['(', ' '])
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    match base.as_str() {
+        "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" | "TIMESTAMP_S" | "TIMESTAMP_MS"
+        | "TIMESTAMP_NS" | "DATETIME" => Some(SortStorageFamily::Temporal),
+        "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT1" | "INT2" | "INT4" | "INT8"
+        | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" | "UHUGEINT"
+        | "FLOAT" | "FLOAT4" | "FLOAT8" | "DOUBLE" | "REAL" | "DECIMAL" | "NUMERIC" => {
+            Some(SortStorageFamily::Numeric)
+        }
+        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" => Some(SortStorageFamily::Text),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortStorageFamily {
+    Temporal,
+    Numeric,
+    Text,
+}
+
+/// Render a simple trailing `ASC`/`DESC` sort direction in plain words beside
+/// a resting column mark chip (`newest first`, `high to low`, `A to Z`) based
+/// on the column's DuckDB storage type, leaving prefixed expressions (such as
+/// `-price DESC`), booleans, nested/binary types, and compound expressions as
+/// written.
+fn plain_sort_direction(prefix: &str, tail: &str, storage: Option<&str>) -> Option<&'static str> {
+    if !prefix.trim().is_empty() {
+        return None;
+    }
+    let family = storage.and_then(sort_storage_family)?;
+    let trimmed = tail.trim();
+    if trimmed.eq_ignore_ascii_case("desc") {
+        Some(match family {
+            SortStorageFamily::Temporal => " newest first",
+            SortStorageFamily::Numeric => " high to low",
+            SortStorageFamily::Text => " Z to A",
+        })
+    } else if trimmed.eq_ignore_ascii_case("asc") {
+        Some(match family {
+            SortStorageFamily::Temporal => " oldest first",
+            SortStorageFamily::Numeric => " low to high",
+            SortStorageFamily::Text => " A to Z",
+        })
+    } else {
+        None
+    }
 }
 
 /// The words of the foot band's control that retracts the chart selection
@@ -1709,20 +1776,45 @@ pub fn foot_band(
                     }
                     if cursor < idle_text.len() && x < field_rect.right() {
                         if let Some(tail) = idle_text.get(cursor..) {
+                            let substituted =
+                                if field == FootField::OrderBy && idle_col_tokens.len() == 1 {
+                                    let band_facts = doc.grid_band_facts();
+                                    let storage = band_facts
+                                        .get(&idle_col_tokens[0].1.column)
+                                        .map(|f| f.storage.as_str());
+                                    plain_sort_direction(
+                                        &idle_text[..idle_col_tokens[0].0.start],
+                                        tail,
+                                        storage,
+                                    )
+                                } else {
+                                    None
+                                };
+                            let display_tail = substituted.unwrap_or(tail);
                             let room = (field_rect.right() - x).max(0.0);
                             if room > 0.0 {
-                                let g = text_ink::fit(&clip_painter, tail, font.clone(), room, ink);
-                                let sz = g.size();
-                                segments.push(IdleSegment::Text {
-                                    x,
-                                    char_start: idle_text[..cursor].chars().count(),
-                                    galley: std::sync::Arc::clone(&g),
-                                });
-                                clip_painter.galley(
-                                    egui::pos2(x, field_rect.center().y - sz.y / 2.0),
-                                    g,
+                                let g = text_ink::fit(
+                                    &clip_painter,
+                                    display_tail,
+                                    font.clone(),
+                                    room,
                                     ink,
                                 );
+                                let sz = g.size();
+                                let pos = egui::pos2(x, field_rect.center().y - sz.y / 2.0);
+                                if substituted.is_some() {
+                                    segments.push(IdleSegment::Substituted {
+                                        rect: egui::Rect::from_min_size(pos, sz),
+                                        caret: idle_text.chars().count(),
+                                    });
+                                } else {
+                                    segments.push(IdleSegment::Text {
+                                        x,
+                                        char_start: idle_text[..cursor].chars().count(),
+                                        galley: std::sync::Arc::clone(&g),
+                                    });
+                                }
+                                clip_painter.galley(pos, g, ink);
                             }
                         }
                     }
@@ -2393,6 +2485,166 @@ mod tests {
             state2.asking().map(|(_, t)| t),
             Some("price < 5"),
             "clicking the where label must keep whole-clause selection"
+        );
+    }
+
+    #[test]
+    fn plain_sort_direction_uses_storage_type_for_coordinates_and_booleans() {
+        // Numeric latitude (Place colour kind, DOUBLE storage) sorts high to low,
+        // never Z to A.
+        assert_eq!(
+            plain_sort_direction("", " DESC", Some("DOUBLE")),
+            Some(" high to low")
+        );
+        assert_eq!(
+            plain_sort_direction("  ", " ASC", Some("DECIMAL(18, 2)")),
+            Some(" low to high")
+        );
+        assert_eq!(
+            plain_sort_direction("", " DESC", Some("TIMESTAMP WITH TIME ZONE")),
+            Some(" newest first")
+        );
+        assert_eq!(
+            plain_sort_direction("", " ASC", Some("DATE")),
+            Some(" oldest first")
+        );
+        assert_eq!(
+            plain_sort_direction("", " DESC", Some("VARCHAR")),
+            Some(" Z to A")
+        );
+        assert_eq!(
+            plain_sort_direction("", " ASC", Some("VARCHAR")),
+            Some(" A to Z")
+        );
+        // Prefixed expressions (such as `-price DESC`) stay verbatim so the
+        // displayed words do not contradict the actual sort order.
+        assert_eq!(plain_sort_direction("-", " DESC", Some("DOUBLE")), None);
+        assert_eq!(plain_sort_direction("ABS(", ") DESC", Some("DOUBLE")), None);
+        // Booleans and unknown/binary storage leave SQL direction as written.
+        assert_eq!(plain_sort_direction("", " DESC", Some("BOOLEAN")), None);
+        assert_eq!(plain_sort_direction("", " ASC", Some("BOOLEAN")), None);
+        assert_eq!(plain_sort_direction("", " DESC", Some("BLOB")), None);
+        assert_eq!(plain_sort_direction("", " DESC", None), None);
+        // Compound expressions are untouched.
+        assert_eq!(
+            plain_sort_direction("", " DESC, mag ASC", Some("TIMESTAMP")),
+            None
+        );
+    }
+
+    #[test]
+    fn clicking_substituted_sort_words_lands_at_end_of_sql_keyword() {
+        let total = "time DESC".chars().count();
+        let segments = vec![
+            IdleSegment::Chip {
+                rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(40.0, 16.0)),
+                name_rect: egui::Rect::from_min_max(egui::pos2(12.0, 0.0), egui::pos2(38.0, 16.0)),
+                char_start: 0,
+                char_end: 4,
+            },
+            IdleSegment::Substituted {
+                rect: egui::Rect::from_min_max(egui::pos2(40.0, 0.0), egui::pos2(120.0, 16.0)),
+                caret: total,
+            },
+        ];
+        // Any click inside the substituted " newest first" lands at the end of
+        // "time DESC", never at a mis-scaled character offset inside "DESC".
+        assert_eq!(caret_from_idle_click(55.0, &segments, total), total);
+        assert_eq!(caret_from_idle_click(115.0, &segments, total), total);
+    }
+
+    #[test]
+    fn negated_sort_expression_keeps_sql_direction_verbatim() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+
+        let price_facts = crate::one_step::ColumnFacts {
+            column: "price".to_owned(),
+            label: None,
+            leaf: "DOUBLE".to_owned(),
+            storage: "DOUBLE".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 10,
+            nulls: 0,
+            invalid: 0,
+            min: Some("1".to_owned()),
+            max: Some("100".to_owned()),
+            moments: None,
+            distinct: 10,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+
+        let render_texts = |order: &str| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let band_rect =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
+            let mut doc = ChartDoc::empty();
+            doc.set_column_facts(std::slice::from_ref(&price_facts));
+            doc.apply_grid_view(RowsView {
+                condition: None,
+                order: Some(order.to_owned()),
+            });
+            let mut state = FootState::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(band_rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = foot_band(
+                        ui,
+                        band_rect,
+                        &mut doc,
+                        &mut state,
+                        FootBandInput {
+                            counts: (10, 1),
+                            fixed: None,
+                            mode: Mode::Light,
+                            column_marks: &marks,
+                        },
+                    );
+                },
+            );
+            let mut texts = Vec::new();
+            fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+                    _ => {}
+                }
+            }
+            for c in &out.shapes {
+                collect(&c.shape, &mut texts);
+            }
+            texts
+        };
+
+        // Positive control: bare numeric column with populated facts renders plain words.
+        let bare_texts = render_texts("price DESC");
+        assert!(
+            bare_texts.iter().any(|t| t.contains("high to low")),
+            "bare `price DESC` with DOUBLE facts must substitute `high to low`: {bare_texts:?}"
+        );
+
+        // Negated expression over the same DOUBLE facts keeps SQL `DESC` verbatim.
+        let negated_texts = render_texts("-price DESC");
+        assert!(
+            negated_texts.iter().any(|t| t.contains("DESC")),
+            "negated sort expression must keep SQL direction verbatim: {negated_texts:?}"
+        );
+        assert!(
+            !negated_texts.iter().any(|t| t.contains("high to low")),
+            "negated sort expression must not substitute plain high to low: {negated_texts:?}"
         );
     }
 }

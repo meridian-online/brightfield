@@ -354,19 +354,14 @@ fn the_pane_header_names_the_node_and_the_step_that_made_it() {
     win.press("cmd-alt-g");
     let crumbs = win.app.header_crumbs();
     assert_eq!(
-        crumbs.len(),
-        2,
-        "the header names a step and a node: {crumbs:?}"
+        crumbs,
+        vec![label_of(&win, &table)],
+        "the header names the node directly without a step breadcrumb: {crumbs:?}"
     );
-    assert_eq!(crumbs[1], label_of(&win, &table), "{crumbs:?}");
     let drawn = win.app.pane_header().expect("the grid drew a pane header");
     let labels: Vec<&str> = drawn.crumbs.iter().map(|(c, _)| c.as_str()).collect();
     assert_eq!(labels, crumbs, "the header drew other crumbs than it names");
-    assert!(
-        drawn.crumbs[0].1.right() < drawn.crumbs[1].1.left(),
-        "the step is not drawn before the node: {:?}",
-        drawn.crumbs
-    );
+    assert!(drawn.title.is_some(), "the header drew the screen title");
 }
 
 #[test]
@@ -519,22 +514,20 @@ fn the_headers_right_end_says_the_nodes_kind_and_size() {
         .expect("the grid's header says the table's size");
     assert_eq!(
         note,
-        format!(
-            "table \u{b7} {} rows",
-            brightfield_shell::column_header::thousands(rows)
-        )
+        format!("{} rows", brightfield_shell::column_header::thousands(rows))
     );
     let drawn = win.app.pane_header().cloned().expect("the pane header");
     let at = drawn.size_note.expect("the note was drawn");
+    let title = drawn.title.expect("the title was drawn");
     let switcher = drawn.switcher.expect("the switcher was drawn");
     assert!(
-        at.left() > switcher.right(),
-        "the note is not at the right end"
+        at.left() > title.right() && at.right() < switcher.left(),
+        "the note ({at:?}) should sit beside the title ({title:?}) and left of the switcher ({switcher:?})"
     );
     let pane = win.app.canvas_panes().panes[0];
     assert!(
-        (pane.header.right() - at.right()) < 24.0,
-        "the note is not at the header's right end: {at:?} in {:?}",
+        (pane.header.right() - switcher.right()) < 24.0,
+        "the switcher is not at the header's right end: {switcher:?} in {:?}",
         pane.header
     );
 }
@@ -747,8 +740,7 @@ fn each_pane_of_a_split_keeps_its_own_header() {
         .iter()
         .map(|c| c.label.clone())
         .collect();
-    assert_eq!(crumbs.len(), 2, "the chart's: {crumbs:?}");
-    assert_eq!(crumbs[1], label_of(&win, &chart));
+    assert_eq!(crumbs, [label_of(&win, &chart)], "the chart's: {crumbs:?}");
     let (choices, selected) = chart_header.activities.unwrap();
     assert_eq!(choices[selected].label, "Chart");
     let grid_drawn: Vec<&str> = panes.headers[1]
