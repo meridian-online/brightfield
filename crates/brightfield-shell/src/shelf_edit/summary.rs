@@ -203,7 +203,7 @@ fn summarise(
                 && (column_name_of(marks[i], other(channel)).as_deref() == Some(column.as_str())
                     || facets.columns().contains(&column.as_str()));
             (!collides && aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
-                .then(|| write(plot, i, channel, func, &column, table))
+                .then(|| write_preserving_label(plot, i, marks[i], channel, func, &column, table))
         })
         .collect();
     if edits.is_empty() {
@@ -219,6 +219,49 @@ fn summarise(
     }
     *spec = edited;
     Ok(edits)
+}
+
+/// Like [`write`], preserving an existing struct channel's `(path, label)` when
+/// summarising or unsummarising it so a custom `label:` (such as `'Margin'`)
+/// survives the rewrite and a struct path is never degraded to a flat name.
+fn write_preserving_label(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    mark: &Mark,
+    channel: &str,
+    func: Option<AggregateFunc>,
+    column: &str,
+    table: &[ColumnProfile],
+) -> ChartEdit {
+    let existing_struct = match mark.options.get(channel) {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_struct_field().or_else(|| {
+                computed
+                    .as_aggregate_struct_field()
+                    .map(|(_, path, label)| (path, label))
+            })
+        }
+        _ => None,
+    };
+    if let Some((path, label)) = existing_struct {
+        let value = match func {
+            Some(func) => SpecValue::Transform(Box::new(
+                brightfield_spec::transform::ComputedChannel::aggregate_struct_field(
+                    func, &path, &label,
+                ),
+            )),
+            None => SpecValue::Transform(Box::new(
+                brightfield_spec::transform::ComputedChannel::struct_field(&path, &label),
+            )),
+        };
+        return ChartEdit::SetMarkOption {
+            plot: plot.clone(),
+            mark_ordinal,
+            key: channel.to_string(),
+            value,
+        };
+    }
+    write(plot, mark_ordinal, channel, func, column, table)
 }
 
 /// The edit that puts `column` on `channel` of the plot's mark `mark_ordinal`,

@@ -2097,10 +2097,23 @@ fn channel_state(mark: &Mark, key: &str, table: &[ColumnProfile]) -> ChannelStat
             ChannelState::Column(classify_column(name, table))
         }
         Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
-            if let Some((_, name)) = computed.as_struct_field() {
-                ChannelState::Column(classify_column(&name, table))
-            } else if computed.as_simple_aggregate().is_some() {
-                ChannelState::Aggregate
+            if let Some((path, _)) = computed.as_struct_field() {
+                let name = path.join(".");
+                if find_column(table, &name).is_some() {
+                    ChannelState::Column(classify_column(&name, table))
+                } else {
+                    ChannelState::Other
+                }
+            } else if let Some((_, col)) = computed.as_simple_aggregate() {
+                let is_unknown_struct = computed.as_aggregate_struct_field().is_some()
+                    && col
+                        .as_deref()
+                        .is_some_and(|c| find_column(table, c).is_none());
+                if is_unknown_struct {
+                    ChannelState::Other
+                } else {
+                    ChannelState::Aggregate
+                }
             } else {
                 ChannelState::Other
             }
@@ -2484,13 +2497,14 @@ fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
     }
 }
 
-/// The column or struct field display name a mark binds `channel` to: a plain
-/// `SpecValue::String` or a `{ sql: '"struct"."field"', ... }` struct access.
+/// The column or struct field identity (`path.join(".")`) a mark binds
+/// `channel` to: a plain `SpecValue::String` or a `{ sql: '"struct"."field"', ... }`
+/// struct access. Uses the parsed path rather than the display `label:`.
 pub(crate) fn column_name_of(mark: &Mark, channel: &str) -> Option<String> {
     match mark.options.get(channel) {
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.clone()),
         Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
-            computed.as_struct_field().map(|(_, label)| label)
+            computed.as_struct_field().map(|(path, _)| path.join("."))
         }
         _ => None,
     }

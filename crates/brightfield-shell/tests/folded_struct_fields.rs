@@ -1000,6 +1000,62 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         Some((AggregateFunc::Avg, Some("unit_price".to_string()))),
         "changing x on a summarised text mark must preserve the summarised unit_price label"
     );
+
+    // 6. Custom `label:` on a struct channel (`label: 'Margin'` or
+    //    `label: 'name'` colliding with top-level `products.name`) keeps the
+    //    parsed struct path as column identity rather than degrading to `label:`.
+    let custom_label_yaml = format!(
+        "data:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: barY\n    data: {{ from: products }}\n    x: {{ sql: '\"category\".\"name\"', label: 'name' }}\n    y: {{ sql: '\"category\".\"margin\"', label: 'Margin' }}\n"
+    );
+    let mut custom_spec = parse_spec(&custom_label_yaml, Format::Yaml)
+        .expect("parse custom label")
+        .spec;
+    let avg_edits = shelf_edit::put_summary(
+        &mut custom_spec,
+        &plot_path,
+        0,
+        PlotAxis::Y,
+        Some(AggregateFunc::Avg),
+        &shelf_edit::RuleWritten::default(),
+        &expanded,
+    )
+    .expect("summarise custom-labelled struct field");
+    assert!(!avg_edits.is_empty());
+    let custom_plot = brightfield_spec::edit::plot_at_path(&custom_spec, "root").expect("plot");
+    let custom_mark = custom_plot
+        .items
+        .iter()
+        .find_map(|c| match c {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .expect("bar mark");
+    let Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(y_computed))) =
+        custom_mark.options.get("y")
+    else {
+        panic!(
+            "expected Transform on y: {:?}",
+            custom_mark.options.get("y")
+        );
+    };
+    assert_eq!(
+        y_computed.as_aggregate_struct_field(),
+        Some((
+            AggregateFunc::Avg,
+            vec!["category".to_string(), "margin".to_string()],
+            "Margin".to_string()
+        )),
+        "choosing Average on custom-labelled struct channel must preserve struct path and label"
+    );
+    // Putting the real top-level `name` on x must NOT be treated as a no-op
+    // when x holds `"category"."name"` with `label: 'name'`.
+    let x_edits =
+        shelf_edit::put_column(&mut custom_spec, &plot_path, PlotAxis::X, "name", &expanded)
+            .expect("put top-level name on x");
+    assert!(
+        !x_edits.is_empty(),
+        "putting top-level `name` onto `\"category\".\"name\"` (label: name) must emit an edit"
+    );
 }
 
 /// Opening a table with a folded `STRUCT` column in a real `MeridianApp`:

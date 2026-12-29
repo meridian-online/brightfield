@@ -408,7 +408,7 @@ fn label_after(
         ValueOrParamRef::Value(SpecValue::Transform(c)) => {
             c.as_simple_aggregate().is_some()
                 || c.as_struct_field()
-                    .is_some_and(|(_, label)| prints(&label, table))
+                    .is_some_and(|(path, _)| prints(&path.join("."), table))
         }
         _ => false,
     };
@@ -458,7 +458,8 @@ fn label_after(
         (ValueOrParamRef::Value(SpecValue::Transform(c)), Some((func, group)))
             if c.as_struct_field().is_some() =>
         {
-            let (_, label) = c.as_struct_field()?;
+            let (path, _) = c.as_struct_field()?;
+            let label = path.join(".");
             if group.as_deref() == Some(label.as_str()) {
                 Some(held.clone())
             } else if classify_column(&label, table) == ColClass::Numeric {

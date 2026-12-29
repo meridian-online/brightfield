@@ -1123,9 +1123,10 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
             Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
                 if let Some((func, col)) = computed.as_simple_aggregate() {
                     agg_sql(func, col.as_deref())
-                } else if let Some((_, label)) = computed.as_struct_field() {
-                    if !shelf_edit::holds_no_numbers(&label, facts.table) {
-                        format!("sum({})", col_sql(&label))
+                } else if let Some((path, _)) = computed.as_struct_field() {
+                    let name = path.join(".");
+                    if !shelf_edit::holds_no_numbers(&name, facts.table) {
+                        format!("sum({})", col_sql(&name))
                     } else {
                         "count(*)".to_string()
                     }

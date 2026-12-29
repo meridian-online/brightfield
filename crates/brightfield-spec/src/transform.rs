@@ -187,8 +187,7 @@ impl ComputedChannel {
             [ChannelExpr::Column(name)] => Some((func, Some(name.clone()))),
             [ChannelExpr::Sql(sql)] if sql.params.is_empty() => {
                 let path = parse_struct_sql_path(&sql.text)?;
-                let label = sql.label.clone().unwrap_or_else(|| path.join("."));
-                Some((func, Some(label)))
+                Some((func, Some(path.join("."))))
             }
             _ => None,
         }
