@@ -36,6 +36,12 @@ use crate::sql_ident::quote;
 /// The panels folder of a Protocol, relative to it.
 pub(crate) const PANELS_DIR: &str = "panels";
 
+/// The folder [`load`] looks in for chart files.
+const PANELS_ONLY_DIRS: &[&str] = &[PANELS_DIR];
+
+/// The folders [`load_shipped`] looks in for chart files, in drawing order.
+const SHIPPED_CHART_DIRS: &[&str] = &[DASHBOARDS_DIR, CHARTS_DIR, PANELS_DIR];
+
 /// The schema name the Protocol's database is attached under while it is copied.
 const ATTACHED: &str = "__protocol";
 
@@ -353,10 +359,12 @@ pub enum OpenProblem {
         /// The Protocol folder.
         dir: PathBuf,
     },
-    /// The Protocol has no `panels/*.yaml`.
+    /// The Protocol has no `.yaml` files in the chart folders that were looked in.
     NoPanels {
         /// The Protocol folder.
         dir: PathBuf,
+        /// The folders looked in, relative to `dir`.
+        folders: &'static [&'static str],
     },
     /// Another process holds the database for writing: a run is in progress.
     Locked {
@@ -386,9 +394,10 @@ impl OpenProblem {
                 "The Protocol at {} has not run yet, so there are no tables to draw. Run it to create them.",
                 dir.display()
             ),
-            Self::NoPanels { dir } => format!(
-                "The Protocol at {} has no charts to show: {PANELS_DIR}/ holds no .yaml file.",
-                dir.display()
+            Self::NoPanels { dir, folders } => format!(
+                "The Protocol at {} has no charts to show{}.",
+                dir.display(),
+                format_empty_folders(folders),
             ),
             Self::Locked { db } => format!(
                 "The Protocol is being run, so its database {} is in use. Open it again when the run has finished.",
@@ -407,6 +416,19 @@ impl OpenProblem {
                 )
             }
             Self::Arc(message) => message.clone(),
+        }
+    }
+}
+
+/// Describe which chart folders held no `.yaml` files, matching the list the caller looked in.
+fn format_empty_folders(folders: &[&str]) -> String {
+    match folders {
+        [] => String::new(),
+        [only] => format!(": {only}/ holds no .yaml file"),
+        [first, last] => format!(": {first}/ and {last}/ hold no .yaml files"),
+        [head @ .., last] => {
+            let leading: Vec<String> = head.iter().map(|folder| format!("{folder}/")).collect();
+            format!(": {} and {last}/ hold no .yaml files", leading.join(", "))
         }
     }
 }
@@ -638,6 +660,7 @@ pub(crate) fn load_in(
     if paths.is_empty() {
         return Err(OpenProblem::NoPanels {
             dir: dir.to_path_buf(),
+            folders: PANELS_ONLY_DIRS,
         });
     }
     if !db.is_file() {
@@ -815,6 +838,7 @@ pub(crate) fn load_shipped_in(
     if paths.is_empty() {
         return Err(OpenProblem::NoPanels {
             dir: dir.to_path_buf(),
+            folders: SHIPPED_CHART_DIRS,
         });
     }
     let canon_dir = dir
@@ -3203,7 +3227,14 @@ mod tests {
                      can only read versions between 64 and 68.";
         let open = [
             OpenProblem::NotRun { dir: dir.clone() },
-            OpenProblem::NoPanels { dir },
+            OpenProblem::NoPanels {
+                dir: dir.clone(),
+                folders: PANELS_ONLY_DIRS,
+            },
+            OpenProblem::NoPanels {
+                dir,
+                folders: SHIPPED_CHART_DIRS,
+            },
             OpenProblem::Locked { db: db.clone() },
             OpenProblem::EngineMismatch {
                 db: db.clone(),
@@ -3265,6 +3296,14 @@ mod tests {
         // A folder that is no Protocol leads with the folder, as written.
         let not_one = OpenProblem::NotAProtocol(PathBuf::from("Sales")).message();
         assert!(not_one.starts_with("Sales is not a Protocol"), "{not_one}");
+        assert_eq!(
+            open[1].message(),
+            "The Protocol at Sales has no charts to show: panels/ holds no .yaml file."
+        );
+        assert_eq!(
+            open[2].message(),
+            "The Protocol at Sales has no charts to show: dashboards/, charts/ and panels/ hold no .yaml files."
+        );
         // A feature with a plain name says it beside the word the file wrote;
         // one with none is the word alone.
         assert_eq!(
@@ -3274,6 +3313,78 @@ mod tests {
         assert_eq!(
             panel[2].message(),
             "This chart reads the column total from orders, but orders has no column of that name."
+        );
+    }
+
+    #[test]
+    fn no_panels_names_only_the_folders_the_loader_looked_in() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("empty_proto");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(MANIFEST_FILENAME),
+            "name: empty_proto\nengine: duckdb\nsteps: []\n",
+        )
+        .unwrap();
+
+        let viewport = Rect::new(0.0, 0.0, 480.0, 320.0);
+
+        let shipped_err = load_shipped(&dir, viewport)
+            .err()
+            .expect("empty Protocol returns NoPanels from load_shipped");
+        assert_eq!(
+            shipped_err,
+            OpenProblem::NoPanels {
+                dir: dir.clone(),
+                folders: SHIPPED_CHART_DIRS,
+            }
+        );
+        assert_eq!(
+            shipped_err.message(),
+            format!(
+                "The Protocol at {} has no charts to show: dashboards/, charts/ and panels/ hold no .yaml files.",
+                dir.display()
+            )
+        );
+
+        let live_err = load(&dir, viewport)
+            .err()
+            .expect("empty Protocol returns NoPanels from load");
+        assert_eq!(
+            live_err,
+            OpenProblem::NoPanels {
+                dir: dir.clone(),
+                folders: PANELS_ONLY_DIRS,
+            }
+        );
+        assert_eq!(
+            live_err.message(),
+            format!(
+                "The Protocol at {} has no charts to show: panels/ holds no .yaml file.",
+                dir.display()
+            )
+        );
+
+        // A Protocol with a chart in `charts/` still returns `panels/`-only NoPanels from `load`,
+        // because `load` inspects `panels/` alone.
+        std::fs::create_dir_all(dir.join(CHARTS_DIR)).unwrap();
+        std::fs::write(dir.join(CHARTS_DIR).join("summary.yaml"), "plot: []\n").unwrap();
+        let live_with_chart = load(&dir, viewport)
+            .err()
+            .expect("Protocol with charts/ only still returns NoPanels from load");
+        assert_eq!(
+            live_with_chart,
+            OpenProblem::NoPanels {
+                dir: dir.clone(),
+                folders: PANELS_ONLY_DIRS,
+            }
+        );
+        assert_eq!(
+            live_with_chart.message(),
+            format!(
+                "The Protocol at {} has no charts to show: panels/ holds no .yaml file.",
+                dir.display()
+            )
         );
     }
 }

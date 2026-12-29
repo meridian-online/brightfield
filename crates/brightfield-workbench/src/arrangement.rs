@@ -573,9 +573,9 @@ static INSPECTOR_PANES: &[ItemId] = &[INSPECTOR];
 /// ledger rail. The run record, the versions kept of the chart, and the
 /// document that declares it.
 ///
-/// *Run log*, *Problems*, *Versions*, *Editor*, in that order, so the console
-/// opens on the run log: the selector's live index starts at zero and the
-/// strip's names are these panes' own `Subject` titles in declaration order.
+/// *Run log*, *Problems*, *Versions*, *Editor*, *Tests*, in that order, so the
+/// console opens on the run log: the selector's live index starts at zero and
+/// the strip's names are these panes' own `Subject` titles in declaration order.
 /// The ids are the ones the panes had before they were the console's, so a
 /// layout saved then still names them. The step list is deliberately not here
 /// — the navigator spine lists the steps, and a rail repeating that list put
@@ -586,6 +586,7 @@ static LEDGER_PANES: &[ItemId] = &[
     ItemId::new("protocol-quality"),
     ItemId::new("chart-versions"),
     ItemId::new("spec-editor"),
+    ItemId::new("protocol-tests"),
 ];
 
 /// The canvas's projections: the drawn reading of a step's output, one entry,

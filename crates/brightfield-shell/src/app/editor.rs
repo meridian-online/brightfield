@@ -187,7 +187,11 @@ impl ChartDoc {
     /// whether it changed.
     pub(crate) fn set_step_sql(&mut self, sql: Option<(String, String)>) -> bool {
         let changed = self.step_sql != sql;
+        let arrived = changed && sql.is_some();
         self.step_sql = sql;
+        if arrived && self.editor_buffer.is_none() {
+            self.editor_file_override = None;
+        }
         changed
     }
 
@@ -460,6 +464,32 @@ impl ChartDoc {
     /// fresh transient lifetime for `"editor-saved"`.
     pub(crate) fn note_editor_saved(&mut self) {
         self.editor_saved_notice = true;
+    }
+
+    /// The explicit file opened in the console's Editor tab (such as `tests.yaml`),
+    /// overriding `spec_path` and read-only `step_sql`.
+    #[must_use]
+    pub fn editor_file_override(&self) -> Option<&std::path::Path> {
+        self.editor_file_override.as_deref()
+    }
+
+    /// Open `path` directly in the console's Editor tab, or clear the override
+    /// (`None`) to return to the document's chart spec or step SQL.
+    pub(crate) fn set_editor_file_override(&mut self, path: Option<std::path::PathBuf>) {
+        self.editor_file_override = path;
+    }
+
+    /// The file currently open in the console's Editor pane, whether clean or dirty.
+    #[must_use]
+    pub fn editor_open_path(&self) -> Option<&std::path::Path> {
+        self.editor_open_path.as_deref()
+    }
+
+    /// Record the file currently open in the console's Editor pane.
+    pub(crate) fn set_editor_open_path(&mut self, path: Option<std::path::PathBuf>) {
+        if self.editor_open_path != path {
+            self.editor_open_path = path;
+        }
     }
 
     /// Consume the pending editor-saved notice flag.

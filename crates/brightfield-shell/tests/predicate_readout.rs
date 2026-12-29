@@ -951,8 +951,12 @@ fn a_held_selection_keeps_the_selected_count_beside_the_readout() {
     let line = readout(app.chart_doc()).expect("a committed brush is shown");
     let clause = clause_of(&line);
 
+    // Advance past the status band's selected-count easing (`DURATION_COUNT_S`)
+    // so the rolling count settles on the exact selected row count.
+    let settle_time = ctx.input(|i| i.time) + 1.0;
     let raw = egui::RawInput {
         screen_rect: Some(screen()),
+        time: Some(settle_time),
         ..Default::default()
     };
     let output = ctx.run_ui(raw, |ui| app.draw(ui));

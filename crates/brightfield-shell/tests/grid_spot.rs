@@ -51,7 +51,7 @@ fn housing() -> std::path::PathBuf {
 
 /// The ledger strip's names in the order it draws them, and so the index each
 /// is clicked at.
-const LEDGER_NAMES: [&str; 4] = ["Run log", "Problems", "Versions", "Editor"];
+const LEDGER_NAMES: [&str; 5] = ["Run log", "Problems", "Versions", "Editor", "Tests"];
 
 /// The height every ledger pane opens at: 180 for its sheet and 6 for the gap
 /// above and below it. A number and not the constant it came from, so a floor

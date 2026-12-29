@@ -2578,6 +2578,17 @@ fn clicking_the_hero_paints_the_stub_dot_and_leaves_its_name_alone() {
 
     let hero_column = win.app.chart_doc().tile_columns()[0].column.clone();
     win.click_tile(0);
+    // Clicking the hero opens the Change section in the Inspector rail; closing
+    // Change with Escape restores the rail to its collapsed stub while keeping
+    // the clicked column selected.
+    win.run(vec![vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]]);
+    win.settle();
 
     let selected = win
         .app
@@ -2597,7 +2608,7 @@ fn clicking_the_hero_paints_the_stub_dot_and_leaves_its_name_alone() {
         .width();
     assert_eq!(
         width, before_width,
-        "a tile click selects a column; it must not reopen the rail"
+        "closing Change after a tile click must restore the collapsed rail"
     );
 
     win.app
@@ -2661,6 +2672,16 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     }
     let hero_column = win.app.chart_doc().tile_columns()[0].column.clone();
     win.click_tile(0);
+    // Closing the Change section opened by clicking the hero restores the rail
+    // to its collapsed stub while keeping the column selected.
+    win.run(vec![vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]]);
+    win.settle();
 
     win.click_rail_caret(inspector);
 

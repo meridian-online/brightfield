@@ -812,10 +812,9 @@ fn marks_show_in_the_row_and_on_the_node() {
             .unwrap_or_else(|| panic!("no spine row for {step}"));
         assert_eq!(row.marks, vec![words.to_string()], "{step}");
     }
-    // ...and the drawn row puts a flag after its name. Each open stage band
-    // lists its asset rows first (`orders`, merged with its last creator
-    // `replace_orders`) and its nodeless steps (the earlier creator
-    // `load_orders`) after them.
+    // ...and the drawn row puts a flag after its name. `replace_orders` owns
+    // the merged `orders` outcome row and precedes the superseded standalone
+    // `load_orders` step row in the stage band.
     let flagged: Vec<&str> = win
         .app
         .spine_rows()

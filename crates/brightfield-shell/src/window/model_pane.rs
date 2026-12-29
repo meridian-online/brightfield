@@ -1112,7 +1112,11 @@ impl MeridianApp {
             };
             (self.protocol.doc.model.fold_state.clone(), known)
         });
-        self.adopt_boot(Boot::empty());
+        if same_dir {
+            self.keeping_same_protocol_tests_state(|window| window.adopt_boot(Boot::empty()));
+        } else {
+            self.adopt_boot(Boot::empty());
+        }
         let (known_stages, known_groups) = if let Some((fold_state, known)) = preserved {
             self.protocol.doc.model.fold_state = fold_state;
             known
@@ -1739,7 +1743,7 @@ impl MeridianApp {
                 if has_saved_chart {
                     boot.opening = super::OpeningSurface::AuthoredDashboard;
                 }
-                self.adopt_boot(boot);
+                self.keeping_same_protocol_tests_state(|window| window.adopt_boot(boot));
                 self.protocol.doc.model.fold_state = preserved_fold;
                 // The rows open in the grid, as the status band and the crumbs name them, with
                 // the generated chart a press of Chart away. A chart saved for them is what the
@@ -2066,7 +2070,7 @@ impl MeridianApp {
                 );
                 return false;
             }
-            self.drop_editor_buffer();
+            self.drop_evictable_editor_buffer();
         }
         self.notifications.dismiss(banner);
         self.notifications
@@ -2085,7 +2089,9 @@ impl MeridianApp {
         });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
         let preserved_ref_undo = self.reference_joins.take_undo_for(&model.doc.protocol.dir);
-        self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
+        self.keeping_same_protocol_tests_state(|window| {
+            window.keeping_step_sql(|window| window.adopt_boot(Boot::empty()))
+        });
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
         self.charts.doc.ephemeral_grid_condition = None;

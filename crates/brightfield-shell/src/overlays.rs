@@ -111,6 +111,7 @@ pub const CHART_PALETTE_VERBS: &[&str] = &[
 /// for one of these (`inspector::dispatchable`).
 const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::window::RUN_PROTOCOL,
+    crate::window::RUN_PROTOCOL_TESTS,
     crate::window::SAVE_ROWS_EXCEL,
     crate::window::SAVE_ROWS_CSV,
     crate::window::EXPORT_REPORT_PDF,
@@ -152,6 +153,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     "open-run-log",
     "open-run-quality",
     "open-chart-versions",
+    "open-protocol-tests",
     crate::versions::OPEN_PROTOCOL_VERSIONS,
     brightfield_keys::places::NEXT_PLACE,
     brightfield_keys::places::PREV_PLACE,
@@ -1230,6 +1232,11 @@ pub struct CloseQuestion {
     pub before: AskedBefore,
 }
 
+/// Reason recorded on [`CloseQuestion::not_kept`] when `tests.yaml` is unsaved
+/// (since Versions lists chart, panel, and manifest files rather than `tests.yaml`).
+pub(crate) const TESTS_YAML_NOT_KEPT: &str =
+    "Unsaved edits to tests.yaml are not kept in Versions.";
+
 impl CloseQuestion {
     /// The title row of the card: [`CLOSE_QUESTION_TITLE`] before leaving, and the rename's or
     /// the move's own before those.
@@ -1260,11 +1267,41 @@ impl CloseQuestion {
             .then_some(key)
     }
 
+    /// Whether the unsaved edits include `tests.yaml` in the Editor.
+    #[must_use]
+    fn has_tests_yaml_edit(&self) -> bool {
+        self.edits
+            .iter()
+            .any(|e| e == "YAML editor \u{b7} tests.yaml edited")
+    }
+
+    /// Whether the only unsaved edit is `tests.yaml` in the Editor.
+    #[must_use]
+    fn only_tests_yaml_edit(&self) -> bool {
+        !self.edits.is_empty()
+            && self
+                .edits
+                .iter()
+                .all(|e| e == "YAML editor \u{b7} tests.yaml edited")
+    }
+
     /// The label of the answer `which`: [`CLOSE_ANSWERS`]' before leaving, and before a rename or
     /// a move the words of what it does there. The second answer writes no file: it keeps the
-    /// edits as a version, and then renames or moves.
+    /// edits as a version, and then renames or moves, except when `tests.yaml` is the only
+    /// unsaved edit (which is not listed in Versions and is discarded instead).
     #[must_use]
     pub fn answer_label(&self, which: CloseAnswer) -> &'static str {
+        if which == CloseAnswer::CloseWithoutSaving && self.only_tests_yaml_edit() {
+            return match self.before {
+                AskedBefore::Renaming => "Discard and rename",
+                AskedBefore::Moving | AskedBefore::MovingToNewFolder => "Discard and move",
+                AskedBefore::AddingSource => "Discard and add",
+                AskedBefore::Making => "Discard and make",
+                AskedBefore::Reloading => "Discard and reload",
+                AskedBefore::MovingNode => "Discard and leave",
+                AskedBefore::Leaving => "Close without saving",
+            };
+        }
         match (self.before, which) {
             (AskedBefore::Renaming, CloseAnswer::SaveAndClose) => "Save and rename",
             (AskedBefore::Renaming, CloseAnswer::CloseWithoutSaving) => "Save version and rename",
@@ -1346,11 +1383,32 @@ impl CloseQuestion {
     #[must_use]
     pub fn keeps(&self) -> String {
         match &self.not_kept {
+            Some(why) if self.only_tests_yaml_edit() => format!(
+                "{} Choose {} again to discard them.",
+                crate::app::ended_as_a_sentence(why),
+                self.answer_label(CloseAnswer::CloseWithoutSaving)
+            ),
+            Some(why) if why == TESTS_YAML_NOT_KEPT && self.has_tests_yaml_edit() => format!(
+                "Chart and Protocol edits were kept in Versions. {} Choose {} again to discard \
+                 tests.yaml edits.",
+                crate::app::ended_as_a_sentence(why),
+                self.answer_label(CloseAnswer::CloseWithoutSaving)
+            ),
             Some(why) => format!(
                 "The chart could not be kept as a version. {} Close without saving again to \
                  close with nothing kept.",
                 crate::app::ended_as_a_sentence(why)
             ),
+            None if self.only_tests_yaml_edit() => {
+                "Unsaved edits to tests.yaml are not kept in Versions and will be discarded if \
+                 you continue without saving."
+                    .to_string()
+            }
+            None if self.has_tests_yaml_edit() => {
+                "Closing without saving keeps chart and Protocol edits in Versions; unsaved edits \
+                 to tests.yaml are not kept in Versions."
+                    .to_string()
+            }
             None if self.edits.len() > 1 => {
                 "Closing without saving keeps these as a version you can step back to.".to_string()
             }

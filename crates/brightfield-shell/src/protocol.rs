@@ -131,7 +131,7 @@ pub use spine::{
 };
 
 use canvas_pane::{hit_test, CanvasPane};
-use console_panes::{LogPane, QualityPane, StepsPane};
+use console_panes::{LogPane, QualityPane, StepsPane, TestsPane};
 use inspector_pane::InspectorPane;
 use nav::protocol_key_table;
 use outline_pane::{preceding_step_for_table, step_target_asset, OutlinePane};
@@ -1000,6 +1000,14 @@ pub struct ProtocolDoc {
     /// Monotonic counter incremented each time `ProtocolDoc::present`
     /// re-encodes the Vello node texture rather than reusing the cached slot.
     pub canvas_present_count: u64,
+    /// Protocol tests state (`tests.yaml` list, live run status, and results)
+    /// mirrored by the window for the console's Tests pane.
+    pub tests: crate::protocol_tests::ProtocolTestsState,
+    /// Pending test-run request raised by a button in the Tests pane (`None` =
+    /// no ask; `Some(None)` = run all tests; `Some(Some(name))` = run one test).
+    tests_run_ask: Option<Option<String>>,
+    /// Whether the user asked to open `tests.yaml` in the console's Editor tab.
+    edit_tests_ask: bool,
 }
 
 /// Which visual mark variant a [`ThinMarkDrawn`] represents in
@@ -1660,6 +1668,27 @@ impl ProtocolDoc {
         self.copy_uri_ask.take()
     }
 
+    /// Ask to run `arc test` for this Protocol (`None` for all tests, or `Some(name)`
+    /// for one test), from the console's Tests pane.
+    pub fn ask_run_tests(&mut self, only: Option<String>) {
+        self.tests_run_ask = Some(only);
+    }
+
+    /// Take any pending `arc test` request raised by the Tests pane this frame.
+    pub fn take_run_tests_ask(&mut self) -> Option<Option<String>> {
+        self.tests_run_ask.take()
+    }
+
+    /// Ask to open this Protocol's `tests.yaml` file in the console's Editor tab.
+    pub fn ask_edit_tests(&mut self) {
+        self.edit_tests_ask = true;
+    }
+
+    /// Take any pending request to open `tests.yaml` in the Editor tab this frame.
+    pub fn take_edit_tests_ask(&mut self) -> bool {
+        std::mem::take(&mut self.edit_tests_ask)
+    }
+
     /// A document over `model`, rastering through `host`.
     #[must_use]
     pub fn new(model: ProtocolModel, host: EguiCanvasHost) -> Self {
@@ -1728,6 +1757,9 @@ impl ProtocolDoc {
             last_ambient_segments_drawn: 0,
             last_motion_requested_repaint: false,
             canvas_present_count: 0,
+            tests: crate::protocol_tests::ProtocolTestsState::default(),
+            tests_run_ask: None,
+            edit_tests_ask: false,
         }
     }
 
@@ -1800,6 +1832,9 @@ impl ProtocolDoc {
             last_ambient_segments_drawn: 0,
             last_motion_requested_repaint: false,
             canvas_present_count: 0,
+            tests: crate::protocol_tests::ProtocolTestsState::default(),
+            tests_run_ask: None,
+            edit_tests_ask: false,
         }
     }
 
@@ -2607,6 +2642,8 @@ pub const STEPS: ItemId = ItemId::new("protocol-steps");
 pub const LOG: ItemId = ItemId::new("protocol-log");
 /// The last run's quality output, per step.
 pub const QUALITY: ItemId = ItemId::new("protocol-quality");
+/// The Protocol's tests (`tests.yaml` and `arc test` results).
+pub const TESTS: ItemId = ItemId::new("protocol-tests");
 
 /// Add this view's item ids to the process's layout vocabulary.
 ///
@@ -2651,6 +2688,7 @@ const ICON_INSPECTOR: Icon = Icon("info-panel");
 const ICON_STEPS: Icon = Icon("list-ordered");
 const ICON_LOG: Icon = Icon("log");
 const ICON_QUALITY: Icon = Icon("gauge");
+const ICON_TESTS: Icon = Icon("flask");
 
 /// The protocol document's registry: this view's panes, where each sits, and
 /// the verb that shows and hides it.
@@ -2696,6 +2734,12 @@ pub fn protocol_registry() -> ItemRegistry<ProtocolDoc> {
             slot: Slot::CentreTab,
             toggle: Some(Verb::new("open-run-quality")),
             make: || Box::new(QualityPane),
+        },
+        ItemSpec {
+            id: TESTS,
+            slot: Slot::CentreTab,
+            toggle: Some(Verb::new("open-protocol-tests")),
+            make: || Box::new(TestsPane),
         },
         ItemSpec {
             id: INSPECTOR,

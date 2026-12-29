@@ -19,7 +19,7 @@ use crate::editor::EDITOR;
 use crate::panel_tiles::TilesAction;
 use crate::protocol::{
     NodeView, CANVAS as PROTOCOL_CANVAS, INSPECTOR as PROTOCOL_INSPECTOR, LOG, OUTLINE, QUALITY,
-    STEPS,
+    STEPS, TESTS,
 };
 
 use super::canvas_panes::{
@@ -281,6 +281,10 @@ impl MeridianApp {
         // reloads the Protocol document, and a frame should draw the state the
         // run left rather than one frame of the state before it.
         self.poll_run(&ctx);
+        // Any background `arc test` run that finished since the last frame.
+        self.poll_tests(&ctx);
+        // Keep the Tests pane's declared list and shared Run-tests availability in sync.
+        self.sync_protocol_tests();
         // A run held back for its packs, and the open's check of them, for the same reason: a
         // run they let go starts on this frame.
         self.poll_asset_runs(&ctx);
@@ -990,7 +994,7 @@ impl MeridianApp {
                     self.ribbon_overflow_tab = None;
                     self.ribbon.close_dropdown();
                     ctx.request_repaint();
-                } else if menu.dismissed {
+                } else if menu.dismissed && !overflow_toggled {
                     self.ribbon_overflow_tab = None;
                     ctx.request_repaint();
                 }
@@ -2142,6 +2146,7 @@ impl MeridianApp {
                 STEPS,
                 LOG,
                 QUALITY,
+                TESTS,
                 PROTOCOL_CANVAS,
                 CONTROLS,
                 EDITOR,
@@ -3171,6 +3176,14 @@ impl MeridianApp {
         // An edit of the condition field in the Step section.
         if let Some(edit) = self.protocol.doc.take_condition_edit() {
             self.apply_condition_edit(&ctx, &edit);
+        }
+        // **Run tests** or single-test **Run** from the console's Tests pane.
+        if let Some(only) = self.protocol.doc.take_run_tests_ask() {
+            self.run_protocol_tests(only, &ctx);
+        }
+        // **Edit tests.yaml** from the console's Tests pane.
+        if self.protocol.doc.take_edit_tests_ask() {
+            self.open_tests_in_editor(&ctx);
         }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));

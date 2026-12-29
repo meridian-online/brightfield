@@ -960,6 +960,7 @@ impl MeridianApp {
 
         if self.charts.doc.take_editor_saved() {
             chrome::reset_status_transient(ui.ctx(), "editor-saved");
+            self.protocol.doc.tests.reload_file();
         }
 
         let mut band_ui = ui.new_child(

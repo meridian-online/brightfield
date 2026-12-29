@@ -186,7 +186,7 @@ impl MeridianApp {
         // The draft's inputs are worked out before the work it replaces is
         // kept, and the YAML editor's buffer goes only once the draft opens,
         // so a New chart that cannot open leaves the editor as it was.
-        let editor_work = self.editor_unsaved();
+        let editor_work = self.has_evictable_editor_work();
         if !self.keep_work_a_draft_replaces() {
             ctx.request_repaint();
             return false;
@@ -668,7 +668,7 @@ impl MeridianApp {
         if self.charts.draft.is_none() {
             return true;
         }
-        let editor_work = self.editor_unsaved();
+        let editor_work = self.has_evictable_editor_work();
         if !self.keep_work_a_draft_replaces() {
             return false;
         }
@@ -689,7 +689,7 @@ impl MeridianApp {
     /// When Versions cannot record it, the banner switching views raises says
     /// why, the work stays held, and the answer is false.
     fn keep_work_a_draft_replaces(&mut self) -> bool {
-        if self.charts.doc.has_unsaved_chart_edit() || self.editor_unsaved() {
+        if self.charts.doc.has_unsaved_chart_edit() || self.has_evictable_editor_work() {
             if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.say_unsaved_not_kept(&why);
                 return false;
@@ -816,7 +816,7 @@ impl MeridianApp {
                 // so the draft's work is kept in Versions here and the draft
                 // goes, putting back the chart it took the place of. It stays,
                 // under the banner, only when Versions cannot keep the work.
-                let editor_work = self.editor_unsaved();
+                let editor_work = self.has_evictable_editor_work();
                 if self.keep_work_a_draft_replaces() {
                     if editor_work {
                         self.drop_editor_buffer();
