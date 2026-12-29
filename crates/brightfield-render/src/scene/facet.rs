@@ -4,6 +4,7 @@
 //! Every layer is drawn against the first panel's scales into a scene of its
 //! own and placed by moving it, so nothing here re-reads a scale.
 
+use brightfield_spec::layout::FrameEdge;
 use kurbo::{Affine, Point, Rect, Stroke};
 use peniko::Fill;
 use vello::Scene;
@@ -21,7 +22,8 @@ use crate::facet::{FacetGrid, PanelRows, NAME_GAP};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
 use crate::mark::{
-    hold_opacity_ranges, render_facet_axis_mark, render_facet_grid_mark, HighlightState,
+    hold_opacity_ranges, render_axis_mark_on_panel, render_axis_mark_title_only,
+    render_facet_axis_mark, render_facet_grid_mark, resolve_axis_anchor, HighlightState,
 };
 use crate::past_ends::axis_count_reserves;
 use crate::scale::ScaleSet;
@@ -72,32 +74,45 @@ pub(super) fn draw_grid(
     let mut drawn_outside = vec![false; entries.len()];
     let first = grid.panel_layout(0, 0);
     let (columns, rows) = grid.drawn();
-    for row in 0..rows {
-        for column in 0..columns {
-            let place = Affine::translate(grid.offset(column, row));
-            if let Some(backdrop) = &backdrop {
-                scene.append(backdrop, Some(place));
+    let mut backdrop_drawn = false;
+    let flush_panels =
+        |scene: &mut Scene, backdrop_drawn: &mut bool, range: std::ops::Range<usize>| {
+            if range.is_empty() && *backdrop_drawn {
+                return;
             }
-            let mut clipped = false;
-            for (entry, layer) in entries.iter().zip(&layers) {
-                let needs_clip = entry.renderer.clips_to_plot();
-                if needs_clip && !clipped {
-                    scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
-                    clipped = true;
-                } else if !needs_clip && clipped {
-                    scene.pop_layer();
-                    clipped = false;
+            for row in 0..rows {
+                for column in 0..columns {
+                    let place = Affine::translate(grid.offset(column, row));
+                    if !*backdrop_drawn {
+                        if let Some(backdrop) = &backdrop {
+                            scene.append(backdrop, Some(place));
+                        }
+                    }
+                    let mut clipped = false;
+                    for idx in range.clone() {
+                        let entry = entries[idx];
+                        let layer = &layers[idx];
+                        let needs_clip = entry.renderer.clips_to_plot();
+                        if needs_clip && !clipped {
+                            scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
+                            clipped = true;
+                        } else if !needs_clip && clipped {
+                            scene.pop_layer();
+                            clipped = false;
+                        }
+                        for panel in layer.at(column, row) {
+                            scene.append(panel, Some(place));
+                        }
+                    }
+                    if clipped {
+                        scene.pop_layer();
+                    }
                 }
-                for panel in layer.at(column, row) {
-                    scene.append(panel, Some(place));
-                }
             }
-            if clipped {
-                scene.pop_layer();
-            }
-        }
-    }
+            *backdrop_drawn = true;
+        };
 
+    let mut run_start = 0;
     for (i, entry) in entries.iter().enumerate() {
         let Some(am) = entry.channel_map.axis_mark() else {
             continue;
@@ -105,6 +120,7 @@ pub(super) fn draw_grid(
         if !am.kind.is_facet() && !am.kind.is_axis() {
             continue;
         }
+        flush_panels(&mut scene, &mut backdrop_drawn, run_start..i);
         let before = scene.encoding().draw_tags.len();
         match am.kind {
             AxisMarkKind::AxisFx | AxisMarkKind::AxisFy => {
@@ -123,32 +139,79 @@ pub(super) fn draw_grid(
                     grid,
                     entry.channel_map,
                     entry.batch,
+                    scales,
                     am.kind,
                     ink,
                 );
             }
             AxisMarkKind::AxisX => {
+                let target_row = if resolve_axis_anchor(AxisMarkKind::AxisX, entry.channel_map)
+                    == FrameEdge::Top
+                {
+                    0
+                } else {
+                    rows - 1
+                };
                 for column in 0..columns {
-                    let place = Affine::translate(grid.offset(column, rows - 1));
+                    let place = Affine::translate(grid.offset(column, target_row));
                     let mut part = Scene::new();
-                    render_entry(&mut part, entry, scales);
+                    render_axis_mark_on_panel(
+                        &mut part,
+                        entry.batch,
+                        entry.channel_map,
+                        scales,
+                        AxisMarkKind::AxisX,
+                        false,
+                    );
                     scene.append(&part, Some(place));
                 }
+                render_axis_mark_title_only(
+                    &mut scene,
+                    grid,
+                    entry.channel_map,
+                    entry.batch,
+                    AxisMarkKind::AxisX,
+                    scales,
+                );
             }
             AxisMarkKind::AxisY => {
+                let target_col = if resolve_axis_anchor(AxisMarkKind::AxisY, entry.channel_map)
+                    == FrameEdge::Right
+                {
+                    columns - 1
+                } else {
+                    0
+                };
                 for row in 0..rows {
-                    let place = Affine::translate(grid.offset(0, row));
+                    let place = Affine::translate(grid.offset(target_col, row));
                     let mut part = Scene::new();
-                    render_entry(&mut part, entry, scales);
+                    render_axis_mark_on_panel(
+                        &mut part,
+                        entry.batch,
+                        entry.channel_map,
+                        scales,
+                        AxisMarkKind::AxisY,
+                        false,
+                    );
                     scene.append(&part, Some(place));
                 }
+                render_axis_mark_title_only(
+                    &mut scene,
+                    grid,
+                    entry.channel_map,
+                    entry.batch,
+                    AxisMarkKind::AxisY,
+                    scales,
+                );
             }
             AxisMarkKind::GridX | AxisMarkKind::GridY => {}
         }
         if scene.encoding().draw_tags.len() > before {
             drawn_outside[i] = true;
         }
+        run_start = i + 1;
     }
+    flush_panels(&mut scene, &mut backdrop_drawn, run_start..entries.len());
 
     let axes = if frame.strip_chrome {
         PlotAxes::default()

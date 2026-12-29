@@ -794,7 +794,9 @@ pub(super) fn consumed_option_shape_is_readable(
             "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
             "ticks",
         ) => match val {
-            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0),
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| {
+                v.is_finite() && (0.0..=crate::layout::MAX_TICK_COUNT as f64).contains(&v)
+            }),
             serde_yaml::Value::Sequence(items) => items.iter().all(|item| {
                 matches!(
                     item,

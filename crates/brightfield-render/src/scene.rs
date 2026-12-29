@@ -2049,10 +2049,12 @@ fn implicit_chrome(entries: &[&ChartData<'_>], grid: GridLines) -> ImplicitChrom
         .first()
         .map(|e| e.channel_map.plot_axis_overrides())
         .unwrap_or_default();
-    let show_axis = |state: ImplicitAxisState, explicit_kind: AxisMarkKind| match state {
-        ImplicitAxisState::Off => false,
-        ImplicitAxisState::On => true,
-        ImplicitAxisState::Unset => !has_mark(explicit_kind),
+    let show_axis = |state: ImplicitAxisState, explicit_kind: AxisMarkKind| {
+        if !has_mark(explicit_kind) {
+            true
+        } else {
+            state == ImplicitAxisState::On
+        }
     };
     let show_grid = |explicit: bool, default_on: bool, explicit_kind: AxisMarkKind| {
         default_on && (explicit || !has_mark(explicit_kind))

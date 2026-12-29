@@ -1236,6 +1236,79 @@ pub(crate) fn thinned_x_ticks(ticks: &[Tick], size: f32, tile_width: f64) -> Vec
     vec![&ticks[0], &ticks[ticks.len() - 1]]
 }
 
+/// Horizontal axis tick label plan produced by [`plan_x_axis_labels`], shared
+/// between built-in plot axes and explicit `axisX`/`axisFx` marks.
+pub(crate) enum XTickLayout<'a> {
+    /// Thinned horizontal labels, each paired with its clamped centre x.
+    Horizontal(Vec<(&'a Tick, f64)>),
+    /// Full tick set rotated a quarter turn, each paired with its clamped pivot x.
+    Rotated(Vec<(&'a Tick, f64)>),
+    /// Single degraded horizontal label (when rotation would not fit).
+    Solo { tick: &'a Tick, centre: f64 },
+    /// No label fits inside the tile width.
+    Empty,
+}
+
+/// Choose horizontal thinning, rotated fallback, or single-label degradation for
+/// x-axis tick labels inside `tile_width` with `rotation_room` pixels available.
+pub(crate) fn plan_x_axis_labels<'a>(
+    ticks: &'a [Tick],
+    size: f32,
+    tile_width: f64,
+    rotation_room: f64,
+) -> XTickLayout<'a> {
+    if ticks.is_empty() {
+        return XTickLayout::Empty;
+    }
+    let thinned = thinned_x_ticks(ticks, size, tile_width);
+    if labels_clear_horizontally(&thinned, size, tile_width) {
+        let placed = thinned
+            .into_iter()
+            .filter_map(|tick| {
+                let width = measure_width(&tick.label, size);
+                let centre = contained_centre(tick.position, width, tile_width)?;
+                Some((tick, centre))
+            })
+            .collect();
+        return XTickLayout::Horizontal(placed);
+    }
+    let widest = ticks
+        .iter()
+        .map(|t| measure_width(&t.label, size))
+        .fold(0.0_f64, f64::max);
+    if widest <= rotation_room {
+        let placed = ticks
+            .iter()
+            .filter_map(|tick| {
+                let pivot = contained_centre(tick.position, f64::from(size), tile_width)?;
+                Some((tick, pivot))
+            })
+            .collect();
+        return XTickLayout::Rotated(placed);
+    }
+    let solo = &ticks[0];
+    let width = measure_width(&solo.label, size);
+    match contained_centre(solo.position, width, tile_width) {
+        Some(centre) => XTickLayout::Solo { tick: solo, centre },
+        None => XTickLayout::Empty,
+    }
+}
+
+/// Stroke an axis domain line and its tick marks through caller-supplied
+/// callbacks so built-in axes and explicit `axis*` marks share one geometry path.
+pub(crate) fn stroke_axis_and_ticks(
+    scene: &mut Scene,
+    axis_line: Line,
+    tick_lines: impl IntoIterator<Item = Line>,
+    mut draw_axis: impl FnMut(&mut Scene, &Line),
+    mut draw_tick: impl FnMut(&mut Scene, &Line),
+) {
+    draw_axis(scene, &axis_line);
+    for tick_line in tick_lines {
+        draw_tick(scene, &tick_line);
+    }
+}
+
 /// Render the x-axis into the scene. `title`, when `Some`, is drawn centred
 /// below the tick-label band (the bottom margin has grown to make room).
 ///
@@ -1323,74 +1396,51 @@ pub(crate) fn render_x_axis_line(
         );
     };
 
-    // Axis line.
+    // Axis line and tick marks, independent of which labels draw.
     let axis_line = Line::new(
         Point::new(layout.plot_x_start(), y),
         Point::new(layout.plot_x_end(), y),
     );
-    scene.stroke(&stroke, Affine::IDENTITY, ink.axis, None, &axis_line);
-
-    // Tick marks, independent of which labels draw.
-    for tick in ticks {
-        let tick_line = Line::new(
+    let tick_lines = ticks.iter().map(|tick| {
+        Line::new(
             Point::new(tick.position, y),
             Point::new(tick.position, y + TICK_LENGTH),
-        );
-        scene.stroke(&stroke, Affine::IDENTITY, ink.tick, None, &tick_line);
-    }
+        )
+    });
+    stroke_axis_and_ticks(
+        scene,
+        axis_line,
+        tick_lines,
+        |s, line| s.stroke(&stroke, Affine::IDENTITY, ink.axis, None, line),
+        |s, line| s.stroke(&stroke, Affine::IDENTITY, ink.tick, None, line),
+    );
 
     // Tick labels: thin before rotating.
-    let thinned = thinned_x_ticks(ticks, LABEL_SIZE, tile_width);
-    if labels_clear_horizontally(&thinned, LABEL_SIZE, tile_width) {
-        for tick in thinned {
-            let width = measure_width(&tick.label, LABEL_SIZE);
-            let Some(centre) = contained_centre(tick.position, width, tile_width) else {
-                // Wider than the tile on its own: no centre keeps both
-                // edges inside it, so this label is dropped rather than
-                // drawn overflowing. The tick mark above already drew.
-                continue;
-            };
-            draw_text(
-                scene,
-                &tick.label,
-                centre,
-                y + TICK_LENGTH + f64::from(LABEL_SIZE),
-                LABEL_SIZE,
-                ink.label,
-                TextAnchor::Middle,
-            );
-            if !tick.label.is_empty() {
-                horizontal(&mut labels, centre, width);
+    match plan_x_axis_labels(
+        ticks,
+        LABEL_SIZE,
+        tile_width,
+        rotated_label_room(layout, titled),
+    ) {
+        XTickLayout::Horizontal(placed) => {
+            for (tick, centre) in placed {
+                let width = measure_width(&tick.label, LABEL_SIZE);
+                draw_text(
+                    scene,
+                    &tick.label,
+                    centre,
+                    y + TICK_LENGTH + f64::from(LABEL_SIZE),
+                    LABEL_SIZE,
+                    ink.label,
+                    TextAnchor::Middle,
+                );
+                if !tick.label.is_empty() {
+                    horizontal(&mut labels, centre, width);
+                }
             }
         }
-    } else {
-        // Even the two end labels collide horizontally. Rotating helps when
-        // the widest label's run actually fits the room below the tick line
-        // — `rotated_label_room` reads that off `layout`, and a titled
-        // axis's room is a small, FIXED distance (the title sits a constant
-        // offset below the tick line no matter how large the margin is), so
-        // this is not a check that more margin alone can satisfy.
-        let widest = ticks
-            .iter()
-            .map(|t| measure_width(&t.label, LABEL_SIZE))
-            .fold(0.0_f64, f64::max);
-        if widest <= rotated_label_room(layout, titled) {
-            // Rotate the full set a quarter turn so each label's OWN
-            // footprint is its font size rather than its text width,
-            // anchored (`TextAnchor::End`) so the label's last character
-            // sits nearest the tick and the rest reaches down into the
-            // margin instead of up into the plot. The rotated footprint is
-            // `LABEL_SIZE` wide regardless of the text it carries, so it is
-            // the pivot itself — not a measured text width — that
-            // `contained_centre` nudges here; `LABEL_SIZE` fits comfortably
-            // inside any tile this axis draws into in practice, so the drop
-            // branch is defensive rather than reachable today.
-            for tick in ticks {
-                let Some(pivot) =
-                    contained_centre(tick.position, f64::from(LABEL_SIZE), tile_width)
-                else {
-                    continue;
-                };
+        XTickLayout::Rotated(placed) => {
+            for (tick, pivot) in placed {
                 draw_text_rotated(
                     scene,
                     &tick.label,
@@ -1415,34 +1465,23 @@ pub(crate) fn render_x_axis_line(
                     );
                 }
             }
-        } else {
-            // No room to rotate into without running past the tile's own
-            // bottom edge or under the title: degrade past the two end
-            // labels `thinned_x_ticks` stopped at to the single label
-            // nearest the domain's start, on the SAME horizontal baseline
-            // the thinned case draws at. One label cannot collide with
-            // itself, and that baseline is already proven clear of a title —
-            // `axis_titles_render_and_clear_tick_labels`, this module.
-            let solo = &ticks[0];
-            let width = measure_width(&solo.label, LABEL_SIZE);
-            if let Some(centre) = contained_centre(solo.position, width, tile_width) {
-                draw_text(
-                    scene,
-                    &solo.label,
-                    centre,
-                    y + TICK_LENGTH + f64::from(LABEL_SIZE),
-                    LABEL_SIZE,
-                    ink.label,
-                    TextAnchor::Middle,
-                );
-                if !solo.label.is_empty() {
-                    horizontal(&mut labels, centre, width);
-                }
-            }
-            // Wider than the tile on its own: dropped, same as the thinned
-            // branch above — the tick marks and (when present) the title
-            // still draw.
         }
+        XTickLayout::Solo { tick: solo, centre } => {
+            let width = measure_width(&solo.label, LABEL_SIZE);
+            draw_text(
+                scene,
+                &solo.label,
+                centre,
+                y + TICK_LENGTH + f64::from(LABEL_SIZE),
+                LABEL_SIZE,
+                ink.label,
+                TextAnchor::Middle,
+            );
+            if !solo.label.is_empty() {
+                horizontal(&mut labels, centre, width);
+            }
+        }
+        XTickLayout::Empty => {}
     }
 
     AxisTargets {
@@ -1537,10 +1576,20 @@ pub fn plan_y_axis_labels(
     has_title: bool,
     ellipsize_labels: bool,
 ) -> Vec<DrawnYTickLabel> {
-    let x = layout.plot_x_start();
-    let right = x - TICK_LENGTH - 3.0;
+    let right = layout.plot_x_start() - TICK_LENGTH - 3.0;
     let label_left_bound = if has_title { y_title_right_edge() } else { 2.0 };
+    plan_y_axis_labels_at(ticks, right, label_left_bound, LABEL_SIZE, ellipsize_labels)
+}
 
+/// Parameterised vertical tick-label planner shared by [`plan_y_axis_labels`]
+/// and explicit `axisY`/`axisFy` marks.
+pub(crate) fn plan_y_axis_labels_at(
+    ticks: &[Tick],
+    anchor_x: f64,
+    label_left_bound: f64,
+    base_size: f32,
+    ellipsize_labels: bool,
+) -> Vec<DrawnYTickLabel> {
     let mut positions: Vec<f64> = ticks.iter().map(|t| t.position).collect();
     positions.sort_by(f64::total_cmp);
     let min_step = positions
@@ -1549,19 +1598,21 @@ pub fn plan_y_axis_labels(
         .filter(|&d| d.is_finite() && d > 0.0)
         .fold(f64::INFINITY, f64::min);
 
-    let full_height = f64::from(LABEL_SIZE) * (1.0 + DESCENT);
+    let full_height = f64::from(base_size) * (1.0 + DESCENT);
     let label_size = if min_step >= full_height {
-        LABEL_SIZE
+        base_size
     } else {
-        (((min_step - 0.5).max(0.0)) / (1.0 + DESCENT))
-            .clamp(f64::from(MIN_Y_LABEL_SIZE), f64::from(LABEL_SIZE)) as f32
+        (((min_step - 0.5).max(0.0)) / (1.0 + DESCENT)).clamp(
+            f64::from(MIN_Y_LABEL_SIZE.min(base_size)),
+            f64::from(base_size),
+        ) as f32
     };
 
     let mut placed: Vec<DrawnYTickLabel> = Vec::with_capacity(ticks.len());
     for tick in ticks {
         let baseline = tick.position + f64::from(label_size) / 3.0;
         let Some((drawn_label, label_width)) = (if ellipsize_labels {
-            ellipsize(&tick.label, (right - label_left_bound).max(0.0), |s| {
+            ellipsize(&tick.label, (anchor_x - label_left_bound).max(0.0), |s| {
                 measure_width(s, label_size)
             })
         } else if tick.label.is_empty() {
@@ -1572,9 +1623,9 @@ pub fn plan_y_axis_labels(
             continue;
         };
         let rect = Rect::new(
-            right - label_width,
+            anchor_x - label_width,
             baseline - f64::from(label_size),
-            right,
+            anchor_x,
             baseline + f64::from(label_size) * DESCENT,
         );
         let overlaps = placed
@@ -1585,7 +1636,7 @@ pub fn plan_y_axis_labels(
         }
         placed.push(DrawnYTickLabel {
             label: drawn_label,
-            right,
+            right: anchor_x,
             baseline,
             size: label_size,
             rect,
@@ -1672,21 +1723,24 @@ pub(crate) fn render_y_axis_line(
     let stroke = kurbo::Stroke::new(1.0);
     let mut labels: Option<Rect> = None;
 
-    // Axis line.
+    // Axis line and tick marks for every tick.
     let axis_line = Line::new(
         Point::new(x, layout.plot_y_start()),
         Point::new(x, layout.plot_y_end()),
     );
-    scene.stroke(&stroke, Affine::IDENTITY, ink.axis, None, &axis_line);
-
-    // Tick marks for every tick.
-    for tick in ticks {
-        let tick_line = Line::new(
+    let tick_lines = ticks.iter().map(|tick| {
+        Line::new(
             Point::new(x - TICK_LENGTH, tick.position),
             Point::new(x, tick.position),
-        );
-        scene.stroke(&stroke, Affine::IDENTITY, ink.tick, None, &tick_line);
-    }
+        )
+    });
+    stroke_axis_and_ticks(
+        scene,
+        axis_line,
+        tick_lines,
+        |s, line| s.stroke(&stroke, Affine::IDENTITY, ink.axis, None, line),
+        |s, line| s.stroke(&stroke, Affine::IDENTITY, ink.tick, None, line),
+    );
 
     // Tick labels, right-aligned in the left margin, vertically scaled/thinned
     // so adjacent category labels never stack onto one another.

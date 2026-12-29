@@ -1,23 +1,34 @@
 //! Explicit axis and grid mark renderers (`axisX`, `axisY`, `axisFx`, `axisFy`,
 //! `gridX`, `gridY`, `gridFx`, `gridFy`).
 //!
-//! Shares tick computation (`crate::axis::compute_ticks_formatted`), thinning
-//! (`crate::axis::thinned_x_ticks`), `Paint`, and `StyledText` drawing with the
-//! plot's built-in axes and text marks so explicit and implicit chrome stay
-//! consistent.
+//! Delegates tick computation (`crate::axis::compute_ticks_formatted`), label
+//! thinning and vertical collision layout (`crate::axis::plan_x_axis_labels`,
+//! `crate::axis::plan_y_axis_labels_at`), axis/tick stroking
+//! (`crate::axis::stroke_axis_and_ticks`), gridline spans
+//! (`crate::grid::render_x_grid_span`, `crate::grid::render_y_grid_span`), and
+//! text styling (`crate::mark::text::{font_spec, line_offsets}`, `StyledText`)
+//! to the shared chart helpers so explicit and implicit chrome stay consistent.
+
+use std::collections::BTreeSet;
 
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::date_format::iso_date_micros;
 use brightfield_spec::layout::{
-    FrameAnchor, FrameEdge, LabelAnchor, LabelArrow, LineAnchor, TextAnchorWord, DEFAULT_TICK_COUNT,
+    AxisFormat, FrameAnchor, FrameEdge, LabelAnchor, LabelArrow, LineAnchor, TextAnchorWord,
+    DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
 };
 use kurbo::{Line, Stroke};
 use vello::Scene;
 
 use crate::axis::{
-    compute_ticks_formatted, format_number, thinned_x_ticks, Tick, DESCENT, TICK_LENGTH, TITLE_GAP,
+    compute_ticks_formatted, format_number, plan_x_axis_labels, plan_y_axis_labels_at,
+    stroke_axis_and_ticks, Tick, XTickLayout, DESCENT, TICK_LENGTH, TITLE_GAP,
 };
-use crate::channel::{AxisMarkKind, AxisMarkOptions, Channel, ChannelMap, TickValue};
+use crate::channel::{
+    AxisMarkKind, AxisMarkOptions, Channel, ChannelMap, TickValue, RULE_VALUE_COL,
+};
 use crate::facet::FacetGrid;
+use crate::grid::{render_x_grid_span, render_y_grid_span};
 use crate::ink::ChartInk;
 use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet};
@@ -26,7 +37,10 @@ use crate::text::{
     LABEL_SIZE, TITLE_SIZE,
 };
 
-use super::{column_as_f64, mark_side_insets, scale_alpha, HighlightState, MarkRenderer};
+use super::text::{font_spec, line_offsets};
+use super::{
+    column_as_f64, column_as_labels, mark_side_insets, scale_alpha, HighlightState, MarkRenderer,
+};
 
 /// Default tick padding between tick marks and tick labels (in pixels).
 const DEFAULT_TICK_PADDING: f64 = 3.0;
@@ -39,10 +53,6 @@ const AXIS_STROKE_WIDTH: f64 = 1.0;
 
 /// Default halo stroke width when `textStroke` is set without `textStrokeWidth`.
 const DEFAULT_TEXT_STROKE_WIDTH: f64 = 4.0;
-
-/// Default spacing (px) used when `tickSpacing` is unset and no `ticks` count is given.
-const PLOT_TOP_EM: f64 = 0.71;
-const PLOT_MIDDLE_EM: f64 = 0.32;
 
 /// Re-exported alias for clarity in `mark.rs`.
 pub use crate::channel::AxisMarkKind as ExplicitAxisKind;
@@ -67,46 +77,14 @@ impl MarkRenderer for AxisMarkRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
-        let default_opts = AxisMarkOptions::default();
-        let opts = channel_map
-            .axis_mark()
-            .map_or(&default_opts, |config| &config.options);
-        let frame = plot_frame(scales);
         if self.kind.is_axis() {
-            let pos_channel = if self.kind.is_horizontal() {
-                Channel::X
-            } else {
-                Channel::Y
-            };
-            let Some(scale) = scales.get(pos_channel) else {
-                return;
-            };
-            let Some(frame) = frame else {
-                return;
-            };
-            let axis_len = (scale.range_end() - scale.range_start()).abs();
-            let ticks = resolve_ticks(scale, axis_len, opts);
-            let default_tick_size = if self.kind.is_facet() {
-                0.0
-            } else {
-                TICK_LENGTH
-            };
-            let anchor = resolve_axis_anchor(self.kind, channel_map);
-            let ctx = AxisDrawCtx {
-                kind: self.kind,
-                frame,
-                anchor,
-                scale: Some(scale),
-                ticks: &ticks,
-                default_tick_size,
-                opts,
-                channel_map,
-                batch,
-                ink: scales.ink(),
-            };
-            render_axis_geometry(scene, &ctx);
+            render_axis_mark_on_panel(scene, batch, channel_map, scales, self.kind, true);
         } else {
-            let Some(frame) = frame else {
+            let default_opts = AxisMarkOptions::default();
+            let opts = channel_map
+                .axis_mark()
+                .map_or(&default_opts, |config| &config.options);
+            let Some(frame) = plot_frame(scales) else {
                 return;
             };
             render_grid_geometry(scene, self.kind, frame, scales, channel_map, batch, opts);
@@ -114,14 +92,62 @@ impl MarkRenderer for AxisMarkRenderer {
     }
 }
 
-/// Draw an explicit `axisFx` or `axisFy` mark along a [`FacetGrid`]'s columns or rows.
-pub(crate) fn render_facet_axis_mark(
+/// Draw an explicit `axisX`, `axisY`, `axisFx`, or `axisFy` mark against a
+/// single panel's `scales`, optionally suppressing the axis title so faceted
+/// plots can draw one grid-wide title across all panels.
+pub(crate) fn render_axis_mark_on_panel(
+    scene: &mut Scene,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+    kind: AxisMarkKind,
+    draw_title: bool,
+) {
+    let default_opts = AxisMarkOptions::default();
+    let opts = channel_map
+        .axis_mark()
+        .map_or(&default_opts, |config| &config.options);
+    let pos_channel = if kind.is_horizontal() {
+        Channel::X
+    } else {
+        Channel::Y
+    };
+    let Some(scale) = scales.get(pos_channel) else {
+        return;
+    };
+    let Some(frame) = plot_frame(scales) else {
+        return;
+    };
+    let axis_len = (scale.range_end() - scale.range_start()).abs();
+    let ticks = resolve_ticks(scale, axis_len, opts, batch, channel_map, pos_channel);
+    let default_tick_size = if kind.is_facet() { 0.0 } else { TICK_LENGTH };
+    let anchor = resolve_axis_anchor(kind, channel_map);
+    let ctx = AxisDrawCtx {
+        kind,
+        frame,
+        anchor,
+        scale: Some(scale),
+        ticks: &ticks,
+        default_tick_size,
+        opts,
+        channel_map,
+        batch,
+        ink: scales.ink(),
+        draw_ticks_and_labels: true,
+        draw_title,
+    };
+    render_axis_geometry(scene, &ctx);
+}
+
+/// Draw only the axis title (`label:`) of an explicit `axisX` or `axisY` mark
+/// once across the full [`FacetGrid`] outer span.
+pub(crate) fn render_axis_mark_title_only(
     scene: &mut Scene,
     grid: &FacetGrid,
     channel_map: &ChannelMap,
     batch: &RecordBatch,
     kind: AxisMarkKind,
-    ink: ChartInk,
+    scales: &ScaleSet,
 ) {
     let Some(config) = channel_map.axis_mark() else {
         return;
@@ -133,28 +159,79 @@ pub(crate) fn render_facet_axis_mark(
     let first = grid.panel_rect(0, 0);
     let last = grid.panel_rect(columns - 1, rows - 1);
     let frame = (first.x0, last.x1, first.y0, last.y1);
-    let ticks: Vec<Tick> = if kind == AxisMarkKind::AxisFx {
-        grid.column_names()
-            .into_iter()
-            .enumerate()
-            .map(|(col, name)| Tick {
-                value: col as f64,
-                label: name.to_string(),
-                position: grid.panel_rect(col, 0).center().x,
-            })
-            .collect()
+    let pos_channel = if kind.is_horizontal() {
+        Channel::X
     } else {
-        grid.row_names()
-            .into_iter()
-            .enumerate()
-            .map(|(row, name)| Tick {
-                value: row as f64,
-                label: name.to_string(),
-                position: grid.panel_rect(0, row).center().y,
-            })
-            .collect()
+        Channel::Y
     };
-    if ticks.is_empty() {
+    let scale = scales.get(pos_channel);
+    let ticks = scale
+        .map(|s| {
+            let axis_len = (s.range_end() - s.range_start()).abs();
+            resolve_ticks(
+                s,
+                axis_len,
+                &config.options,
+                batch,
+                channel_map,
+                pos_channel,
+            )
+        })
+        .unwrap_or_default();
+    let anchor = resolve_axis_anchor(kind, channel_map);
+    let ctx = AxisDrawCtx {
+        kind,
+        frame,
+        anchor,
+        scale,
+        ticks: &ticks,
+        default_tick_size: TICK_LENGTH,
+        opts: &config.options,
+        channel_map,
+        batch,
+        ink: scales.ink(),
+        draw_ticks_and_labels: false,
+        draw_title: true,
+    };
+    render_axis_geometry(scene, &ctx);
+}
+
+/// Draw an explicit `axisFx` or `axisFy` mark along a [`FacetGrid`]'s columns or rows.
+pub(crate) fn render_facet_axis_mark(
+    scene: &mut Scene,
+    grid: &FacetGrid,
+    channel_map: &ChannelMap,
+    batch: &RecordBatch,
+    kind: AxisMarkKind,
+    ink: ChartInk,
+) {
+    let default_opts = AxisMarkOptions::default();
+    let opts = channel_map
+        .axis_mark()
+        .map_or(&default_opts, |config| &config.options);
+    let (columns, rows) = grid.drawn();
+    if columns == 0 || rows == 0 {
+        return;
+    }
+    let first = grid.panel_rect(0, 0);
+    let last = grid.panel_rect(columns - 1, rows - 1);
+    let frame = (first.x0, last.x1, first.y0, last.y1);
+    let (raw_names, positions, axis_len): (Vec<&str>, Vec<f64>, f64) =
+        if kind == AxisMarkKind::AxisFx {
+            let names = grid.column_names();
+            let pos: Vec<f64> = (0..names.len())
+                .map(|col| grid.panel_rect(col, 0).center().x)
+                .collect();
+            (names, pos, (last.x1 - first.x0).abs())
+        } else {
+            let names = grid.row_names();
+            let pos: Vec<f64> = (0..names.len())
+                .map(|row| grid.panel_rect(0, row).center().y)
+                .collect();
+            (names, pos, (last.y1 - first.y0).abs())
+        };
+    let ticks = filter_and_format_facet_ticks(&raw_names, &positions, axis_len, opts);
+    if ticks.is_empty() && opts.label.is_none() {
         return;
     }
     let anchor = resolve_axis_anchor(kind, channel_map);
@@ -165,26 +242,31 @@ pub(crate) fn render_facet_axis_mark(
         scale: None,
         ticks: &ticks,
         default_tick_size: 0.0,
-        opts: &config.options,
+        opts,
         channel_map,
         batch,
         ink,
+        draw_ticks_and_labels: !ticks.is_empty(),
+        draw_title: true,
     };
     render_axis_geometry(scene, &ctx);
 }
 
-/// Draw an explicit `gridFx` or `gridFy` mark across a [`FacetGrid`].
+/// Draw an explicit `gridFx` or `gridFy` mark across a [`FacetGrid`], honouring
+/// `ticks`, `tickSpacing`, `inset*`, `x1`/`x2`/`y1`/`y2`, and `anchor`.
 pub(crate) fn render_facet_grid_mark(
     scene: &mut Scene,
     grid: &FacetGrid,
     channel_map: &ChannelMap,
     batch: &RecordBatch,
+    scales: &ScaleSet,
     kind: AxisMarkKind,
     ink: ChartInk,
 ) {
-    let Some(config) = channel_map.axis_mark() else {
-        return;
-    };
+    let default_opts = AxisMarkOptions::default();
+    let opts = channel_map
+        .axis_mark()
+        .map_or(&default_opts, |config| &config.options);
     let (columns, rows) = grid.drawn();
     if columns == 0 || rows == 0 {
         return;
@@ -194,29 +276,139 @@ pub(crate) fn render_facet_grid_mark(
     let (il, it, ir, ib) = mark_side_insets(channel_map);
     let stroke_colour = channel_map
         .colour_in(Channel::Stroke, ink)
-        .or_else(|| config.options.color_in(ink))
+        .or_else(|| opts.color_in(ink))
         .unwrap_or(ink.grid);
     let paint = Paint::of(channel_map, batch, Stroke::new(GRID_STROKE_WIDTH));
+    let style = channel_map.style();
+
     if kind == AxisMarkKind::GridFx {
-        let y0 = first.y0 + it;
-        let y1 = last.y1 - ib;
-        if y1 < y0 {
+        let names = grid.column_names();
+        let positions: Vec<f64> = (0..columns)
+            .map(|col| grid.panel_rect(col, 0).center().x)
+            .collect();
+        let ticks =
+            filter_and_format_facet_ticks(&names, &positions, (last.x1 - first.x0).abs(), opts);
+        if ticks.is_empty() {
             return;
         }
-        for col in 0..columns {
-            let x = grid.panel_rect(col, 0).center().x;
-            paint.stroke(scene, 0, &Line::new((x, y0), (x, y1)), stroke_colour);
-        }
+        let Some((y0, y1)) = clamped_grid_span(
+            (first.y0 + it, last.y1 - ib),
+            scales.get(Channel::Y),
+            (Channel::Y1, Channel::Y2, Channel::Y),
+            (FrameEdge::Top, FrameEdge::Bottom),
+            batch,
+            channel_map,
+            style.anchor,
+        ) else {
+            return;
+        };
+        render_x_grid_span(scene, &ticks, (y0, y1), |s, line| {
+            paint.stroke(s, 0, line, stroke_colour);
+        });
     } else {
-        let x0 = first.x0 + il;
-        let x1 = last.x1 - ir;
-        if x1 < x0 {
+        let names = grid.row_names();
+        let positions: Vec<f64> = (0..rows)
+            .map(|row| grid.panel_rect(0, row).center().y)
+            .collect();
+        let ticks =
+            filter_and_format_facet_ticks(&names, &positions, (last.y1 - first.y0).abs(), opts);
+        if ticks.is_empty() {
             return;
         }
-        for row in 0..rows {
-            let y = grid.panel_rect(0, row).center().y;
-            paint.stroke(scene, 0, &Line::new((x0, y), (x1, y)), stroke_colour);
+        let Some((x0, x1)) = clamped_grid_span(
+            (first.x0 + il, last.x1 - ir),
+            scales.get(Channel::X),
+            (Channel::X1, Channel::X2, Channel::X),
+            (FrameEdge::Left, FrameEdge::Right),
+            batch,
+            channel_map,
+            style.anchor,
+        ) else {
+            return;
+        };
+        render_y_grid_span(scene, &ticks, (x0, x1), |s, line| {
+            paint.stroke(s, 0, line, stroke_colour);
+        });
+    }
+}
+
+/// Filter and format facet panel ticks according to `ticks`, `tickSpacing`, and
+/// `tickFormat`, matching the band formatter used by `compute_band_ticks`.
+fn filter_and_format_facet_ticks(
+    raw_names: &[&str],
+    positions: &[f64],
+    axis_len_px: f64,
+    opts: &AxisMarkOptions,
+) -> Vec<Tick> {
+    let format_label = |raw: &str| match &opts.tick_format {
+        Some(AxisFormat::Number(fmt)) => raw
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map_or_else(|| raw.to_string(), |v| fmt.format(v)),
+        Some(AxisFormat::Date(fmt)) => {
+            iso_date_micros(raw).map_or_else(|| raw.to_string(), |us| fmt.format(us))
         }
+        None => raw.to_string(),
+    };
+    let all: Vec<(&str, Tick)> = raw_names
+        .iter()
+        .zip(positions)
+        .enumerate()
+        .map(|(i, (&raw, &position))| {
+            (
+                raw,
+                Tick {
+                    value: i as f64,
+                    label: format_label(raw),
+                    position,
+                },
+            )
+        })
+        .collect();
+    if let Some(values) = &opts.ticks_values {
+        return all
+            .into_iter()
+            .filter_map(|(raw, tick)| {
+                let raw_num = raw.parse::<f64>().ok().filter(|v| v.is_finite());
+                let matched = values.iter().any(|wanted| match wanted {
+                    TickValue::Text(s) => s == raw || s == &tick.label,
+                    TickValue::Number(n) => {
+                        raw_num.is_some_and(|v| (v - n).abs() <= f64::EPSILON * n.abs().max(1.0))
+                            || n.to_string() == raw
+                    }
+                });
+                matched.then_some(tick)
+            })
+            .collect();
+    }
+    let target = capped_tick_target(axis_len_px, opts);
+    if target == Some(0) {
+        return Vec::new();
+    }
+    let mut ticks: Vec<Tick> = all.into_iter().map(|(_, tick)| tick).collect();
+    if let Some(limit) = target {
+        if ticks.len() > limit {
+            let step = ticks.len().div_ceil(limit);
+            ticks = ticks.into_iter().step_by(step).collect();
+        }
+    }
+    ticks
+}
+
+/// Cap a tick target count at `MAX_TICK_COUNT` (preserving `0` to hide ticks).
+fn capped_tick_target(axis_len_px: f64, opts: &AxisMarkOptions) -> Option<usize> {
+    if let Some(count) = opts.ticks_count {
+        Some(count.min(MAX_TICK_COUNT))
+    } else if let Some(spacing) = opts.tick_spacing {
+        let raw = axis_len_px / spacing;
+        Some(if raw.is_finite() {
+            raw.round().clamp(1.0, MAX_TICK_COUNT as f64) as usize
+        } else {
+            MAX_TICK_COUNT
+        })
+    } else {
+        None
     }
 }
 
@@ -232,6 +424,8 @@ struct AxisDrawCtx<'a> {
     channel_map: &'a ChannelMap,
     batch: &'a RecordBatch,
     ink: ChartInk,
+    draw_ticks_and_labels: bool,
+    draw_title: bool,
 }
 
 fn plot_frame(scales: &ScaleSet) -> Option<(f64, f64, f64, f64)> {
@@ -247,7 +441,9 @@ fn plot_frame(scales: &ScaleSet) -> Option<(f64, f64, f64, f64)> {
     })
 }
 
-fn resolve_axis_anchor(kind: AxisMarkKind, channel_map: &ChannelMap) -> FrameEdge {
+/// Resolve the frame edge an explicit axis mark attaches to from `anchor:`,
+/// `frameAnchor:`, or the kind's default side.
+pub(crate) fn resolve_axis_anchor(kind: AxisMarkKind, channel_map: &ChannelMap) -> FrameEdge {
     let style_anchor = channel_map.style().anchor;
     let frame_anchor = channel_map.frame_anchor();
     if kind.is_horizontal() {
@@ -283,28 +479,117 @@ fn resolve_axis_anchor(kind: AxisMarkKind, channel_map: &ChannelMap) -> FrameEdg
     }
 }
 
-fn resolve_ticks(scale: &Scale, axis_len_px: f64, opts: &AxisMarkOptions) -> Vec<Tick> {
-    if let Some(values) = &opts.ticks_values {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            match value {
-                TickValue::Number(v) if v.is_finite() => {
-                    let position = scale.map_f64(*v);
-                    if !position.is_finite() {
-                        continue;
-                    }
+fn format_numeric_tick(value: f64, opts: &AxisMarkOptions) -> String {
+    match &opts.tick_format {
+        Some(AxisFormat::Number(fmt)) => fmt.format(value),
+        Some(AxisFormat::Date(fmt)) => fmt.format(value as i64),
+        None => format_number(value),
+    }
+}
+
+fn tick_for_number(scale: &Scale, value: f64, opts: &AxisMarkOptions) -> Option<Tick> {
+    if !value.is_finite() {
+        return None;
+    }
+    if matches!(scale, Scale::Band { .. }) {
+        let cat = value.to_string();
+        let position = scale.map_category(&cat)?;
+        let label = match &opts.tick_format {
+            Some(AxisFormat::Number(fmt)) => fmt.format(value),
+            _ => cat,
+        };
+        return Some(Tick {
+            value,
+            label,
+            position,
+        });
+    }
+    let position = scale.map_f64(value);
+    position.is_finite().then(|| Tick {
+        value,
+        label: format_numeric_tick(value, opts),
+        position,
+    })
+}
+
+fn ticks_from_column(
+    batch: &RecordBatch,
+    column: &str,
+    scale: &Scale,
+    opts: &AxisMarkOptions,
+) -> Vec<Tick> {
+    if matches!(scale, Scale::Band { .. }) {
+        if let Some(labels) = column_as_labels(batch, column) {
+            let mut seen = BTreeSet::new();
+            let mut out = Vec::new();
+            for raw in labels.into_iter().flatten() {
+                if !seen.insert(raw.clone()) {
+                    continue;
+                }
+                if let Some(position) = scale.map_category(&raw) {
                     let label = match &opts.tick_format {
-                        Some(brightfield_spec::layout::AxisFormat::Number(fmt)) => fmt.format(*v),
-                        Some(brightfield_spec::layout::AxisFormat::Date(fmt)) => {
-                            fmt.format(*v as i64)
+                        Some(AxisFormat::Number(fmt)) => raw
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .map_or_else(|| raw.clone(), |v| fmt.format(v)),
+                        Some(AxisFormat::Date(fmt)) => {
+                            iso_date_micros(&raw).map_or_else(|| raw.clone(), |us| fmt.format(us))
                         }
-                        None => format_number(*v),
+                        None => raw.clone(),
                     };
                     out.push(Tick {
-                        value: *v,
+                        value: out.len() as f64,
                         label,
                         position,
                     });
+                    if out.len() >= MAX_TICK_COUNT {
+                        break;
+                    }
+                }
+            }
+            return out;
+        }
+    }
+    if let Some(vals) = column_as_f64(batch, column) {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for v in vals.into_iter().flatten() {
+            if !v.is_finite() {
+                continue;
+            }
+            let bits = (if v == 0.0 { 0.0 } else { v }).to_bits();
+            if !seen.insert(bits) {
+                continue;
+            }
+            if let Some(tick) = tick_for_number(scale, v, opts) {
+                out.push(tick);
+                if out.len() >= MAX_TICK_COUNT {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+    Vec::new()
+}
+
+fn resolve_ticks(
+    scale: &Scale,
+    axis_len_px: f64,
+    opts: &AxisMarkOptions,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    pos_channel: Channel,
+) -> Vec<Tick> {
+    if let Some(values) = &opts.ticks_values {
+        let mut out = Vec::with_capacity(values.len().min(MAX_TICK_COUNT));
+        for value in values {
+            match value {
+                TickValue::Number(v) => {
+                    if let Some(tick) = tick_for_number(scale, *v, opts) {
+                        out.push(tick);
+                    }
                 }
                 TickValue::Text(s) => {
                     if let Some(position) = scale.map_category(s) {
@@ -315,22 +600,63 @@ fn resolve_ticks(scale: &Scale, axis_len_px: f64, opts: &AxisMarkOptions) -> Vec
                         });
                     }
                 }
-                TickValue::Number(_) => {}
+            }
+            if out.len() >= MAX_TICK_COUNT {
+                break;
             }
         }
         return out;
     }
-    let target = if let Some(count) = opts.ticks_count {
-        count
-    } else if let Some(spacing) = opts.tick_spacing {
-        (axis_len_px / spacing).round().max(1.0) as usize
-    } else {
-        DEFAULT_TICK_COUNT
-    };
-    if target == 0 {
-        return Vec::new();
+    // Inline scalar `data: [10, 50, 90]` explicitly names tick positions.
+    if channel_map.get(pos_channel) == Some(RULE_VALUE_COL) {
+        return ticks_from_column(batch, RULE_VALUE_COL, scale, opts);
     }
-    compute_ticks_formatted(scale, target, opts.tick_format.as_ref())
+    if let Some(target) = capped_tick_target(axis_len_px, opts) {
+        if target == 0 {
+            return Vec::new();
+        }
+        return compute_ticks_formatted(scale, target, opts.tick_format.as_ref());
+    }
+    if let Some(col) = channel_map.get(pos_channel) {
+        let from_data = ticks_from_column(batch, col, scale, opts);
+        if !from_data.is_empty() {
+            return from_data;
+        }
+    }
+    compute_ticks_formatted(scale, DEFAULT_TICK_COUNT, opts.tick_format.as_ref())
+}
+
+fn clamped_grid_span(
+    (raw_lo, raw_hi): (f64, f64),
+    opp_scale: Option<&Scale>,
+    (lo_ch, hi_ch, single_ch): (Channel, Channel, Channel),
+    (lo_edge, hi_edge): (FrameEdge, FrameEdge),
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    anchor: Option<FrameEdge>,
+) -> Option<(f64, f64)> {
+    if !raw_lo.is_finite() || !raw_hi.is_finite() || raw_hi < raw_lo {
+        return None;
+    }
+    let (mut lo, mut hi) = (raw_lo, raw_hi);
+    if let Some(scale) = opp_scale {
+        let b_lo = grid_bound(batch, channel_map, lo_ch, scale);
+        let b_hi = grid_bound(batch, channel_map, hi_ch, scale);
+        if b_lo.is_some() || b_hi.is_some() {
+            let a = b_lo.unwrap_or_else(|| scale.range_start().clamp(lo, hi));
+            let b = b_hi.unwrap_or_else(|| scale.range_end().clamp(lo, hi));
+            let (min_end, max_end) = (a.min(b), a.max(b));
+            lo = min_end.max(raw_lo);
+            hi = max_end.min(raw_hi);
+        } else if let Some(b) = grid_bound(batch, channel_map, single_ch, scale) {
+            if anchor == Some(lo_edge) {
+                hi = b.min(hi).max(lo);
+            } else if anchor == Some(hi_edge) {
+                lo = b.max(lo).min(hi);
+            }
+        }
+    }
+    (lo.is_finite() && hi.is_finite() && hi >= lo).then_some((lo, hi))
 }
 
 fn render_grid_geometry(
@@ -351,7 +677,7 @@ fn render_grid_geometry(
         return;
     };
     let axis_len = (scale.range_end() - scale.range_start()).abs();
-    let ticks = resolve_ticks(scale, axis_len, opts);
+    let ticks = resolve_ticks(scale, axis_len, opts, batch, channel_map, pos_channel);
     if ticks.is_empty() {
         return;
     }
@@ -365,65 +691,35 @@ fn render_grid_geometry(
     let style = channel_map.style();
 
     if kind.is_horizontal() {
-        let (mut y0, mut y1) = (fy0 + it, fy1 - ib);
-        if let Some(y_scale) = scales.get(Channel::Y) {
-            let y1_bound = grid_bound(batch, channel_map, Channel::Y1, y_scale);
-            let y2_bound = grid_bound(batch, channel_map, Channel::Y2, y_scale);
-            if y1_bound.is_some() || y2_bound.is_some() {
-                let a = y1_bound.unwrap_or_else(|| y_scale.range_start().clamp(y0, y1));
-                let b = y2_bound.unwrap_or_else(|| y_scale.range_end().clamp(y0, y1));
-                let (lo, hi) = (a.min(b), a.max(b));
-                y0 = lo.max(fy0 + it);
-                y1 = hi.min(fy1 - ib);
-            } else if let Some(b) = grid_bound(batch, channel_map, Channel::Y, y_scale) {
-                match style.anchor {
-                    Some(FrameEdge::Top) => y1 = b.min(y1).max(y0),
-                    Some(FrameEdge::Bottom) => y0 = b.max(y0).min(y1),
-                    _ => {}
-                }
-            }
-        }
-        if y1 < y0 {
+        let Some((y0, y1)) = clamped_grid_span(
+            (fy0 + it, fy1 - ib),
+            scales.get(Channel::Y),
+            (Channel::Y1, Channel::Y2, Channel::Y),
+            (FrameEdge::Top, FrameEdge::Bottom),
+            batch,
+            channel_map,
+            style.anchor,
+        ) else {
             return;
-        }
-        for tick in ticks {
-            paint.stroke(
-                scene,
-                0,
-                &Line::new((tick.position, y0), (tick.position, y1)),
-                stroke_colour,
-            );
-        }
+        };
+        render_x_grid_span(scene, &ticks, (y0, y1), |s, line| {
+            paint.stroke(s, 0, line, stroke_colour);
+        });
     } else {
-        let (mut x0, mut x1) = (fx0 + il, fx1 - ir);
-        if let Some(x_scale) = scales.get(Channel::X) {
-            let x1_bound = grid_bound(batch, channel_map, Channel::X1, x_scale);
-            let x2_bound = grid_bound(batch, channel_map, Channel::X2, x_scale);
-            if x1_bound.is_some() || x2_bound.is_some() {
-                let a = x1_bound.unwrap_or(x0);
-                let b = x2_bound.unwrap_or(x1);
-                let (lo, hi) = (a.min(b), a.max(b));
-                x0 = lo.max(fx0 + il);
-                x1 = hi.min(fx1 - ir);
-            } else if let Some(b) = grid_bound(batch, channel_map, Channel::X, x_scale) {
-                match style.anchor {
-                    Some(FrameEdge::Left) => x1 = b.min(x1).max(x0),
-                    Some(FrameEdge::Right) => x0 = b.max(x0).min(x1),
-                    _ => {}
-                }
-            }
-        }
-        if x1 < x0 {
+        let Some((x0, x1)) = clamped_grid_span(
+            (fx0 + il, fx1 - ir),
+            scales.get(Channel::X),
+            (Channel::X1, Channel::X2, Channel::X),
+            (FrameEdge::Left, FrameEdge::Right),
+            batch,
+            channel_map,
+            style.anchor,
+        ) else {
             return;
-        }
-        for tick in ticks {
-            paint.stroke(
-                scene,
-                0,
-                &Line::new((x0, tick.position), (x1, tick.position)),
-                stroke_colour,
-            );
-        }
+        };
+        render_y_grid_span(scene, &ticks, (x0, x1), |s, line| {
+            paint.stroke(s, 0, line, stroke_colour);
+        });
     }
 }
 
@@ -445,35 +741,6 @@ fn grid_bound(
         .filter(|v| v.is_finite())
 }
 
-fn line_anchor_offset(
-    size: f64,
-    line_count: usize,
-    line_height_px: f64,
-    anchor: LineAnchor,
-) -> Vec<f64> {
-    let n = line_count as f64;
-    match anchor {
-        LineAnchor::Top => (0..line_count)
-            .map(|i| size * PLOT_TOP_EM + i as f64 * line_height_px)
-            .collect(),
-        LineAnchor::Middle => (0..line_count)
-            .map(|i| size * PLOT_MIDDLE_EM + (i as f64 - (n - 1.0) / 2.0) * line_height_px)
-            .collect(),
-        LineAnchor::Bottom => (0..line_count)
-            .map(|i| (i as f64 - (n - 1.0)) * line_height_px)
-            .collect(),
-    }
-}
-
-fn font_spec(channel_map: &ChannelMap) -> FontSpec {
-    let style = channel_map.style();
-    FontSpec {
-        monospace: style.monospace,
-        weight: style.font_weight.unwrap_or_default(),
-        style: style.font_style.unwrap_or_default(),
-    }
-}
-
 fn arrow_suffix(ctx: &AxisDrawCtx<'_>) -> Option<&'static str> {
     let arrow = ctx.opts.label_arrow?;
     match arrow {
@@ -487,11 +754,13 @@ fn arrow_suffix(ctx: &AxisDrawCtx<'_>) -> Option<&'static str> {
             if matches!(scale, Scale::Band { .. }) {
                 return None;
             }
-            let reversed = scale.range_start() > scale.range_end();
+            let start_gt_end = scale.range_start() > scale.range_end();
             if ctx.kind.is_horizontal() {
-                Some(if reversed { " ←" } else { " →" })
+                Some(if start_gt_end { " ←" } else { " →" })
             } else {
-                Some(if reversed { " ↓" } else { " ↑" })
+                // Screen Y grows downward, so `range_start > range_end` is
+                // normal (increasing upward) and `<` is reversed (downward).
+                Some(if start_gt_end { " ↑" } else { " ↓" })
             }
         }
     }
@@ -561,116 +830,145 @@ fn render_axis_geometry(scene: &mut Scene, ctx: &AxisDrawCtx<'_>) {
         } else {
             1.0
         };
-        if tick_size != 0.0 {
-            paint.stroke(scene, 0, &Line::new((fx0, y), (fx1, y)), axis_stroke);
-            for tick in ctx.ticks {
-                paint.stroke(
+        if ctx.draw_ticks_and_labels {
+            if tick_size != 0.0 {
+                let tick_lines = ctx.ticks.iter().map(|tick| {
+                    Line::new((tick.position, y), (tick.position, y + sign * tick_size))
+                });
+                stroke_axis_and_ticks(
                     scene,
-                    0,
-                    &Line::new((tick.position, y), (tick.position, y + sign * tick_size)),
-                    tick_stroke,
+                    Line::new((fx0, y), (fx1, y)),
+                    tick_lines,
+                    |s, line| paint.stroke(s, 0, line, axis_stroke),
+                    |s, line| paint.stroke(s, 0, line, tick_stroke),
                 );
             }
-        }
 
-        let default_text_anchor = TextAnchor::Middle;
-        let text_anchor = match style.text_anchor {
-            Some(TextAnchorWord::Start) => TextAnchor::Start,
-            Some(TextAnchorWord::Middle) => TextAnchor::Middle,
-            Some(TextAnchorWord::End) => TextAnchor::End,
-            None => default_text_anchor,
-        };
-        let line_anchor = style
-            .line_anchor
-            .unwrap_or(if ctx.anchor == FrameEdge::Top {
-                LineAnchor::Bottom
-            } else {
-                LineAnchor::Top
-            });
-        let label_y = y + sign * (tick_size.max(0.0) + tick_padding) + dy;
-        let use_thinning = ctx.opts.ticks_values.is_none()
-            && !ctx.kind.is_facet()
-            && rotate_deg == 0.0
-            && style.line_width.is_none()
-            && style.text_anchor.is_none()
-            && style.line_anchor.is_none()
-            && font == FontSpec::default()
-            && (size - LABEL_SIZE).abs() < f32::EPSILON
-            && dx == 0.0;
-        let chosen: Vec<&Tick> = if use_thinning {
-            let max_w = (fx1 - fx0).max(0.0) + 120.0;
-            thinned_x_ticks(ctx.ticks, size, max_w)
-        } else {
-            ctx.ticks.iter().collect()
-        };
-        for tick in chosen {
-            if tick.label.is_empty() {
-                continue;
-            }
-            let lines = layout_lines(
-                &tick.label,
-                size,
-                font,
-                style.line_width,
-                style.text_overflow,
-            );
-            let offsets = line_anchor_offset(size_f64, lines.len(), line_height_px, line_anchor);
-            draw_text_styled(
-                scene,
-                &StyledText {
-                    lines: &lines,
-                    line_offsets: &offsets,
-                    x: tick.position + dx,
-                    y: label_y,
+            let text_anchor = match style.text_anchor {
+                Some(TextAnchorWord::Start) => TextAnchor::Start,
+                Some(TextAnchorWord::Middle) => TextAnchor::Middle,
+                Some(TextAnchorWord::End) => TextAnchor::End,
+                None => TextAnchor::Middle,
+            };
+            let line_anchor = style
+                .line_anchor
+                .unwrap_or(if ctx.anchor == FrameEdge::Top {
+                    LineAnchor::Bottom
+                } else {
+                    LineAnchor::Top
+                });
+            let label_y = y + sign * (tick_size.max(0.0) + tick_padding) + dy;
+            let use_planner = ctx.opts.ticks_values.is_none()
+                && !ctx.kind.is_facet()
+                && rotate_deg == 0.0
+                && style.line_width.is_none()
+                && style.text_anchor.is_none()
+                && style.line_anchor.is_none()
+                && font == FontSpec::default()
+                && (size - LABEL_SIZE).abs() < f32::EPSILON
+                && dx == 0.0;
+            let draw_label = |scene: &mut Scene, tick: &Tick, x: f64, rot: f64, anchor| {
+                if tick.label.is_empty() {
+                    return;
+                }
+                let lines = layout_lines(
+                    &tick.label,
                     size,
-                    anchor: text_anchor,
                     font,
-                    rotate_deg,
-                    fill: Some(label_fill),
-                    stroke: text_stroke,
-                    stroke_first,
-                    blend: paint.blend(),
-                },
-            );
-        }
-
-        if let Some(Some(raw_label)) = &ctx.opts.label {
-            if !raw_label.is_empty() {
-                let text = match arrow_suffix(ctx) {
-                    Some(arrow) => format!("{raw_label}{arrow}"),
-                    None => raw_label.clone(),
-                };
-                let default_offset = tick_size.max(0.0)
-                    + tick_padding
-                    + size_f64
-                    + TITLE_GAP
-                    + f64::from(TITLE_SIZE);
-                let offset = ctx.opts.label_offset.unwrap_or(default_offset);
-                let title_y = y + sign * offset + dy;
-                let (title_x, anchor) = match ctx.opts.label_anchor.unwrap_or(LabelAnchor::Center) {
-                    LabelAnchor::Left => (fx0 + dx, TextAnchor::Start),
-                    LabelAnchor::Right => (fx1 + dx, TextAnchor::End),
-                    _ => (f64::midpoint(fx0, fx1) + dx, TextAnchor::Middle),
-                };
-                let lines = [text];
-                let offsets = [0.0];
+                    style.line_width,
+                    style.text_overflow,
+                );
+                let offsets = line_offsets(
+                    lines.len(),
+                    size_f64,
+                    line_height_px,
+                    Some(line_anchor),
+                    None,
+                    false,
+                );
                 draw_text_styled(
                     scene,
                     &StyledText {
                         lines: &lines,
                         line_offsets: &offsets,
-                        x: title_x,
-                        y: title_y,
-                        size: TITLE_SIZE,
+                        x,
+                        y: label_y,
+                        size,
                         anchor,
                         font,
-                        rotate_deg: 0.0,
-                        fill: Some(title_fill),
-                        stroke: None,
-                        stroke_first: false,
+                        rotate_deg: rot,
+                        fill: Some(label_fill),
+                        stroke: text_stroke,
+                        stroke_first,
                         blend: paint.blend(),
                     },
                 );
+            };
+            if use_planner {
+                let tile_w = (fx1 - fx0).max(0.0) + 120.0;
+                match plan_x_axis_labels(ctx.ticks, size, tile_w, 0.0) {
+                    XTickLayout::Horizontal(placed) => {
+                        for (tick, centre) in placed {
+                            draw_label(scene, tick, centre, 0.0, text_anchor);
+                        }
+                    }
+                    XTickLayout::Rotated(placed) => {
+                        for (tick, pivot) in placed {
+                            draw_label(scene, tick, pivot, -90.0, TextAnchor::End);
+                        }
+                    }
+                    XTickLayout::Solo { tick, centre } => {
+                        draw_label(scene, tick, centre, 0.0, text_anchor);
+                    }
+                    XTickLayout::Empty => {}
+                }
+            } else {
+                for tick in ctx.ticks {
+                    draw_label(scene, tick, tick.position + dx, rotate_deg, text_anchor);
+                }
+            }
+        }
+
+        if ctx.draw_title {
+            if let Some(Some(raw_label)) = &ctx.opts.label {
+                if !raw_label.is_empty() {
+                    let text = match arrow_suffix(ctx) {
+                        Some(arrow) => format!("{raw_label}{arrow}"),
+                        None => raw_label.clone(),
+                    };
+                    let default_offset = tick_size.max(0.0)
+                        + tick_padding
+                        + size_f64
+                        + TITLE_GAP
+                        + f64::from(TITLE_SIZE);
+                    let offset = ctx.opts.label_offset.unwrap_or(default_offset);
+                    let title_y = y + sign * offset + dy;
+                    let (title_x, anchor) =
+                        match ctx.opts.label_anchor.unwrap_or(LabelAnchor::Center) {
+                            LabelAnchor::Left => (fx0 + dx, TextAnchor::Start),
+                            LabelAnchor::Right => (fx1 + dx, TextAnchor::End),
+                            _ => (f64::midpoint(fx0, fx1) + dx, TextAnchor::Middle),
+                        };
+                    let lines = [text];
+                    let offsets = [0.0];
+                    draw_text_styled(
+                        scene,
+                        &StyledText {
+                            lines: &lines,
+                            line_offsets: &offsets,
+                            x: title_x,
+                            y: title_y,
+                            size: TITLE_SIZE,
+                            anchor,
+                            font,
+                            rotate_deg: 0.0,
+                            fill: Some(title_fill),
+                            stroke: None,
+                            stroke_first: false,
+                            blend: paint.blend(),
+                        },
+                    );
+                }
             }
         }
     } else {
@@ -683,113 +981,155 @@ fn render_axis_geometry(scene: &mut Scene, ctx: &AxisDrawCtx<'_>) {
         } else {
             -1.0
         };
-        if tick_size != 0.0 {
-            paint.stroke(scene, 0, &Line::new((x, fy0), (x, fy1)), axis_stroke);
-            for tick in ctx.ticks {
-                paint.stroke(
+        if ctx.draw_ticks_and_labels {
+            if tick_size != 0.0 {
+                let tick_lines = ctx.ticks.iter().map(|tick| {
+                    Line::new((x, tick.position), (x + sign * tick_size, tick.position))
+                });
+                stroke_axis_and_ticks(
                     scene,
-                    0,
-                    &Line::new((x, tick.position), (x + sign * tick_size, tick.position)),
-                    tick_stroke,
+                    Line::new((x, fy0), (x, fy1)),
+                    tick_lines,
+                    |s, line| paint.stroke(s, 0, line, axis_stroke),
+                    |s, line| paint.stroke(s, 0, line, tick_stroke),
                 );
             }
-        }
 
-        let default_text_anchor = if ctx.anchor == FrameEdge::Right {
-            TextAnchor::Start
-        } else {
-            TextAnchor::End
-        };
-        let text_anchor = match style.text_anchor {
-            Some(TextAnchorWord::Start) => TextAnchor::Start,
-            Some(TextAnchorWord::Middle) => TextAnchor::Middle,
-            Some(TextAnchorWord::End) => TextAnchor::End,
-            None => default_text_anchor,
-        };
-        let line_anchor = style.line_anchor.unwrap_or(LineAnchor::Middle);
-        let label_x = x + sign * (tick_size.max(0.0) + tick_padding) + dx;
-        for tick in ctx.ticks {
-            if tick.label.is_empty() {
-                continue;
-            }
-            let lines = layout_lines(
-                &tick.label,
-                size,
-                font,
-                style.line_width,
-                style.text_overflow,
-            );
-            let offsets = line_anchor_offset(size_f64, lines.len(), line_height_px, line_anchor);
-            draw_text_styled(
-                scene,
-                &StyledText {
-                    lines: &lines,
-                    line_offsets: &offsets,
-                    x: label_x,
-                    y: tick.position + dy,
-                    size,
-                    anchor: text_anchor,
-                    font,
-                    rotate_deg,
-                    fill: Some(label_fill),
-                    stroke: text_stroke,
-                    stroke_first,
-                    blend: paint.blend(),
-                },
-            );
-        }
-
-        if let Some(Some(raw_label)) = &ctx.opts.label {
-            if !raw_label.is_empty() {
-                let text = match arrow_suffix(ctx) {
-                    Some(arrow) => format!("{raw_label}{arrow}"),
-                    None => raw_label.clone(),
-                };
-                let max_tick_w = ctx
-                    .ticks
-                    .iter()
-                    .map(|t| measure_width_styled(&t.label, size, font))
-                    .fold(0.0_f64, f64::max);
-                let default_offset = tick_size.max(0.0)
-                    + tick_padding
-                    + max_tick_w
-                    + TITLE_GAP
-                    + f64::from(TITLE_SIZE) * (1.0 - DESCENT);
-                let offset = ctx.opts.label_offset.unwrap_or(default_offset);
-                let title_x = x + sign * offset + dx;
-                let (title_y, anchor, rot) =
-                    match ctx.opts.label_anchor.unwrap_or(LabelAnchor::Center) {
-                        LabelAnchor::Top => (fy0 + dy, TextAnchor::End, -90.0),
-                        LabelAnchor::Bottom => (fy1 + dy, TextAnchor::Start, -90.0),
-                        _ => (
-                            f64::midpoint(fy0, fy1) + dy,
-                            TextAnchor::Middle,
-                            if ctx.anchor == FrameEdge::Right {
-                                90.0
-                            } else {
-                                -90.0
-                            },
-                        ),
-                    };
-                let lines = [text];
-                let offsets = [0.0];
-                draw_text_styled(
-                    scene,
-                    &StyledText {
-                        lines: &lines,
-                        line_offsets: &offsets,
-                        x: title_x,
-                        y: title_y,
-                        size: TITLE_SIZE,
-                        anchor,
+            let default_text_anchor = if ctx.anchor == FrameEdge::Right {
+                TextAnchor::Start
+            } else {
+                TextAnchor::End
+            };
+            let text_anchor = match style.text_anchor {
+                Some(TextAnchorWord::Start) => TextAnchor::Start,
+                Some(TextAnchorWord::Middle) => TextAnchor::Middle,
+                Some(TextAnchorWord::End) => TextAnchor::End,
+                None => default_text_anchor,
+            };
+            let line_anchor = style.line_anchor.unwrap_or(LineAnchor::Middle);
+            let label_x = x + sign * (tick_size.max(0.0) + tick_padding) + dx;
+            let use_planner = ctx.opts.ticks_values.is_none()
+                && !ctx.kind.is_facet()
+                && rotate_deg == 0.0
+                && style.line_width.is_none()
+                && style.line_anchor.is_none()
+                && font == FontSpec::default();
+            if use_planner {
+                for drawn in plan_y_axis_labels_at(ctx.ticks, label_x, 2.0, size, false) {
+                    let lines = [drawn.label];
+                    let offsets = [0.0];
+                    draw_text_styled(
+                        scene,
+                        &StyledText {
+                            lines: &lines,
+                            line_offsets: &offsets,
+                            x: label_x,
+                            y: drawn.baseline + dy,
+                            size: drawn.size,
+                            anchor: text_anchor,
+                            font,
+                            rotate_deg: 0.0,
+                            fill: Some(label_fill),
+                            stroke: text_stroke,
+                            stroke_first,
+                            blend: paint.blend(),
+                        },
+                    );
+                }
+            } else {
+                for tick in ctx.ticks {
+                    if tick.label.is_empty() {
+                        continue;
+                    }
+                    let lines = layout_lines(
+                        &tick.label,
+                        size,
                         font,
-                        rotate_deg: rot,
-                        fill: Some(title_fill),
-                        stroke: None,
-                        stroke_first: false,
-                        blend: paint.blend(),
-                    },
-                );
+                        style.line_width,
+                        style.text_overflow,
+                    );
+                    let offsets = line_offsets(
+                        lines.len(),
+                        size_f64,
+                        line_height_px,
+                        Some(line_anchor),
+                        None,
+                        false,
+                    );
+                    draw_text_styled(
+                        scene,
+                        &StyledText {
+                            lines: &lines,
+                            line_offsets: &offsets,
+                            x: label_x,
+                            y: tick.position + dy,
+                            size,
+                            anchor: text_anchor,
+                            font,
+                            rotate_deg,
+                            fill: Some(label_fill),
+                            stroke: text_stroke,
+                            stroke_first,
+                            blend: paint.blend(),
+                        },
+                    );
+                }
+            }
+        }
+
+        if ctx.draw_title {
+            if let Some(Some(raw_label)) = &ctx.opts.label {
+                if !raw_label.is_empty() {
+                    let text = match arrow_suffix(ctx) {
+                        Some(arrow) => format!("{raw_label}{arrow}"),
+                        None => raw_label.clone(),
+                    };
+                    let max_tick_w = ctx
+                        .ticks
+                        .iter()
+                        .map(|t| measure_width_styled(&t.label, size, font))
+                        .fold(0.0_f64, f64::max);
+                    let default_offset = tick_size.max(0.0)
+                        + tick_padding
+                        + max_tick_w
+                        + TITLE_GAP
+                        + f64::from(TITLE_SIZE) * (1.0 - DESCENT);
+                    let offset = ctx.opts.label_offset.unwrap_or(default_offset);
+                    let title_x = x + sign * offset + dx;
+                    let (title_y, anchor, rot) =
+                        match ctx.opts.label_anchor.unwrap_or(LabelAnchor::Center) {
+                            LabelAnchor::Top => (fy0 + dy, TextAnchor::End, -90.0),
+                            LabelAnchor::Bottom => (fy1 + dy, TextAnchor::Start, -90.0),
+                            _ => (
+                                f64::midpoint(fy0, fy1) + dy,
+                                TextAnchor::Middle,
+                                if ctx.anchor == FrameEdge::Right {
+                                    90.0
+                                } else {
+                                    -90.0
+                                },
+                            ),
+                        };
+                    let lines = [text];
+                    let offsets = [0.0];
+                    draw_text_styled(
+                        scene,
+                        &StyledText {
+                            lines: &lines,
+                            line_offsets: &offsets,
+                            x: title_x,
+                            y: title_y,
+                            size: TITLE_SIZE,
+                            anchor,
+                            font,
+                            rotate_deg: rot,
+                            fill: Some(title_fill),
+                            stroke: None,
+                            stroke_first: false,
+                            blend: paint.blend(),
+                        },
+                    );
+                }
             }
         }
     }

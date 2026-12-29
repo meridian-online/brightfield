@@ -375,7 +375,7 @@ pub enum ImplicitAxisState {
 }
 
 /// Plot-level axis/grid overrides read from a `PlotNode` so explicit `axis*`
-/// and `grid*` marks follow Plot's suppression rule.
+/// and `grid*` marks follow the implicit axis suppression rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlotAxisOverrides {
     /// State of `xAxis` (falling back to `axis`).
@@ -414,9 +414,14 @@ fn parse_axis_mark_options(mark: &Mark, params: &IndexMap<String, ParamNode>) ->
         _ => None,
     };
 
+    let max_ticks = brightfield_spec::layout::MAX_TICK_COUNT;
     let (ticks_count, ticks_values) = match val("ticks") {
-        Some(SpecValue::Integer(n)) if *n >= 0 => (Some(*n as usize), None),
-        Some(SpecValue::Float(f)) if f.is_finite() && *f >= 0.0 => (Some(f.round() as usize), None),
+        Some(SpecValue::Integer(n)) if (0..=max_ticks as i64).contains(n) => {
+            (Some(*n as usize), None)
+        }
+        Some(SpecValue::Float(f)) if f.is_finite() && (0.0..=max_ticks as f64).contains(f) => {
+            (Some(f.round() as usize), None)
+        }
         Some(SpecValue::Array(items)) => {
             let parsed: Vec<TickValue> = items
                 .iter()
@@ -1884,8 +1889,8 @@ impl ChannelMap {
             }
         };
         // Inline scalar array data (`data: [0]` or `data: [2, 6]`) on oriented
-        // rule, dot, and text marks reads its primary position from the
-        // reserved column emitted by `SimpleLowerer`.
+        // rule, dot, text, axis, and grid marks reads its primary position from
+        // the reserved column emitted by `SimpleLowerer` / `AxisGridLowerer`.
         if matches!(
             mark.kind,
             MarkKind::RuleX
@@ -1894,9 +1899,23 @@ impl ChannelMap {
                 | MarkKind::DotY
                 | MarkKind::TextX
                 | MarkKind::TextY
+                | MarkKind::AxisX
+                | MarkKind::AxisY
+                | MarkKind::AxisFx
+                | MarkKind::AxisFy
+                | MarkKind::GridX
+                | MarkKind::GridY
+                | MarkKind::GridFx
+                | MarkKind::GridFy
         ) {
             let pos = match mark.kind {
-                MarkKind::RuleX | MarkKind::DotX | MarkKind::TextX => Channel::X,
+                MarkKind::RuleX
+                | MarkKind::DotX
+                | MarkKind::TextX
+                | MarkKind::AxisX
+                | MarkKind::AxisFx
+                | MarkKind::GridX
+                | MarkKind::GridFx => Channel::X,
                 _ => Channel::Y,
             };
             if !mark.options.contains_key(pos.wire_name()) {

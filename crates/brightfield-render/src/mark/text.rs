@@ -124,7 +124,7 @@ pub(super) fn labels_of(
 }
 
 /// Compute per-line baseline offsets relative to the pivot y.
-fn line_offsets(
+pub(super) fn line_offsets(
     line_count: usize,
     size: f64,
     line_height_px: f64,
@@ -167,7 +167,7 @@ fn line_offsets(
 }
 
 /// Font face specification read from `MarkStyle`.
-fn font_spec(channel_map: &ChannelMap) -> FontSpec {
+pub(super) fn font_spec(channel_map: &ChannelMap) -> FontSpec {
     let style = channel_map.style();
     FontSpec {
         monospace: style.monospace,

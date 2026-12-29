@@ -8,29 +8,67 @@ use crate::axis::Tick;
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
 
+/// Render vertical grid lines at x-axis tick positions across `y_span`, invoking
+/// `draw_line` for each line so plot grids and explicit `grid*` marks share one
+/// geometry helper.
+pub(crate) fn render_x_grid_span(
+    scene: &mut Scene,
+    ticks: &[Tick],
+    y_span: (f64, f64),
+    mut draw_line: impl FnMut(&mut Scene, &Line),
+) {
+    for tick in ticks {
+        let line = Line::new(
+            Point::new(tick.position, y_span.0),
+            Point::new(tick.position, y_span.1),
+        );
+        draw_line(scene, &line);
+    }
+}
+
+/// Render horizontal grid lines at y-axis tick positions across `x_span`,
+/// invoking `draw_line` for each line so plot grids and explicit `grid*` marks
+/// share one geometry helper.
+pub(crate) fn render_y_grid_span(
+    scene: &mut Scene,
+    ticks: &[Tick],
+    x_span: (f64, f64),
+    mut draw_line: impl FnMut(&mut Scene, &Line),
+) {
+    for tick in ticks {
+        let line = Line::new(
+            Point::new(x_span.0, tick.position),
+            Point::new(x_span.1, tick.position),
+        );
+        draw_line(scene, &line);
+    }
+}
+
 /// Render vertical grid lines at x-axis tick positions, in `ink`'s gridline
 /// hairline for the mode the plot is drawn in.
 pub fn render_x_grid(scene: &mut Scene, layout: &ChartLayout, ticks: &[Tick], ink: ChartInk) {
     let stroke = kurbo::Stroke::new(0.5);
-    for tick in ticks {
-        let line = Line::new(
-            Point::new(tick.position, layout.plot_y_start()),
-            Point::new(tick.position, layout.plot_y_end()),
-        );
-        scene.stroke(&stroke, Affine::IDENTITY, ink.grid, None, &line);
-    }
+    render_x_grid_span(
+        scene,
+        ticks,
+        (layout.plot_y_start(), layout.plot_y_end()),
+        |scene, line| {
+            scene.stroke(&stroke, Affine::IDENTITY, ink.grid, None, line);
+        },
+    );
 }
 
 /// Render horizontal grid lines at y-axis tick positions.
 pub fn render_y_grid(scene: &mut Scene, layout: &ChartLayout, ticks: &[Tick], ink: ChartInk) {
     let stroke = kurbo::Stroke::new(0.5);
-    for tick in ticks {
-        let line = Line::new(
-            Point::new(layout.plot_x_start(), tick.position),
-            Point::new(layout.plot_x_end(), tick.position),
-        );
-        scene.stroke(&stroke, Affine::IDENTITY, ink.grid, None, &line);
-    }
+    render_y_grid_span(
+        scene,
+        ticks,
+        (layout.plot_x_start(), layout.plot_x_end()),
+        |scene, line| {
+            scene.stroke(&stroke, Affine::IDENTITY, ink.grid, None, line);
+        },
+    );
 }
 
 #[cfg(test)]

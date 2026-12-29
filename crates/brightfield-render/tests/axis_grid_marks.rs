@@ -1,6 +1,6 @@
 //! End-to-end tests for explicit axis and grid marks (`axisX`, `axisY`,
-//! `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, `gridFy`) and Plot's
-//! implicit axis/grid suppression rule.
+//! `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, `gridFy`) and the implicit
+//! axis/grid suppression rule.
 
 use brightfield_engine::{concat_batches, Engine, RecordBatch};
 use brightfield_render::channel::ChannelMap;
@@ -16,8 +16,8 @@ use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::ast::{Component, PlotNode};
 use brightfield_spec::layout::{
-    resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins, AxisEnds, AxisReverse,
-    DomainReading, TickCounts, TickFormats,
+    resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins, AxisEnds, DomainReading,
+    TickCounts, TickFormats,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format, ImplStatus};
@@ -170,6 +170,9 @@ fn render_spec(src: &str) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec
     let grid = plot
         .map(|p| resolve_grid_lines_in(p, &parsed.spec.params))
         .unwrap_or_default();
+    let axis_reverse = plot
+        .map(|p| brightfield_spec::layout::resolve_axis_reverse_in(p, &parsed.spec.params))
+        .unwrap_or_default();
     let opts = PlotOptions {
         draw_inline_legend: false,
         titles: &ResolvedTitles::default(),
@@ -179,7 +182,7 @@ fn render_spec(src: &str) -> (DrawnPlot, brightfield_render::axis::PlotAxes, Vec
         tick_formats: &TickFormats::default(),
         grid,
         axis_ends: AxisEnds::default(),
-        axis_reverse: AxisReverse::default(),
+        axis_reverse,
         colour_override: &ColourOverride::default(),
         colour_reverse: false,
         ink: ChartInk::LIGHT,
@@ -295,16 +298,27 @@ fn explicit_axis_x_suppresses_implicit_unless_plot_sets_x_axis() {
         "when plot sets xAxis explicitly, both implicit and explicit x axes draw"
     );
 
-    let x_axis_null =
+    let x_axis_null_alone =
         format!("{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\nxAxis: null\n");
-    let (drawn_null, axes_null, _) = render_spec(&x_axis_null);
+    let (drawn_null_alone, axes_null_alone, _) = render_spec(&x_axis_null_alone);
     assert!(
-        axes_null.x.is_none(),
-        "xAxis: null draws no implicit x axis"
+        axes_null_alone.x.is_some(),
+        "without an explicit axisX mark, xAxis: null leaves the implicit x axis unchanged"
     );
-    assert_ne!(
-        scene_fingerprint(&drawn_null.scene),
+    assert_eq!(
+        scene_fingerprint(&drawn_null_alone.scene),
         scene_fingerprint(&drawn_implicit.scene)
+    );
+
+    let x_axis_null_with_explicit = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisX, tickSize: 0 }}\nxAxis: null\n"
+    );
+    let (drawn_null_with_explicit, axes_null_with_explicit, _) =
+        render_spec(&x_axis_null_with_explicit);
+    assert!(drawn_null_with_explicit.blank.is_empty());
+    assert!(
+        axes_null_with_explicit.x.is_none(),
+        "xAxis: null with explicit axisX draws no implicit x axis"
     );
     assert_ne!(
         scene_fingerprint(&drawn_both.scene),
@@ -454,4 +468,289 @@ fn walmart_openings_parses_axis_fy_without_mark_cannot_project_warning() {
         "axisFy must not warn as unimplemented or unprojectable: {:?}",
         parsed.warnings
     );
+}
+
+#[test]
+fn grid_with_oversized_insets_and_single_bound_does_not_panic() {
+    let src = "data:\n  t: [{ x: 1, y: 10 }, { x: 5, y: 50 }, { x: 9, y: 90 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: gridX, data: { from: t }, y1: y, insetTop: 500, insetBottom: 500 }\n  - { mark: gridY, data: { from: t }, x1: x, insetLeft: 500, insetRight: 500 }\nheight: 200\nwidth: 200\n";
+    let (drawn, _, _) = render_spec(src);
+    assert!(
+        drawn.blank.contains(&1) && drawn.blank.contains(&2),
+        "collapsed grid spans should skip drawing without panicking: {:?}",
+        drawn.blank
+    );
+}
+
+#[test]
+fn ticks_and_tick_spacing_are_bounded_at_max_tick_count() {
+    let huge_ticks = "data:\n  t: [{ x: 0, y: 0 }, { x: 10, y: 10 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisX, ticks: 1000000000 }\n";
+    let parsed = parse_spec(huge_ticks, Format::Yaml).expect("parses");
+    assert!(
+        parsed.warnings.iter().any(|w| matches!(
+            w,
+            brightfield_spec::ParseWarning::UnconsumedMarkOption { mark, key }
+                if mark == "axisX" && key == "ticks"
+        )),
+        "ticks above MAX_TICK_COUNT must warn: {:?}",
+        parsed.warnings
+    );
+    let plot = first_plot(&parsed.spec);
+    let mark = collect_marks(&parsed.spec)[1];
+    let cm = ChannelMap::from_mark_in_spec(mark, plot, &parsed.spec.params);
+    assert_eq!(
+        cm.axis_mark().and_then(|am| am.options.ticks_count),
+        None,
+        "huge ticks count must be rejected in ChannelMap"
+    );
+
+    let tiny_spacing = "data:\n  t: [{ x: 0, y: 0 }, { x: 10, y: 10 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisX, tickSpacing: 0.000001 }\n";
+    let (drawn, _, _) = render_spec(tiny_spacing);
+    assert!(drawn.blank.is_empty());
+    assert!(
+        drawn.scene.encoding().resources.glyph_runs.len()
+            <= brightfield_spec::layout::MAX_TICK_COUNT + 4,
+        "tiny tickSpacing must stay capped at MAX_TICK_COUNT"
+    );
+}
+
+#[test]
+fn axis_y_label_arrow_auto_respects_screen_y_and_reverse() {
+    let make = |extra: &str| {
+        format!(
+            "data:\n  t: [{{ x: 0, y: 0 }}, {{ x: 10, y: 10 }}]\nplot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisY, label: Value, {extra} }}\n"
+        )
+    };
+    let (auto_normal, _, _) = render_spec(&make("labelArrow: auto"));
+    let (explicit_up, _, _) = render_spec(&make("labelArrow: up"));
+    let (explicit_down, _, _) = render_spec(&make("labelArrow: down"));
+    assert_eq!(
+        scene_fingerprint(&auto_normal.scene),
+        scene_fingerprint(&explicit_up.scene),
+        "normal vertical axis must draw an upward arrow"
+    );
+    assert_ne!(
+        scene_fingerprint(&auto_normal.scene),
+        scene_fingerprint(&explicit_down.scene)
+    );
+
+    let reversed_auto = "data:\n  t: [{ x: 0, y: 0 }, { x: 10, y: 10 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisY, label: Value, labelArrow: auto }\nyReverse: true\n";
+    let reversed_down = "data:\n  t: [{ x: 0, y: 0 }, { x: 10, y: 10 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisY, label: Value, labelArrow: down }\nyReverse: true\n";
+    let (rev_auto, _, _) = render_spec(reversed_auto);
+    let (rev_down, _, _) = render_spec(reversed_down);
+    assert_eq!(
+        scene_fingerprint(&rev_auto.scene),
+        scene_fingerprint(&rev_down.scene),
+        "reversed vertical axis must draw a downward arrow"
+    );
+}
+
+#[test]
+fn numeric_ticks_on_band_scale_resolve_via_category_names() {
+    let mut scales = brightfield_render::scale::ScaleSet::in_ink(ChartInk::LIGHT);
+    scales.insert(
+        brightfield_render::channel::Channel::X,
+        brightfield_render::scale::Scale::Band {
+            categories: vec!["2000".into(), "2010".into(), "2020".into()],
+            range_start: 40.0,
+            range_end: 340.0,
+            padding: 0.1,
+        },
+    );
+    scales.insert(
+        brightfield_render::channel::Channel::Y,
+        brightfield_render::scale::Scale::Linear {
+            domain_min: 0.0,
+            domain_max: 10.0,
+            range_start: 200.0,
+            range_end: 20.0,
+        },
+    );
+    let parsed = parse_spec(
+        "plot:\n  - { mark: axisX, ticks: [2000, 2020, 9999] }\n",
+        Format::Yaml,
+    )
+    .expect("parses");
+    let mark = collect_marks(&parsed.spec)[0];
+    let cm = ChannelMap::from_mark(mark);
+    let batch = RecordBatch::new_empty(std::sync::Arc::new(arrow::datatypes::Schema::empty()));
+    let registry = default_renderers();
+    let renderer = find_renderer(&registry, MarkKind::AxisX).expect("axisX renderer");
+    let mut scene = Scene::new();
+    renderer.render(&mut scene, &batch, &cm, &scales, None);
+    // Exactly 2 mapped categories (`2000` and `2020`); `9999` is skipped.
+    assert_eq!(scene.encoding().resources.glyph_runs.len(), 2);
+}
+
+#[test]
+fn inline_data_array_on_axis_x_draws_exact_tick_values() {
+    let src = "data:\n  t: [{ x: 0, y: 0 }, { x: 100, y: 100 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisX, data: [10, 50, 90] }\n";
+    let (drawn, _, _) = render_spec(src);
+    assert!(drawn.blank.is_empty());
+    let src_no_x = "data:\n  t: [{ x: 0, y: 0 }, { x: 100, y: 100 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisX, ticks: 0 }\n";
+    let (no_x, _, _) = render_spec(src_no_x);
+    let x_glyph_runs = drawn.scene.encoding().resources.glyph_runs.len()
+        - no_x.scene.encoding().resources.glyph_runs.len();
+    assert_eq!(
+        x_glyph_runs, 3,
+        "axisX with data: [10, 50, 90] must draw exactly 3 ticks"
+    );
+}
+
+#[test]
+fn facet_preserves_grid_order_edge_anchors_single_title_and_options() {
+    let data = "data:\n  t:\n    - { x: 1, y: 10, col: '2000', row: R1 }\n    - { x: 2, y: 20, col: '2010', row: R1 }\n    - { x: 3, y: 30, col: '2000', row: R2 }\n    - { x: 4, y: 40, col: '2010', row: R2 }\n";
+    // `gridFx` before `dot` draws behind dots (its colour appears earlier in `draw_data`).
+    let behind = format!(
+        "{data}plot:\n  - {{ mark: gridFx, stroke: '#ff0000' }}\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row, fill: '#0000ff' }}\n"
+    );
+    let front = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row, fill: '#0000ff' }}\n  - {{ mark: gridFx, stroke: '#ff0000' }}\n"
+    );
+    let (behind_drawn, _, _) = render_spec(&behind);
+    let (front_drawn, _, _) = render_spec(&front);
+    let red = peniko::Color::from_rgb8(0xff, 0x00, 0x00)
+        .premultiply()
+        .to_rgba8()
+        .to_u32();
+    let blue = peniko::Color::from_rgb8(0x00, 0x00, 0xff)
+        .premultiply()
+        .to_rgba8()
+        .to_u32();
+    let first_pos = |scene: &Scene, colour: u32| {
+        scene
+            .encoding()
+            .draw_data
+            .iter()
+            .position(|&c| c == colour)
+            .expect("colour drawn")
+    };
+    assert!(
+        first_pos(&behind_drawn.scene, red) < first_pos(&behind_drawn.scene, blue),
+        "gridFx listed before dot must paint behind dot"
+    );
+    assert!(
+        first_pos(&front_drawn.scene, blue) < first_pos(&front_drawn.scene, red),
+        "gridFx listed after dot must paint in front of dot"
+    );
+
+    // Explicit `axisX { anchor: top, label: ColX }` draws on row 0 and draws its title once.
+    let top_x = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisX, anchor: top, label: ColX }}\n"
+    );
+    let top_x_no_label = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisX, anchor: top }}\n"
+    );
+    let (top_drawn, _, _) = render_spec(&top_x);
+    let (top_plain, _, _) = render_spec(&top_x_no_label);
+    assert_eq!(
+        top_drawn.scene.encoding().resources.glyph_runs.len()
+            - top_plain.scene.encoding().resources.glyph_runs.len(),
+        1,
+        "faceted axisX title must be drawn once across the whole grid"
+    );
+    let y_of_runs = |scene: &Scene| {
+        scene
+            .encoding()
+            .resources
+            .glyph_runs
+            .iter()
+            .map(|r| r.transform.translation[1])
+            .fold(f32::INFINITY, f32::min)
+    };
+    let bottom_x = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisX, anchor: bottom }}\n"
+    );
+    let (bottom_drawn, _, _) = render_spec(&bottom_x);
+    assert!(
+        y_of_runs(&top_plain.scene) < y_of_runs(&bottom_drawn.scene),
+        "axisX with anchor: top must sit on row 0 above bottom axisX"
+    );
+
+    // Explicit `axisY { anchor: right, label: RowY }` draws on last column with one title.
+    let right_y = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisY, anchor: right, label: RowY }}\n"
+    );
+    let right_y_no_label = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisY, anchor: right }}\n"
+    );
+    let left_y = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisY, anchor: left }}\n"
+    );
+    let (right_drawn, _, _) = render_spec(&right_y);
+    let (right_plain, _, _) = render_spec(&right_y_no_label);
+    let (left_plain, _, _) = render_spec(&left_y);
+    assert_eq!(
+        right_drawn.scene.encoding().resources.glyph_runs.len()
+            - right_plain.scene.encoding().resources.glyph_runs.len(),
+        1,
+        "faceted axisY title must be drawn once across the whole grid"
+    );
+    let max_x_of_runs = |scene: &Scene| {
+        scene
+            .encoding()
+            .resources
+            .glyph_runs
+            .iter()
+            .map(|r| r.transform.translation[0])
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    assert!(
+        max_x_of_runs(&right_plain.scene) > max_x_of_runs(&left_plain.scene),
+        "axisY with anchor: right must sit on the right edge of the last column"
+    );
+
+    // Facet axis/grid options: `ticks: 0`, `ticks: ['2000']`, `tickFormat: '.1f'`,
+    // `tickSpacing` on `gridFx`, and `y1`/`y2` span on `gridFx`.
+    let fx_zero = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisFx, ticks: 0 }}\n"
+    );
+    let fx_one = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisFx, ticks: ['2000'] }}\n"
+    );
+    let fx_fmt = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisFx, tickFormat: '.1f' }}\n"
+    );
+    let fx_default = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: axisFx }}\n"
+    );
+    let gfx_zero = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx, ticks: 0 }}\n"
+    );
+    let gfx_spaced = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx, tickSpacing: 1000 }}\n"
+    );
+    let gfx_full = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx }}\n"
+    );
+    let gfx_bounded = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx, data: {{ from: t }}, y1: 20, y2: 30 }}\n"
+    );
+    let (fx0, _, _) = render_spec(&fx_zero);
+    let (fx1, _, _) = render_spec(&fx_one);
+    let (fxf, _, _) = render_spec(&fx_fmt);
+    let (fxd, _, _) = render_spec(&fx_default);
+    let (g0, _, _) = render_spec(&gfx_zero);
+    let (gs, _, _) = render_spec(&gfx_spaced);
+    let (gf, _, _) = render_spec(&gfx_full);
+    let (gb, _, _) = render_spec(&gfx_bounded);
+    assert_eq!(
+        fx1.scene.encoding().resources.glyph_runs.len()
+            - fx0.scene.encoding().resources.glyph_runs.len(),
+        1,
+        "axisFx ticks: ['2000'] should draw 1 facet header"
+    );
+    assert_eq!(
+        fxd.scene.encoding().resources.glyph_runs.len()
+            - fx0.scene.encoding().resources.glyph_runs.len(),
+        2,
+        "axisFx default should draw 2 facet headers"
+    );
+    assert_ne!(
+        scene_fingerprint(&fxf.scene),
+        scene_fingerprint(&fxd.scene),
+        "axisFx tickFormat must format numeric facet labels"
+    );
+    assert_ne!(scene_fingerprint(&g0.scene), scene_fingerprint(&gf.scene));
+    assert_ne!(scene_fingerprint(&gs.scene), scene_fingerprint(&gf.scene));
+    assert_ne!(scene_fingerprint(&gb.scene), scene_fingerprint(&gf.scene));
 }
