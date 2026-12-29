@@ -1315,7 +1315,12 @@ fn filled(shapes: &[egui::Shape], ink: egui::Color32) -> Vec<egui::Rect> {
 fn ink_of(shapes: &[egui::Shape], word: &str) -> Option<egui::Color32> {
     shapes.iter().find_map(|shape| match shape {
         egui::Shape::Text(text) if text.galley.text() == word => {
-            Some(text.galley.job.sections[0].format.color)
+            let color = text.galley.job.sections[0].format.color;
+            Some(if color == egui::Color32::PLACEHOLDER {
+                text.override_text_color.unwrap_or(text.fallback_color)
+            } else {
+                color
+            })
         }
         _ => None,
     })

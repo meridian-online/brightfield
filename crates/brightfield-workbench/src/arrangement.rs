@@ -108,22 +108,21 @@ use crate::item::ItemId;
 /// The title band's height in logical points: the app's identity, the way back
 /// to the front door, and the subject.
 ///
-/// The window-bar rung — a grid row with the band's own padding above and
-/// below — which is the same arithmetic
-/// [`chrome::status_rail_height`] uses for the rail's band. Declared rather
-/// than measured for the reason the module docs give: the window is sized
-/// before a frame exists, so a content-sized band has no height to read.
-pub const TITLE_BAND_HEIGHT: f32 =
-    meridian_design::spacing::ROW_GRID + 2.0 * meridian_design::spacing::SPACE_2;
+/// The design system's [`spacing::BAND_HEIGHT`](meridian_design::spacing::BAND_HEIGHT)
+/// (`36 pt`), which [`chrome::status_rail_height`] also reads for the status
+/// band. Declared rather than measured for the reason the module docs give:
+/// the window is sized before a frame exists, so a content-sized band has no
+/// height to read.
+pub const TITLE_BAND_HEIGHT: f32 = meridian_design::spacing::BAND_HEIGHT;
 
 /// How far the title band's first control stands from the window's left edge on macOS, where
 /// the window's close, minimise and zoom buttons sit over the band's left end.
 ///
 /// The window draws its content under a hidden title bar there, so those three buttons float over
 /// the band rather than above it. On a Mac running macOS 26 and later they end 69 points in, centred
-/// 16 points down, which is the middle of this band's 32. This clears them with a control gap to
-/// spare. Other platforms draw their window controls outside the window's content and use none of
-/// it.
+/// 16 points down, which sits 2 points above the 18-point midline of the 36-point title band. This
+/// clears them with a control gap to spare. Other platforms draw their window controls outside the
+/// window's content and use none of it.
 pub const WINDOW_CONTROLS_INSET: f32 = meridian_design::spacing::SPACE_9
     + meridian_design::spacing::SPACE_7
     + meridian_design::spacing::CONTROL_GAP;
@@ -131,8 +130,9 @@ pub const WINDOW_CONTROLS_INSET: f32 = meridian_design::spacing::SPACE_9
 /// The ribbon band's height in logical points: the selected tab's commands,
 /// under the title band that draws the tabs.
 ///
-/// The title band's rung, which is the design system's band height: the
-/// command row draws its own 32-point band, with a 24-point button in it.
+/// The title band's rung, which is the design system's [`BAND_HEIGHT`](meridian_design::spacing::BAND_HEIGHT)
+/// (`36 pt`): the command row draws its own 36-point band, with 28-point
+/// (`CHROME_MD`) buttons in it.
 pub const RIBBON_BAND_HEIGHT: f32 = TITLE_BAND_HEIGHT;
 
 // ---------------------------------------------------------------------------

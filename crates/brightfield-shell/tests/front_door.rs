@@ -3351,7 +3351,10 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
 /// panics at `edgar-gleif-crosswalk`, the first the walk reaches, because the
 /// scan finds a bad pixel wherever one falls rather than where one particular
 /// sampled point happened to land.
-const TOLERANCE: i32 = 20;
+// `INK_LIGHT.surface` is `[252, 252, 251]` and `INK_LIGHT.page` is `[248, 247, 246]`
+// (within 5 per channel); 10 covers both light surface tones while excluding pale
+// blue choropleth fills such as `#F0F9FF` (`[240, 249, 255]`).
+const TOLERANCE: i32 = 10;
 
 /// The image sub-rect `door_card` draws each thumbnail into — see the test
 /// above for why this, and not the whole card, is what gets scanned.

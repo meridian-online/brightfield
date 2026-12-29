@@ -268,7 +268,7 @@ Things the audit saw and left alone:
 | `shelf_band_rest_dark` | `shelf_band.rs::the_band_at_rest_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_band_rest_light` | `shelf_band.rs::the_band_at_rest_light_matches_its_baseline` | keep | The whole shelf band on the neutral header ground: four cells, key caps, words, chevrons, dividers. |
 | `shelf_fallback_card_dark` | `shelf_fallback.rs::the_card_dark_matches_its_baseline` | keep | The same in dark. |
-| `shelf_fallback_card_light` | `shelf_fallback.rs::the_card_light_matches_its_baseline` | keep | The floating card hung from the cell: one-pixel rule, hard shadow, the column list with its distribution strips. |
+| `shelf_fallback_card_light` | `shelf_fallback.rs::the_card_light_matches_its_baseline` | keep | The floating card hung from the cell: 0.5 px warm surface ring, panel radius, diffused overlay shadow, the column list with its distribution strips. |
 | `shelf_fallback_settings_card_dark` | `shelf_fallback.rs::the_settings_card_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_fallback_settings_card_light` | `shelf_fallback.rs::the_settings_card_light_matches_its_baseline` | keep | The card turned to settings at its 320 width: a row of each state (auto ring, set dot) inside the card's frame, the foot wrapped to the wider card. |
 | `shelf_dots_sized_by_a_column` | `shelf_label_and_size.rs::dots_sized_by_a_third_column_baseline` | keep | The composed scatter plot (`date` against `temp_max`) with dots sized by `wind` on a square-root scale. |
