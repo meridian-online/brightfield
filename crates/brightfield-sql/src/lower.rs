@@ -2099,6 +2099,17 @@ impl MarkLower for RectLowerer {
             aggregates.push(AggregateExpr::Raw(format!(
                 "CAST(1.0 AS DOUBLE) AS {hi_col}"
             )));
+        } else if fill_col.is_some() || z_name.is_some() {
+            // The only splitting column (`fill:` or `z:`) is the binned column
+            // itself, so each bin holds one segment from 0 to its count; emit
+            // the stack columns `ChannelMap::bind_stacked_value_axis` binds.
+            let (lo_col, hi_col) = axis.stack_columns();
+            aggregates.push(AggregateExpr::Raw(format!(
+                "CAST(0.0 AS DOUBLE) AS {lo_col}"
+            )));
+            aggregates.push(AggregateExpr::Raw(format!(
+                "CAST(COUNT(*) AS DOUBLE) AS {hi_col}"
+            )));
         }
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {

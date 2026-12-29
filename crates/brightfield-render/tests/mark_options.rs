@@ -1518,3 +1518,88 @@ plot:\n  - mark: errorbarX\n    data: { from: t, filterBy: $sel }\n    x: val\n 
     // stddev_samp([20, 30, 40]) / sqrt(3) = 10 / sqrt(3).
     assert!((se_of(&filtered) - (10.0 / 3.0_f64.sqrt())).abs() < 1e-12);
 }
+
+#[test]
+fn binned_histogram_filled_by_its_binned_column_draws_bars() {
+    use brightfield_engine::{concat_batches, Engine};
+    use brightfield_render::ink::ChartInk;
+    use brightfield_render::layout::ChartLayout;
+    use brightfield_render::mark::{RectKind, RectRenderer};
+    use brightfield_render::scale::{ColourOverride, PinnedDomains};
+    use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
+    use brightfield_render::title::ResolvedTitles;
+    use brightfield_spec::analysis::analyse_spec;
+    use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+
+    for channel in ["fill: rating", "z: rating"] {
+        let yaml = format!(
+            "data:
+  t:
+    - {{ rating: 1.0 }}
+    - {{ rating: 2.0 }}
+    - {{ rating: 2.5 }}
+    - {{ rating: 4.0 }}
+    - {{ rating: 5.0 }}
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: rating }}
+    y: {{ count: }}
+    {channel}
+"
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analyses");
+        let mut session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, None)
+            .expect("loads")
+            .session;
+        let batch = concat_batches(session.execute_all().remove(0).expect("exec")).expect("batch");
+        assert!(batch.num_rows() > 0, "{channel} produced empty batch");
+        assert!(
+            batch.column_by_name("__bf_stack_y1").is_some()
+                && batch.column_by_name("__bf_stack_y2").is_some(),
+            "{channel} must emit stack columns matching bind_stacked_value_axis"
+        );
+
+        let Some(Component::Plot(plot)) = &parsed.spec.root else {
+            panic!("expected plot");
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("expected mark");
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &parsed.spec.params);
+        let renderer = RectRenderer { kind: RectKind::Y };
+        let entry = ChartData {
+            batch: &batch,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(400.0, 260.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let opts = PlotOptions {
+            draw_inline_legend: false,
+            titles: &ResolvedTitles::default(),
+            domains: &UnsampledDomains::default(),
+            pins: &PinnedDomains::default(),
+            tick_counts: TickCounts::default(),
+            tick_formats: &TickFormats::default(),
+            grid: GridLines::default(),
+            axis_ends: AxisEnds::default(),
+            axis_reverse: AxisReverse::default(),
+            colour_override: &ColourOverride::default(),
+            colour_reverse: false,
+            ink: ChartInk::LIGHT,
+            strip_chrome: true,
+            facets: None,
+        };
+        let drawn = draw_plot(&[&entry], &opts);
+        assert!(
+            drawn.blank.is_empty(),
+            "binned rectY with `{channel}` must draw bars, not go blank"
+        );
+    }
+}
