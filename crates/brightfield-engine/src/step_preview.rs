@@ -21,9 +21,11 @@ use duckdb::Connection;
 
 use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
-    live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
-    quote, refusal, warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
-    PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
+    live_relations, load_preview_extensions, lock_preview_connection, make_step,
+    model_needs_geometry_always_xy, op_needs_geometry_always_xy, profile_of_table, quote, refusal,
+    warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal,
+    PreviewStop, WarmPage, Watchdog, GEOMETRY_ALWAYS_XY_LINE, PREVIEW_DEADLINE,
+    PREVIEW_MEMORY_LIMIT,
 };
 use crate::sql_ast::{
     is_code, is_ident_like, is_punct, is_word, lex_sql, matching_rparen, unquote_ident, SqlToken,
@@ -1867,6 +1869,11 @@ impl crate::WarmPreview {
             }
         }
 
+        let geometry_always_xy = open
+            .upstream
+            .iter()
+            .any(|(_, op)| op_needs_geometry_always_xy(op))
+            || model_needs_geometry_always_xy(open.step_sql);
         let (preloaded_files, created_views, unpreviewable_views, top) = {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, open.stop.clone());
             let refused = |e: duckdb::Error| {
@@ -1882,12 +1889,24 @@ impl crate::WarmPreview {
                 open.file_limit,
                 &refused,
             )?;
+            if geometry_always_xy {
+                conn.execute_batch(GEOMETRY_ALWAYS_XY_LINE)
+                    .map_err(&refused)?;
+            }
             lock_preview_connection(&conn, &refused)?;
             let (created_views, unpreviewable_views) =
                 recreate_views_post_lock(&conn, views_to_create, &watch)?;
             let mut previous = copied_tables.last().cloned().unwrap_or_default();
             for (name, op) in open.upstream {
-                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+                make_step(
+                    &conn,
+                    &previous,
+                    name,
+                    op,
+                    &loaded.query_farm,
+                    geometry_always_xy,
+                    &refused,
+                )?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -1936,6 +1955,7 @@ impl crate::WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            geometry_always_xy,
             protocol: Some(ProtocolPreviewState {
                 snapshot_revision: open.snapshot_revision,
                 later_in_place_tables: open.later_in_place_tables.clone(),

@@ -68,6 +68,7 @@ pub mod limit_rows;
 pub mod list_files;
 pub mod manage_ddl;
 pub mod map_schema;
+pub mod map_shapes;
 pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;

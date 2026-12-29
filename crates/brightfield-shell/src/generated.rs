@@ -542,6 +542,38 @@ pub fn parse_any_generated(
         }
         break;
     }
+    // Accept arc's exact `SET geometry_always_xy = true;` line right after
+    // `LOAD` lines for earth-surface map steps, while still refusing any other
+    // `SET` (outside `SET VARIABLE`).
+    if all_sql
+        .get(idx)
+        .is_some_and(|line| line.trim() == brightfield_engine::GEOMETRY_ALWAYS_XY_LINE)
+    {
+        idx += 1;
+        while idx < all_sql.len() && all_sql[idx].trim().is_empty() {
+            idx += 1;
+        }
+    }
+    // Certain operations emit one `SELECT CASE WHEN …;` pre-check straight
+    // ahead of their `CREATE` or `BEGIN TRANSACTION;` (Google Sheets' sign-in
+    // guard, and the map operations' working-column clash guard).
+    let allows_leading_precheck = matches!(
+        long_name,
+        "read-google-sheet" | "overlay-geometry" | "geocode-address" | "join-spatial"
+    );
+    if allows_leading_precheck
+        && all_sql
+            .get(idx)
+            .is_some_and(|line| line.trim_start().starts_with("SELECT CASE WHEN "))
+    {
+        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+            idx += 1;
+        }
+        idx += 1;
+        while idx < all_sql.len() && all_sql[idx].trim().is_empty() {
+            idx += 1;
+        }
+    }
     let mut makes_it = false;
     if all_sql.get(idx).copied().is_some_and(is_target_create) {
         makes_it = true;
@@ -577,22 +609,6 @@ pub fn parse_any_generated(
                 idx += 1;
             }
             break;
-        }
-    } else if long_name == "read-google-sheet"
-        && all_sql
-            .get(idx)
-            .is_some_and(|line| line.starts_with("SELECT CASE WHEN "))
-    {
-        // The one pre-check arc writes ahead of the read: it refuses the
-        // sign-in page Google answers with in place of a sheet it will not
-        // serve. The step's `CREATE` must be the statement straight after it.
-        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
-            idx += 1;
-        }
-        idx += 1;
-        if all_sql.get(idx).copied().is_some_and(is_target_create) {
-            makes_it = true;
-            idx += 1;
         }
     }
     if makes_it {
@@ -3854,5 +3870,51 @@ steps:
         ));
         let other_table = page.replace("\"table_html\"", "\"other\"");
         assert!(parse_generated("table_html", &other_table).is_err());
+    }
+
+    #[test]
+    fn parse_generated_accepts_geometry_always_xy_and_refuses_other_set() {
+        let earth_measure = "\
+-- generated: measure-geometry on places
+LOAD spatial;
+SET geometry_always_xy = true;
+BEGIN TRANSACTION;
+CREATE OR REPLACE TABLE \"places_measured_geom\" AS
+SELECT *, ST_Area_Spheroid(geom) AS __arc_new_0
+FROM places;
+ALTER TABLE \"places_measured_geom\" RENAME COLUMN __arc_new_0 TO area;
+COMMIT;
+";
+        let step = parse_generated("places_measured_geom", earth_measure)
+            .expect("earth measure-geometry parses");
+        assert_eq!(
+            step.effect,
+            StepEffect::Generated("measure-geometry".into())
+        );
+        assert_eq!(step.reads, vec!["places"]);
+
+        let reverse_geocode = "\
+-- generated: geocode-address on places, known
+LOAD spatial;
+SET geometry_always_xy = true;
+SELECT CASE WHEN count(*) > 0 THEN error('clash') END
+FROM duckdb_columns()
+WHERE lower(table_name) = 'places';
+BEGIN TRANSACTION;
+CREATE OR REPLACE TABLE \"places_geocoded\" AS
+SELECT *, 'x' AS __arc_new_0 FROM places;
+ALTER TABLE \"places_geocoded\" RENAME COLUMN __arc_new_0 TO address;
+COMMIT;
+";
+        let step = parse_generated("places_geocoded", reverse_geocode)
+            .expect("reverse geocode-address parses");
+        assert_eq!(step.effect, StepEffect::Generated("geocode-address".into()));
+        assert_eq!(step.reads, vec!["places", "known"]);
+
+        let bad_set = earth_measure.replace("SET geometry_always_xy = true;", "SET threads = 1;");
+        assert!(
+            parse_generated("places_measured_geom", &bad_set).is_err(),
+            "arbitrary SET must still be refused"
+        );
     }
 }

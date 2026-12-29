@@ -1529,8 +1529,8 @@ mod tests {
         hit
     }
 
-    /// Every Grid keystroke declared in the registry or on any operation
-    /// entry (built or unbuilt) is answered by `consume_token`.
+    /// Check that `consume_token` answers each Grid keystroke declared in the
+    /// registry or on any operation entry (`every_grid_keystroke_in_the_registry_is_consumed`).
     #[test]
     fn every_grid_keystroke_in_the_registry_is_consumed() {
         let mut grid_tokens = std::collections::BTreeSet::new();

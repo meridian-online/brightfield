@@ -83,6 +83,68 @@ use duckdb::Connection;
 
 use crate::{Extensions, RecordBatch};
 
+/// The exact setting statement arc emits when a map operation measures on the
+/// earth's surface (longitude as x, latitude as y).
+pub const GEOMETRY_ALWAYS_XY_LINE: &str = "SET geometry_always_xy = true;";
+
+/// Locate a leading `SET geometry_always_xy = true;` line in `sql`, appearing
+/// immediately after optional blank lines, `--` comments, and single-statement
+/// `LOAD <ext> [FROM <repo>];` lines. Returns the byte range `(start, end)` of
+/// that line (including its trailing newline) when present.
+fn find_leading_geometry_always_xy(sql: &str) -> Option<(usize, usize)> {
+    let mut offset = 0;
+    for chunk in sql.split_inclusive('\n') {
+        let len = chunk.len();
+        let trimmed = chunk.trim();
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            offset += len;
+            continue;
+        }
+        let stmts = crate::extensions::statements(trimmed);
+        if stmts.len() == 1
+            && stmts[0].verb == crate::extensions::Verb::Load
+            && trimmed.ends_with(';')
+        {
+            offset += len;
+            continue;
+        }
+        if trimmed == GEOMETRY_ALWAYS_XY_LINE {
+            return Some((offset, offset + len));
+        }
+        break;
+    }
+    None
+}
+
+/// Whether `sql` opens (after comments and `LOAD` statements) with exact
+/// [`GEOMETRY_ALWAYS_XY_LINE`].
+#[must_use]
+pub fn model_needs_geometry_always_xy(sql: &str) -> bool {
+    find_leading_geometry_always_xy(sql).is_some()
+}
+
+/// Whether `op` is a model that opens with [`GEOMETRY_ALWAYS_XY_LINE`].
+#[must_use]
+pub fn op_needs_geometry_always_xy(op: &PreviewOp) -> bool {
+    match op {
+        PreviewOp::Model(model) => model_needs_geometry_always_xy(model),
+        _ => false,
+    }
+}
+
+/// Remove the leading [`GEOMETRY_ALWAYS_XY_LINE`] from `sql` when present so a
+/// locked preview connection that already applied the setting pre-lock can run
+/// the remaining statements.
+pub(crate) fn strip_geometry_always_xy(sql: &str) -> std::borrow::Cow<'_, str> {
+    let Some((start, end)) = find_leading_geometry_always_xy(sql) else {
+        return std::borrow::Cow::Borrowed(sql);
+    };
+    let mut out = String::with_capacity(sql.len() - (end - start));
+    out.push_str(&sql[..start]);
+    out.push_str(&sql[end..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// The largest data file a preview reads, in bytes on disk: 256 MiB.
 pub const PREVIEW_FILE_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -628,6 +690,7 @@ pub fn preview_first_page_traced(
             steps: chain,
             file_limit_bytes: bounds.file_limit_bytes,
             extensions,
+            geometry_always_xy: chain.iter().any(|(_, op)| op_needs_geometry_always_xy(op)),
         },
         bounds,
         |conn, last, refused, _| {
@@ -823,6 +886,7 @@ pub fn preview_row_count_stoppable(
             steps: chain,
             file_limit_bytes: bounds.file_limit_bytes,
             extensions,
+            geometry_always_xy: chain.iter().any(|(_, op)| op_needs_geometry_always_xy(op)),
         },
         bounds,
         |conn, last, refused, _| {
@@ -877,6 +941,7 @@ pub fn preview_profile_stoppable(
             steps: chain,
             file_limit_bytes: bounds.file_limit_bytes,
             extensions,
+            geometry_always_xy: chain.iter().any(|(_, op)| op_needs_geometry_always_xy(op)),
         },
         bounds,
         |conn, last, refused, refused_in| {
@@ -912,6 +977,7 @@ struct ChainInput<'a> {
     steps: &'a [(String, PreviewOp)],
     file_limit_bytes: u64,
     extensions: PreviewExtensions<'a>,
+    geometry_always_xy: bool,
 }
 
 /// Extensions verified and loaded pre-lock on a preview connection.
@@ -958,7 +1024,15 @@ fn with_chain<T>(
 
     let mut previous = input.root_table.to_owned();
     for (name, op) in input.steps {
-        make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+        make_step(
+            &conn,
+            &previous,
+            name,
+            op,
+            &loaded.query_farm,
+            input.geometry_always_xy,
+            &refused,
+        )?;
         match op {
             PreviewOp::Ddl {
                 inspect: Some(target),
@@ -1013,6 +1087,10 @@ fn load_and_shut(
     ))
     .map_err(refused)?;
     let loaded = load_preview_extensions(conn, input.extensions, refused, watch_refusal)?;
+    if input.geometry_always_xy {
+        conn.execute_batch(GEOMETRY_ALWAYS_XY_LINE)
+            .map_err(refused)?;
+    }
     let load = |table: &str, file: &Path, reader: FileReader| {
         let path = file.to_string_lossy().replace('\'', "''");
         conn.execute_batch(&format!(
@@ -1626,6 +1704,7 @@ pub(crate) fn make_step(
     name: &str,
     op: &PreviewOp,
     loaded_query_farm: &BTreeSet<String>,
+    geometry_always_xy: bool,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<(), PreviewRefusal> {
     let create = match op {
@@ -1655,8 +1734,13 @@ pub(crate) fn make_step(
         }
         // arc's model names the table it makes and the tables it reads.
         PreviewOp::Model(model) => {
-            crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm)
-                .into_owned()
+            let stripped =
+                crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm);
+            if geometry_always_xy {
+                strip_geometry_always_xy(&stripped).into_owned()
+            } else {
+                stripped.into_owned()
+            }
         }
         PreviewOp::Ddl { model, inspect, .. } => {
             let sql = crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm);
@@ -1746,6 +1830,9 @@ pub struct WarmPreview {
     /// Subset of `loaded_extensions` loaded from `query_farm` (lowercased), so
     /// post-lock draft SQL can strip `FROM query_farm` on those statements.
     pub(crate) loaded_query_farm: BTreeSet<String>,
+    /// Whether `SET geometry_always_xy = true;` was applied pre-lock on this
+    /// connection.
+    pub(crate) geometry_always_xy: bool,
     /// Multi-step Protocol database preview state, populated by
     /// `WarmPreview::open_from_protocol_db`.
     pub(crate) protocol: Option<crate::step_preview::ProtocolPreviewState>,
@@ -1851,6 +1938,39 @@ impl WarmPreview {
         stop: &PreviewStop,
         extensions: PreviewExtensions<'_>,
     ) -> Result<Self, PreviewRefusal> {
+        let geometry_always_xy = upstream
+            .iter()
+            .any(|(_, op)| op_needs_geometry_always_xy(op));
+        Self::open_stoppable_with_xy(
+            data,
+            reader,
+            root_table,
+            upstream,
+            file_limit,
+            stop,
+            extensions,
+            geometry_always_xy,
+        )
+    }
+
+    /// [`WarmPreview::open_stoppable`] with explicit control over whether
+    /// `SET geometry_always_xy = true;` is applied before locking the
+    /// connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`WarmPreview::open_stoppable`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_stoppable_with_xy(
+        data: &Path,
+        reader: FileReader,
+        root_table: &str,
+        upstream: &[(String, PreviewOp)],
+        file_limit: u64,
+        stop: &PreviewStop,
+        extensions: PreviewExtensions<'_>,
+        geometry_always_xy: bool,
+    ) -> Result<Self, PreviewRefusal> {
         if stop.is_stopped() {
             return Err(PreviewRefusal::Superseded);
         }
@@ -1873,11 +1993,20 @@ impl WarmPreview {
                 steps: upstream,
                 file_limit_bytes: file_limit,
                 extensions,
+                geometry_always_xy,
             };
             let loaded =
                 load_and_shut(&conn, &input, &refused, || watch.refusal(PREVIEW_DEADLINE))?;
             for (name, op) in upstream {
-                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+                make_step(
+                    &conn,
+                    &previous,
+                    name,
+                    op,
+                    &loaded.query_farm,
+                    geometry_always_xy,
+                    &refused,
+                )?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -1918,8 +2047,16 @@ impl WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            geometry_always_xy,
             protocol: None,
         })
+    }
+
+    /// Whether `SET geometry_always_xy = true;` was applied before this warm
+    /// connection locked.
+    #[must_use]
+    pub fn has_geometry_always_xy(&self) -> bool {
+        self.geometry_always_xy
     }
 
     /// The DuckDB extensions verified and loaded before this warm connection
@@ -2101,6 +2238,7 @@ impl WarmPreview {
                     name,
                     op,
                     &self.loaded_query_farm,
+                    self.geometry_always_xy,
                     refused,
                 )?;
                 continue;
@@ -2118,6 +2256,7 @@ impl WarmPreview {
                     name,
                     op,
                     &self.loaded_query_farm,
+                    self.geometry_always_xy,
                     refused,
                 )?;
                 self.extras.push(Extra {
@@ -2324,6 +2463,7 @@ impl WarmPreview {
             name,
             op,
             &self.loaded_query_farm,
+            self.geometry_always_xy,
             refused,
         )?;
 
@@ -3169,10 +3309,20 @@ pub fn preview_standalone_model_stoppable(
     let loaded = load_preview_extensions(&conn, extensions, &refused, || {
         watch.refusal(bounds.deadline)
     })?;
+    let geometry_always_xy = op_needs_geometry_always_xy(op);
+    if geometry_always_xy {
+        conn.execute_batch(GEOMETRY_ALWAYS_XY_LINE)
+            .map_err(&refused)?;
+    }
     lock_preview_connection(&conn, &refused)?;
     let page = match op {
         PreviewOp::Model(model) => {
             let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            let sql = if geometry_always_xy {
+                strip_geometry_always_xy(&sql)
+            } else {
+                sql
+            };
             conn.execute_batch(&sql).map_err(&refused)?;
             made_its_table(&conn, name).map_err(|e| match e {
                 Some(e) => refused(e),
@@ -3236,6 +3386,7 @@ pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>,
             steps: &chain,
             file_limit_bytes: params.bounds.file_limit_bytes,
             extensions: params.extensions,
+            geometry_always_xy: chain.iter().any(|(_, op)| op_needs_geometry_always_xy(op)),
         },
         params.bounds,
         |conn, _last, refused, _| match inspect.as_deref() {
@@ -4634,5 +4785,153 @@ ORDER BY matched.filename, line_number;
             ),
             Err(PreviewRefusal::Engine(_))
         ));
+    }
+
+    #[test]
+    fn preview_applies_geometry_always_xy_pre_lock_and_refuses_other_set() {
+        let dir = tempfile::Builder::new()
+            .prefix("bf-preview-xy-")
+            .tempdir()
+            .expect("tempdir");
+        let csv = dir.path().join("pts.csv");
+        std::fs::write(
+            &csv,
+            "lon1,lat1,lon2,lat2\n151.2093,-33.8688,144.9631,-37.8136\n",
+        )
+        .expect("csv writes");
+
+        let spatial_req = [PreviewExtensionRequest {
+            name: "spatial".to_string(),
+            pin_sha256: None,
+        }];
+        let exts = PreviewExtensions {
+            requests: &spatial_req,
+            vetted: &EMPTY_VETTED_POLICY,
+            mode: Extensions::linked(),
+        };
+        let stop = PreviewStop::default();
+        let bounds = PreviewBounds::new(&stop);
+
+        // 1. Model opening with exact `SET geometry_always_xy = true;` reads
+        // rows from `ST_Distance_Spheroid` cleanly.
+        let earth_model = "\
+-- generated: measure-geometry on pts
+LOAD spatial;
+SET geometry_always_xy = true;
+CREATE OR REPLACE TABLE \"earth_dist\" AS
+SELECT ST_Distance_Spheroid(ST_Point(lon1, lat1), ST_Point(lon2, lat2)) AS dist_m
+FROM pts;
+";
+        assert!(model_needs_geometry_always_xy(earth_model));
+        let batches = preview_first_page_stoppable(
+            &csv,
+            FileReader::Csv,
+            "pts",
+            &[(
+                "earth_dist".to_string(),
+                PreviewOp::Model(earth_model.to_string()),
+            )],
+            10,
+            bounds,
+            exts,
+        )
+        .expect("earth_dist previews with pre-lock geometry_always_xy");
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+        let dist = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::Float64Array>()
+            .expect("float64 distance")
+            .value(0);
+        // Sydney to Melbourne is roughly 713 km.
+        assert!(
+            (700_000.0..730_000.0).contains(&dist),
+            "expected ~713 km in metres, got {dist}"
+        );
+
+        // 2. Any other SET (such as `SET threads = 1;`) is not stripped and is
+        // refused post-lock.
+        let other_set = "\
+-- generated: measure-geometry on pts
+LOAD spatial;
+SET threads = 1;
+CREATE OR REPLACE TABLE \"bad_set\" AS
+SELECT 1 AS x FROM pts;
+";
+        assert!(!model_needs_geometry_always_xy(other_set));
+        let err = preview_first_page_stoppable(
+            &csv,
+            FileReader::Csv,
+            "pts",
+            &[(
+                "bad_set".to_string(),
+                PreviewOp::Model(other_set.to_string()),
+            )],
+            10,
+            bounds,
+            exts,
+        )
+        .expect_err("SET threads = 1 must be refused on a locked preview connection");
+        assert!(
+            matches!(err, PreviewRefusal::Engine(_)),
+            "expected Engine refusal, got {err:?}"
+        );
+
+        // 3. A planar model on a warm connection opened without the setting is
+        // unchanged and reports `has_geometry_always_xy() == false`.
+        let planar_model = "\
+-- generated: measure-geometry on pts
+LOAD spatial;
+CREATE OR REPLACE TABLE \"plane_dist\" AS
+SELECT ST_Distance(ST_Point(lon1, lat1), ST_Point(lon2, lat2)) AS dist_deg
+FROM pts;
+";
+        assert!(!model_needs_geometry_always_xy(planar_model));
+        let mut warm = WarmPreview::open_stoppable(
+            &csv,
+            FileReader::Csv,
+            "pts",
+            &[],
+            PREVIEW_FILE_LIMIT_BYTES,
+            &stop,
+            exts,
+        )
+        .expect("warm preview opens without geometry_always_xy");
+        assert!(!warm.has_geometry_always_xy());
+        let page = warm
+            .read(
+                "plane_dist",
+                Some("pts"),
+                &PreviewOp::Model(planar_model.to_string()),
+                10,
+                &stop,
+            )
+            .expect("planar model previews without geometry_always_xy");
+        assert_eq!(page.rows, 1);
+
+        // Opening warm with `geometry_always_xy = true` lets the earth model
+        // run and reports `has_geometry_always_xy() == true`.
+        let mut warm_xy = WarmPreview::open_stoppable_with_xy(
+            &csv,
+            FileReader::Csv,
+            "pts",
+            &[],
+            PREVIEW_FILE_LIMIT_BYTES,
+            &stop,
+            exts,
+            true,
+        )
+        .expect("warm preview opens with geometry_always_xy");
+        assert!(warm_xy.has_geometry_always_xy());
+        let earth_page = warm_xy
+            .read(
+                "earth_dist",
+                Some("pts"),
+                &PreviewOp::Model(earth_model.to_string()),
+                10,
+                &stop,
+            )
+            .expect("earth model previews on warm_xy");
+        assert_eq!(earth_page.rows, 1);
     }
 }
