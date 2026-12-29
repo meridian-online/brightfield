@@ -748,7 +748,7 @@ impl SavedDatabases {
         to_dir: &Path,
     ) -> Result<bool, String> {
         if let Some(ref path) = self.path {
-            if !path.exists() && self.index.protocol_uses.is_empty() {
+            if matches!(path.try_exists(), Ok(false)) && self.index.protocol_uses.is_empty() {
                 return Ok(false);
             }
         }

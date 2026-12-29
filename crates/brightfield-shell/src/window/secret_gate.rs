@@ -489,8 +489,6 @@ impl MeridianApp {
         let mut planned_use_db: BTreeMap<String, PlannedUseDb> = BTreeMap::new();
         let mut planned_links: BTreeMap<String, (String, crate::secrets::Address)> =
             BTreeMap::new();
-        let mut prev_links: BTreeMap<String, Option<crate::databases::ProtocolDatabaseUse>> =
-            BTreeMap::new();
         if use_db_rows_present {
             let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
             let existing_bindings = self
@@ -622,33 +620,6 @@ impl MeridianApp {
                     },
                 );
             }
-
-            for conn_name in planned_links.keys() {
-                prev_links.insert(
-                    conn_name.clone(),
-                    self.saved_databases.protocol_use_entry(dir, conn_name),
-                );
-            }
-            // Persist `databases.json` links BEFORE writing any grants to `credentials.json`,
-            // so a failed `databases.json` save never leaves an unlinked grant behind.
-            let mut recorded_links: BTreeMap<
-                String,
-                Option<crate::databases::ProtocolDatabaseUse>,
-            > = BTreeMap::new();
-            for (conn_name, (db_id, addr)) in &planned_links {
-                if let Err(err) =
-                    self.saved_databases
-                        .record_protocol_use(dir, conn_name, db_id, addr.clone())
-                {
-                    self.saved_databases
-                        .restore_protocol_uses(dir, &recorded_links);
-                    return Err(err);
-                }
-                recorded_links.insert(
-                    conn_name.clone(),
-                    prev_links.get(conn_name).cloned().flatten(),
-                );
-            }
         }
 
         let existing_bindings_snapshot = self
@@ -656,6 +627,8 @@ impl MeridianApp {
             .bindings_for_protocol(dir)
             .cloned()
             .unwrap_or_default();
+        let mut recorded_links: BTreeMap<String, Option<crate::databases::ProtocolDatabaseUse>> =
+            BTreeMap::new();
         let mut bound_use_db_vars: Vec<String> = Vec::new();
         for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
             match row.mode {
@@ -677,7 +650,8 @@ impl MeridianApp {
                                 existing_bindings_snapshot.get(prev_var).cloned(),
                             );
                         }
-                        self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                        self.saved_databases
+                            .restore_protocol_uses(dir, &recorded_links);
                         return Err(err.to_string());
                     }
                 }
@@ -696,7 +670,8 @@ impl MeridianApp {
                                     existing_bindings_snapshot.get(prev_var).cloned(),
                                 );
                             }
-                            self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                            self.saved_databases
+                                .restore_protocol_uses(dir, &recorded_links);
                             return Err(err.to_string());
                         }
                     };
@@ -721,7 +696,8 @@ impl MeridianApp {
                                 existing_bindings_snapshot.get(prev_var).cloned(),
                             );
                         }
-                        self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                        self.saved_databases
+                            .restore_protocol_uses(dir, &recorded_links);
                         return Err(err.to_string());
                     }
                 }
@@ -738,7 +714,8 @@ impl MeridianApp {
                                     existing_bindings_snapshot.get(prev_var).cloned(),
                                 );
                             }
-                            self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                            self.saved_databases
+                                .restore_protocol_uses(dir, &recorded_links);
                             return Err(err.to_string());
                         }
                     }
@@ -764,10 +741,35 @@ impl MeridianApp {
                                     existing_bindings_snapshot.get(prev_var).cloned(),
                                 );
                             }
-                            self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                            self.saved_databases
+                                .restore_protocol_uses(dir, &recorded_links);
                             return Err(err.to_string());
                         }
                     };
+                    // Record this connection's `databases.json` link right before binding its
+                    // grant, so a failed `databases.json` save leaves no unlinked grant and an
+                    // early `AllowReaders` stop on an earlier row does not link later connections.
+                    if !recorded_links.contains_key(&conn_name) {
+                        let prior = self.saved_databases.protocol_use_entry(dir, &conn_name);
+                        if let Err(err) = self.saved_databases.record_protocol_use(
+                            dir,
+                            &conn_name,
+                            &saved_id,
+                            conn_addr.clone(),
+                        ) {
+                            for prev_var in &bound_use_db_vars {
+                                self.credentials_vault.restore_protocol_binding(
+                                    dir,
+                                    prev_var,
+                                    existing_bindings_snapshot.get(prev_var).cloned(),
+                                );
+                            }
+                            self.saved_databases
+                                .restore_protocol_uses(dir, &recorded_links);
+                            return Err(err);
+                        }
+                        recorded_links.insert(conn_name.clone(), prior);
+                    }
                     let grant = crate::secrets::Grant {
                         database: saved_id,
                         connection: conn_name,
@@ -788,7 +790,8 @@ impl MeridianApp {
                                 existing_bindings_snapshot.get(prev_var).cloned(),
                             );
                         }
-                        self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                        self.saved_databases
+                            .restore_protocol_uses(dir, &recorded_links);
                         return Err(err.to_string());
                     }
                     bound_use_db_vars.push(row.env_var.clone());
@@ -818,7 +821,8 @@ impl MeridianApp {
                                             existing_bindings_snapshot.get(prev_var).cloned(),
                                         );
                                     }
-                                    self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                                    self.saved_databases
+                                        .restore_protocol_uses(dir, &recorded_links);
                                     return Err(reason.description());
                                 }
                                 row.unallowed_readers.clone_from(&readers);
@@ -839,7 +843,8 @@ impl MeridianApp {
                                     existing_bindings_snapshot.get(prev_var).cloned(),
                                 );
                             }
-                            self.saved_databases.restore_protocol_uses(dir, &prev_links);
+                            self.saved_databases
+                                .restore_protocol_uses(dir, &recorded_links);
                             return Err(msg);
                         }
                     }

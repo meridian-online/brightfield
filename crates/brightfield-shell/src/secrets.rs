@@ -710,6 +710,7 @@ pub fn withheld(
     };
 
     let mut granted_connection_reads_it = false;
+    let mut first_secondary_conn: Option<String> = None;
     let mut first_unallowed: Option<String> = None;
     for consumer in &entry.consumers {
         if consumer.kind == "connection" {
@@ -724,7 +725,7 @@ pub fn withheld(
             // Another connection cannot share a saved database credential via
             // name-only `allowed_steps`, because its address is not pinned by
             // this grant.
-            first_unallowed.get_or_insert_with(|| consumer.step_name.clone());
+            first_secondary_conn.get_or_insert_with(|| consumer.step_name.clone());
             continue;
         }
         let reader = consumer.step_name.as_str();
@@ -735,6 +736,9 @@ pub fn withheld(
 
     if !granted_connection_reads_it {
         return Some(Withheld::NoGrant);
+    }
+    if let Some(reader) = first_secondary_conn {
+        return Some(Withheld::AlsoReadBy { reader });
     }
     if let Some(reader) = first_unallowed {
         return Some(Withheld::AlsoReadBy { reader });
@@ -763,7 +767,15 @@ pub fn unallowed_readers(
     let mut out = Vec::new();
     for consumer in &entry.consumers {
         if consumer.kind == "connection" {
-            // Secondary connections are not approvable via `allowed_steps`.
+            let conn_name = consumer
+                .step_name
+                .strip_prefix("connections.")
+                .unwrap_or(&consumer.step_name);
+            if conn_name != grant.connection {
+                // Secondary connections cannot be approved via `allowed_steps`, so
+                // approving sibling steps would still leave the secret withheld.
+                return Vec::new();
+            }
             continue;
         }
         let reader = consumer.step_name.as_str();

@@ -3421,4 +3421,219 @@ steps:
         !empty_cfg.join(DATABASES_FILE).exists(),
         "no-op repoint_protocol_uses must not create databases.json"
     );
+
+    // 15. Secondary connection + step sharing the same variable is rejected before touching
+    // `databases.json` or `credentials.json`, and `withheld` prefers naming the secondary
+    // connection while `unallowed_readers` returns empty.
+    let mixed_proto = root.join("mixed_sec_and_step");
+    write_protocol(
+        &mixed_proto,
+        r#"name: mixed_sec
+engine: duckdb
+db: local.duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: mixed.example.com
+    port: 5432
+    database: shop
+    options:
+      sslmode: require
+    credentials:
+      password: MIXED_PW
+  other_db:
+    type: postgres
+    host: other.example.com
+    port: 5432
+    database: other
+    options:
+      sslmode: require
+    credentials:
+      password: MIXED_PW
+steps:
+  - name: pull
+    sql: models/pull.sql
+  - name: export
+    command: echo hi
+    secrets: [MIXED_PW]
+"#,
+        &[(
+            "models/pull.sql",
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM shop_db.public.orders;\n",
+        )],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&mixed_proto)
+        .expect("trust mixed_proto");
+    let mixed_cfg = root.join("mixed_cfg");
+    let mut mixed_vault = CredentialsVault::load(
+        mixed_cfg.join(CREDENTIALS_FILE),
+        Arc::new(MemorySecretStore::new()),
+    )
+    .unwrap();
+    let mut mixed_dbs = SavedDatabases::load(&mixed_cfg).unwrap();
+    let mut mf = DatabaseForm::new(Edition::Full);
+    mf.name = "Mixed PG".to_string();
+    mf.paste_connection_string("postgres://u:pw@mixed.example.com:5432/shop?sslmode=require")
+        .unwrap();
+    let mixed_saved = mf.save_into(&mut mixed_dbs, &mut mixed_vault).unwrap();
+    let mut mixed_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .running_with(Some(runner()))
+            .with_credentials_vault(mixed_vault)
+            .with_saved_databases(mixed_dbs);
+    mixed_app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            mixed_proto.clone(),
+        ));
+    let mixed_open_deadline = Instant::now() + Duration::from_secs(10);
+    while mixed_app.held_protocol_dir().is_none() && Instant::now() < mixed_open_deadline {
+        step_conflict(&ctx, &mut mixed_app);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(mixed_app.run_protocol(&ctx));
+    let mixed_sheet_deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < mixed_sheet_deadline {
+        step_conflict(&ctx, &mut mixed_app);
+        if mixed_app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    {
+        let sheet = mixed_app.secrets_run_sheet_mut().expect("mixed sheet open");
+        let row = sheet.row_mut("MIXED_PW").expect("MIXED_PW row");
+        row.mode = SupplyMode::UseDatabase;
+        row.picked_database = Some(mixed_saved.id.clone());
+    }
+    mixed_app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(
+        mixed_app
+            .secrets_run_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("connections.other_db")),
+        "secondary connection + step must reject with connections.other_db before mutating"
+    );
+    assert!(
+        mixed_app
+            .saved_databases()
+            .behind(&mixed_proto, "shop_db")
+            .is_none(),
+        "rejected secondary connection conflict must not write databases.json link"
+    );
+    assert!(
+        mixed_app
+            .credentials_vault()
+            .bindings_for_protocol(&mixed_proto)
+            .is_none(),
+        "rejected secondary connection conflict must not write credentials.json grant"
+    );
+
+    // 16. When `credentials.json` fails to save during `supply_secrets` after `record_protocol_use`
+    // succeeds, `restore_protocol_uses` restores the prior `databases.json` link (keeping the
+    // original read-only database instead of the attempted writable database).
+    let rb_cfg = root.join("sheet_rb_cfg");
+    let rb_proto = root.join("sheet_rb_proto");
+    write_protocol(
+        &rb_proto,
+        r#"name: sheet_rb
+engine: duckdb
+db: local.duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: rb.example.com
+    port: 5432
+    database: shop
+    read_only: false
+    options:
+      sslmode: require
+    credentials:
+      password: RB_PW
+steps:
+  - name: pull
+    sql: models/pull.sql
+"#,
+        &[(
+            "models/pull.sql",
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM shop_db.public.orders;\n",
+        )],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&rb_proto)
+        .expect("trust rb_proto");
+    let mut rb_vault = CredentialsVault::load(
+        rb_cfg.join(CREDENTIALS_FILE),
+        Arc::new(MemorySecretStore::new()),
+    )
+    .unwrap();
+    let mut rb_dbs = SavedDatabases::load(&rb_cfg).unwrap();
+    let mut rb_ro_form = DatabaseForm::new(Edition::Full);
+    rb_ro_form.name = "RB RO".to_string();
+    rb_ro_form
+        .paste_connection_string("postgres://ro:ro-pw@rb.example.com:5432/shop?sslmode=require")
+        .unwrap();
+    let rb_ro = rb_ro_form.save_into(&mut rb_dbs, &mut rb_vault).unwrap();
+    let mut rb_rw_form = DatabaseForm::new(Edition::Full);
+    rb_rw_form.name = "RB RW".to_string();
+    rb_rw_form.allow_writing = true;
+    rb_rw_form
+        .paste_connection_string("postgres://rw:rw-pw@rb.example.com:5432/shop?sslmode=require")
+        .unwrap();
+    let rb_rw = rb_rw_form.save_into(&mut rb_dbs, &mut rb_vault).unwrap();
+    // Link shop_db initially to rb_ro (read-only).
+    rb_dbs
+        .record_protocol_use(
+            &rb_proto,
+            "shop_db",
+            &rb_ro.id,
+            Address::of(&rb_ro.connection),
+        )
+        .unwrap();
+    // Break `credentials.json` so `bind_protocol_var_with_grant` fails after `record_protocol_use`.
+    let rb_cred_file = rb_cfg.join(CREDENTIALS_FILE);
+    std::fs::remove_file(&rb_cred_file).unwrap();
+    std::fs::create_dir(&rb_cred_file).unwrap();
+
+    let mut rb_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .running_with(Some(runner()))
+            .with_credentials_vault(rb_vault)
+            .with_saved_databases(rb_dbs);
+    rb_app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            rb_proto.clone(),
+        ));
+    let rb_open_deadline = Instant::now() + Duration::from_secs(10);
+    while rb_app.held_protocol_dir().is_none() && Instant::now() < rb_open_deadline {
+        step_conflict(&ctx, &mut rb_app);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(rb_app.run_protocol(&ctx));
+    let rb_sheet_deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < rb_sheet_deadline {
+        step_conflict(&ctx, &mut rb_app);
+        if rb_app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    {
+        let sheet = rb_app.secrets_run_sheet_mut().expect("rb sheet open");
+        let row = sheet.row_mut("RB_PW").expect("RB_PW row");
+        row.mode = SupplyMode::UseDatabase;
+        row.picked_database = Some(rb_rw.id.clone());
+    }
+    rb_app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(rb_app.secrets_run_sheet().is_some());
+    assert_eq!(
+        rb_app
+            .saved_databases()
+            .behind(&rb_proto, "shop_db")
+            .map(|d| d.id.as_str()),
+        Some(rb_ro.id.as_str()),
+        "failed credentials.json bind must roll back databases.json link to original read-only DB"
+    );
 }
