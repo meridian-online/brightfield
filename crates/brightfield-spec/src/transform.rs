@@ -1889,5 +1889,19 @@ mod tests {
             ),
             "y"
         ));
+        // Facet columns (`fx`/`fy`) are refused as value targets, and are not
+        // exempted from `splits` or `text` (matching `banded_aggregate`).
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: category\ny: sales\nfx: region\nfill: region\n"),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: text\nx: category\ny: sales\nfx: region\ntext: region\n"),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: category\ny: { avg: region }\nfx: region\n"),
+            "y"
+        ));
     }
 }

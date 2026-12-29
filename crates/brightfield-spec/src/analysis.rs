@@ -3576,18 +3576,19 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         crate::transform::parse_struct_sql_path(sql_text?)
     };
     let facets = crate::layout::named_mark_facets(mark);
-    let matches_group_value = |val: &SpecValue| match (&group_key, val) {
-        (GroupKey::Column(g), SpecValue::String(col)) => {
-            col == g || facets.columns().contains(&col.as_str())
-        }
+    let matches_group = |val: &SpecValue| match (&group_key, val) {
+        (GroupKey::Column(g), SpecValue::String(col)) => col == g,
         (GroupKey::Struct(g), SpecValue::Transform(other)) => {
             other.as_struct_field().is_some_and(|(path, _)| path == *g)
         }
         (GroupKey::Struct(g), SpecValue::Object(map)) => {
             struct_path_of_map(map).is_some_and(|path| path == *g)
         }
-        (_, SpecValue::String(col)) => facets.columns().contains(&col.as_str()),
         _ => false,
+    };
+    let matches_group_or_facet = |val: &SpecValue| {
+        matches_group(val)
+            || matches!(val, SpecValue::String(col) if facets.columns().contains(&col.as_str()))
     };
     // `{sum: wind}` over the group `wind` is computed under a name of its own, so
     // it is read here as the map the spec wrote.
@@ -3597,17 +3598,17 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         _ => None,
     };
     let names_group = match (mark.options.get(value), written) {
-        (Some(ValueOrParamRef::Value(val)), _) if matches_group_value(val) => true,
+        (Some(ValueOrParamRef::Value(val)), _) if matches_group_or_facet(val) => true,
         (_, Some(SpecValue::Aggregate { func, column })) => {
             *func != AggregateFunc::Count
                 && column
                     .as_deref()
-                    .is_some_and(|col| matches_group_value(&SpecValue::String(col.to_string())))
+                    .is_some_and(|col| matches_group_or_facet(&SpecValue::String(col.to_string())))
         }
         (_, Some(SpecValue::Object(map))) if map.len() == 1 => {
             map.iter().next().is_some_and(|(k, v)| {
                 AggregateFunc::from_wire(k)
-                    .is_some_and(|func| func != AggregateFunc::Count && matches_group_value(v))
+                    .is_some_and(|func| func != AggregateFunc::Count && matches_group_or_facet(v))
             })
         }
         _ => false,
@@ -3625,7 +3626,7 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         .iter()
         .any(|key| match mark.options.get(*key) {
             None => false,
-            Some(ValueOrParamRef::Value(val)) if matches_group_value(val) => false,
+            Some(ValueOrParamRef::Value(val)) if matches_group(val) => false,
             Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                 *key == "z" || !crate::vocab::is_colour_literal(s)
             }
@@ -3650,9 +3651,7 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
                     false
                 }
                 Some(ValueOrParamRef::Value(val))
-                    if mark.kind == MarkKind::Text
-                        && *key == "text"
-                        && matches_group_value(val) =>
+                    if mark.kind == MarkKind::Text && *key == "text" && matches_group(val) =>
                 {
                     false
                 }

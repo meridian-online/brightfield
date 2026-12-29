@@ -178,7 +178,11 @@ const MAX_STRUCT_LEAVES: usize = 64;
 #[must_use]
 pub fn parse_struct_fields(duckdb_type: &str) -> Option<Vec<(String, String)>> {
     let trimmed = duckdb_type.trim();
-    if trimmed.len() < 8 || !trimmed[..7].eq_ignore_ascii_case("STRUCT(") || !trimmed.ends_with(')')
+    if !trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"STRUCT("))
+        || !trimmed.ends_with(')')
     {
         return None;
     }
@@ -189,23 +193,31 @@ pub fn parse_struct_fields(duckdb_type: &str) -> Option<Vec<(String, String)>> {
     let mut parts = Vec::new();
     let mut start = 0usize;
     let mut depth = 0usize;
-    let mut in_quotes = false;
+    let mut in_double = false;
+    let mut in_single = false;
     let bytes = inner.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'"' => {
-                if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            b'"' if !in_single => {
+                if in_double && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
                     i += 2;
                     continue;
                 }
-                in_quotes = !in_quotes;
+                in_double = !in_double;
             }
-            b'(' if !in_quotes => depth += 1,
-            b')' if !in_quotes => {
+            b'\'' if !in_double => {
+                if in_single && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = !in_single;
+            }
+            b'(' if !in_double && !in_single => depth += 1,
+            b')' if !in_double && !in_single => {
                 depth = depth.checked_sub(1)?;
             }
-            b',' if !in_quotes && depth == 0 => {
+            b',' if !in_double && !in_single && depth == 0 => {
                 parts.push(&inner[start..i]);
                 start = i + 1;
             }
@@ -213,7 +225,7 @@ pub fn parse_struct_fields(duckdb_type: &str) -> Option<Vec<(String, String)>> {
         }
         i += 1;
     }
-    if in_quotes || depth != 0 {
+    if in_double || in_single || depth != 0 {
         return None;
     }
     parts.push(&inner[start..]);
@@ -1419,6 +1431,14 @@ mod tests {
         assert_eq!(parse_struct_fields("STRUCT(x INTEGER)[]"), None);
         assert_eq!(parse_struct_fields("VARCHAR"), None);
         assert_eq!(parse_struct_fields("STRUCT()"), None);
+        assert_eq!(parse_struct_fields("éééé"), None);
+        assert_eq!(
+            parse_struct_fields("STRUCT(status ENUM('a)b', 'c,d', 'it''s'), x INTEGER)"),
+            Some(vec![
+                ("status".into(), "ENUM('a)b', 'c,d', 'it''s')".into()),
+                ("x".into(), "INTEGER".into()),
+            ])
+        );
     }
 
     #[test]
