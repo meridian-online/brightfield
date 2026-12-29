@@ -2984,8 +2984,17 @@ impl MeridianApp {
                 if !needed.iter().any(|n| n.eq_ignore_ascii_case(op_name)) {
                     needed.push(op_name.clone());
                 }
+                continue;
             }
             for step in steps {
+                if matches!(
+                    step.effect,
+                    crate::generated::StepEffect::Operator { .. }
+                        | crate::generated::StepEffect::Check { .. }
+                        | crate::generated::StepEffect::Command
+                ) {
+                    continue;
+                }
                 let produces = crate::generated::step_produced_table(step);
                 if step.name.eq_ignore_ascii_case(&table)
                     || produces.is_some_and(|p| p.eq_ignore_ascii_case(&table))
