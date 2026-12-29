@@ -1818,3 +1818,154 @@ fn unsaved_step_draft_stays_open_on_table_grid_after_run() {
     );
     assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
 }
+
+/// On a data file's own generated dashboard (`drawn_over == None`), keeping
+/// a step-backed outcome, saving, making another edit, saving again, and
+/// stepping back to the first saved version in Versions draws the plot from
+/// the step's table with no mark fault (both before and after Run) and keeps
+/// injected `file:` entries out of the saved YAML.
+#[test]
+fn generated_dashboard_step_versions_step_back_cleanly_before_and_after_run() {
+    let history_root = scenes::scratch().join(format!("step-gen-dash-hist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+    let mut win = saved_protocol_with_csv("step_gen_dash_versions", "daily", CLOSED_DAYS_CSV, &[]);
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    win.settle();
+    let dir = folder(&win);
+    let dash_file = dir.join("dashboards/daily.yaml");
+
+    win.press("cmd-alt-c");
+    win.settle();
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "sales",
+        &profiles,
+    );
+    win.settle();
+
+    // 1. Keep `leave-zeros-out` and Save (version 1 reading `daily_no_zeros`).
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_some(),
+        "leave-zeros-out must be offered on generated dashboard"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+
+    // 2. Make a second edit (`hide y grid lines`) and Save again (version 2).
+    search_change(&mut win, "hide y grid lines");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+
+    // 3. Before Run, step back to the first saved version in Versions.
+    let sync_versions = |win: &mut Window| {
+        let store = HistoryStore::At(history_root.clone());
+        win.app.chart_doc_mut().versions_mut().sync(
+            Some(brightfield_shell::versions::Source {
+                store,
+                file: dash_file.clone(),
+                older: None,
+                dir: dir.clone(),
+            }),
+            true,
+            &|_| String::new(),
+            &[],
+            None,
+            Vec::new,
+        );
+    };
+    sync_versions(&mut win);
+    assert!(
+        win.app.chart_doc_mut().move_version_cursor(true),
+        "moving Versions cursor to first saved version must succeed"
+    );
+    assert!(
+        win.app.chart_doc_mut().step_back_to_cursor(),
+        "stepping back to first saved version before Run must succeed: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "stepped-back version on generated dashboard must have no chart fault: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc().composed.mark_faults.is_empty(),
+        "stepped-back version on generated dashboard must have no mark faults: {:?}",
+        win.app.chart_doc().composed.mark_faults
+    );
+
+    // 4. Save the stepped-back version and verify no temp `file:` entry leaked.
+    win.press("cmd-s");
+    win.settle();
+    let dash_text = std::fs::read_to_string(&dash_file).expect("saved dashboard");
+    assert!(
+        dash_text.contains("daily_no_zeros"),
+        "saved dashboard must still read daily_no_zeros:\n{dash_text}"
+    );
+    assert!(
+        !dash_text.contains(".parquet"),
+        "saved dashboard must not leak temporary parquet paths:\n{dash_text}"
+    );
+
+    // 5. Run the Protocol, then step back to an earlier step version again
+    //    after Run has materialised `daily_no_zeros` in DuckDB.
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "run_protocol must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_in_progress() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(!win.app.run_in_progress(), "run did not finish in time");
+    win.settle();
+
+    sync_versions(&mut win);
+    assert!(win.app.chart_doc_mut().move_version_cursor(true));
+    assert!(
+        win.app.chart_doc_mut().step_back_to_cursor(),
+        "stepping back to saved step version after Run must succeed: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "post-Run stepped-back version must have no chart fault: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc().composed.mark_faults.is_empty(),
+        "post-Run stepped-back version must have no mark faults: {:?}",
+        win.app.chart_doc().composed.mark_faults
+    );
+}

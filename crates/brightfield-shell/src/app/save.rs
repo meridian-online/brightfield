@@ -163,19 +163,21 @@ fn version_spec(
     text: &str,
     file: Option<&std::path::Path>,
     drawn: Option<&crate::dashboard_file::DrawnOver>,
+    step_rows: &[(String, std::path::PathBuf)],
 ) -> Result<(brightfield_spec::Spec, Vec<String>), String> {
     use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+    let proto_dir = file
+        .and_then(std::path::Path::parent)
+        .filter(|folder| {
+            folder
+                .file_name()
+                .is_some_and(|name| name == DASHBOARDS_DIR || name == CHARTS_DIR)
+        })
+        .and_then(std::path::Path::parent);
     let resolved = match drawn {
         Some(drawn) => Some(drawn.bind(text)?),
         None => {
-            let folder = file.and_then(std::path::Path::parent);
-            let in_a_chart_folder = folder
-                .and_then(std::path::Path::file_name)
-                .is_some_and(|name| name == DASHBOARDS_DIR || name == CHARTS_DIR);
-            let charts = folder
-                .filter(|_| in_a_chart_folder)
-                .and_then(std::path::Path::parent)
-                .map(|protocol| protocol.join(CHARTS_DIR));
+            let charts = proto_dir.map(|protocol| protocol.join(CHARTS_DIR));
             match charts {
                 Some(charts) if !crate::dashboard_file::chart_names(text).is_empty() => {
                     Some(crate::dashboard_file::resolve(text, &charts)?)
@@ -188,9 +190,84 @@ fn version_spec(
         Some(resolved) => (resolved.text.as_str(), resolved.named_chart_paths.clone()),
         None => (text, Vec::new()),
     };
-    let spec = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
+    let mut spec = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
         .map(|parsed| parsed.spec)
         .map_err(|e| e.to_string())?;
+    // A saved version of a data file's own dashboard (`drawn.is_none()`) may
+    // reference a step table by name with no `data:` entry on disk. Bind any
+    // such table in-memory from the Protocol's last run or from `step_rows`
+    // (kept preview Parquets before Run) without altering the stored YAML text.
+    if drawn.is_none() {
+        let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(source)
+            .into_iter()
+            .filter(|name| !spec.data.keys().any(|k| k.eq_ignore_ascii_case(name)))
+            .collect();
+        if !extra_tables.is_empty() {
+            let bound_tables: Vec<(String, std::path::PathBuf)> = if let Some(proto_dir) = proto_dir
+            {
+                let into = proto_dir
+                    .join(crate::model_inspector::GRID_DIR)
+                    .join("chart-rows");
+                if std::fs::create_dir_all(&into).is_ok() {
+                    match crate::node_rows::rows_from_run_verbatim(
+                        proto_dir,
+                        &extra_tables,
+                        &into,
+                        false,
+                    ) {
+                        Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => tables,
+                        Ok(crate::node_rows::NodeRows::NotReached {
+                            tables: missing, ..
+                        }) => {
+                            let mut bound = Vec::new();
+                            for name in &extra_tables {
+                                if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                                    let path = into.join(crate::protocol_panels::parquet_name(
+                                        &name.to_lowercase(),
+                                    ));
+                                    if path.is_file() {
+                                        bound.push((name.clone(), path));
+                                        continue;
+                                    }
+                                }
+                                if let Some((_, cached)) = step_rows
+                                    .iter()
+                                    .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
+                                {
+                                    bound.push((name.clone(), cached.clone()));
+                                }
+                            }
+                            bound
+                        }
+                        Err(_) => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else {
+                extra_tables
+                    .iter()
+                    .filter_map(|name| {
+                        step_rows
+                            .iter()
+                            .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
+                            .map(|(_, cached)| (name.clone(), cached.clone()))
+                    })
+                    .collect()
+            };
+            for (name, path) in bound_tables {
+                spec.data.insert(
+                    name,
+                    brightfield_spec::ast::DataSource {
+                        kind: brightfield_spec::ast::DataSourceKind::File(
+                            path.to_string_lossy().into_owned(),
+                        ),
+                        extras: Default::default(),
+                    },
+                );
+            }
+        }
+    }
     Ok((spec, named_chart_paths))
 }
 
@@ -728,14 +805,18 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let (spec, named_chart_paths) =
-            match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    self.refuse_version(format!("This version's text is not a valid chart: {e}"));
-                    return false;
-                }
-            };
+        let (spec, named_chart_paths) = match version_spec(
+            text,
+            self.spec_path.as_deref(),
+            self.drawn_over.as_ref(),
+            &self.kept_step_rows,
+        ) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.refuse_version(format!("This version's text is not a valid chart: {e}"));
+                return false;
+            }
+        };
         match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
                 let (shown_live, shown_drags) = self.replace_live(live);
@@ -883,7 +964,7 @@ mod tests {
             "the parser reads a chart's name on its own"
         );
         let (spec, named) =
-            version_spec(text, Some(&file), None).expect("the version reads as a chart");
+            version_spec(text, Some(&file), None, &[]).expect("the version reads as a chart");
         assert!(
             spec.data.contains_key("t"),
             "the named chart's data is merged"
@@ -894,7 +975,7 @@ mod tests {
         // charts are read from: its text is read as it is.
         let copy = dir.path().join("dashboards").join("tables").join("d.yaml");
         assert!(
-            version_spec(text, Some(&copy), None).is_err(),
+            version_spec(text, Some(&copy), None, &[]).is_err(),
             "a table copy's version was resolved against a folder it is not in"
         );
     }
@@ -915,7 +996,7 @@ mod tests {
         let file = dir.path().join("charts").join("a.yaml");
         let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
         let (spec, named) =
-            version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
+            version_spec(text, Some(&file), Some(&drawn), &[]).expect("the version reads");
         assert!(spec.data.contains_key("prices"), "the table has no rows");
         assert!(named.is_empty());
     }

@@ -1283,6 +1283,14 @@ impl MeridianApp {
                     .doc
                     .layer_profiles
                     .insert(entry.step_name.to_lowercase(), Some(entry.profiles.clone()));
+                self.charts
+                    .doc
+                    .kept_step_rows
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case(&entry.step_name));
+                self.charts
+                    .doc
+                    .kept_step_rows
+                    .push((entry.step_name.clone(), entry.parquet.clone()));
                 if let Some(temp_dir) = entry._temp_dir.clone() {
                     self.charts.doc.kept_step_dirs.push(temp_dir);
                 }

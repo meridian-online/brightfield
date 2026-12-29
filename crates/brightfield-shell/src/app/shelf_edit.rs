@@ -1959,6 +1959,13 @@ impl ChartDoc {
                 if added_pt {
                     self.protocol_tables.push(step.name.clone());
                 }
+                self.kept_step_rows
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case(&step.name));
+                self.kept_step_rows
+                    .push((step.name.clone(), step.preview_parquet.clone()));
+                if let Some(dir) = self.waiting_steps_dir.clone() {
+                    self.kept_step_dirs.push(dir);
+                }
                 if let Some(drawn_over) = self.drawn_over.as_mut() {
                     drawn_over
                         .rows
@@ -1966,9 +1973,6 @@ impl ChartDoc {
                     drawn_over
                         .rows
                         .push((step.name.clone(), step.preview_parquet.clone()));
-                    if let Some(dir) = self.waiting_steps_dir.clone() {
-                        self.kept_step_dirs.push(dir);
-                    }
                 }
                 self.layer_profiles
                     .insert(step.name.to_lowercase(), Some(step.profiles.clone()));
