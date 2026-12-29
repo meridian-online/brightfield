@@ -115,6 +115,10 @@ pub struct DatabaseForm {
     pub editing_id: Option<String>,
     /// Existing credential entry ID when editing.
     pub existing_credential: Option<String>,
+    /// Original normalised address when editing, so changing the address or
+    /// type detaches the previous Keychain credential instead of sending it
+    /// to another server.
+    saved_address: Option<crate::secrets::Address>,
     pub edition: Edition,
     pub kind: ConnectionType,
     pub name: String,
@@ -170,6 +174,7 @@ impl DatabaseForm {
         Self {
             editing_id: None,
             existing_credential: None,
+            saved_address: None,
             edition,
             kind: ConnectionType::Postgres,
             name: String::new(),
@@ -203,6 +208,7 @@ impl DatabaseForm {
         let mut form = Self::new(edition);
         form.editing_id = Some(saved.id.clone());
         form.existing_credential = saved.credential.clone();
+        form.saved_address = Some(crate::secrets::Address::of(&saved.connection));
         form.kind = saved.connection.r#type;
         form.name = saved.name.clone();
         form.host = saved.connection.host.clone().unwrap_or_default();
@@ -260,6 +266,7 @@ impl DatabaseForm {
             self.kind = kind;
             self.port = default_port_str(kind).to_string();
             self.options.clear();
+            self.existing_credential = None;
             self.error = None;
             self.clear_test();
         }
@@ -323,8 +330,11 @@ impl DatabaseForm {
             _ => {}
         }
 
-        // Clear previous credentials on every successful paste so a second string
-        // without a password never keeps the first database's password.
+        // Clear previous credentials and detach any existing Keychain link on a
+        // successful paste so a string without a password cannot reuse the
+        // earlier database's password on a different host
+        // (`editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change`).
+        self.existing_credential = None;
         self.user.clear();
         self.password = Zeroizing::new(String::new());
         self.service_account_json = Zeroizing::new(String::new());
@@ -529,34 +539,41 @@ impl DatabaseForm {
             );
         }
 
-        // If editing an existing database and a slot wasn't retyped, pull from Keychain.
-        if let Some(cred_id) = self.existing_credential.as_deref() {
-            if let Some(entry) = vault.entry(cred_id) {
-                for (arc_slot, vault_slot) in
-                    crate::databases::credential_slots_for_type(self.kind, entry)
-                {
-                    if conn.credentials.contains_key(arc_slot) {
-                        continue;
-                    }
-                    if let Some(val) = vault
-                        .read_secret_value(cred_id, vault_slot.as_deref())
-                        .map_err(|e| format!("Could not read saved credentials: {e}"))?
+        // When editing an existing database at the same address and type, pull
+        // unfilled slots from Keychain; otherwise keep the opening free of the
+        // old credential
+        // (`editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change`).
+        if self.can_reuse_existing_credential(&conn) {
+            if let Some(cred_id) = self.existing_credential.as_deref() {
+                if let Some(entry) = vault.entry(cred_id) {
+                    for (arc_slot, vault_slot) in
+                        crate::databases::credential_slots_for_type(self.kind, entry)
                     {
-                        if !val.trim().is_empty() {
-                            let env_var = format!("{conn_name}_{arc_slot}").to_ascii_uppercase();
-                            conn.credentials
-                                .insert(arc_slot.to_string(), env_var.clone());
-                            secrets.insert(
-                                env_var,
-                                Sent {
-                                    value: val.as_str().to_string(),
-                                    from: SecretBinding {
-                                        entry_id: cred_id.to_string(),
-                                        slot: vault_slot,
-                                        grant: None,
+                        if conn.credentials.contains_key(arc_slot) {
+                            continue;
+                        }
+                        if let Some(val) =
+                            vault
+                                .read_secret_value(cred_id, vault_slot.as_deref())
+                                .map_err(|e| format!("Could not read saved credentials: {e}"))?
+                        {
+                            if !val.trim().is_empty() {
+                                let env_var =
+                                    format!("{conn_name}_{arc_slot}").to_ascii_uppercase();
+                                conn.credentials
+                                    .insert(arc_slot.to_string(), env_var.clone());
+                                secrets.insert(
+                                    env_var,
+                                    Sent {
+                                        value: val.as_str().to_string(),
+                                        from: SecretBinding {
+                                            entry_id: cred_id.to_string(),
+                                            slot: vault_slot,
+                                            grant: None,
+                                        },
                                     },
-                                },
-                            );
+                                );
+                            }
                         }
                     }
                 }
@@ -660,6 +677,17 @@ impl DatabaseForm {
         self.test_status = TestStatus::Idle;
     }
 
+    /// Whether the form may reuse `self.existing_credential` for `conn`
+    /// (`editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change`).
+    fn can_reuse_existing_credential(&self, conn: &Connection) -> bool {
+        self.existing_credential.is_some()
+            && !matches!(conn.r#type, ConnectionType::Sqlite | ConnectionType::Duckdb)
+            && self
+                .saved_address
+                .as_ref()
+                .is_some_and(|saved| *saved == crate::secrets::Address::of(conn))
+    }
+
     /// Validate and save the form into `databases` and `vault`.
     ///
     /// Passwords are stored in Keychain through `vault` and never written to
@@ -682,11 +710,14 @@ impl DatabaseForm {
         let (conn, mut creds) = self.build_connection()?;
 
         let res = if let Some(editing_id) = self.editing_id.as_deref() {
-            if let Some(existing_id) = self.existing_credential.as_deref() {
-                let prev_saved = databases
-                    .get(editing_id)
-                    .cloned()
-                    .ok_or_else(|| format!("Unknown saved database '{editing_id}'."))?;
+            let prev_saved = databases
+                .get(editing_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown saved database '{editing_id}'."))?;
+            let reusable_cred_id = self.existing_credential.as_deref().filter(|cid| {
+                self.can_reuse_existing_credential(&conn) && vault.entry(cid).is_some()
+            });
+            if let Some(existing_id) = reusable_cred_id {
                 let updated = databases.update(
                     editing_id,
                     name,
@@ -723,7 +754,9 @@ impl DatabaseForm {
                 Ok(updated)
             } else {
                 let mut newly_created_cred: Option<String> = None;
-                let cred_id = if !creds.is_empty() {
+                let cred_id = if !creds.is_empty()
+                    && !matches!(conn.r#type, ConnectionType::Sqlite | ConnectionType::Duckdb)
+                {
                     let template = template_for_type(self.kind);
                     let entry = vault
                         .add_group(name, template, &creds)
@@ -734,7 +767,16 @@ impl DatabaseForm {
                     None
                 };
                 match databases.update(editing_id, name, conn, cred_id, self.allow_writing) {
-                    Ok(saved) => Ok(saved),
+                    Ok(saved) => {
+                        if let Some(old_cid) = prev_saved.credential.as_deref() {
+                            if Some(old_cid) != saved.credential.as_deref()
+                                && !databases.owns_credential(old_cid)
+                            {
+                                let _ = vault.delete(old_cid);
+                            }
+                        }
+                        Ok(saved)
+                    }
                     Err(err) => {
                         if let Some(id) = newly_created_cred {
                             let _ = vault.delete(&id);

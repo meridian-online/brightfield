@@ -471,7 +471,7 @@ impl SavedDatabases {
                 grant,
             ) {
                 for bound_var in &newly_bound {
-                    let _ = vault.restore_protocol_binding(
+                    vault.restore_protocol_binding(
                         dir,
                         bound_var,
                         existing_bindings.get(bound_var).cloned(),
@@ -504,7 +504,7 @@ impl SavedDatabases {
         if let Err(err) = self.save() {
             self.index = prev;
             for bound_var in &newly_bound {
-                let _ = vault.restore_protocol_binding(
+                vault.restore_protocol_binding(
                     dir,
                     bound_var,
                     existing_bindings.get(bound_var).cloned(),

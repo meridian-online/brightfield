@@ -544,36 +544,52 @@ impl MeridianApp {
                 }
             }
             CredentialsAction::RequestDelete { entry_id } => {
-                let bound = self.credentials_vault.protocols_binding_entry(&entry_id);
-                if bound.is_empty() {
-                    if let Err(err) = self.credentials_vault.delete(&entry_id) {
-                        self.set_credentials_error(err.to_string());
-                    } else {
-                        self.clear_deleted_entry_ui_state(&entry_id);
-                        self.refresh_credentials_protocol_context();
-                    }
+                if self.saved_databases.owns_credential(&entry_id) {
+                    self.set_credentials_error(
+                        "This credential belongs to a saved database. Delete or edit the database \
+                         under Saved databases instead."
+                            .to_string(),
+                    );
                 } else {
-                    let label = self
-                        .credentials_vault
-                        .entry(&entry_id)
-                        .map_or_else(|| entry_id.clone(), |e| e.label.clone());
-                    if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
-                        sheet.clear_editor();
-                        sheet.confirm_delete = Some(DeleteConfirmation {
-                            entry_id,
-                            label,
-                            bound_protocols: bound,
-                        });
+                    let bound = self.credentials_vault.protocols_binding_entry(&entry_id);
+                    if bound.is_empty() {
+                        if let Err(err) = self.credentials_vault.delete(&entry_id) {
+                            self.set_credentials_error(err.to_string());
+                        } else {
+                            self.clear_deleted_entry_ui_state(&entry_id);
+                            self.refresh_credentials_protocol_context();
+                        }
+                    } else {
+                        let label = self
+                            .credentials_vault
+                            .entry(&entry_id)
+                            .map_or_else(|| entry_id.clone(), |e| e.label.clone());
+                        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                            sheet.clear_editor();
+                            sheet.confirm_delete = Some(DeleteConfirmation {
+                                entry_id,
+                                label,
+                                bound_protocols: bound,
+                            });
+                        }
                     }
                 }
             }
             CredentialsAction::ConfirmDelete { entry_id } => {
-                match self.credentials_vault.delete(&entry_id) {
-                    Ok(_) => {
-                        self.clear_deleted_entry_ui_state(&entry_id);
-                        self.refresh_credentials_protocol_context();
+                if self.saved_databases.owns_credential(&entry_id) {
+                    self.set_credentials_error(
+                        "This credential belongs to a saved database. Delete or edit the database \
+                         under Saved databases instead."
+                            .to_string(),
+                    );
+                } else {
+                    match self.credentials_vault.delete(&entry_id) {
+                        Ok(_) => {
+                            self.clear_deleted_entry_ui_state(&entry_id);
+                            self.refresh_credentials_protocol_context();
+                        }
+                        Err(err) => self.set_credentials_error(err.to_string()),
                     }
-                    Err(err) => self.set_credentials_error(err.to_string()),
                 }
             }
             CredentialsAction::RevealSecret { entry_id, slot } => {

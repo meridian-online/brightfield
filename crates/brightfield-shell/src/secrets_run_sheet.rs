@@ -292,10 +292,12 @@ impl SecretsRunSheet {
             }
             if row.connection_name.is_some() {
                 let has_matching_db = row.connection_address.as_ref().is_some_and(|addr| {
-                    databases
-                        .entries()
-                        .iter()
-                        .any(|db| db.credential.is_some() && Address::of(&db.connection) == *addr)
+                    databases.entries().iter().any(|db| {
+                        db.credential
+                            .as_deref()
+                            .is_some_and(|cid| vault.entry(cid).is_some())
+                            && Address::of(&db.connection) == *addr
+                    })
                 });
                 row.mode = if matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
                     && !row.unallowed_readers.is_empty()
@@ -610,7 +612,9 @@ fn row_ui(
                 .entries()
                 .iter()
                 .filter(|db| {
-                    db.credential.is_some()
+                    db.credential
+                        .as_deref()
+                        .is_some_and(|cid| vault.entry(cid).is_some())
                         && row
                             .connection_address
                             .as_ref()

@@ -492,15 +492,11 @@ fn parse_sql_server_kv(text: &str) -> Result<ParsedConnection, String> {
             "database" | "initial catalog" => {
                 database = non_empty(v.trim().to_string());
             }
-            "user id" | "uid" | "user" => {
-                if !v.is_empty() {
-                    credentials.insert("user".to_string(), v);
-                }
+            "user id" | "uid" | "user" if !v.is_empty() => {
+                credentials.insert("user".to_string(), v);
             }
-            "password" | "pwd" => {
-                if !v.is_empty() {
-                    credentials.insert("password".to_string(), v);
-                }
+            "password" | "pwd" if !v.is_empty() => {
+                credentials.insert("password".to_string(), v);
             }
             "encrypt" => {
                 let norm = normalise_bool(&v);
@@ -555,31 +551,21 @@ fn parse_libpq_kv(text: &str) -> Result<ParsedConnection, String> {
     for (k, v) in split_whitespace_kv(text) {
         match k.to_ascii_lowercase().as_str() {
             "host" => host = non_empty(v),
-            "port" => {
-                if !v.trim().is_empty() {
-                    port = Some(parse_port(&v)?);
-                }
+            "port" if !v.trim().is_empty() => {
+                port = Some(parse_port(&v)?);
             }
             "dbname" => database = non_empty(v),
-            "user" => {
-                if !v.is_empty() {
-                    credentials.insert("user".to_string(), v);
-                }
+            "user" if !v.is_empty() => {
+                credentials.insert("user".to_string(), v);
             }
-            "password" => {
-                if !v.is_empty() {
-                    credentials.insert("password".to_string(), v);
-                }
+            "password" if !v.is_empty() => {
+                credentials.insert("password".to_string(), v);
             }
-            "sslmode" => {
-                if !v.trim().is_empty() {
-                    options.insert("sslmode".to_string(), v.trim().to_ascii_lowercase());
-                }
+            "sslmode" if !v.trim().is_empty() => {
+                options.insert("sslmode".to_string(), v.trim().to_ascii_lowercase());
             }
-            "connect_timeout" => {
-                if !v.trim().is_empty() {
-                    options.insert("connect_timeout".to_string(), v.trim().to_string());
-                }
+            "connect_timeout" if !v.trim().is_empty() => {
+                options.insert("connect_timeout".to_string(), v.trim().to_string());
             }
             _ => {}
         }

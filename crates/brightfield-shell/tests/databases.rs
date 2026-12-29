@@ -2267,3 +2267,111 @@ fn renamed_connection_withholds_as_no_grant_and_command_secret_cannot_bind_db_cr
         "DeleteDatabase must stay refused while credentials.json is degraded"
     );
 }
+
+#[test]
+fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() {
+    let store = Arc::new(MemorySecretStore::new());
+    let mut vault = CredentialsVault::in_memory(Arc::clone(&store) as Arc<dyn SecretStore>);
+    let mut dbs = SavedDatabases::in_memory();
+
+    // Save Postgres DB for `a.example.com` with password `secret-a`.
+    let mut add_form = DatabaseForm::new(Edition::Full);
+    add_form.name = "Host A".to_string();
+    add_form
+        .paste_connection_string("postgres://alice:secret-a@a.example.com:5432/app?sslmode=require")
+        .unwrap();
+    let saved_a = add_form.save_into(&mut dbs, &mut vault).unwrap();
+    let cred_a_id = saved_a.credential.clone().expect("saved cred");
+
+    // 1. Editing non-redirecting fields (name, schema, allow_writing) keeps the Keychain credential
+    // and Test connection still pulls the saved password for `a.example.com`.
+    let mut rename_form = DatabaseForm::editing(&saved_a, Edition::Full);
+    rename_form.name = "Host A Renamed".to_string();
+    rename_form.schema = "analytics".to_string();
+    let opening_same = rename_form.build_test_opening(&vault).unwrap();
+    assert!(
+        opening_same.secrets.values().any(|s| s.value == "secret-a"),
+        "editing name/schema at the same address should keep testing with saved password"
+    );
+
+    // 2. Editing `host` to `b.example.com` without pasting must NOT pull `a.example.com`'s
+    // password in `build_test_opening`.
+    let mut moved_host = DatabaseForm::editing(&saved_a, Edition::Full);
+    moved_host.host = "b.example.com".to_string();
+    let opening_moved = moved_host.build_test_opening(&vault).unwrap();
+    assert!(
+        opening_moved.secrets.is_empty(),
+        "changing host while editing must not send host A's Keychain password to host B"
+    );
+
+    // 3. Pasting `postgres://b.example.com:5432/app` while editing `saved_a` detaches
+    // `existing_credential`: `build_test_opening` carries no secrets and `save_into` clears
+    // `credential` (and removes the unreferenced old Keychain entry).
+    let mut paste_b = DatabaseForm::editing(&saved_a, Edition::Full);
+    paste_b
+        .paste_connection_string("postgres://b.example.com:5432/app?sslmode=require")
+        .unwrap();
+    let opening_b = paste_b.build_test_opening(&vault).unwrap();
+    assert!(
+        opening_b.secrets.is_empty(),
+        "pasting host B without a password must not send host A's password"
+    );
+    let updated_b = paste_b.save_into(&mut dbs, &mut vault).unwrap();
+    assert_eq!(updated_b.connection.host.as_deref(), Some("b.example.com"));
+    assert_eq!(
+        updated_b.credential, None,
+        "saving host B without credentials must not retain host A's credential"
+    );
+    assert!(
+        vault.entry(&cred_a_id).is_none(),
+        "detached unreferenced credential for host A should be cleaned up"
+    );
+
+    // 4. Switching an edited Postgres DB to SQLite clears `existing_credential` and removes the
+    // old credential on save.
+    let mut pg2 = DatabaseForm::new(Edition::Full);
+    pg2.name = "PG Two".to_string();
+    pg2.paste_connection_string("postgres://u:pw2@pg2.example.com:5432/app")
+        .unwrap();
+    let saved_pg2 = pg2.save_into(&mut dbs, &mut vault).unwrap();
+    let cred_pg2 = saved_pg2.credential.clone().expect("pg2 cred");
+
+    let mut to_sqlite = DatabaseForm::editing(&saved_pg2, Edition::Full);
+    to_sqlite.set_kind(ConnectionType::Sqlite);
+    to_sqlite.path = "/tmp/converted.sqlite".to_string();
+    assert_eq!(to_sqlite.existing_credential, None);
+    let updated_sqlite = to_sqlite.save_into(&mut dbs, &mut vault).unwrap();
+    assert_eq!(updated_sqlite.credential, None);
+    assert!(vault.entry(&cred_pg2).is_none());
+
+    // 5. Saved credentials section refuses deleting a credential owned by a SavedDatabase, and
+    // if a Keychain entry was somehow removed externally, editing the database still saves cleanly.
+    let mut pg3 = DatabaseForm::new(Edition::Full);
+    pg3.name = "PG Three".to_string();
+    pg3.paste_connection_string("postgres://u:pw3@pg3.example.com:5432/app")
+        .unwrap();
+    let saved_pg3 = pg3.save_into(&mut dbs, &mut vault).unwrap();
+    let cred_pg3 = saved_pg3.credential.clone().expect("pg3 cred");
+
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .with_credentials_vault(vault)
+        .with_saved_databases(dbs);
+    app.open_credentials(&ctx);
+    app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::RequestDelete {
+            entry_id: cred_pg3.clone(),
+        },
+    );
+    assert!(
+        app.credentials_vault().entry(&cred_pg3).is_some(),
+        "RequestDelete must refuse deleting a credential owned by a saved database"
+    );
+    assert!(
+        app.credentials_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("Saved databases")),
+        "refusal should direct the user to Saved databases"
+    );
+}
