@@ -196,6 +196,7 @@ impl MeridianApp {
     /// Record a startup load error for `databases.json`.
     #[must_use]
     pub fn with_saved_databases_load_error(mut self, error: Option<String>) -> Self {
+        self.saved_databases.set_degraded(error.is_some());
         self.saved_databases_load_error = error;
         self
     }
@@ -639,7 +640,14 @@ impl MeridianApp {
                                 && d.consumers.iter().any(|c| c.kind == "connection")
                         })
                     });
-                if is_connection_var || self.saved_databases.owns_credential(&entry_id) {
+                if self.saved_databases_load_error.is_some() || self.saved_databases.is_degraded() {
+                    self.set_credentials_error(
+                        "Saved databases could not be loaded, so database-owned credentials \
+                         cannot be identified safely. Fix or remove databases.json before \
+                         binding saved credentials."
+                            .to_string(),
+                    );
+                } else if is_connection_var || self.saved_databases.owns_credential(&entry_id) {
                     self.set_credentials_error(
                         "Database passwords must be linked through a saved database so they stay \
                          pinned to its address."

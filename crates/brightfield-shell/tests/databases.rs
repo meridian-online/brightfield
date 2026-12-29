@@ -2481,3 +2481,217 @@ fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() 
         "ConfirmDelete must fail closed when databases.json failed to load"
     );
 }
+
+#[test]
+fn degraded_databases_json_fails_closed_for_bind_and_resolution_and_reserved_names_test_cleanly() {
+    let root = scratch_dir("degraded-bind-and-reserved-names");
+    let proto = root.join("proto");
+    write_protocol(
+        &proto,
+        "name: cmd_proto\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: dump\n    command: echo hi\n    secrets: [PG_PASS]\n",
+        &[],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&proto)
+        .expect("trust proto");
+
+    // 1. Degraded databases.json fails closed for BindProtocolVar, SecretsRunSheet Mode::Bind,
+    // and resolve_bound_secrets_for_run (with zero Keychain reads), while Mode::Once still works.
+    let store = Arc::new(MemorySecretStore::new());
+    let mut vault = CredentialsVault::in_memory(Arc::clone(&store) as Arc<dyn SecretStore>);
+    let pg_cred = vault
+        .add_group(
+            "Prod PG",
+            GroupTemplate::Postgres,
+            &BTreeMap::from([
+                ("user".to_string(), "reader".to_string()),
+                ("password".to_string(), "prod-pw-must-not-leak".to_string()),
+            ]),
+        )
+        .unwrap();
+    // Pre-existing grantless binding to `pg_cred` must be withheld when databases.json is degraded.
+    vault
+        .bind_protocol_var(&proto, "PG_PASS", &pg_cred.id, Some("password".to_string()))
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .with_credentials_vault(vault)
+        .with_saved_databases(SavedDatabases::in_memory())
+        .with_saved_databases_load_error(Some("corrupt databases.json".to_string()));
+    assert!(app.saved_databases().is_degraded());
+
+    let manifest = Manifest::load(&proto).unwrap();
+    store.reset_get_count();
+    let resolved = app
+        .credentials_vault()
+        .resolve_bound_secrets_for_run(&proto, &manifest, app.saved_databases())
+        .unwrap();
+    assert!(
+        resolved.is_empty(),
+        "degraded databases.json must withhold grantless bindings instead of piping DB passwords"
+    );
+    assert_eq!(store.get_count(), 0);
+
+    // CredentialsAction::BindProtocolVar must refuse while databases.json is degraded.
+    app.open_credentials(&ctx);
+    app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::BindProtocolVar {
+            protocol_dir: proto.clone(),
+            env_var: "PG_PASS".to_string(),
+            entry_id: pg_cred.id.clone(),
+            slot: Some("password".to_string()),
+        },
+    );
+    assert!(
+        app.credentials_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("Saved databases could not be loaded")),
+        "BindProtocolVar must fail closed when databases.json failed to load"
+    );
+
+    // Close Credentials, run Protocol, confirm SecretsRunSheet defaults to Mode::Once and refuses
+    // Mode::Bind when databases.json is degraded.
+    let step_frame = |ctx: &egui::Context, app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    step_frame(&ctx, &mut app, Vec::new());
+    step_frame(
+        &ctx,
+        &mut app,
+        vec![crate::support::harness::press(
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        )],
+    );
+    app.open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            proto.clone(),
+        ));
+    for _ in 0..12 {
+        step_frame(&ctx, &mut app, Vec::new());
+    }
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        step_frame(&ctx, &mut app, Vec::new());
+        if app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet open");
+        let row = sheet.row_mut("PG_PASS").expect("PG_PASS row");
+        assert_eq!(row.mode, SupplyMode::Once);
+        row.mode = SupplyMode::Bind;
+        row.picked = Some(brightfield_shell::secrets_run_sheet::Picked {
+            entry_id: pg_cred.id.clone(),
+            slot: Some("password".to_string()),
+            label: "Prod PG (password)".to_string(),
+        });
+    }
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(
+        app.secrets_run_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("Saved databases could not be loaded")),
+        "SecretsRunSheet Mode::Bind must fail closed when databases.json failed to load"
+    );
+    // Switching back to Mode::Once succeeds cleanly.
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet still open");
+        let row = sheet.row_mut("PG_PASS").expect("PG_PASS row");
+        row.mode = SupplyMode::Once;
+        row.value = zeroize::Zeroizing::new("one-time-token".to_string());
+    }
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(app.secrets_run_sheet().is_none());
+
+    // 2. Reserved DuckDB catalog names ("Main", "Memory", "Temp", "System") are suffixed in
+    // `connection_slug` so both Test connection and SavedDatabase::opening succeed against
+    // real `arc database serve`.
+    let sqlite_path = root.join("reserved.sqlite");
+    make_sqlite_db(&sqlite_path);
+    let empty_vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let mut clean_dbs = SavedDatabases::in_memory();
+    for reserved_name in ["Main", "Memory"] {
+        let mut form = DatabaseForm::new(Edition::Full);
+        form.name = reserved_name.to_string();
+        form.set_kind(ConnectionType::Sqlite);
+        form.path = sqlite_path.display().to_string();
+        form.begin_test_connection(&runner(), &empty_vault, || {});
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while form.is_testing() && Instant::now() < deadline {
+            form.poll_test();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            form.test_status,
+            TestStatus::Connected {
+                table_count: 1,
+                message: "Connected. Found 1 table.".to_string(),
+            },
+            "Test connection for reserved name '{reserved_name}' must succeed"
+        );
+
+        let saved = clean_dbs
+            .add(
+                reserved_name,
+                Connection {
+                    r#type: ConnectionType::Sqlite,
+                    host: None,
+                    port: None,
+                    database: None,
+                    schema: None,
+                    path: Some(sqlite_path.display().to_string()),
+                    read_only: None,
+                    options: BTreeMap::new(),
+                    credentials: BTreeMap::new(),
+                },
+                None,
+                false,
+            )
+            .unwrap();
+        let opening = saved.opening(&empty_vault).unwrap();
+        assert!(
+            !opening.connections.contains_key("main")
+                && !opening.connections.contains_key("memory"),
+            "SavedDatabase::opening must avoid reserved catalog names: {:?}",
+            opening.connections.keys().collect::<Vec<_>>()
+        );
+        let mut session =
+            brightfield_shell::database_session::DatabaseSession::open(&runner(), opening, || {});
+        let req = session.ask(brightfield_shell::database_session::Request::Tables);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut found = None;
+        while Instant::now() < deadline {
+            for (id, res) in session.poll() {
+                if id == req {
+                    found = Some(res);
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let tables = found
+            .expect("session answered tables")
+            .expect("tables succeeded for reserved display name");
+        match tables {
+            brightfield_shell::database_session::Answer::Tables(list) => assert_eq!(list.len(), 1),
+            other => panic!("expected Answer::Tables, got {other:?}"),
+        }
+    }
+}

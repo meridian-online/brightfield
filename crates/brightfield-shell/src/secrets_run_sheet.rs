@@ -290,7 +290,9 @@ impl SecretsRunSheet {
                 }
                 row.withheld = reason;
             }
-            if row.connection_name.is_some() {
+            if databases.is_degraded() {
+                row.mode = Mode::Once;
+            } else if row.connection_name.is_some() {
                 let has_matching_db = row.connection_address.as_ref().is_some_and(|addr| {
                     databases.entries().iter().any(|db| {
                         db.credential
@@ -565,9 +567,11 @@ fn row_ui(
             .body(&reason.description())
             .show(ui);
     }
-    let can_allow_readers = matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
+    let db_degraded = databases.is_degraded();
+    let can_allow_readers = !db_degraded
+        && matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
         && !row.unallowed_readers.is_empty();
-    let can_use_database = row.connection_name.is_some();
+    let can_use_database = !db_degraded && row.connection_name.is_some();
     let mut modes: Vec<(Mode, String)> = Vec::new();
     if can_allow_readers {
         let label = format!("Allow {}", row.unallowed_readers.join(", "));
@@ -576,11 +580,20 @@ fn row_ui(
     if can_use_database {
         modes.push((Mode::UseDatabase, "Use saved database".to_string()));
     }
-    if row.connection_name.is_none() {
+    if !db_degraded && row.connection_name.is_none() {
         modes.push((Mode::Bind, "Bind saved".to_string()));
         modes.push((Mode::SaveNew, "Save new".to_string()));
     }
     modes.push((Mode::Once, "Use once".to_string()));
+    if db_degraded {
+        ui.label(
+            egui::RichText::new(
+                "Saved databases could not be loaded; enter a value for this run instead.",
+            )
+            .small()
+            .color(secondary),
+        );
+    }
 
     // Ensure a connection row never stays on a hidden mode.
     if !modes.iter().any(|(m, _)| *m == row.mode) {

@@ -58,6 +58,7 @@ struct OpenKey {
     bindings: Option<BTreeMap<String, SecretBinding>>,
     entries: usize,
     databases: Vec<crate::databases::SavedDatabase>,
+    databases_degraded: bool,
     restricted: bool,
     /// The modification time and length of each `.env` file the manifest names, as the last
     /// check found them: a key added to one changes what is supplied.
@@ -410,6 +411,15 @@ impl MeridianApp {
                 ));
             }
         }
+        if (self.saved_databases_load_error.is_some() || self.saved_databases.is_degraded())
+            && !sheet.rows().all(|row| row.mode == Mode::Once)
+        {
+            return Err(
+                "Saved databases could not be loaded, so saved credentials cannot be bound \
+                 safely; use a value for this run instead."
+                    .to_string(),
+            );
+        }
         let dir = sheet.protocol_dir.clone();
         let dir = dir.as_path();
         for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
@@ -672,6 +682,7 @@ impl MeridianApp {
             bindings: self.credentials_vault.bindings_for_protocol(&dir).cloned(),
             entries: self.credentials_vault.entries().len(),
             databases: self.saved_databases.entries().to_vec(),
+            databases_degraded: self.saved_databases.is_degraded(),
             restricted: self.restricted.is_some(),
             dotenv: self
                 .open_secrets

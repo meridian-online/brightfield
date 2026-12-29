@@ -81,6 +81,9 @@ impl Default for DatabasesIndex {
 pub struct SavedDatabases {
     path: Option<PathBuf>,
     index: DatabasesIndex,
+    /// True when `databases.json` failed to load at startup so callers fail
+    /// closed rather than treating the unreadable file as an empty store.
+    degraded: bool,
 }
 
 impl Default for SavedDatabases {
@@ -104,13 +107,13 @@ pub fn default_databases_dir() -> Option<PathBuf> {
 pub fn load_production_saved_databases() -> (SavedDatabases, Option<String>) {
     let Some(dir) = default_databases_dir() else {
         return (
-            SavedDatabases::in_memory(),
+            SavedDatabases::degraded(),
             Some("Could not locate Brightfield's config directory for databases.json.".into()),
         );
     };
     match SavedDatabases::load(&dir) {
         Ok(dbs) => (dbs, None),
-        Err(err) => (SavedDatabases::in_memory(), Some(err)),
+        Err(err) => (SavedDatabases::degraded(), Some(err)),
     }
 }
 
@@ -153,6 +156,7 @@ impl SavedDatabases {
         Ok(Self {
             path: Some(path),
             index,
+            degraded: false,
         })
     }
 
@@ -163,7 +167,32 @@ impl SavedDatabases {
         Self {
             path: None,
             index: DatabasesIndex::default(),
+            degraded: false,
         }
+    }
+
+    /// Create an empty fail-closed store representing an unreadable
+    /// `databases.json` so ownership checks refuse rather than treating it as
+    /// empty (`degraded_databases_json_fails_closed_for_bind_and_resolution_and_reserved_names_test_cleanly`).
+    #[must_use]
+    pub fn degraded() -> Self {
+        Self {
+            path: None,
+            index: DatabasesIndex::default(),
+            degraded: true,
+        }
+    }
+
+    /// Mark whether this store is in a degraded (unreadable `databases.json`)
+    /// state.
+    pub fn set_degraded(&mut self, degraded: bool) {
+        self.degraded = degraded;
+    }
+
+    /// Whether `databases.json` failed to load at startup.
+    #[must_use]
+    pub const fn is_degraded(&self) -> bool {
+        self.degraded
     }
 
     /// Persist `databases.json` atomically with mode `0600` on Unix.
@@ -197,13 +226,17 @@ impl SavedDatabases {
         self.index.entries.iter().find(|d| d.id == id)
     }
 
-    /// Whether any saved database owns the Keychain credential entry `entry_id`.
+    /// Whether a saved database owns the Keychain credential entry `entry_id`,
+    /// failing closed (`true`) when `databases.json` failed to load at startup
+    /// (`degraded_databases_json_fails_closed_for_bind_and_resolution_and_reserved_names_test_cleanly`).
     #[must_use]
     pub fn owns_credential(&self, entry_id: &str) -> bool {
-        self.index
-            .entries
-            .iter()
-            .any(|d| d.credential.as_deref() == Some(entry_id))
+        self.degraded
+            || self
+                .index
+                .entries
+                .iter()
+                .any(|d| d.credential.as_deref() == Some(entry_id))
     }
 
     /// Add a saved database and persist `databases.json`. If saving fails,
@@ -856,7 +889,7 @@ pub fn credential_slots_for_type(
 }
 
 /// Turn a saved database display name into an `arc` connection name matching
-/// `[a-z][a-z0-9_]*`.
+/// `[a-z][a-z0-9_]*` and avoiding DuckDB/arc reserved catalog names.
 #[must_use]
 pub fn connection_slug(name: &str, kind: ConnectionType) -> String {
     let mut out = String::new();
@@ -868,12 +901,17 @@ pub fn connection_slug(name: &str, kind: ConnectionType) -> String {
         }
     }
     let out = out.trim_end_matches('_');
-    if out.starts_with(|c: char| c.is_ascii_lowercase()) {
+    let slug = if out.starts_with(|c: char| c.is_ascii_lowercase()) {
         out.to_string()
     } else if out.is_empty() {
         kind.canonical_name().to_string()
     } else {
         format!("{}_{out}", kind.canonical_name())
+    };
+    if RESERVED_CONNECTION_NAMES.contains(&slug.as_str()) {
+        format!("{slug}_db")
+    } else {
+        slug
     }
 }
 

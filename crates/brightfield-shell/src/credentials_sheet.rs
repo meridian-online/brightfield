@@ -962,11 +962,17 @@ fn draw_this_protocol_section(
                         } else {
                             "Bind"
                         };
+                        let db_degraded = databases_load_error.is_some() || databases.is_degraded();
                         let mut pick_btn = Button::new(pick_label).dense();
                         if degraded {
                             pick_btn = pick_btn.unavailable(DEGRADED_VAULT_REASON);
+                        } else if db_degraded {
+                            pick_btn = pick_btn.unavailable(
+                                "Saved databases could not be loaded, so database-owned \
+                                 credentials cannot be identified safely.",
+                            );
                         }
-                        if button(ui, pick_btn).clicked {
+                        if button(ui, pick_btn).clicked && !degraded && !db_degraded {
                             if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
                                 sheet.binding_picker_for = None;
                             } else {
