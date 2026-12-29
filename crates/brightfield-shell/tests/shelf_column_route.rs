@@ -1031,13 +1031,14 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} did not open or put away the console"
                 );
             }
-            "open-run-log" | "open-run-quality" | "open-chart-versions" => {
+            "open-run-log" | "open-run-quality" | "open-chart-versions" | "open-protocol-tests" => {
                 let mut at = Window::crosswalk();
                 let rail = brightfield_workbench::arrangement::LEDGER_RAIL;
                 at.confirm(verb);
                 let want = match verb {
                     "open-run-log" => "Run log",
                     "open-run-quality" => "Problems",
+                    "open-protocol-tests" => "Tests",
                     _ => "Versions",
                 };
                 assert!(

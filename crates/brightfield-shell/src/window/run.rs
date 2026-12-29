@@ -579,10 +579,10 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
-        if let Some(answer) = self.save_edit_before_run(ctx) {
+        if let Some(answer) = self.save_edit_before_run(ctx, true) {
             return answer;
         }
-        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx) {
+        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx, true) {
             return answer;
         }
         self.run_protocol_as_it_is(ctx)
@@ -660,10 +660,10 @@ impl MeridianApp {
         {
             return self.run_as_it_stands(ctx);
         }
-        if let Some(answer) = self.save_edit_before_run(ctx) {
+        if let Some(answer) = self.save_edit_before_run(ctx, true) {
             return answer;
         }
-        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx) {
+        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx, true) {
             return answer;
         }
         self.run_as_it_stands(ctx)
@@ -677,7 +677,11 @@ impl MeridianApp {
     /// way, which is the same press: the edit stays open and unsaved rather
     /// than rewriting the manifest under that run, and the status band says so
     /// (`run_saves_a_valid_edit_first_and_refuses_an_invalid_one`).
-    fn save_edit_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+    fn save_edit_before_run(
+        &mut self,
+        ctx: &egui::Context,
+        record_run_failure: bool,
+    ) -> Option<bool> {
         let doc = &self.charts.doc;
         let editing = doc
             .making_operator()
@@ -700,7 +704,9 @@ impl MeridianApp {
         {
             None
         } else {
-            self.note_run_not_started();
+            if record_run_failure {
+                self.note_run_not_started();
+            }
             Some(false)
         }
     }
@@ -888,16 +894,17 @@ impl MeridianApp {
         !self.running.is_empty() || self.asset_run_outstanding() || self.secret_work_pending()
     }
 
-    /// Whether a close waits: a run this window started has yet to land, or a held run's check
-    /// of its downloaded packs has yet to answer, or a worker is still making a Protocol or
-    /// running one through arc for an open, or a node preview run is still in flight, whether or
-    /// not the window still wants what it runs. Ending the process under such a worker would leave
-    /// a Protocol half made in the Protocols folder, a run or preview record half written, or a
-    /// sample's scratch folder uncleaned. A download of packs does not hold a close: the close
-    /// stops it, and `arc` clears what it left half downloaded.
+    /// Whether a close waits: a run or test run this window started has yet to land, or a held
+    /// run's check of its downloaded packs has yet to answer, or a worker is still making a
+    /// Protocol or running one through arc for an open, or a node preview run is still in flight,
+    /// whether or not the window still wants what it runs. Ending the process under such a worker
+    /// would leave a Protocol half made in the Protocols folder, a run or preview record half
+    /// written, or a test or sample scratch folder uncleaned. A download of packs does not hold a
+    /// close: the close stops it, and `arc` clears what it left half downloaded.
     #[must_use]
     pub fn work_outstanding(&self) -> bool {
         !self.running.is_empty()
+            || !self.running_tests.is_empty()
             || self.asset_preflight_outstanding()
             || self.open_writing()
             || self.node_preview_running()
@@ -1381,6 +1388,223 @@ impl MeridianApp {
             self.apply_rail_defaults();
             self.record_landed(ctx, landing.id);
         }
+    }
+
+    /// Single shared availability predicate for running `arc test` on the open
+    /// Protocol, read identically by `Condition::ProtocolTests` (palette) and
+    /// the Tests pane's **Run tests** controls.
+    pub(super) fn protocol_tests_availability(&self) -> Result<PathBuf, String> {
+        if self.runner.is_none() {
+            return Err("Brightfield cannot run tests in this window.".to_string());
+        }
+        let Some(dir) = self.held_protocol_dir() else {
+            return Err(
+                "Run tests needs a Protocol kept in a folder. Open a Protocol folder first."
+                    .to_string(),
+            );
+        };
+        if let Some(restricted) = &self.restricted {
+            if let Some(beyond) = &restricted.beyond {
+                return Err(format!(
+                    "This Protocol cannot run in this edition. {}",
+                    beyond.runs_it()
+                ));
+            }
+            return Err(
+                "Run tests needs a trusted Protocol. Trust this Protocol in the banner over the \
+                 canvas."
+                    .to_string(),
+            );
+        }
+        if self.held_untrusted().is_some() {
+            return Err(
+                "Run tests needs a trusted Protocol. Trust this Protocol in the banner over the \
+                 canvas."
+                    .to_string(),
+            );
+        }
+        if self.tests_in_progress() {
+            return Err("Tests are running. Wait for them to finish.".to_string());
+        }
+        if !dir.join(crate::protocol_tests::TESTS_FILENAME).is_file() {
+            return Err("This Protocol has no tests.yaml file.".to_string());
+        }
+        if let Some(reason) = crate::protocol_tests::parent_grant_refusal_for(
+            crate::edition::current(),
+            &dir,
+            |parent| {
+                !crate::grants::store()
+                    .needs(&[parent.to_path_buf()])
+                    .is_empty()
+            },
+        ) {
+            return Err(reason);
+        }
+        Ok(dir)
+    }
+
+    /// Whether a background `arc test` run is currently active for the open
+    /// Protocol folder.
+    #[must_use]
+    pub fn tests_in_progress(&self) -> bool {
+        let Some(dir) = self.held_protocol_dir() else {
+            return false;
+        };
+        self.running_tests.iter().any(|run| run.dir() == dir)
+    }
+
+    /// Current Tests pane state (declared tests, run status, outcomes, and
+    /// availability), for inspection and tests.
+    #[must_use]
+    pub fn protocol_tests(&self) -> &crate::protocol_tests::ProtocolTestsState {
+        &self.protocol.doc.tests
+    }
+
+    /// Keep the Tests pane's folder, `tests.yaml` file list, running flag, and
+    /// shared Run-tests availability predicate in sync with the open Protocol.
+    pub(super) fn sync_protocol_tests(&mut self) {
+        let dir = self.held_protocol_dir();
+        let running = self.tests_in_progress();
+        let availability = self.protocol_tests_availability().map(|_| ());
+        self.protocol.doc.tests.sync_dir(dir.as_deref());
+        self.protocol.doc.tests.running = running;
+        self.protocol.doc.tests.run_availability = availability;
+    }
+
+    /// Poll finished `arc test` workers and land results on the open Protocol
+    /// when they match its folder.
+    pub(super) fn poll_tests(&mut self, ctx: &egui::Context) {
+        let current_dir = self.held_protocol_dir();
+        let mut finished = Vec::new();
+        let mut keep = Vec::with_capacity(self.running_tests.len());
+        for mut run in std::mem::take(&mut self.running_tests) {
+            if let Some(done) = run.try_take() {
+                finished.push(done);
+            } else {
+                keep.push(run);
+            }
+        }
+        self.running_tests = keep;
+        for done in finished {
+            if current_dir.as_deref() == Some(done.dir.as_path()) {
+                let total = done.results.len();
+                let failed = done
+                    .results
+                    .iter()
+                    .filter(|r| {
+                        matches!(r.outcome, crate::protocol_tests::TestOutcome::Failed { .. })
+                    })
+                    .count();
+                let error = done.error.clone();
+                self.protocol.doc.tests.apply_finished(done);
+                if let Some(err) = error {
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        format!("Tests could not run: {}", error_words(&err)),
+                    ));
+                } else if failed == 0 && total > 0 {
+                    let word = if total == 1 { "test" } else { "tests" };
+                    self.toasts.push(Toast::new(
+                        Severity::Success,
+                        format!("All {total} {word} passed"),
+                    ));
+                } else if failed > 0 {
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        format!("{failed} of {total} tests failed"),
+                    ));
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Start `arc test` for the open Protocol (`only: None` runs all tests;
+    /// `only: Some(name)` runs one test), opening the console on the Tests tab.
+    pub fn run_protocol_tests(&mut self, only: Option<String>, ctx: &egui::Context) -> bool {
+        let dir = match self.protocol_tests_availability() {
+            Ok(dir) => dir,
+            Err(reason) => {
+                self.toasts.push(Toast::new(Severity::Info, reason));
+                return false;
+            }
+        };
+        let Some(runner) = self.runner.clone() else {
+            return false;
+        };
+        // Settle open step forms and dirty step SQL buffers before running `arc test`,
+        // without marking a refused save as a failed Protocol run.
+        if self.save_edit_before_run(ctx, false).is_some() {
+            return false;
+        }
+        if self.save_dirty_step_sql_before_run(ctx, false).is_some() {
+            return false;
+        }
+        if !self.charts.doc.pending_in_order().is_empty() {
+            self.toasts.push(Toast::new(
+                Severity::Warning,
+                "Save your unsaved steps before running tests.",
+            ));
+            ctx.request_repaint();
+            return false;
+        }
+        // Save any unsaved edits to `tests.yaml` in the Editor tab before running `arc test`,
+        // keyed off the dirty buffer's actual path rather than the file override alone.
+        let tests_path = dir.join(crate::protocol_tests::TESTS_FILENAME);
+        let dirty_is_tests = self.charts.doc.editor_buffer().is_some_and(|(path, _)| {
+            path == &tests_path
+                || (path.canonicalize().ok().is_some()
+                    && path.canonicalize().ok() == tests_path.canonicalize().ok())
+        });
+        if dirty_is_tests && !self.save_editor_buffer() {
+            return false;
+        }
+        self.protocol.doc.tests.reload_file();
+        let wake = ctx.clone();
+        let job = crate::protocol_tests::TestsRun::begin(&runner, &dir, only, move || {
+            wake.request_repaint();
+        });
+        self.running_tests.push(job);
+        self.protocol.doc.tests.running = true;
+        self.protocol.doc.tests.last_error = None;
+        self.open_ledger_on(crate::protocol::TESTS);
+        ctx.request_repaint();
+        true
+    }
+
+    /// Open the open Protocol's `tests.yaml` file in the console's Editor tab.
+    ///
+    /// When the Editor holds unsaved edits to another file (such as a chart spec),
+    /// those edits are preserved in Versions first; if Versions cannot record them,
+    /// the switch is refused with the existing banner and the Editor stays untouched.
+    pub fn open_tests_in_editor(&mut self, ctx: &egui::Context) -> bool {
+        let Some(dir) = self.held_protocol_dir() else {
+            return false;
+        };
+        let path = dir.join(crate::protocol_tests::TESTS_FILENAME);
+        if !path.is_file() {
+            return false;
+        }
+        if self.editor_unsaved() {
+            let already_tests = self.charts.doc.editor_buffer().is_some_and(|(open, _)| {
+                open == &path
+                    || (open.canonicalize().ok().is_some()
+                        && open.canonicalize().ok() == path.canonicalize().ok())
+            });
+            if !already_tests {
+                if let Err(why) = self.keep_editor_buffer() {
+                    self.say_unsaved_not_kept(&why);
+                    ctx.request_repaint();
+                    return false;
+                }
+                self.unsaved_kept();
+                self.drop_editor_buffer();
+            }
+        }
+        self.charts.doc.set_editor_file_override(Some(path));
+        self.open_ledger_on(crate::editor::EDITOR);
+        ctx.request_repaint();
+        true
     }
 }
 

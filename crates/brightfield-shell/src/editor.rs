@@ -858,6 +858,9 @@ impl EditorPane {
     /// is kept as it was either way, and is drawn again once another view is
     /// in front.
     fn step_sql_shown<'a>(&self, doc: &'a ChartDoc) -> Option<&'a (String, String)> {
+        if doc.editor_file_override().is_some() {
+            return None;
+        }
         doc.step_sql()
             .filter(|_| !matches!(self.dirty(), Dirty::Edited))
     }
@@ -1105,6 +1108,7 @@ impl EditorPane {
     /// buffer changes only while the pane draws or performs a verb, so it is
     /// published from both.
     fn publish_buffer(&self, doc: &mut ChartDoc) {
+        doc.set_editor_open_path(self.file.as_ref().map(|f| f.path.clone()));
         let now = match (self.dirty(), &self.file) {
             (Dirty::Edited, Some(file)) => Some((file.path.as_path(), file.buffer.as_str())),
             _ => None,
@@ -1172,7 +1176,11 @@ impl Item<ChartDoc> for EditorPane {
     /// the shell would draw the empty state instead of calling `ui`, and the
     /// open would never happen.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        if self.file.is_some() || doc.spec_path.is_some() || doc.step_sql().is_some() {
+        if self.file.is_some()
+            || doc.editor_file_override().is_some()
+            || doc.spec_path.is_some()
+            || doc.step_sql().is_some()
+        {
             return None;
         }
         Some(EmptyState::new(
@@ -1280,16 +1288,27 @@ impl Item<ChartDoc> for EditorPane {
         // Save wrote it to
         // (`cmd_s_in_the_editor_under_a_new_chart_writes_the_text_into_the_dashboard`).
         let behind = doc.behind_draft_path().filter(|_| self.file.is_some());
-        let open = doc.spec_path.as_deref().or(behind).map(PathBuf::from);
-        // A generated file no chart the window holds is drawn from, as after a
-        // move to another table, is let go: text saved into it would reach no
-        // Protocol and no version
+        let open = doc
+            .editor_file_override()
+            .or(doc.spec_path.as_deref())
+            .or(behind)
+            .map(PathBuf::from);
+        // A generated file or `tests.yaml` override no chart the window holds is
+        // drawn from, as after a move to another table or a swap to a chartless
+        // Protocol, is let go: text saved into it would reach the wrong folder
         // (`the_editor_lets_go_of_the_opened_tables_generated_file_after_a_move`).
+        let is_tests_yaml = |p: &std::path::Path| {
+            p.file_name()
+                .is_some_and(|n| n == crate::protocol_tests::TESTS_FILENAME)
+        };
         if open.is_none()
             && !matches!(self.dirty(), Dirty::Edited)
-            && self.path().is_some_and(crate::data_file::is_generated_spec)
+            && self
+                .path()
+                .is_some_and(|p| crate::data_file::is_generated_spec(p) || is_tests_yaml(p))
         {
             self.file = None;
+            cx.request_repaint();
         }
         if let Some(path) = open {
             let current = self.file.as_ref().map(|f| f.path.clone());
@@ -1315,6 +1334,50 @@ impl Item<ChartDoc> for EditorPane {
             note_drawn(doc, &title, &text, true);
             self.publish_buffer(doc);
             return;
+        }
+        // When `tests.yaml` (or another file override) is open over a chart,
+        // a draft backed by a chart file, or step SQL, offer a one-click return
+        // without forcing a node change.
+        if doc.editor_file_override().is_some()
+            && (doc.spec_path.is_some()
+                || doc.behind_draft_path().is_some()
+                || doc.step_sql().is_some())
+        {
+            let back_label = if doc.step_sql().is_some() {
+                "Back to step SQL"
+            } else {
+                "Back to chart"
+            };
+            let mut go_back = false;
+            ui.horizontal(|ui| {
+                ui.add_space(spacing::SPACE_2);
+                if meridian_egui::button(ui, meridian_egui::Button::new(back_label).dense()).clicked
+                {
+                    go_back = true;
+                }
+            });
+            if go_back {
+                let can_leave = if matches!(self.dirty(), Dirty::Edited) {
+                    self.save_and_note(doc, true).wrote()
+                } else {
+                    true
+                };
+                if can_leave {
+                    doc.set_editor_file_override(None);
+                    if doc.spec_path.is_none() && doc.step_sql().is_none() {
+                        if let Some(behind) = doc.behind_draft_path().map(PathBuf::from) {
+                            self.open_file(behind);
+                        } else if self.path().is_some_and(is_tests_yaml) {
+                            self.file = None;
+                        }
+                    } else if self.path().is_some_and(is_tests_yaml) {
+                        self.file = None;
+                    }
+                    self.publish_buffer(doc);
+                    cx.request_repaint();
+                    return;
+                }
+            }
         }
         let Some(file) = &mut self.file else {
             // Unreachable through the shell (the empty state draws instead

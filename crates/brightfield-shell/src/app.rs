@@ -801,6 +801,14 @@ pub struct ChartDoc {
     /// `None` for the shipped starts and the in-memory composes of the test
     /// and capture tiers, whose dashboards have no file behind them.
     pub spec_path: Option<std::path::PathBuf>,
+    /// Optional explicit file override opened in the console's Editor tab
+    /// (such as `<dir>/tests.yaml`), taking precedence over `spec_path` and
+    /// read-only `step_sql` until cleared or the document changes.
+    editor_file_override: Option<std::path::PathBuf>,
+    /// The file path currently open in the console's Editor pane (clean or dirty),
+    /// kept across `ChartDoc::open` so document swaps can release a clean
+    /// `tests.yaml` belonging to a previous Protocol even before the Editor tab draws.
+    editor_open_path: Option<std::path::PathBuf>,
     /// The tables an arc Protocol's panel reads from the Protocol's database,
     /// when this document is such a panel opened against a snapshot of them:
     /// the `data:` entries [`with_protocol_tables`](crate::protocol_panels::with_protocol_tables)
@@ -1096,6 +1104,8 @@ impl ChartDoc {
             #[cfg(feature = "bench-hooks")]
             bench_focused_tile: None,
             spec_path: None,
+            editor_file_override: None,
+            editor_open_path: None,
             protocol_tables: Vec::new(),
             layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
@@ -1221,6 +1231,8 @@ impl ChartDoc {
             #[cfg(feature = "bench-hooks")]
             bench_focused_tile: None,
             spec_path: None,
+            editor_file_override: None,
+            editor_open_path: None,
             protocol_tables: Vec::new(),
             layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
@@ -1323,6 +1335,9 @@ impl ChartDoc {
         self.nav_plot = 0;
         self.authored = None;
         self.spec_path = None;
+        if self.editor_buffer.is_none() {
+            self.editor_file_override = None;
+        }
         self.protocol_tables.clear();
         self.layer_profiles.clear();
         self.drawn_over = None;

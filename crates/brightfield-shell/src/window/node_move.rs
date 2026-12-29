@@ -729,7 +729,7 @@ impl MeridianApp {
                 return false;
             }
             if drop_editor {
-                self.drop_editor_buffer();
+                self.drop_evictable_editor_buffer();
             }
         }
         self.unsaved_kept();

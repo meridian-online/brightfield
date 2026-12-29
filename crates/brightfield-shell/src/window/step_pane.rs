@@ -2371,7 +2371,11 @@ impl MeridianApp {
 
     /// Before `Run` spawns `arc`, auto-save dirty step SQL buffers or abort on
     /// armed conflict / parse refusal. Returns `None` when Run may proceed.
-    pub(super) fn save_dirty_step_sql_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+    pub(super) fn save_dirty_step_sql_before_run(
+        &mut self,
+        ctx: &egui::Context,
+        record_run_failure: bool,
+    ) -> Option<bool> {
         self.reconcile_step_buffers_with_model();
         if !self.has_dirty_step_sql() {
             return None;
@@ -2391,14 +2395,18 @@ impl MeridianApp {
             .map(|(s, _)| (s.clone(), ()))
         {
             self.show_step_to_settle(ctx, &step);
-            self.note_run_not_started();
+            if record_run_failure {
+                self.note_run_not_started();
+            }
             ctx.request_repaint();
             return Some(false);
         }
         if self.save_dirty_step_sql_buffers(ctx) {
             None
         } else {
-            self.note_run_not_started();
+            if record_run_failure {
+                self.note_run_not_started();
+            }
             Some(false)
         }
     }
