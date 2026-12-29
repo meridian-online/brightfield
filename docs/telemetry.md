@@ -57,7 +57,7 @@ Every event carries top-level `event`, `uuid` (UUID v7), `distinct_id` (the rand
 
 ## Shipped events
 
-Brightfield ships 12 typed, allowlisted events. Every event name and property value comes from a closed Rust enum or Meridian-published catalogue identifier.
+Brightfield ships 13 typed, allowlisted events. Every event name and property value comes from a closed Rust enum or Meridian-published catalogue identifier.
 
 | Event | When it fires | Properties |
 |---|---|---|
@@ -73,8 +73,9 @@ Brightfield ships 12 typed, allowlisted events. Every event name and property va
 | `operation_form_abandoned` | When an in-progress operation form is discarded via Esc, Cancel, navigating away, or starting another operation without applying it. | `operation_id` (operation registry ID) |
 | `lake_dataset_opened` | When a dataset hosted on `openlake.meridian.online` is opened. | `dataset` (published `<collection>/<dataset>` slug from `openlake.meridian.online`, never arbitrary user URLs) |
 | `chart_exported` | When a chart image is exported. | None |
+| `share_used` | When a Protocol archive is saved, a table's rows are exported, or a bound report PDF is exported. | `action` (`protocol_archive`, `table_export`, `pdf_report`), `format` (`zip`, `xlsx`, `csv`, `parquet`, `pdf`; `parquet` is reserved for future window table exports) |
 
-Planned future additions not yet shipped: `share_used` (Share shipped in 0.1.10 without it) and optional Meridian account linking (will wait until sign-in exists in Brightfield).
+Planned future additions not yet shipped: optional Meridian account linking (will wait until sign-in exists in Brightfield).
 
 ## What is never sent
 
@@ -110,7 +111,7 @@ Independently of telemetry consent, Brightfield sets the HTTP User-Agent `bright
 
 - **Air-gapped check:** `scripts/verify-airgapped.sh` denies network access in a sandbox, confirms the denial bites, and verifies Brightfield starts, renders, and opens a local Protocol without needing the network.
 - **Documentation drift lint:** `python3 scripts/check-telemetry.py lint` checks that every event name, common property key, and event property key in `crates/brightfield-shell/src/telemetry/events.rs` is documented in this file.
-- **Live PostHog arrival check:** `python3 scripts/check-telemetry.py check` queries Meridian's EU PostHog project via `posthog-cli` and reports arrival counts and latest timestamps for all 12 shipped events.
+- **Live PostHog arrival check:** `python3 scripts/check-telemetry.py check` queries Meridian's EU PostHog project via `posthog-cli` and reports arrival counts and latest timestamps for all 13 shipped events.
 
 ## Reversible implementation defaults
 
