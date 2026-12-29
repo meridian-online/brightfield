@@ -93,6 +93,7 @@ mod dashboard_layout_bounds;
 mod dashboard_names_charts;
 mod data_file;
 mod database_session;
+mod databases;
 mod declared_brush;
 mod declared_legend;
 mod declared_margins;

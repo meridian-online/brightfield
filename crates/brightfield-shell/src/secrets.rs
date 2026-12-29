@@ -444,12 +444,296 @@ impl CredentialEntry {
     }
 }
 
+/// Normalised connection address that a database password [`Grant`] is pinned
+/// to.
+///
+/// Captures every setting on [`arc::spec::Connection`] that can redirect a
+/// password or weaken transport security: database type, lowercased host,
+/// port (with the type's default port filled in), database, file path, and
+/// every option except `role`, `warehouse`, and `connect_timeout`. Leaves out
+/// `schema`, `role`, `warehouse`, `connect_timeout`, `read_only`, and the
+/// credential variable names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub struct Address(pub BTreeMap<String, String>);
+
+impl Address {
+    /// Compute the normalised [`Address`] of `connection`.
+    #[must_use]
+    pub fn of(connection: &arc::spec::Connection) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "type".to_string(),
+            connection.r#type.canonical_name().to_string(),
+        );
+        if let Some(host) = connection.host.as_deref() {
+            let trimmed = host.trim();
+            if !trimmed.is_empty() {
+                map.insert("host".to_string(), trimmed.to_ascii_lowercase());
+            }
+        }
+        let port = connection
+            .port
+            .or_else(|| default_port_for(connection.r#type));
+        if let Some(port) = port {
+            map.insert("port".to_string(), port.to_string());
+        }
+        if let Some(database) = connection.database.as_deref() {
+            let trimmed = database.trim();
+            if !trimmed.is_empty() {
+                map.insert("database".to_string(), trimmed.to_string());
+            }
+        }
+        if let Some(path) = connection.path.as_deref() {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                map.insert("path".to_string(), trimmed.to_string());
+            }
+        }
+        for (key, value) in &connection.options {
+            let k = key.trim().to_ascii_lowercase();
+            if matches!(k.as_str(), "role" | "warehouse" | "connect_timeout") {
+                continue;
+            }
+            let v = value.trim();
+            if v.is_empty() {
+                continue;
+            }
+            let normalised = if matches!(
+                k.as_str(),
+                "sslmode" | "ssl_mode" | "encrypt" | "trust_server_certificate" | "tls" | "srv"
+            ) {
+                v.to_ascii_lowercase()
+            } else {
+                v.to_string()
+            };
+            map.insert(format!("option.{k}"), normalised);
+        }
+        Self(map)
+    }
+
+    /// Plain-English one-line description of this address for UI notices.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let kind = self.0.get("type").map_or("database", String::as_str);
+        if let Some(path) = self.0.get("path") {
+            return format!("{kind} at {path}");
+        }
+        let mut parts = vec![kind.to_string()];
+        if let Some(host) = self.0.get("host") {
+            if let Some(port) = self.0.get("port") {
+                parts.push(format!("{host}:{port}"));
+            } else {
+                parts.push(host.clone());
+            }
+        }
+        if let Some(db) = self.0.get("database") {
+            parts.push(db.clone());
+        }
+        parts.join(" ")
+    }
+}
+
+const fn default_port_for(kind: arc::spec::ConnectionType) -> Option<u16> {
+    match kind {
+        arc::spec::ConnectionType::Postgres => Some(5432),
+        arc::spec::ConnectionType::Mysql => Some(3306),
+        arc::spec::ConnectionType::Redshift => Some(5439),
+        arc::spec::ConnectionType::Sqlite
+        | arc::spec::ConnectionType::Duckdb
+        | arc::spec::ConnectionType::Ducklake
+        | arc::spec::ConnectionType::Motherduck
+        | arc::spec::ConnectionType::Bigquery
+        | arc::spec::ConnectionType::Snowflake
+        | arc::spec::ConnectionType::Athena => None,
+    }
+}
+
+/// Address- and consumer-pinned grant attached to a database password's
+/// [`SecretBinding`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    /// Saved database ID in `databases.json`.
+    pub database: String,
+    /// Connection name under `connections:` in the Protocol file.
+    pub connection: String,
+    /// Normalised address the password was granted for.
+    pub address: Address,
+    /// Additional non-connection readers (steps, hooks, notify, other
+    /// connections) explicitly allowed by name to read this variable.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub allowed_steps: BTreeSet<String>,
+}
+
+/// Why a bound database password is withheld instead of sent to `arc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Withheld {
+    /// The Protocol's connection address (or encryption setting) changed from
+    /// the address the password was saved and granted for.
+    AddressChanged { saved: Address, now: Address },
+    /// Another connection, service secret, step, hook, or `notify:` names the
+    /// same variable and has not been allowed by name.
+    AlsoReadBy { reader: String },
+    /// A database password was bound without going through Add database (no
+    /// address-pinned [`Grant`]).
+    NoGrant,
+}
+
+impl Withheld {
+    /// Plain-English explanation shown in the Secrets for this run sheet.
+    #[must_use]
+    pub fn description(&self) -> String {
+        match self {
+            Self::AddressChanged { saved, now } => format!(
+                "This database address changed from {} to {}. Choose a saved database or enter a value for this run.",
+                saved.summary(),
+                now.summary()
+            ),
+            Self::AlsoReadBy { reader } => format!(
+                "Also read by {reader}. Allow {reader} to use this password, or choose another credential."
+            ),
+            Self::NoGrant => {
+                "This database password has no saved address grant. Choose a saved database or enter a value for this run."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Check whether `binding` for `env_var` in `manifest` must be withheld rather
+/// than treated as supplied or sent to `arc`.
+///
+/// Called by both [`CredentialsVault::resolve_bound_secrets_for_run`] and
+/// [`crate::secret_check::is_bound`] so the Run button, open banner, Secrets
+/// for this run sheet, and Run itself always agree.
+#[must_use]
+pub fn withheld(
+    binding: &SecretBinding,
+    manifest: &arc::spec::Manifest,
+    env_var: &str,
+    databases: &crate::databases::SavedDatabases,
+) -> Option<Withheld> {
+    let declared = match arc::spec::required_secrets(manifest) {
+        Ok(list) => list,
+        Err(_) => {
+            return if binding.grant.is_some() || databases.owns_credential(&binding.entry_id) {
+                Some(Withheld::NoGrant)
+            } else {
+                None
+            };
+        }
+    };
+    let entry = declared.iter().find(|d| d.env_var == env_var);
+
+    let Some(grant) = &binding.grant else {
+        let used_by_connection =
+            entry.is_some_and(|d| d.consumers.iter().any(|c| c.kind == "connection"));
+        if used_by_connection || databases.owns_credential(&binding.entry_id) {
+            return Some(Withheld::NoGrant);
+        }
+        return None;
+    };
+
+    let conn = manifest.connections.get(&grant.connection);
+    if let Some(conn) = conn {
+        let now = Address::of(conn);
+        if now != grant.address {
+            return Some(Withheld::AddressChanged {
+                saved: grant.address.clone(),
+                now,
+            });
+        }
+        if let Some(saved_db) = databases.get(&grant.database) {
+            let saved_addr = Address::of(&saved_db.connection);
+            if now != saved_addr {
+                return Some(Withheld::AddressChanged {
+                    saved: saved_addr,
+                    now,
+                });
+            }
+        }
+    }
+
+    let Some(entry) = entry else {
+        return if conn.is_none() {
+            Some(Withheld::NoGrant)
+        } else {
+            None
+        };
+    };
+
+    let mut granted_connection_reads_it = false;
+    let mut first_unallowed: Option<String> = None;
+    for consumer in &entry.consumers {
+        if consumer.kind == "connection" {
+            let conn_name = consumer
+                .step_name
+                .strip_prefix("connections.")
+                .unwrap_or(&consumer.step_name);
+            if conn_name == grant.connection {
+                granted_connection_reads_it = true;
+                continue;
+            }
+        }
+        let reader = consumer.step_name.as_str();
+        if !grant.allowed_steps.contains(reader) {
+            first_unallowed.get_or_insert_with(|| reader.to_string());
+        }
+    }
+
+    if let Some(reader) = first_unallowed {
+        return Some(Withheld::AlsoReadBy { reader });
+    }
+    if conn.is_none() || !granted_connection_reads_it {
+        return Some(Withheld::NoGrant);
+    }
+    None
+}
+
+/// Every non-granted reader of `env_var` in `manifest` not yet listed in
+/// `binding.grant.allowed_steps`.
+#[must_use]
+pub fn unallowed_readers(
+    binding: &SecretBinding,
+    manifest: &arc::spec::Manifest,
+    env_var: &str,
+) -> Vec<String> {
+    let Some(grant) = &binding.grant else {
+        return Vec::new();
+    };
+    let Ok(declared) = arc::spec::required_secrets(manifest) else {
+        return Vec::new();
+    };
+    let Some(entry) = declared.iter().find(|d| d.env_var == env_var) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for consumer in &entry.consumers {
+        if consumer.kind == "connection" {
+            let conn_name = consumer
+                .step_name
+                .strip_prefix("connections.")
+                .unwrap_or(&consumer.step_name);
+            if conn_name == grant.connection {
+                continue;
+            }
+        }
+        let reader = consumer.step_name.as_str();
+        if !grant.allowed_steps.contains(reader) && seen.insert(reader.to_string()) {
+            out.push(reader.to_string());
+        }
+    }
+    out
+}
+
 /// Explicit grant binding one declared Protocol environment variable to a saved credential entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretBinding {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
 }
 
 fn default_schema_version() -> u32 {
@@ -1066,11 +1350,128 @@ impl CredentialsVault {
 
         let key = canonical_protocol_key(protocol_dir);
         let prev_index = self.index.clone();
-        self.index
+        self.index.protocol_bindings.entry(key).or_default().insert(
+            env_var,
+            SecretBinding {
+                entry_id,
+                slot,
+                grant: None,
+            },
+        );
+        if let Err(e) = self.save() {
+            self.index = prev_index;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Explicitly bind one declared environment variable of `protocol_dir` to a
+    /// saved credential entry with an address- and connection-pinned [`Grant`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `env_var` is invalid, the entry or slot is missing,
+    /// or saving fails.
+    pub fn bind_protocol_var_with_grant(
+        &mut self,
+        protocol_dir: &Path,
+        env_var: impl Into<String>,
+        entry_id: impl Into<String>,
+        slot: Option<String>,
+        grant: Grant,
+    ) -> Result<(), SecretStoreError> {
+        let env_var = env_var.into();
+        let entry_id = entry_id.into();
+        if !is_valid_env_var_name(&env_var) {
+            return Err(SecretStoreError::InvalidArgument(format!(
+                "invalid environment variable name '{env_var}'"
+            )));
+        }
+        let entry = self.entry(&entry_id).ok_or_else(|| {
+            SecretStoreError::NotFound(format!("unknown credential '{entry_id}'"))
+        })?;
+        match (&entry.kind, slot.as_deref()) {
+            (CredentialKind::Single { .. }, None) => {}
+            (CredentialKind::Single { .. }, Some(_)) => {
+                return Err(SecretStoreError::InvalidArgument(format!(
+                    "single credential '{}' does not accept a slot name",
+                    entry.label
+                )));
+            }
+            (CredentialKind::Group { slots, .. }, Some(slot_name)) => {
+                if !slots.contains_key(slot_name) {
+                    return Err(SecretStoreError::NotFound(format!(
+                        "credential set '{}' has no slot '{slot_name}'",
+                        entry.label
+                    )));
+                }
+            }
+            (CredentialKind::Group { .. }, None) => {
+                return Err(SecretStoreError::InvalidArgument(format!(
+                    "credential set '{}' requires a slot name when binding",
+                    entry.label
+                )));
+            }
+        }
+
+        let key = canonical_protocol_key(protocol_dir);
+        let prev_index = self.index.clone();
+        self.index.protocol_bindings.entry(key).or_default().insert(
+            env_var,
+            SecretBinding {
+                entry_id,
+                slot,
+                grant: Some(grant),
+            },
+        );
+        if let Err(e) = self.save() {
+            self.index = prev_index;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Allow `reader` by name on an existing database [`Grant`] for `env_var`
+    /// in `protocol_dir`, persisting `credentials.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the binding or its grant is missing, or if saving
+    /// fails (rolling back in-memory state).
+    pub fn allow_grant_reader(
+        &mut self,
+        protocol_dir: &Path,
+        env_var: &str,
+        reader: &str,
+    ) -> Result<(), SecretStoreError> {
+        let canon = canonical_protocol_key(protocol_dir);
+        let target_key = if self.index.protocol_bindings.contains_key(&canon) {
+            canon
+        } else if self.index.protocol_bindings.contains_key(protocol_dir) {
+            protocol_dir.to_path_buf()
+        } else {
+            return Err(SecretStoreError::NotFound(format!(
+                "no binding for '{env_var}' in this Protocol"
+            )));
+        };
+
+        let prev_index = self.index.clone();
+        let Some(binding) = self
+            .index
             .protocol_bindings
-            .entry(key)
-            .or_default()
-            .insert(env_var, SecretBinding { entry_id, slot });
+            .get_mut(&target_key)
+            .and_then(|vars| vars.get_mut(env_var))
+        else {
+            return Err(SecretStoreError::NotFound(format!(
+                "no binding for '{env_var}' in this Protocol"
+            )));
+        };
+        let Some(grant) = binding.grant.as_mut() else {
+            return Err(SecretStoreError::InvalidArgument(format!(
+                "binding for '{env_var}' has no database grant"
+            )));
+        };
+        grant.allowed_steps.insert(reader.to_string());
         if let Err(e) = self.save() {
             self.index = prev_index;
             return Err(e);
@@ -1168,11 +1569,12 @@ impl CredentialsVault {
         Ok(true)
     }
 
-    /// Resolve only the secrets explicitly bound to `protocol_dir` and declared by `manifest`
+    /// Resolve only the secrets explicitly bound to `protocol_dir` and declared by `manifest`,
+    /// excluding any database password withheld by [`withheld`]
     /// (`undeclared_bindings_are_not_resolved_for_run`).
     ///
     /// Never matches Keychain items by variable name alone and performs zero [`SecretStore::get`]
-    /// calls when `protocol_dir` has no explicit bindings
+    /// calls when `protocol_dir` has no explicit bindings or when a binding is withheld
     /// (`explicit_wins_unbound_protocol_receives_no_keychain_secrets` in `tests/secrets_bridge.rs`).
     ///
     /// # Errors
@@ -1182,6 +1584,7 @@ impl CredentialsVault {
         &self,
         protocol_dir: &Path,
         manifest: &arc::spec::Manifest,
+        databases: &crate::databases::SavedDatabases,
     ) -> Result<BTreeMap<String, String>, SecretStoreError> {
         let declared = arc::spec::required_secrets(manifest).map_err(|e| {
             SecretStoreError::InvalidArgument(format!("could not read manifest secrets: {e}"))
@@ -1196,6 +1599,9 @@ impl CredentialsVault {
         let mut resolved = BTreeMap::new();
         for (env_var, binding) in bindings {
             if !declared_vars.contains(env_var.as_str()) {
+                continue;
+            }
+            if withheld(binding, manifest, env_var, databases).is_some() {
                 continue;
             }
             let Some(entry) = self.entry(&binding.entry_id) else {
@@ -1313,9 +1719,13 @@ fn prune_bindings(
     protocol_bindings.retain(|_, vars| !vars.is_empty());
 }
 
-fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretStoreError> {
+pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretStoreError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp_name = format!(".{}.tmp.{}", CREDENTIALS_FILE, uuid::Uuid::new_v4());
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("brightfield");
+    let tmp_name = format!(".{file_name}.tmp.{}", uuid::Uuid::new_v4());
     let tmp_path = parent.join(tmp_name);
 
     let mut opts = std::fs::OpenOptions::new();
@@ -1485,7 +1895,11 @@ mod tests {
         store.reset_get_count();
 
         let resolved = vault
-            .resolve_bound_secrets_for_run(&proto, &manifest)
+            .resolve_bound_secrets_for_run(
+                &proto,
+                &manifest,
+                &crate::databases::SavedDatabases::in_memory(),
+            )
             .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(

@@ -330,8 +330,9 @@ fn explicit_wins_unbound_protocol_receives_no_keychain_secrets() {
     store.reset_get_count();
 
     // Explicit-wins invariant: matching variable name alone must inject nothing and never read Keychain.
+    let databases = brightfield_shell::databases::SavedDatabases::in_memory();
     let unbound = vault
-        .resolve_bound_secrets_for_run(&proto_dir, &manifest)
+        .resolve_bound_secrets_for_run(&proto_dir, &manifest, &databases)
         .expect("resolve unbound");
     assert!(
         unbound.is_empty(),
@@ -348,7 +349,7 @@ fn explicit_wins_unbound_protocol_receives_no_keychain_secrets() {
         .bind_protocol_var(&proto_dir, "OPENAI_API_KEY", &entry.id, None)
         .expect("bind OPENAI_API_KEY");
     let bound = vault
-        .resolve_bound_secrets_for_run(&proto_dir, &manifest)
+        .resolve_bound_secrets_for_run(&proto_dir, &manifest, &databases)
         .expect("resolve bound");
     assert_eq!(
         bound.get("OPENAI_API_KEY").map(String::as_str),
@@ -362,7 +363,7 @@ fn explicit_wins_unbound_protocol_receives_no_keychain_secrets() {
         .expect("unbind"));
     store.reset_get_count();
     let after_unbind = vault
-        .resolve_bound_secrets_for_run(&proto_dir, &manifest)
+        .resolve_bound_secrets_for_run(&proto_dir, &manifest, &databases)
         .expect("resolve after unbind");
     assert!(after_unbind.is_empty());
     assert_eq!(store.get_count(), 0);
@@ -730,7 +731,11 @@ steps:
         .bind_protocol_var(&proto_dir, "BRIDGE_API_TOKEN", &entry.id, None)
         .expect("bind");
     let resolved = vault
-        .resolve_bound_secrets_for_run(&proto_dir, &manifest)
+        .resolve_bound_secrets_for_run(
+            &proto_dir,
+            &manifest,
+            &brightfield_shell::databases::SavedDatabases::in_memory(),
+        )
         .expect("resolve");
     assert_eq!(resolved.len(), 1);
 

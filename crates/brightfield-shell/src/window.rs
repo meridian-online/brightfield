@@ -759,6 +759,11 @@ pub struct MeridianApp {
     /// Load error captured when reading `credentials.json` at app launch, surfaced on the
     /// Credentials sheet instead of hiding a corrupt index as an empty vault.
     credentials_load_error: Option<String>,
+    /// Machine-wide saved databases (`databases.json`; in-memory in headless tests, loaded at app
+    /// launch in `main.rs`).
+    saved_databases: crate::databases::SavedDatabases,
+    /// Load error captured when reading `databases.json` at app launch.
+    saved_databases_load_error: Option<String>,
     /// When the last run of each Protocol folder ended, for a folder whose last run ended without
     /// a record: refused before `arc` reached its steps, or not started. No record says it
     /// happened, so the window keeps it, for [`MeridianApp::last_run`] to say the run failed
@@ -1898,6 +1903,8 @@ impl MeridianApp {
             assets_manager: None,
             credentials_vault: credentials_state::default_headless_vault(),
             credentials_load_error: None,
+            saved_databases: crate::databases::SavedDatabases::in_memory(),
+            saved_databases_load_error: None,
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,

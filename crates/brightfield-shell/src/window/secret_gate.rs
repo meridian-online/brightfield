@@ -57,6 +57,7 @@ struct OpenKey {
     manifest: Option<(SystemTime, u64)>,
     bindings: Option<BTreeMap<String, SecretBinding>>,
     entries: usize,
+    databases: Vec<crate::databases::SavedDatabase>,
     restricted: bool,
     /// The modification time and length of each `.env` file the manifest names, as the last
     /// check found them: a key added to one changes what is supplied.
@@ -256,7 +257,11 @@ impl MeridianApp {
                 match answer {
                     Ok(report)
                         if !report
-                            .unsupplied(&self.credentials_vault, &held_run.dir)
+                            .unsupplied(
+                                &self.credentials_vault,
+                                &self.saved_databases,
+                                &held_run.dir,
+                            )
                             .is_empty() =>
                     {
                         self.secret_runs.insert(
@@ -312,8 +317,17 @@ impl MeridianApp {
                     return true;
                 }
                 if self.overlay.is_none() {
-                    let missing = report.unsupplied(&self.credentials_vault, &held_run.dir);
-                    let sheet = SecretsRunSheet::new(held_run.dir.clone(), &missing);
+                    let missing = report.unsupplied(
+                        &self.credentials_vault,
+                        &self.saved_databases,
+                        &held_run.dir,
+                    );
+                    let sheet = SecretsRunSheet::with_context(
+                        held_run.dir.clone(),
+                        &missing,
+                        &self.credentials_vault,
+                        &self.saved_databases,
+                    );
                     *shown = true;
                     self.overlay = Some(Overlay::SecretsForRun(Box::new(sheet)));
                     ctx.request_repaint();
@@ -421,6 +435,65 @@ impl MeridianApp {
                         .bind_protocol_var(dir, &row.env_var, &entry.id, None)
                         .map_err(|e| e.to_string())?;
                 }
+                Mode::AllowReaders => {
+                    for reader in &row.unallowed_readers {
+                        self.credentials_vault
+                            .allow_grant_reader(dir, &row.env_var, reader)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                Mode::UseDatabase => {
+                    let db_id = row
+                        .picked_database
+                        .as_deref()
+                        .ok_or("choose a saved database first")?;
+                    let conn_name = row
+                        .connection_name
+                        .as_deref()
+                        .ok_or("this secret does not belong to a database connection")?;
+                    let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+                    let conn = manifest
+                        .connections
+                        .get(conn_name)
+                        .ok_or_else(|| format!("unknown connection '{conn_name}'"))?;
+                    let saved = self
+                        .saved_databases
+                        .get(db_id)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown saved database '{db_id}'"))?;
+                    let cred_id = saved
+                        .credential
+                        .as_deref()
+                        .ok_or("that saved database has no saved credentials")?;
+                    let entry = self
+                        .credentials_vault
+                        .entry(cred_id)
+                        .ok_or("saved credentials for that database could not be found")?;
+                    let target_slot = row.slot.as_deref().unwrap_or("password");
+                    let vault_slot =
+                        crate::databases::credential_slots_for_type(conn.r#type, entry)
+                            .into_iter()
+                            .find(|(arc_slot, _)| *arc_slot == target_slot)
+                            .map(|(_, vs)| vs)
+                            .ok_or_else(|| {
+                                format!(
+                                    "saved database '{}' does not hold a '{target_slot}' value",
+                                    saved.name
+                                )
+                            })?;
+                    let address = crate::secrets::Address::of(conn);
+                    let grant = crate::secrets::Grant {
+                        database: saved.id.clone(),
+                        connection: conn_name.to_string(),
+                        address: address.clone(),
+                        allowed_steps: std::collections::BTreeSet::new(),
+                    };
+                    self.credentials_vault
+                        .bind_protocol_var_with_grant(dir, &row.env_var, cred_id, vault_slot, grant)
+                        .map_err(|e| e.to_string())?;
+                    self.saved_databases
+                        .record_protocol_use(dir, conn_name, &saved.id, address)?;
+                }
                 Mode::Once => {}
             }
         }
@@ -518,6 +591,7 @@ impl MeridianApp {
             manifest,
             bindings: self.credentials_vault.bindings_for_protocol(&dir).cloned(),
             entries: self.credentials_vault.entries().len(),
+            databases: self.saved_databases.entries().to_vec(),
             restricted: self.restricted.is_some(),
             dotenv: self
                 .open_secrets
@@ -534,7 +608,11 @@ impl MeridianApp {
         self.open_secrets.missing = if key.restricted {
             Vec::new()
         } else {
-            crate::secret_check::open_status(&key.dir, &self.credentials_vault)
+            crate::secret_check::open_status(
+                &key.dir,
+                &self.credentials_vault,
+                &self.saved_databases,
+            )
         };
         self.open_secrets.key = Some(key);
     }

@@ -1127,8 +1127,9 @@ impl MeridianApp {
                     .title(crate::secrets_run_sheet::TITLE)
                     .esc_hint("cancel");
                 let vault = &self.credentials_vault;
+                let databases = &self.saved_databases;
                 let shown = ModalLayer::show(ctx, "bf-overlay-secrets-for-run", &chrome, |ui| {
-                    crate::secrets_run_sheet::body(ui, sheet, vault)
+                    crate::secrets_run_sheet::body_with_databases(ui, sheet, vault, databases)
                 });
                 // Esc and a click on the backdrop are Cancel: the run is let go unrun.
                 secrets_run_answer = shown.inner.or(shown

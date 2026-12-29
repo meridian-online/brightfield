@@ -800,7 +800,27 @@ impl Run {
         secrets: BTreeMap<String, String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
-        Self::start(runner, dir, secrets, Turn::Wait, wake)
+        Self::begin_with_secrets_and_read_only(runner, dir, secrets, Vec::new(), wake)
+    }
+
+    /// [`Self::begin_with_secrets`], also passing `--read-only <name>` to
+    /// `arc run` for each connection in `read_only_connections`.
+    #[must_use]
+    pub fn begin_with_secrets_and_read_only(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        read_only_connections: Vec<String>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::start(
+            runner,
+            dir,
+            secrets,
+            read_only_connections,
+            Turn::Wait,
+            wake,
+        )
     }
 
     /// [`Self::begin_with_secrets`] for a shipped Protocol that has not run
@@ -816,7 +836,27 @@ impl Run {
         secrets: BTreeMap<String, String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
-        Self::start(runner, dir, secrets, Turn::WaitForFirst, wake)
+        Self::begin_first_with_read_only(runner, dir, secrets, Vec::new(), wake)
+    }
+
+    /// [`Self::begin_first`], also passing `--read-only <name>` for each
+    /// connection in `read_only_connections`.
+    #[must_use]
+    pub fn begin_first_with_read_only(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        read_only_connections: Vec<String>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::start(
+            runner,
+            dir,
+            secrets,
+            read_only_connections,
+            Turn::WaitForFirst,
+            wake,
+        )
     }
 
     /// Run `runner` on the folder `dir` to its end, under the run lock the caller holds: for a
@@ -828,7 +868,7 @@ impl Run {
         runner: &Runner,
         dir: &Path,
     ) -> Finished {
-        Self::start(runner, dir, BTreeMap::new(), Turn::Held, || {}).wait()
+        Self::start(runner, dir, BTreeMap::new(), Vec::new(), Turn::Held, || {}).wait()
     }
 
     /// Run `runner` on `dir` synchronously on the caller's thread, returning
@@ -866,6 +906,7 @@ impl Run {
             &runner.program,
             dir,
             ZeroizingSecrets::new(BTreeMap::new()),
+            &[],
             Some(cancelled),
         );
         drop(lock);
@@ -877,6 +918,7 @@ impl Run {
         runner: &Runner,
         dir: &Path,
         secrets: BTreeMap<String, String>,
+        read_only_connections: Vec<String>,
         turn: Turn,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
@@ -930,7 +972,8 @@ impl Run {
             // finish releasing this Protocol's database before `arc run` opens
             // it for writing.
             crate::protocol_panels::wait_for_db_reads(&worker_dir);
-            let finished = run_to_completion(&program, &worker_dir, secrets);
+            let finished =
+                run_to_completion(&program, &worker_dir, secrets, &read_only_connections);
             // Let go before the window hears, which may take it to remove a failed run's database.
             drop(lock);
             // A failed send is a window that dropped this `Run` — it went home
@@ -1251,18 +1294,38 @@ pub(crate) fn arc_with_args_and_env(
     }
 }
 
+/// Build the `arc run` command-line arguments for `dir`, including
+/// `--no-download-assets`, `--read-only <name>` for each connection in
+/// `read_only_connections`, and any configured run parameters.
+#[must_use]
+pub fn run_args(dir: &Path, read_only_connections: &[String]) -> Vec<String> {
+    let mut args = vec!["run".to_string(), "--no-download-assets".to_string()];
+    for name in read_only_connections {
+        args.push("--read-only".to_string());
+        args.push(name.clone());
+    }
+    args.extend(crate::run_params::args(dir));
+    args
+}
+
 /// Start the child, wait for it, and say what it left.
 ///
 /// Which record is this run's is decided by **what was not there before**,
 /// not by which is newest: a run that ends before its step loop writes no
 /// record, and reading the newest one then would report the previous run's
 /// outcome as this one's.
-fn run_to_completion(program: &Path, dir: &Path, secrets: ZeroizingSecrets) -> Finished {
-    run_to_completion_unless_cancelled(program, dir, secrets, None).unwrap_or_else(|| Finished {
-        record: None,
-        log: String::new(),
-        succeeded: false,
-    })
+fn run_to_completion(
+    program: &Path,
+    dir: &Path,
+    secrets: ZeroizingSecrets,
+    read_only_connections: &[String],
+) -> Finished {
+    run_to_completion_unless_cancelled(program, dir, secrets, read_only_connections, None)
+        .unwrap_or_else(|| Finished {
+            record: None,
+            log: String::new(),
+            succeeded: false,
+        })
 }
 
 /// [`run_to_completion`], returning `None` if `cancelled` is raised before or
@@ -1272,6 +1335,7 @@ fn run_to_completion_unless_cancelled(
     program: &Path,
     dir: &Path,
     mut secrets: ZeroizingSecrets,
+    read_only_connections: &[String],
     cancelled: Option<&AtomicBool>,
 ) -> Option<Finished> {
     if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
@@ -1284,8 +1348,7 @@ fn run_to_completion_unless_cancelled(
     // (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`):
     // explicit pack downloads go through `crate::assets::AssetTransfer` so no
     // open, reload, or run triggers hidden network traffic.
-    let mut args = vec!["run".to_string(), "--no-download-assets".to_string()];
-    args.extend(crate::run_params::args(dir));
+    let mut args = run_args(dir, read_only_connections);
     let (output, stdin_write_error) = if secrets.is_empty() {
         let output = match cancelled {
             Some(flag) => {

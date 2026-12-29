@@ -69,7 +69,11 @@ pub(super) fn draw_credentials_overlay(
 
 /// Inspect the Protocol at `dir` and build its **This Protocol** rows without reading any secret
 /// values from Keychain or storing `.env` values in UI state.
-fn build_protocol_context(dir: &Path, vault: &CredentialsVault) -> ProtocolSecretsContext {
+fn build_protocol_context(
+    dir: &Path,
+    vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+) -> ProtocolSecretsContext {
     let manifest = match arc::spec::Manifest::load(dir) {
         Ok(m) => m,
         Err(err) => {
@@ -103,6 +107,11 @@ fn build_protocol_context(dir: &Path, vault: &CredentialsVault) -> ProtocolSecre
             let bound = bindings
                 .and_then(|map| map.get(&secret.env_var))
                 .and_then(|binding| {
+                    if crate::secrets::withheld(binding, &manifest, &secret.env_var, databases)
+                        .is_some()
+                    {
+                        return None;
+                    }
                     let entry = vault.entry(&binding.entry_id)?;
                     // Confirm the referenced slot still exists on the entry.
                     entry.item_id_for_slot(binding.slot.as_deref())?;
@@ -165,12 +174,39 @@ impl MeridianApp {
         &self.credentials_vault
     }
 
+    /// Inject a custom [`crate::databases::SavedDatabases`] store (production
+    /// `databases.json` in `main.rs`, or an isolated store in tests).
+    #[must_use]
+    pub fn with_saved_databases(mut self, databases: crate::databases::SavedDatabases) -> Self {
+        self.saved_databases = databases;
+        self.saved_databases_load_error = None;
+        self
+    }
+
+    /// Record a startup load error for `databases.json`.
+    #[must_use]
+    pub fn with_saved_databases_load_error(mut self, error: Option<String>) -> Self {
+        self.saved_databases_load_error = error;
+        self
+    }
+
+    /// Borrow this window's [`crate::databases::SavedDatabases`].
+    #[must_use]
+    pub fn saved_databases(&self) -> &crate::databases::SavedDatabases {
+        &self.saved_databases
+    }
+
+    /// Mutably borrow this window's [`crate::databases::SavedDatabases`].
+    pub fn saved_databases_mut(&mut self) -> &mut crate::databases::SavedDatabases {
+        &mut self.saved_databases
+    }
+
     /// Open the Credentials sheet modal, populating **This Protocol** from the currently held
     /// Protocol (if any) without reading Keychain values.
     pub fn open_credentials(&mut self, ctx: &egui::Context) {
-        let protocol = self
-            .held_protocol_dir()
-            .map(|dir| build_protocol_context(&dir, &self.credentials_vault));
+        let protocol = self.held_protocol_dir().map(|dir| {
+            build_protocol_context(&dir, &self.credentials_vault, &self.saved_databases)
+        });
         let mut sheet = CredentialsSheet::opening(protocol);
         sheet.load_error.clone_from(&self.credentials_load_error);
         self.overlay = Some(Overlay::Credentials(Box::new(sheet)));
@@ -259,9 +295,9 @@ impl MeridianApp {
         if !matches!(self.overlay, Some(Overlay::Credentials(_))) {
             return;
         }
-        let protocol = self
-            .held_protocol_dir()
-            .map(|dir| build_protocol_context(&dir, &self.credentials_vault));
+        let protocol = self.held_protocol_dir().map(|dir| {
+            build_protocol_context(&dir, &self.credentials_vault, &self.saved_databases)
+        });
         if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
             let prev_dir = sheet.protocol.as_ref().map(|p| p.protocol_dir.clone());
             let next_dir = protocol.as_ref().map(|p| p.protocol_dir.clone());
@@ -477,10 +513,17 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
-    /// Relocate explicit local-secrets bindings from `from_dirs` (a Protocol's
-    /// previous path and pre-move canonical path) to `to_dir`, surfacing any
-    /// persistence error as a warning banner rather than failing silently.
+    /// Relocate explicit local-secrets bindings and saved-database links from
+    /// `from_dirs` (a Protocol's previous path and pre-move canonical path) to
+    /// `to_dir`, surfacing any persistence error as a warning banner rather
+    /// than failing silently.
     pub(super) fn repoint_protocol_secret_bindings(&mut self, from_dirs: &[&Path], to_dir: &Path) {
+        if let Err(err) = self
+            .saved_databases
+            .repoint_protocol_uses(from_dirs, to_dir)
+        {
+            eprintln!("saved databases did not follow the moved Protocol: {err}");
+        }
         match self
             .credentials_vault
             .repoint_protocol_bindings(from_dirs, to_dir)

@@ -24,8 +24,11 @@ use meridian_egui::{button, Button, Callout, CalloutTone, MeridianUi as _, Weigh
 use zeroize::Zeroizing;
 
 use crate::credentials_sheet::{bind_candidates_for_row, ProtocolSecretRow, ProtocolSecretStatus};
+use crate::databases::SavedDatabases;
 use crate::secret_check::CheckEntry;
-use crate::secrets::{CredentialKind, CredentialsVault, GroupTemplate};
+use crate::secrets::{
+    unallowed_readers, withheld, CredentialKind, CredentialsVault, GroupTemplate, Withheld,
+};
 
 /// The sheet's title.
 pub const TITLE: &str = "Secrets for this run";
@@ -52,6 +55,10 @@ pub enum Mode {
     SaveNew,
     /// Use a value for this run only.
     Once,
+    /// Allow the named additional readers on this database password's existing grant.
+    AllowReaders,
+    /// Use a saved database for this connection, recording a fresh address-pinned grant.
+    UseDatabase,
 }
 
 /// A saved credential picked for a secret.
@@ -77,6 +84,14 @@ pub struct SecretRow {
     /// A typed value, for Save new or Use once.
     pub value: Zeroizing<String>,
     pub revealed: bool,
+    /// Why an existing database binding was withheld, when one was.
+    pub withheld: Option<Withheld>,
+    /// Unallowed readers to add to the grant when [`Mode::AllowReaders`] is chosen.
+    pub unallowed_readers: Vec<String>,
+    /// Connection name in `arcform.yaml` if this variable belongs to one.
+    pub connection_name: Option<String>,
+    /// Saved database ID chosen under [`Mode::UseDatabase`].
+    pub picked_database: Option<String>,
 }
 
 impl std::fmt::Debug for SecretRow {
@@ -99,6 +114,12 @@ impl SecretRow {
             .iter()
             .find(|c| c.group_hint.as_deref().is_some_and(|h| h != "single"))
             .or_else(|| entry.consumers.first());
+        let connection_name = entry.consumers.iter().find_map(|c| {
+            c.where_used
+                .strip_prefix("connection:")
+                .or_else(|| c.where_used.strip_prefix("connections."))
+                .map(str::to_string)
+        });
         Self {
             env_var: entry.env_var.clone(),
             consumers: entry
@@ -113,6 +134,10 @@ impl SecretRow {
             label: entry.env_var.clone(),
             value: Zeroizing::new(String::new()),
             revealed: false,
+            withheld: None,
+            unallowed_readers: Vec::new(),
+            connection_name,
+            picked_database: None,
         }
     }
 
@@ -123,6 +148,8 @@ impl SecretRow {
             Mode::Bind => self.picked.is_some(),
             Mode::SaveNew => !self.value.trim().is_empty() && !self.label.trim().is_empty(),
             Mode::Once => !self.value.trim().is_empty(),
+            Mode::AllowReaders => !self.unallowed_readers.is_empty(),
+            Mode::UseDatabase => self.picked_database.is_some(),
         }
     }
 
@@ -219,6 +246,35 @@ impl SecretsRunSheet {
             groups,
             error: None,
         }
+    }
+
+    /// Like [`Self::new`], also annotating rows whose existing database binding
+    /// was withheld by [`crate::secrets::withheld`] so the sheet explains why
+    /// and offers allowing the reader or picking a saved database.
+    #[must_use]
+    pub fn with_context(
+        protocol_dir: PathBuf,
+        missing: &[&CheckEntry],
+        vault: &CredentialsVault,
+        databases: &SavedDatabases,
+    ) -> Self {
+        let mut sheet = Self::new(protocol_dir.clone(), missing);
+        let Ok(manifest) = arc::spec::Manifest::load(&protocol_dir) else {
+            return sheet;
+        };
+        let bindings = vault.bindings_for_protocol(&protocol_dir);
+        for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
+            if let Some(binding) = bindings.and_then(|m| m.get(&row.env_var)) {
+                let reason = withheld(binding, &manifest, &row.env_var, databases);
+                if matches!(reason, Some(Withheld::AlsoReadBy { .. })) {
+                    row.unallowed_readers = unallowed_readers(binding, &manifest, &row.env_var);
+                }
+                row.withheld = reason;
+            } else if row.connection_name.is_some() {
+                row.withheld = Some(Withheld::NoGrant);
+            }
+        }
+        sheet
     }
 
     /// Every row, group by group.
@@ -318,6 +374,18 @@ pub fn body(
     sheet: &mut SecretsRunSheet,
     vault: &CredentialsVault,
 ) -> Option<SecretsRunAction> {
+    body_with_databases(ui, sheet, vault, &SavedDatabases::in_memory())
+}
+
+/// Draw the sheet's body with access to `databases` so withheld database
+/// passwords can offer choosing a saved database or allowing a reader.
+#[must_use]
+pub fn body_with_databases(
+    ui: &mut egui::Ui,
+    sheet: &mut SecretsRunSheet,
+    vault: &CredentialsVault,
+    databases: &SavedDatabases,
+) -> Option<SecretsRunAction> {
     let t = ui.tokens();
     let sem = semantic(ui.visuals().dark_mode);
     let secondary = chrome::colour(sem.text.secondary);
@@ -372,7 +440,7 @@ pub fn body(
                         ui.add_space(t.space[1]);
                     }
                     for (ri, row) in group.rows.iter_mut().enumerate() {
-                        ui.push_id(ri, |ui| row_ui(ui, row, vault, secondary));
+                        ui.push_id(ri, |ui| row_ui(ui, row, vault, databases, secondary));
                         ui.add_space(t.space[2]);
                     }
                 });
@@ -415,11 +483,12 @@ pub fn body(
     action
 }
 
-/// One secret's row: its name, where it is read, and the three ways to supply it.
+/// One secret's row: its name, where it is read, and the ways to supply it.
 fn row_ui(
     ui: &mut egui::Ui,
     row: &mut SecretRow,
     vault: &CredentialsVault,
+    databases: &SavedDatabases,
     secondary: egui::Color32,
 ) {
     ui.horizontal_wrapped(|ui| {
@@ -432,20 +501,64 @@ fn row_ui(
             );
         }
     });
-    ui.horizontal(|ui| {
-        for (mode, name) in [
-            (Mode::Bind, "Bind saved"),
-            (Mode::SaveNew, "Save new"),
-            (Mode::Once, "Use once"),
-        ] {
-            if ui.selectable_label(row.mode == mode, name).clicked() && row.mode != mode {
-                row.mode = mode;
+    if let Some(reason) = &row.withheld {
+        Callout::new(CalloutTone::Warning, "Saved password withheld")
+            .body(&reason.description())
+            .show(ui);
+    }
+    let can_allow_readers = matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
+        && !row.unallowed_readers.is_empty();
+    let can_use_database = row.connection_name.is_some() && !databases.entries().is_empty();
+    let mut modes: Vec<(Mode, String)> = Vec::new();
+    if can_allow_readers {
+        let label = format!("Allow {}", row.unallowed_readers.join(", "));
+        modes.push((Mode::AllowReaders, label));
+    }
+    if can_use_database {
+        modes.push((Mode::UseDatabase, "Use saved database".to_string()));
+    }
+    if row.connection_name.is_none() {
+        modes.push((Mode::Bind, "Bind saved".to_string()));
+        modes.push((Mode::SaveNew, "Save new".to_string()));
+    }
+    modes.push((Mode::Once, "Use once".to_string()));
+
+    ui.horizontal_wrapped(|ui| {
+        for (mode, name) in &modes {
+            if ui.selectable_label(row.mode == *mode, name).clicked() && row.mode != *mode {
+                row.mode = *mode;
                 row.value = Zeroizing::new(String::new());
                 row.revealed = false;
             }
         }
     });
     match row.mode {
+        Mode::AllowReaders => {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Will allow {} to read {} on this Protocol.",
+                    row.unallowed_readers.join(", "),
+                    row.env_var
+                ))
+                .small()
+                .color(secondary),
+            );
+        }
+        Mode::UseDatabase => {
+            for db in databases.entries() {
+                if db.credential.is_none() {
+                    continue;
+                }
+                let picked = row.picked_database.as_deref() == Some(db.id.as_str());
+                let detail = crate::secrets::Address::of(&db.connection).summary();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(picked, &db.name).clicked() {
+                        row.picked_database = Some(db.id.clone());
+                    }
+                    ui.label(egui::RichText::new(detail).small().color(secondary));
+                });
+            }
+        }
         Mode::Bind => {
             let candidates = bind_candidates_for_row(vault.entries(), &row.as_protocol_row());
             if candidates.is_empty() {

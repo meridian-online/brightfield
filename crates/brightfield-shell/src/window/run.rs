@@ -459,6 +459,17 @@ impl MeridianApp {
         // opens it for writing.
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
+        // Load the manifest once so both secret resolution (including database grant checks) and
+        // `--read-only` enforcement read the exact `arcform.yaml` `arc run` is about to execute.
+        let loaded_manifest = arc::spec::Manifest::load(&dir).ok();
+        let read_only_connections = loaded_manifest
+            .as_ref()
+            .map(|manifest| {
+                self.saved_databases
+                    .read_only_connections_for_run(&dir, manifest)
+            })
+            .unwrap_or_default();
+
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
         // resolving bound secrets errors so the previous log survives, `last_run` reports a
@@ -466,11 +477,12 @@ impl MeridianApp {
         let mut bound_secrets = if self.credentials_load_error.is_none()
             && self.credentials_vault.bindings_for_protocol(&dir).is_some()
         {
-            match arc::spec::Manifest::load(&dir).map_err(|e| e.to_string()) {
-                Ok(manifest) => match self
-                    .credentials_vault
-                    .resolve_bound_secrets_for_run(&dir, &manifest)
-                {
+            match loaded_manifest.as_ref() {
+                Some(manifest) => match self.credentials_vault.resolve_bound_secrets_for_run(
+                    &dir,
+                    manifest,
+                    &self.saved_databases,
+                ) {
                     Ok(secrets) => secrets,
                     Err(err) => {
                         self.unrecorded_failures
@@ -487,7 +499,7 @@ impl MeridianApp {
                         return;
                     }
                 },
-                Err(_) => std::collections::BTreeMap::new(),
+                None => std::collections::BTreeMap::new(),
             }
         } else {
             std::collections::BTreeMap::new()
@@ -523,13 +535,24 @@ impl MeridianApp {
         // Secrets preflight sheets) so waiting on sheets never reports a run.
         let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
         let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
-        let begin = match kind {
-            asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first,
+        let run = match kind {
+            asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first_with_read_only(
+                runner,
+                &dir,
+                bound_secrets,
+                read_only_connections,
+                move || wake.request_repaint(),
+            ),
             asset_gate::RunKind::Document | asset_gate::RunKind::Panel => {
-                crate::run::Run::begin_with_secrets
+                crate::run::Run::begin_with_secrets_and_read_only(
+                    runner,
+                    &dir,
+                    bound_secrets,
+                    read_only_connections,
+                    move || wake.request_repaint(),
+                )
             }
         };
-        let run = begin(runner, &dir, bound_secrets, move || wake.request_repaint());
         self.running.push(PendingRun {
             run,
             protocol,
