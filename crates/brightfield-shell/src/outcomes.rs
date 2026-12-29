@@ -820,9 +820,17 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     if shares_crossfilter_with_other_marks(facts.spec, plot, &layer_ordinals) {
         return;
     }
-    let Some(x_col) = facts.channels.x.column() else {
+    let Binding::Column(x_col) = &facts.channels.x else {
         return;
     };
+    if !marks.iter().all(|(_, m)| {
+        matches!(
+            m.options.get("x"),
+            Some(ValueOrParamRef::Value(SpecValue::String(_)))
+        )
+    }) {
+        return;
+    }
     let Some(y_col) = facts.channels.y.column() else {
         return;
     };
@@ -1178,7 +1186,14 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
         });
 
     let (target, separate_colour) = match mode {
-        TopFiveTarget::Band => (band_target.or(colour_target), false),
+        TopFiveTarget::Band => {
+            if band_target.is_some() {
+                (band_target, false)
+            } else {
+                let distinct_from_band = primary.kind.band_aggregate_axes().is_some();
+                (colour_target, distinct_from_band)
+            }
+        }
         TopFiveTarget::Colour => {
             let Some(colour) = colour_target else {
                 return;

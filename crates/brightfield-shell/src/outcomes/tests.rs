@@ -1583,3 +1583,53 @@ height: 300
     assert!(undone_plot.attributes.contains_key("xDomain"));
     assert!(undone_plot.attributes.contains_key("colorDomain"));
 }
+
+/// A horizontal bar chart (`barX`) summarising `x` (`x: { sum: price }`) over
+/// a numeric `y` band does not offer `unpivot-columns`, since `lineY` cannot
+/// summarise `x`.
+#[test]
+fn bar_x_summarising_x_offers_no_unpivot_columns() {
+    let horiz = "\
+data:
+  sales: \"SELECT 2024 AS year, 10.0 AS price, 20.0 AS quantity UNION ALL SELECT 2025, 15.0, 25.0\"
+plot:
+  - mark: barX
+    data: { from: sales }
+    x: { sum: price }
+    y: year
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(horiz, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("sales")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let offered = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    });
+    assert!(
+        offered.iter().all(|o| o.id != "unpivot-columns"),
+        "barX summarising x must not offer unpivot-columns: {:?}",
+        offered.iter().map(|o| &o.id).collect::<Vec<_>>()
+    );
+}

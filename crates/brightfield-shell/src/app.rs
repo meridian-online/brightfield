@@ -968,6 +968,9 @@ pub struct ChartDoc {
     /// Versions on a data file's own dashboard (where `drawn_over` is `None`)
     /// can draw saved versions referencing newly added steps before Run.
     pub(crate) kept_step_rows: Vec<(String, std::path::PathBuf)>,
+    /// Whether the open Protocol is restricted or untrusted, so Versions
+    /// snapshots run-database tables with DuckDB confinement enabled.
+    pub(crate) protocol_confined: bool,
     /// The ledger's Versions panel: what the store keeps of this chart file and
     /// what is not yet saved to it. See [`crate::versions`].
     versions: crate::versions::Versions,
@@ -1193,6 +1196,7 @@ impl ChartDoc {
             waiting_steps_dir: None,
             kept_step_dirs: Vec::new(),
             kept_step_rows: Vec::new(),
+            protocol_confined: false,
             versions: crate::versions::Versions::default(),
             version_shown: None,
             stepped_back: None,
@@ -1323,6 +1327,7 @@ impl ChartDoc {
             waiting_steps_dir: None,
             kept_step_dirs: Vec::new(),
             kept_step_rows: Vec::new(),
+            protocol_confined: false,
             versions: crate::versions::Versions::default(),
             version_shown: None,
             stepped_back: None,
@@ -1397,6 +1402,7 @@ impl ChartDoc {
         self.waiting_steps_dir = None;
         self.kept_step_dirs.clear();
         self.kept_step_rows.clear();
+        self.protocol_confined = false;
         self.versions.list_protocol(false);
         self.versions.invalidate();
         self.versions.clear_cursor();
@@ -2104,6 +2110,12 @@ impl ChartDoc {
         let slug = brightfield_model::panel_capture::filename_slug(step_name);
         let dir = self.waiting_steps_dir.as_ref().expect("just created");
         Ok(dir.path().join(format!("{slug}_{n}.parquet")))
+    }
+
+    /// Record whether the surrounding Protocol is restricted or untrusted so
+    /// Versions reads confine DuckDB external access.
+    pub fn set_protocol_confined(&mut self, confined: bool) {
+        self.protocol_confined = confined;
     }
 
     /// The view the data grid reads through; see the field's note above.

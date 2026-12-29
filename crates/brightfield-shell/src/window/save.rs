@@ -1102,7 +1102,8 @@ impl MeridianApp {
         } in recorded.parquets
         {
             self.recorded_step_parquets.retain(|entry| {
-                !(entry.dir == dir && entry.step_name.eq_ignore_ascii_case(&step_name))
+                !(super::node_move::same_protocol_dir(&entry.dir, dir)
+                    && entry.step_name.eq_ignore_ascii_case(&step_name))
             });
             self.recorded_step_parquets
                 .push(super::RecordedStepParquet {

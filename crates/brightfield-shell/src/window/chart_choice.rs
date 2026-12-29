@@ -653,24 +653,7 @@ impl MeridianApp {
         self.park_moved_session();
         self.open_chart(built.composed);
         self.charts.doc.attach_live(built.live);
-        for entry in &self.recorded_step_parquets {
-            if super::node_move::same_protocol_dir(&entry.dir, &dir) {
-                self.charts
-                    .doc
-                    .layer_profiles
-                    .insert(entry.step_name.to_lowercase(), Some(entry.profiles.clone()));
-                if built
-                    .drawn_over
-                    .rows
-                    .iter()
-                    .any(|(_, p)| p == &entry.parquet)
-                {
-                    if let Some(temp_dir) = entry._temp_dir.clone() {
-                        self.charts.doc.kept_step_dirs.push(temp_dir);
-                    }
-                }
-            }
-        }
+        self.attach_recorded_step_parquets(&dir);
         self.charts.doc.spec_path = Some(built.spec_path);
         self.charts.doc.drawn_over = Some(built.drawn_over);
         self.charts.doc.wire_watch();

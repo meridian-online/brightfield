@@ -1593,6 +1593,8 @@ impl MeridianApp {
                 grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
             self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
+            self.charts.doc.protocol_confined =
+                self.restricted.is_some() || self.held_untrusted().is_some();
             self.sync_change(ui.ctx(), mode);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.

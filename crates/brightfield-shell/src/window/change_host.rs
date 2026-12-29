@@ -217,6 +217,8 @@ impl MeridianApp {
             .then(|| self.cached_column_preferences())
             .flatten();
         let protocol_table = self.held_label().map(str::to_string);
+        let has_protocol = self.protocol.doc.model.source().is_some()
+            || self.protocol.doc.model.manifest_dir().is_some();
         let taken_steps = self.change_taken_step_names();
         let protocol_tables = self.change_protocol_tables();
         let layer = self.charts.shelf.active_layer;
@@ -242,7 +244,7 @@ impl MeridianApp {
             table: &table,
             protocol_table: protocol_table.as_deref(),
             taken_steps: &taken_steps,
-            protocol_tables: Some(&protocol_tables),
+            protocol_tables: has_protocol.then_some(&protocol_tables),
         }))
     }
 

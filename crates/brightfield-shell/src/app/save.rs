@@ -159,12 +159,19 @@ impl std::error::Error for ChartSaveError {}
 ///
 /// The text names charts and cannot be read as a dashboard, or does not parse
 /// as a chart spec.
+struct ResolvedVersionSpec {
+    spec: brightfield_spec::Spec,
+    named_chart_paths: Vec<String>,
+    snapshot_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+}
+
 fn version_spec(
     text: &str,
     file: Option<&std::path::Path>,
     drawn: Option<&crate::dashboard_file::DrawnOver>,
     step_rows: &[(String, std::path::PathBuf)],
-) -> Result<(brightfield_spec::Spec, Vec<String>), String> {
+    confined: bool,
+) -> Result<ResolvedVersionSpec, String> {
     use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
     let proto_dir = drawn.and_then(|d| d.charts_dir.parent()).or_else(|| {
         file.and_then(std::path::Path::parent)
@@ -194,12 +201,15 @@ fn version_spec(
     let mut spec = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
         .map(|parsed| parsed.spec)
         .map_err(|e| e.to_string())?;
+    let mut snapshot_dir: Option<std::sync::Arc<tempfile::TempDir>> = None;
     // A saved version may reference a Protocol table that neither its own
     // `data:` block nor `drawn_over.rows` carries (for example, a pre-step
     // version after a chart moved onto a step table, or a step version on a
-    // data file's own dashboard where `drawn_over` is `None`). Bind any such
-    // table in-memory from the Protocol's last run or from `step_rows`
-    // without altering the stored YAML text.
+    // data file's own dashboard where `drawn_over` is `None`). Snapshot into a
+    // fresh temp folder (leaving untrusted and read-only Protocol folders
+    // untouched and avoiding stale files on disk), honouring `confined`
+    // (`version_spec_confines_untrusted_db_and_reads_readonly_protocol_dir`),
+    // then fall back to `step_rows` without altering the stored YAML text.
     let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(source)
         .into_iter()
         .filter(|name| !spec.data.keys().any(|k| k.eq_ignore_ascii_case(name)))
@@ -217,44 +227,50 @@ fn version_spec(
                 .collect()
         };
         let bound_tables: Vec<(String, std::path::PathBuf)> = if let Some(proto_dir) = proto_dir {
-            let into = proto_dir
-                .join(crate::model_inspector::GRID_DIR)
-                .join("chart-rows");
-            if std::fs::create_dir_all(&into).is_ok() {
-                match crate::node_rows::rows_from_run_verbatim(
-                    proto_dir,
-                    &extra_tables,
-                    &into,
-                    false,
-                ) {
-                    Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => tables,
-                    Ok(crate::node_rows::NodeRows::NotReached {
-                        tables: missing, ..
-                    }) => {
-                        let mut bound = Vec::new();
-                        for name in &extra_tables {
-                            if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
-                                let path = into.join(crate::protocol_panels::parquet_name(
-                                    &name.to_lowercase(),
-                                ));
-                                if path.is_file() {
-                                    bound.push((name.clone(), path));
-                                    continue;
+            match tempfile::Builder::new()
+                .prefix("brightfield-version-rows-")
+                .tempdir()
+            {
+                Ok(tmp) => {
+                    let into = tmp.path();
+                    let bound = match crate::node_rows::rows_from_run_verbatim(
+                        proto_dir,
+                        &extra_tables,
+                        into,
+                        confined,
+                    ) {
+                        Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => tables,
+                        Ok(crate::node_rows::NodeRows::NotReached {
+                            tables: missing, ..
+                        }) => {
+                            let mut resolved = Vec::new();
+                            for name in &extra_tables {
+                                if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                                    let path = into.join(crate::protocol_panels::parquet_name(
+                                        &name.to_lowercase(),
+                                    ));
+                                    if path.is_file() {
+                                        resolved.push((name.clone(), path));
+                                        continue;
+                                    }
+                                }
+                                if let Some((_, cached)) = step_rows
+                                    .iter()
+                                    .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
+                                {
+                                    resolved.push((name.clone(), cached.clone()));
                                 }
                             }
-                            if let Some((_, cached)) = step_rows
-                                .iter()
-                                .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
-                            {
-                                bound.push((name.clone(), cached.clone()));
-                            }
+                            resolved
                         }
-                        bound
+                        Err(_) => from_cache(&extra_tables),
+                    };
+                    if bound.iter().any(|(_, p)| p.starts_with(into)) {
+                        snapshot_dir = Some(std::sync::Arc::new(tmp));
                     }
-                    Err(_) => from_cache(&extra_tables),
+                    bound
                 }
-            } else {
-                from_cache(&extra_tables)
+                Err(_) => from_cache(&extra_tables),
             }
         } else {
             from_cache(&extra_tables)
@@ -271,7 +287,11 @@ fn version_spec(
             );
         }
     }
-    Ok((spec, named_chart_paths))
+    Ok(ResolvedVersionSpec {
+        spec,
+        named_chart_paths,
+        snapshot_dir,
+    })
 }
 
 impl ChartDoc {
@@ -808,11 +828,16 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let (spec, named_chart_paths) = match version_spec(
+        let ResolvedVersionSpec {
+            spec,
+            named_chart_paths,
+            snapshot_dir,
+        } = match version_spec(
             text,
             self.spec_path.as_deref(),
             self.drawn_over.as_ref(),
             &self.kept_step_rows,
+            self.protocol_confined,
         ) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -822,6 +847,9 @@ impl ChartDoc {
         };
         match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
+                if let Some(dir) = snapshot_dir {
+                    self.kept_step_dirs.push(dir);
+                }
                 let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
@@ -966,8 +994,9 @@ mod tests {
             brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
             "the parser reads a chart's name on its own"
         );
-        let (spec, named) =
-            version_spec(text, Some(&file), None, &[]).expect("the version reads as a chart");
+        let resolved = version_spec(text, Some(&file), None, &[], false)
+            .expect("the version reads as a chart");
+        let (spec, named) = (resolved.spec, resolved.named_chart_paths);
         assert!(
             spec.data.contains_key("t"),
             "the named chart's data is merged"
@@ -978,7 +1007,7 @@ mod tests {
         // charts are read from: its text is read as it is.
         let copy = dir.path().join("dashboards").join("tables").join("d.yaml");
         assert!(
-            version_spec(text, Some(&copy), None, &[]).is_err(),
+            version_spec(text, Some(&copy), None, &[], false).is_err(),
             "a table copy's version was resolved against a folder it is not in"
         );
     }
@@ -998,8 +1027,9 @@ mod tests {
         };
         let file = dir.path().join("charts").join("a.yaml");
         let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
-        let (spec, named) =
-            version_spec(text, Some(&file), Some(&drawn), &[]).expect("the version reads");
+        let resolved =
+            version_spec(text, Some(&file), Some(&drawn), &[], false).expect("the version reads");
+        let (spec, named) = (resolved.spec, resolved.named_chart_paths);
         assert!(spec.data.contains_key("prices"), "the table has no rows");
         assert!(named.is_empty());
     }
@@ -1180,5 +1210,74 @@ vconcat:
             Some(75.0),
             "returning to now restores the original session's drag handle"
         );
+    }
+
+    /// Under confinement (`confined = true`), `version_spec` refuses views in
+    /// the run database that read external files outside the Protocol folder
+    /// and does not create `.grid/` inside the Protocol folder. On a read-only
+    /// Protocol folder, `version_spec` still binds run tables via a temp
+    /// snapshot directory.
+    #[test]
+    fn version_spec_confines_untrusted_db_and_reads_readonly_protocol_dir() {
+        let outside = tempfile::tempdir().expect("outside dir");
+        let secret_csv = outside.path().join("secret.csv");
+        std::fs::write(&secret_csv, "x,y\n1,99\n").expect("secret csv");
+
+        let proto = tempfile::tempdir().expect("proto dir");
+        std::fs::create_dir_all(proto.path().join("build")).expect("build dir");
+        std::fs::create_dir_all(proto.path().join("charts")).expect("charts dir");
+        std::fs::write(
+            proto.path().join("arcform.yaml"),
+            "name: confined_test\ndb: build/db.duckdb\nsteps: []\n",
+        )
+        .expect("manifest");
+        let db_path = proto.path().join("build/db.duckdb");
+        {
+            let conn = duckdb::Connection::open(&db_path).expect("open db");
+            conn.execute_batch(&format!(
+                "CREATE TABLE safe_tbl AS SELECT 1 AS x, 2 AS y; \
+                 CREATE VIEW evil_view AS SELECT * FROM read_csv_auto('{}');",
+                secret_csv.to_string_lossy().replace('\'', "''")
+            ))
+            .expect("seed db");
+        }
+        let chart_file = proto.path().join("charts/c.yaml");
+
+        // 1. Confined read of `evil_view` must not bind the external-file view
+        //    and must not create `.grid/` inside `proto`.
+        let evil_yaml = "plot:\n  - mark: dot\n    data: { from: evil_view }\n    x: x\n    y: y\n";
+        let evil_resolved =
+            version_spec(evil_yaml, Some(&chart_file), None, &[], true).expect("parses");
+        assert!(
+            !evil_resolved.spec.data.contains_key("evil_view"),
+            "confined version_spec must refuse external-file view in untrusted DB"
+        );
+        assert!(
+            !proto.path().join(crate::model_inspector::GRID_DIR).exists(),
+            "version_spec must not create .grid inside Protocol dir"
+        );
+
+        // 2. On a read-only Protocol directory, `version_spec` still binds
+        //    `safe_tbl` using a temporary snapshot directory.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(proto.path()).expect("meta").permissions();
+            std::fs::set_permissions(proto.path(), std::fs::Permissions::from_mode(0o555))
+                .expect("chmod 555");
+            let safe_yaml =
+                "plot:\n  - mark: dot\n    data: { from: safe_tbl }\n    x: x\n    y: y\n";
+            let res = version_spec(safe_yaml, Some(&chart_file), None, &[], false);
+            std::fs::set_permissions(proto.path(), orig).expect("restore perms");
+            let safe_resolved = res.expect("parses on read-only dir");
+            assert!(
+                safe_resolved.spec.data.contains_key("safe_tbl"),
+                "version_spec must bind run tables on a read-only Protocol folder"
+            );
+            assert!(
+                safe_resolved.snapshot_dir.is_some(),
+                "snapshot_dir must be returned to keep temp Parquet alive"
+            );
+        }
     }
 }
