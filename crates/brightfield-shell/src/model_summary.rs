@@ -674,7 +674,7 @@ impl ModelSummaryCache {
     /// `dir`, or poll/start an interruptible background read on a cache miss so
     /// steady frames and cache misses keep DuckDB I/O off the UI thread.
     /// Short-lived deferrals (active run, busy lock, interrupted query) retry
-    /// after [`DEFERRED_RETRY_DELAY`]; repeated open failures back off and then
+    /// after `DEFERRED_RETRY_DELAY`; repeated open failures back off and then
     /// settle on `None` for the current file stamp so corrupt files go idle.
     pub fn poll_or_start_in(
         &mut self,

@@ -3003,7 +3003,7 @@ impl MeridianApp {
 
     /// Guarded Parquet snapshots of materialised operator-produced tables in
     /// the open single-file Protocol that are current with the Protocol's
-    /// database, handed to [`TypedSource::file_roots`] so previews (such as
+    /// database, handed to [`crate::typed_sql::TypedSource::file_roots`] so previews (such as
     /// `apply-model` over a `model_store@1` or `sklearn_linear@1` table) can
     /// read them without re-running the operator.
     pub(super) fn current_operator_table_file_roots(&self) -> Vec<(String, std::path::PathBuf)> {
