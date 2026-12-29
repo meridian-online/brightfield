@@ -809,17 +809,17 @@ pub fn names_a_column(key: &str, value: &str) -> bool {
 /// for `"channels"`, keeps the columns in its `channels:` map).
 ///
 /// - Direct channels: a non-aggregating computed channel (other than a bin,
-///   which is grouped as a bin span) is kept; a plain string is kept only when
-///   `key` is in [`FIELD_CHANNELS`] and [`names_a_column`] accepts it, so
-///   `symbol` and constant values are left out; `fx` and `fy` are kept only
-///   when `mark` splits on them.
-/// - `"channels"`: kept only when `mark` does not bin positionally
+///   which is grouped as a bin span) is kept; a plain string is kept when
+///   `key` is in [`FIELD_CHANNELS`] and [`names_a_column`] accepts it, leaving
+///   `symbol` and constant values out; `fx` and `fy` are kept when `mark`
+///   splits on them.
+/// - `"channels"`: kept when `mark` does not bin positionally
 ///   ([`MarkKind::bins_positionally`]), since a binned `rectX` or `rectY`
 ///   ignores extra channels so they do not split its bars.
 ///
 /// Shared by `computed::grouped` in `brightfield-sql` and `picked_field` in
-/// [`crate::analysis`] so a click, hover or region accepts a field only when
-/// the grouping returns it.
+/// [`crate::analysis`] so a click, hover or region accepts a field when the
+/// grouping returns it (`a_pick_reads_no_column_a_computed_mark_leaves_out`).
 #[must_use]
 pub fn grouped_by_option(mark: &Mark, key: &str) -> bool {
     let Some(ValueOrParamRef::Value(value)) = mark.options.get(key) else {
