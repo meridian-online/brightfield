@@ -399,7 +399,9 @@ pub(super) fn ribbon_row_ui(
         egui::Rect::from_min_max(band.min, egui::pos2(band.left() + left_w, band.bottom()));
     let mut left_ui = ui.new_child(
         egui::UiBuilder::new()
-            .id_salt(("ribbon-row-left", band.left() as i32, band.top() as i32))
+            // Keep child IDs independent of `band.top()` so clicks inside a
+            // sliding dropdown popover preserve widget identity across frames.
+            .id_salt("ribbon-row-left")
             .max_rect(left_rect),
     );
     left_ui.shrink_clip_rect(left_rect);
@@ -428,7 +430,7 @@ pub(super) fn ribbon_row_ui(
     );
     let mut right_ui = ui.new_child(
         egui::UiBuilder::new()
-            .id_salt(("ribbon-row-more", band.left() as i32, band.top() as i32))
+            .id_salt("ribbon-row-more")
             .max_rect(right_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );

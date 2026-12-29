@@ -64,7 +64,7 @@ fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
     for _ in 0..64 {
         let row = rail_rect_of(win, label).expect("the command's row is drawn");
         let below = rail_rect_of(win, "READS").expect("the Reads section is headed");
-        if row.max.y < below.min.y - 8.0 {
+        if row.max.y < below.min.y - 24.0 {
             break;
         }
         win.run(vec![egui::Event::MouseWheel {

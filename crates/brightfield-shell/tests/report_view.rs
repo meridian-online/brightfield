@@ -20,7 +20,7 @@ use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp};
 use brightfield_workbench::arrangement::NAVIGATOR_RAIL;
 
 const CO2: &str = "co2-per-capita";
-const DEFAULT_WINDOW: (f32, f32) = (1280.0, 820.0);
+const DEFAULT_WINDOW: (f32, f32) = (1600.0, 820.0);
 
 fn isolated_app_dirs() -> &'static Path {
     static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
