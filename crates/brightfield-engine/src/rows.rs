@@ -1121,6 +1121,25 @@ impl Session {
             })
     }
 
+    /// The distinct full `COLUMN_REF` segment paths `condition` names (e.g.
+    /// `["category", "margin"]` for `category.margin > 10`), in order of first
+    /// appearance, as DuckDB's own parser reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::ConditionRefused`] as the reads refuse it.
+    pub fn condition_column_paths(&self, condition: &str) -> Result<Vec<Vec<String>>, EngineError> {
+        gate_condition(condition)?;
+        let tree = serialized_sql(&self.conn, &format!("SELECT 1 FROM t WHERE {condition}"))
+            .map_err(|message| EngineError::ConditionRefused {
+                condition: condition.to_string(),
+                refusal: error::ConditionRefusal::Unparseable { message },
+            })?;
+        let mut out = Vec::new();
+        crate::sql_gate::collect_column_ref_paths(&tree, &mut out);
+        Ok(out)
+    }
+
     /// [`Self::condition_columns`] for an order
     /// (`SELECT 1 FROM t ORDER BY <order>`).
     ///

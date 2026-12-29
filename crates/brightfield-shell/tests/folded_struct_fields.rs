@@ -864,7 +864,7 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         .iter()
         .find(|o| o.id == "unpivot-columns")
         .expect("two top-level numeric columns offer unpivot-columns");
-    if let brightfield_shell::outcomes::Change::WithStep { step, .. } = &unpivot.change {
+    if let Some(brightfield_shell::outcomes::Change::WithStep { step, .. }) = unpivot.change() {
         let cols_arg = step
             .args
             .iter()
@@ -916,7 +916,8 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         .iter()
         .find(|o| o.id == "top-five-other")
         .expect("bar over struct leaf with > 5 distinct values offers top-five-other");
-    let brightfield_shell::outcomes::Change::WithStep { step, edits } = &top_five.change else {
+    let Some(brightfield_shell::outcomes::Change::WithStep { step, edits }) = top_five.change()
+    else {
         panic!("expected WithStep for top-five-other");
     };
     let expr = step

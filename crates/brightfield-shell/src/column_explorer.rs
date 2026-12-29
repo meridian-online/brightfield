@@ -2548,6 +2548,7 @@ mod tests {
                 title_unit: Some("£".to_owned()),
                 ..Representation::default()
             },
+            struct_path: Vec::new(),
         };
         let band = ColumnBandFacts::new(&[facts]);
         let cols = explorer_columns(&profiles, &band, None);
