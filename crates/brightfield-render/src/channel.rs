@@ -1181,7 +1181,7 @@ impl ChannelMap {
                 cm.set_frame_anchor(anchor);
             }
         }
-        // `inset:` in pixels (read by BarRenderer, RectRenderer, CellRenderer).
+        // `inset:` in pixels; see `ChannelMap::inset` for its readers.
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("inset") {
             if let Some(inset) = spec_number(v) {
                 cm.set_inset(inset);
