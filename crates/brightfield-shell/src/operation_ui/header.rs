@@ -721,10 +721,10 @@ pub fn header_pass(
 }
 
 /// Resolve the screen rect for an in-place header field. On compact column
-/// headers the `Type` part is only the kind glyph (~12 pt) and `Missing` is
-/// only the amber dot (~5 pt), so those expand to span the header cell's
-/// content width and single-line field height instead of clipping the typed
-/// text and caret over the column name.
+/// headers the `Type` part is the kind glyph (~12 pt) and `Missing` is the
+/// amber dot (~5 pt), so those expand to span the header cell's content width
+/// and single-line field height instead of clipping the typed text and caret
+/// over the column name (`compact_cast_and_fill_fields_span_cell_width_not_glyph_or_dot`).
 fn in_place_field_rect(
     part: HeaderPart,
     part_at: Option<egui::Rect>,
