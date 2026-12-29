@@ -173,7 +173,7 @@ impl MeridianApp {
                 );
                 return false;
             }
-            self.drop_editor_buffer();
+            self.drop_evictable_editor_buffer();
         }
         self.notifications.dismiss(banner);
         true

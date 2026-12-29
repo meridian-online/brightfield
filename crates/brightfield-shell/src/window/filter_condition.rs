@@ -145,6 +145,7 @@ impl MeridianApp {
             text: read.text.clone()?,
             edited: saved != current,
             reads: read.reads,
+            refusal: self.step_sql_refusal(&read.step),
         })
     }
 
@@ -174,7 +175,14 @@ impl MeridianApp {
     /// else the step opens in `StepPane`, which does.
     pub(super) fn apply_condition_edit(&mut self, ctx: &egui::Context, edit: &ConditionEdit) {
         let step = edit.step.as_str();
-        let Some(saved) = self.step_sql_buffer(step).map(|b| b.saved.clone()) else {
+        if !self.step_writable(step) {
+            return;
+        }
+        let Some(saved) = self
+            .step_sql_buffer(step)
+            .filter(|b| b.writable)
+            .map(|b| b.saved.clone())
+        else {
             return;
         };
         let text = match &edit.text {

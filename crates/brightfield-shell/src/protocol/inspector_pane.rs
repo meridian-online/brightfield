@@ -234,8 +234,7 @@ impl Item<ProtocolDoc> for InspectorPane {
             }
         }
         if let Some(condition) = doc.filter_condition.clone() {
-            let refusal = doc.edit_step_refusal.as_deref();
-            if let Some(edit) = condition_ui(ui, condition, refusal, mode) {
+            if let Some(edit) = condition_ui(ui, condition, mode) {
                 doc.condition_edit = Some(edit);
                 cx.request_repaint();
             }
@@ -398,6 +397,10 @@ pub struct FilterCondition {
     pub edited: bool,
     /// Whether the text reads as one filter condition.
     pub reads: bool,
+    /// Why the step's SQL buffer is read-only (restricted, untrusted or
+    /// read-only Protocol, model-written step, or step inside a block), or
+    /// `None` when the condition may be edited here.
+    pub refusal: Option<String>,
 }
 
 /// What the condition field asked for on a frame.
@@ -416,16 +419,15 @@ pub fn condition_field_id(step: &str) -> egui::Id {
     egui::Id::new(("filter-condition", step))
 }
 
-/// **A saved filter's condition**, as a field where the Protocol may be
-/// written and as text with `refusal`, the reason, where it may not. An
-/// unsaved edit says how to save it and offers [`REVERT_CONDITION`].
+/// **A saved filter's condition**, as a field where its SQL buffer may be
+/// written and as text with its refusal reason where it may not. An unsaved
+/// edit says how to save it and offers [`REVERT_CONDITION`].
 fn condition_ui(
     ui: &mut egui::Ui,
     condition: FilterCondition,
-    refusal: Option<&str>,
     mode: Mode,
 ) -> Option<ConditionEdit> {
-    if let Some(refusal) = refusal {
+    if let Some(refusal) = condition.refusal.as_deref() {
         field(ui, mode, CONDITION_LABEL, &condition.text, refusal, true);
         return None;
     }
@@ -435,6 +437,7 @@ fn condition_ui(
         mut text,
         edited,
         reads,
+        refusal: _,
     } = condition;
     section_label(ui, mode, CONDITION_LABEL);
     let typed = egui::TextEdit::multiline(&mut text)

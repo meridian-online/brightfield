@@ -160,6 +160,8 @@ fn the_front_door_draws_no_ribbon() {
 #[test]
 fn clicking_a_stage_tab_shows_its_commands() {
     let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 820.0));
+    win.settle();
     assert_eq!(command(&win, "copy-chart-picture"), None);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
@@ -264,6 +266,8 @@ fn a_window_whose_layout_kept_the_ribbon_collapsed_opens_it_collapsed() {
 #[test]
 fn a_tab_of_a_collapsed_ribbon_opens_its_commands_as_a_dropdown_row() {
     let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 820.0));
+    win.settle();
     assert!(win.app.ribbon().collapsed);
     assert_eq!(command(&win, "copy-chart-picture"), None);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
@@ -373,6 +377,8 @@ fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
 #[test]
 fn choosing_a_command_from_the_dropdown_closes_it_and_runs_the_command() {
     let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 820.0));
+    win.settle();
     win.press("cmd-alt-c");
     assert!(win.app.ribbon().collapsed);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
@@ -420,6 +426,8 @@ fn a_tab_the_narrow_band_cuts_away_is_no_control_and_no_anchor() {
 #[test]
 fn clicking_a_command_performs_it() {
     let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 820.0));
+    win.settle();
     win.press("cmd-alt-c");
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     let copy = command(&win, "copy-chart-picture").expect("Publish lists Copy picture");
@@ -1296,5 +1304,70 @@ fn no_duplicate_encoding_or_column_list_controls_at_1440x900() {
             .iter()
             .any(|(r, text)| nav.contains(r.center()) && text.eq_ignore_ascii_case("OUTLINE")),
         "left navigator rail must not duplicate an OUTLINE column list"
+    );
+}
+
+#[test]
+fn clicking_a_dropdown_command_while_sliding_open_still_fires_it() {
+    let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 820.0));
+    win.app.set_reduce_motion_override(Some(false));
+    win.settle();
+    win.press("cmd-alt-c");
+    assert!(win.app.ribbon().collapsed);
+
+    // Open the collapsed Publish dropdown and click immediately while the
+    // popover is still within its 180 ms vertical reveal slide (so band.top()
+    // changes between pointer-down and pointer-up).
+    let tab_pt = tab(&win, RibbonPick::Stage(Stage::Publish)).center();
+    win.run(vec![
+        vec![egui::Event::PointerMoved(tab_pt)],
+        vec![
+            egui::Event::PointerMoved(tab_pt),
+            egui::Event::PointerButton {
+                pos: tab_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+        vec![
+            egui::Event::PointerMoved(tab_pt),
+            egui::Event::PointerButton {
+                pos: tab_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    ]);
+    assert!(win.app.ribbon().dropdown, "the click opened the dropdown");
+    let copy = command(&win, "copy-chart-picture").expect("Publish lists Copy picture");
+    win.applied.clear();
+    win.run(vec![
+        vec![egui::Event::PointerMoved(copy.center())],
+        vec![
+            egui::Event::PointerMoved(copy.center()),
+            egui::Event::PointerButton {
+                pos: copy.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+        vec![
+            egui::Event::PointerMoved(copy.center()),
+            egui::Event::PointerButton {
+                pos: copy.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    ]);
+    assert!(
+        win.applied.contains(&"copy-chart-picture"),
+        "mid-slide click dropped the command; applied {:?}",
+        win.applied
     );
 }

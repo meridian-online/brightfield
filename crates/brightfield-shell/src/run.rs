@@ -1442,7 +1442,7 @@ fn wait_child_unless_cancelled(mut command: Command, cancelled: &AtomicBool) -> 
 }
 
 /// Refusal log when `dir` cannot be run by this edition or is untrusted.
-fn refusal_for_run(dir: &Path) -> Option<String> {
+pub(crate) fn refusal_for_run(dir: &Path) -> Option<String> {
     let beyond = crate::beyond_edition::of_folder(dir, crate::edition::current());
     match &beyond {
         Some(beyond) => Some(format!(

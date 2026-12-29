@@ -760,3 +760,90 @@ fn assets_list_and_action_jobs_round_trip_install_inspect_and_remove() {
         OperatorPackStatus::NotDownloaded
     );
 }
+
+#[test]
+fn tests_run_preflights_packs_without_downloading_and_catches_removal_after_run() {
+    use brightfield_shell::protocol_tests::{TestOutcome, TestsRun};
+
+    let body = b"pack-preflight-test-payload".to_vec();
+    let server = LocalHttpServer::start(vec![("/pack.bin".to_string(), body.clone())]);
+    let catalogue = json!([single_file_pack(
+        server.url("/pack.bin"),
+        "demo-pack",
+        "rolling",
+        "2026-01",
+        "demo.bin",
+        &body,
+    )]);
+    let manifest = probe_manifest("demo-pack", "");
+    let ws = FixtureWorkspace::new(&catalogue, Some(&manifest));
+    std::fs::write(
+        ws.proto.join("tests.yaml"),
+        "- name: probe_smoke\n  risk: Probe step fails when pack is installed\n  checks:\n    - SELECT 1 WHERE 1 = 0\n",
+    )
+    .expect("write tests.yaml");
+
+    // 1. Before pack is installed: TestsRun refuses without touching HTTP.
+    let before = TestsRun::begin(&runner(), &ws.proto, None, || {}).wait();
+    assert!(
+        !before.succeeded,
+        "TestsRun must refuse when pack is missing"
+    );
+    assert_eq!(
+        server.requests(),
+        0,
+        "TestsRun must not let arc test download missing packs unseen"
+    );
+    let err = before
+        .error
+        .as_deref()
+        .expect("missing pack refusal must populate error");
+    assert!(
+        err.contains("Fixture demo-pack") || err.contains("demo-pack"),
+        "refusal should name the missing pack: {err}"
+    );
+
+    // 2. Install pack via AssetTransfer and run both `Run` (populates build/ cache) and `TestsRun`.
+    let mut transfer = AssetTransfer::pull(&runner(), "demo-pack", false, || {});
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while transfer.is_active() {
+        assert!(Instant::now() < deadline, "pull timed out");
+        let _ = transfer.poll();
+        thread::sleep(Duration::from_millis(10));
+    }
+    let pulls_after_install = server.requests();
+    assert!(pulls_after_install > 0, "AssetTransfer should fetch pack");
+
+    let run_done = Run::begin(&runner(), &ws.proto, || {}).wait();
+    assert!(
+        run_done.succeeded,
+        "Run should succeed with pack installed: {}",
+        run_done.log
+    );
+
+    let passed = TestsRun::begin(&runner(), &ws.proto, None, || {}).wait();
+    assert!(
+        passed.error.is_none() && passed.succeeded,
+        "TestsRun should succeed once pack is installed: error={:?} log={}",
+        passed.error,
+        passed.log
+    );
+    assert_eq!(passed.results.len(), 1);
+    assert_eq!(passed.results[0].outcome, TestOutcome::Passed);
+
+    // 3. Remove the pack AFTER a cached Protocol run exists in build/:
+    // TestsRun must still catch the missing pack and refuse with zero new HTTP requests.
+    let _ = run_asset_action(&runner(), &["remove", "demo-pack", "--json"], || {})
+        .wait()
+        .expect("remove pack");
+    let after_remove = TestsRun::begin(&runner(), &ws.proto, None, || {}).wait();
+    assert!(
+        !after_remove.succeeded && after_remove.error.is_some(),
+        "TestsRun must refuse after pack removal even when build/ has a prior run"
+    );
+    assert_eq!(
+        server.requests(),
+        pulls_after_install,
+        "TestsRun must not re-download removed pack unseen"
+    );
+}

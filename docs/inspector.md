@@ -144,12 +144,12 @@ Under a saved filter step's facts the Step section draws **Condition**, a field 
 - **While it does not read as a condition**, the grid keeps the rows of the last one that did, and the field says Save makes the step a SQL step or refuses it. A SQL step is what arc makes of a statement past what `filter-rows` covers, such as one with an `ORDER BY` typed after the condition. A statement DuckDB cannot parse is refused at Save in arc's words.
 - **Revert** puts the saved text back.
 - **Keys over the graph.** The graph's bare-key grammar is not fed while a field holds the keyboard, nor for the Esc that leaves one, so a letter typed here never moves the selection. The graph's own search field is the exception, since the grammar takes the Esc that leaves it.
-- **When it is text and not a field.** On a restricted, untrusted or read-only Protocol the condition is drawn as text with the reason **Edit step** gives.
+- **When it is text and not a field.** Whenever the step's SQL buffer is read-only (a restricted, untrusted or read-only Protocol, a step named like one a multi-file model writes, or a step inside a block), the condition is drawn as text with that buffer's reason and the canvas stays where it is.
 - **When it is not drawn.** The step is not a filter arc wrote, it is kept and not yet saved (its form or the foot row corrects it), or its SQL has been edited outside the condition, which leaves no single condition to show.
 
 A sort's order and the values of other generated steps are not edited here: the pinned arc reads only a filter back from SQL, so rewriting any other would turn it into a SQL step.
 
-`tests/filter_condition_edit.rs` covers both previews, the Columns tab, keys over the graph, Save, Revert and an untrusted Protocol.
+`tests/filter_condition_edit.rs` covers both previews, the Columns tab, keys over the graph, Save, Revert, an untrusted Protocol, a model-named filter in a multi-file Protocol, and a filter inside a block.
 
 ## A table's checks and measures
 

@@ -18,7 +18,7 @@ use super::{
 };
 
 /// The banner over rows from before the last run, kept for the unsaved edits they hold.
-const GRID_BEFORE_RUN: &str = "model-grid-before-run";
+pub(super) const GRID_BEFORE_RUN: &str = "model-grid-before-run";
 
 /// The most characters of a folder's name the toast that it opened shows.
 const OPENED_NAME_CHARS: usize = 40;
@@ -1112,7 +1112,11 @@ impl MeridianApp {
             };
             (self.protocol.doc.model.fold_state.clone(), known)
         });
-        self.adopt_boot(Boot::empty());
+        if same_dir {
+            self.keeping_same_protocol_tests_state(|window| window.adopt_boot(Boot::empty()));
+        } else {
+            self.adopt_boot(Boot::empty());
+        }
         let (known_stages, known_groups) = if let Some((fold_state, known)) = preserved {
             self.protocol.doc.model.fold_state = fold_state;
             known
@@ -1739,7 +1743,7 @@ impl MeridianApp {
                 if has_saved_chart {
                     boot.opening = super::OpeningSurface::AuthoredDashboard;
                 }
-                self.adopt_boot(boot);
+                self.keeping_same_protocol_tests_state(|window| window.adopt_boot(boot));
                 self.protocol.doc.model.fold_state = preserved_fold;
                 // The rows open in the grid, as the status band and the crumbs name them, with
                 // the generated chart a press of Chart away. A chart saved for them is what the
@@ -1974,10 +1978,11 @@ impl MeridianApp {
         let Some(step) = model.step_in_front.take() else {
             return;
         };
-        let before_run = model.grid_before_run;
+        let model_before_run = model.grid_before_run;
         let behind = model.grid_table.clone();
         let dir = model.doc.protocol.dir.clone();
         let moved = self.holds_a_moved_node();
+        let before_run = self.moved_rows_before_run().unwrap_or(model_before_run);
         let graph = &self.protocol.doc.model;
         let (table, held) = match &wanted {
             CanvasHolds::View { node, .. } if moved || graph.table() != Some(node) => (
@@ -2065,7 +2070,7 @@ impl MeridianApp {
                 );
                 return false;
             }
-            self.drop_editor_buffer();
+            self.drop_evictable_editor_buffer();
         }
         self.notifications.dismiss(banner);
         self.notifications
@@ -2084,7 +2089,9 @@ impl MeridianApp {
         });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
         let preserved_ref_undo = self.reference_joins.take_undo_for(&model.doc.protocol.dir);
-        self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
+        self.keeping_same_protocol_tests_state(|window| {
+            window.keeping_step_sql(|window| window.adopt_boot(Boot::empty()))
+        });
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
         self.charts.doc.ephemeral_grid_condition = None;

@@ -68,6 +68,9 @@ pub(super) struct Moved {
     /// Cache key in [`crate::table_session::TableSessions`] when the node opened via the step-table
     /// session cache rather than a sampled preview.
     session_key: Option<crate::column_profiles::ProfileKey>,
+    /// Whether a run of this Protocol landed since these rows were read without reading them
+    /// again (for instance because unsaved edits, a draft or a saved chart held the document).
+    pub(super) before_run: bool,
 }
 
 /// **The profiles of the held node's columns**: the moved-to node's, while the
@@ -726,7 +729,7 @@ impl MeridianApp {
                 return false;
             }
             if drop_editor {
-                self.drop_editor_buffer();
+                self.drop_evictable_editor_buffer();
             }
         }
         self.unsaved_kept();
@@ -1143,7 +1146,10 @@ impl MeridianApp {
             profiles,
             casts,
             session_key,
+            before_run: false,
         });
+        self.notifications
+            .dismiss(NotificationId::new(super::model_pane::GRID_BEFORE_RUN));
         self.wire_chart_columns();
         MoveAwayOutcome::Moved
     }
@@ -1178,6 +1184,8 @@ impl MeridianApp {
                 );
                 let page = model.default_held_chart();
                 model.set_held_chart(page);
+                self.notifications
+                    .dismiss(NotificationId::new(super::model_pane::GRID_BEFORE_RUN));
                 self.wire_chart_columns();
                 Ok(())
             }
@@ -1306,6 +1314,9 @@ impl MeridianApp {
         let Some(moved) = self.moved.as_mut() else {
             return;
         };
+        if reread {
+            moved.before_run = true;
+        }
         let model = &mut self.protocol.doc.model;
         // A fresh layout holds the opened table, read afresh.
         if model.table() == Some(&moved.opened_as) {
@@ -1411,6 +1422,12 @@ impl MeridianApp {
     /// one: its chart has no file of its own yet.
     pub(super) const fn holds_a_moved_node(&self) -> bool {
         self.moved.is_some()
+    }
+
+    /// Whether the moved-to node's rows predate the last landed run of this Protocol. `None`
+    /// while the window holds the table the file opened as.
+    pub(super) fn moved_rows_before_run(&self) -> Option<bool> {
+        self.moved.as_ref().map(|moved| moved.before_run)
     }
 
     /// Whether the window holds `node` as a full table from the Protocol's

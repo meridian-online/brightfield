@@ -214,6 +214,59 @@ impl WindowHarness {
         }
     }
 
+    fn click(&mut self, pos: egui::Pos2) {
+        for pressed in [true, false] {
+            self.time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                time: Some(self.time),
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = self.ctx.run_ui(input, |ui| {
+                self.app.draw(ui);
+            });
+        }
+        self.step();
+    }
+
+    fn wait_for_run(&mut self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while self.app.run_in_progress() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for Protocol run"
+            );
+            thread::sleep(Duration::from_millis(15));
+            self.step();
+        }
+        self.step();
+    }
+
+    fn wait_for_report_export(&mut self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while self.app.report_export_in_progress() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for report PDF export"
+            );
+            thread::sleep(Duration::from_millis(15));
+            self.step();
+        }
+        self.step();
+    }
+
     fn press_key(&mut self, key: egui::Key) {
         self.time += 0.016;
         let input = egui::RawInput {
@@ -659,4 +712,214 @@ fn launch_restore_of_hand_authored_protocol_opens_once_without_file_opened() {
     );
     app2.shutdown_telemetry();
     std::env::remove_var("BRIGHTFIELD_PROTOCOL_OFFLINE");
+}
+
+#[test]
+fn share_actions_emit_share_used_with_closed_properties_and_no_private_sentinels() {
+    let _guard = serial();
+    const SENTINEL_PROTO: &str = "secret_proto_s8";
+    const SENTINEL_FILE: &str = "secret_metrics_m4.csv";
+    const SENTINEL_COL: &str = "SECRET_COL_W3";
+    const SENTINEL_VAL: &str = "SECRET_VAL_P9";
+    const SENTINEL_REPORT: &str = "SECRET_REPORT_TITLE_R5";
+
+    let server = CaptureServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let proto_dir = dir.path().join(SENTINEL_PROTO);
+    std::fs::create_dir_all(proto_dir.join("data")).unwrap();
+    std::fs::create_dir_all(proto_dir.join("models")).unwrap();
+    std::fs::write(
+        proto_dir.join("data").join(SENTINEL_FILE),
+        format!("{SENTINEL_COL},amount\n{SENTINEL_VAL},42\nother,18\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("models/01_metrics.sql"),
+        format!(
+            "CREATE OR REPLACE TABLE metrics AS SELECT * FROM read_csv('data/{SENTINEL_FILE}');\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("report.md"),
+        format!("# {SENTINEL_REPORT}\n\nSummary body.\n"),
+    )
+    .unwrap();
+    let manifest = proto_dir.join("arcform.yaml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "name: \"{SENTINEL_PROTO}\"\nengine: duckdb\nsteps:\n  - name: metrics\n    sql: models/01_metrics.sql\n"
+        ),
+    )
+    .unwrap();
+    brightfield_shell::trust::Store::current()
+        .trust(&proto_dir)
+        .expect("trust fixture protocol");
+
+    let cfg_dir = dir.path().join("cfg");
+    let t = telemetry_for(&cfg_dir, server.url());
+    t.opt_in().unwrap();
+    let mut win = WindowHarness::new(t, dir.path());
+    let exports_dir = dir.path().join("exports");
+
+    win.queue.push(OpenRequest::Path(manifest));
+    win.step();
+    assert!(
+        !win.app.front_door_is_live(),
+        "fixture Protocol should have opened"
+    );
+
+    // Focus the `metrics` step row in the spine so table export targets it.
+    let metrics_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|row| row.label == "metrics")
+        .expect("metrics step row drew in spine")
+        .rect;
+    win.click(metrics_row.center());
+
+    // Refused table export before a run must not emit share_used.
+    win.queue.ask_verb("save-rows-csv");
+    win.step();
+    win.app.telemetry().flush();
+    assert!(
+        !server
+            .events()
+            .iter()
+            .any(|e| e["event"].as_str() == Some("share_used")),
+        "refused save-rows-csv before a run must not emit share_used"
+    );
+
+    // Run the Protocol so all three Share/export paths succeed.
+    win.queue.ask_verb("run-protocol");
+    win.step();
+    win.wait_for_run();
+
+    // 1. Export table rows as CSV.
+    if win
+        .app
+        .node_in_focus()
+        .as_ref()
+        .and_then(|f| f.table())
+        .is_none()
+    {
+        let metrics_row = win
+            .app
+            .spine_rows()
+            .iter()
+            .find(|row| row.label == "metrics")
+            .expect("metrics step row drew in spine")
+            .rect;
+        win.click(metrics_row.center());
+    }
+    win.queue.ask_verb("show-grid");
+    win.step();
+    win.queue.ask_verb("save-rows-csv");
+    win.step();
+    assert!(
+        exports_dir.join("metrics.csv").is_file(),
+        "expected save-rows-csv to write metrics.csv"
+    );
+
+    // 2. Save a Protocol archive (.zip) via the Share dialog.
+    win.queue.ask_verb("share-protocol");
+    win.step();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("share-protocol"),
+        "share-protocol should open the Share dialog"
+    );
+    let drawn = win
+        .app
+        .share_dialog_drawn()
+        .expect("share dialog drew")
+        .clone();
+    assert_eq!(
+        drawn.save_unavailable, None,
+        "Save should be available on a fresh Protocol"
+    );
+    let save_rect = drawn.save_rect.expect("Save button drew");
+    win.click(save_rect.center());
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "saving closes the Share dialog"
+    );
+    assert!(
+        exports_dir.join(format!("{SENTINEL_PROTO}.zip")).is_file(),
+        "expected share-protocol to write the .zip archive"
+    );
+
+    // 3. Export the bound report as PDF.
+    win.queue.ask_verb("export-report-pdf");
+    win.step();
+    win.wait_for_report_export();
+    let pdf = std::fs::read(exports_dir.join("report.pdf"))
+        .expect("expected export-report-pdf to write report.pdf");
+    assert!(pdf.starts_with(b"%PDF"), "expected %PDF header");
+
+    win.app.telemetry().flush();
+
+    let captured = server.events();
+    let share_events: Vec<(&str, &str)> = captured
+        .iter()
+        .filter(|e| e["event"].as_str() == Some("share_used"))
+        .map(|e| {
+            (
+                e["properties"]["action"].as_str().unwrap_or("<missing>"),
+                e["properties"]["format"].as_str().unwrap_or("<missing>"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        share_events,
+        vec![
+            ("table_export", "csv"),
+            ("protocol_archive", "zip"),
+            ("pdf_report", "pdf"),
+        ],
+        "expected share_used events for table export, Protocol archive, and PDF report; got {captured:#?}"
+    );
+
+    // Every property key on every share_used event must be allowlisted.
+    for ev in captured
+        .iter()
+        .filter(|e| e["event"].as_str() == Some("share_used"))
+    {
+        let props = ev["properties"].as_object().expect("properties object");
+        for key in props.keys() {
+            assert!(
+                brightfield_shell::telemetry::events::COMMON_PROPERTY_KEYS.contains(&key.as_str())
+                    || brightfield_shell::telemetry::events::EVENT_PROPERTY_KEYS
+                        .contains(&key.as_str()),
+                "unlisted property key {key:?} on share_used: {ev:#?}"
+            );
+        }
+    }
+
+    // Zero private sentinels may appear in any captured HTTP body or telemetry.log.
+    let log_text = std::fs::read_to_string(win.app.telemetry().log_path().unwrap()).unwrap();
+    let all_payloads: Vec<String> = server
+        .bodies()
+        .into_iter()
+        .chain(std::iter::once(log_text))
+        .collect();
+    for sentinel in [
+        SENTINEL_PROTO,
+        SENTINEL_FILE,
+        SENTINEL_COL,
+        SENTINEL_VAL,
+        SENTINEL_REPORT,
+    ] {
+        for payload in &all_payloads {
+            assert!(
+                !payload.contains(sentinel),
+                "private sentinel {sentinel:?} leaked into telemetry payload:\n{payload}"
+            );
+        }
+    }
+
+    win.app.shutdown_telemetry();
 }

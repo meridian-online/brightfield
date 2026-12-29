@@ -663,6 +663,13 @@ impl MeridianApp {
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
+        if written.is_ok() {
+            self.telemetry
+                .record(crate::telemetry::events::UsageEvent::ShareUsed {
+                    action: crate::telemetry::events::ShareAction::TableExport,
+                    format: crate::telemetry::events::ShareFormat::from_data_format(format),
+                });
+        }
         self.toasts.push(match written {
             Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
             Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
@@ -1030,6 +1037,11 @@ impl MeridianApp {
         }
         match outcome {
             ReportExportOutcome::Written { target_path } => {
+                self.telemetry
+                    .record(crate::telemetry::events::UsageEvent::ShareUsed {
+                        action: crate::telemetry::events::ShareAction::PdfReport,
+                        format: crate::telemetry::events::ShareFormat::Pdf,
+                    });
                 let name = path_file_name(&target_path);
                 self.toasts
                     .push(Toast::new(Severity::Success, format!("Exported {name}")));

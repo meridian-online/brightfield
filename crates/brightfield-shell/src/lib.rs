@@ -245,6 +245,7 @@ pub mod preview_writes;
 pub mod protocol;
 pub mod protocol_archive;
 pub mod protocol_panels;
+pub mod protocol_tests;
 pub mod protocols_dir;
 pub mod ranked_bars;
 pub mod receipt;

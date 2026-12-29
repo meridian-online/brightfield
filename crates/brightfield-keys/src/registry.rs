@@ -503,6 +503,8 @@ const NEEDS_SAVE_ROWS_EXCEL: &[Requirement] = &[
 ];
 const NEEDS_EXPORT_REPORT_PDF: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::ReportToExport))];
+const NEEDS_RUN_TESTS: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ProtocolTests))];
 const NEEDS_STEP_BACK: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::ExploratoryMove))];
 
@@ -1026,6 +1028,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Run the Protocol",
             scores: Some(Scores { frequency: 3, mnemonic: 3, convention: 5, motor_note: "cmd-enter = run (notebook cells, SQL consoles); cmd-r is taken by reload-spec" }),
+        },
+        VerbEntry {
+            longname: "run-protocol-tests",
+            label: "Run tests",
+            needs: NEEDS_RUN_TESTS,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Run the Protocol's tests in tests.yaml against their fixtures",
+            scores: None,
         },
         // The picture: the chart under the pointer handed over as a PNG, on the
         // clipboard or in a file. It writes nothing of the Protocol, so View.
@@ -2550,6 +2565,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Open the console on the problems of the last run: each failed step and why",
             scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 5, motor_note: "cmd-shift-m is Problems in VS Code (workbench.actions.view.problems)" }),
         },
+        VerbEntry {
+            longname: "open-protocol-tests",
+            label: "Tests",
+            needs: &[A_PROTOCOL],
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console on the Protocol's tests",
+            scores: None,
+        },
         // The dev-flagged design gallery tab, on the same terms as the pane
         // toggles above: a centre tab must name its show/hide verb (the
         // item-registry audit enforces it) and the shell may not invent one.
@@ -3359,6 +3387,7 @@ mod tests {
             "rename-protocol",
             "untrust-protocol",
             "run-protocol",
+            "run-protocol-tests",
             "copy-chart-picture",
             "export-chart-picture",
             "share",
@@ -3469,6 +3498,7 @@ mod tests {
             "open-protocol-versions",
             "open-run-log",
             "open-run-quality",
+            "open-protocol-tests",
             "toggle-gallery",
             "cycle-model-view",
             "show-model-diagram",
@@ -4167,8 +4197,8 @@ mod tests {
             // Sentence case: after the first word, a capital opens a name
             // (Protocol, Brightfield, Ossie, Excel, Splink, CSV, JSON, Parquet, PDF, XML,
             // HTML, RSS, Atom, YAML, US, a Google Sheet / Google Sheets, OpenDocument,
-            // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R, Surprise, YDF,
-            // SVM) and no other word.
+            // Data Package, SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R,
+            // Surprise, YDF, SVM) and no other word.
             for word in v.label.split(' ').skip(1) {
                 let word = word.trim_end_matches(',');
                 assert!(
@@ -4193,6 +4223,8 @@ mod tests {
                             "Sheet",
                             "Sheets",
                             "OpenDocument",
+                            "Data",
+                            "Package",
                             "SAS",
                             "SPSS",
                             "Stata",

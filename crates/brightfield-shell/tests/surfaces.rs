@@ -978,7 +978,99 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         protocol: true,
         prepare: Some(ask_for_two_secrets),
     },
+    OverlayCase {
+        what: "the file destination sheet over the chart",
+        area: "bf-overlay-destination",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: false,
+        prepare: Some(open_file_destination_sheet),
+    },
+    OverlayCase {
+        what: "the file destination sheet over the protocol graph",
+        area: "bf-overlay-destination",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: true,
+        prepare: Some(open_file_destination_sheet),
+    },
+    OverlayCase {
+        what: "the reference dataset download confirmation sheet over the chart",
+        area: "bf-overlay-reference-join-confirm",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: false,
+        prepare: Some(open_reference_join_confirm_sheet),
+    },
+    OverlayCase {
+        what: "the reference dataset download confirmation sheet over the protocol graph",
+        area: "bf-overlay-reference-join-confirm",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: true,
+        prepare: Some(open_reference_join_confirm_sheet),
+    },
 ];
+
+/// Open the Destination sheet over a CSV export step, with no operation behind
+/// it: the sheet is drawn from its own state on the Local layer.
+fn open_file_destination_sheet(app: &mut MeridianApp) {
+    use brightfield_shell::destination_picker::DestinationOptions;
+    app.show_destination_sheet(
+        DestinationOptions {
+            default_ext: "csv",
+            allow_directory: false,
+            allow_remote: true,
+            inside_only: false,
+        },
+        "orders",
+        false,
+    );
+}
+
+/// Open the reference-dataset download confirmation sheet over a synthetic
+/// dataset above the 100 MB threshold, with no download or cache check behind
+/// it: the sheet is drawn from its own state.
+fn open_reference_join_confirm_sheet(app: &mut MeridianApp) {
+    use brightfield_shell::reference_joins::{
+        MatchGrade, MatchVerification, NormalisationRule, ReferenceJoinRequest,
+        ReferenceSuggestion, LARGE_REFERENCE_THRESHOLD_BYTES,
+    };
+    let request = ReferenceJoinRequest {
+        suggestion: ReferenceSuggestion {
+            source_table: "customers".to_string(),
+            source_column: "postcode".to_string(),
+            dataset_id: "meridian/gb-postcodes".to_string(),
+            dataset_title: "GB Postcodes".to_string(),
+            dataset_url: "https://example.invalid/gb-postcodes.parquet".to_string(),
+            dataset_sha256: "0".repeat(64),
+            target_table_name: "gb_postcodes".to_string(),
+            target_key_column: "postcode".to_string(),
+            normalisation: NormalisationRule::GbPostcode,
+            coarsened: false,
+            tidying_note: None,
+            sample_distinct: 100,
+            matched_distinct: 95,
+            overlap: 0.95,
+            grade: MatchGrade::Likely,
+            verification: MatchVerification::IndexBloom,
+            enrichment_columns: vec!["region".to_string(), "country".to_string()],
+            licence_spdx: "OGL-UK-3.0".to_string(),
+            licence_title: "Open Government Licence v3.0".to_string(),
+            attribution: "Contains OS data".to_string(),
+            download_bytes: LARGE_REFERENCE_THRESHOLD_BYTES + 20 * 1024 * 1024,
+            bundled: false,
+            cached_locally: false,
+            has_geometry: false,
+        },
+        source_columns: vec!["postcode".to_string()],
+    };
+    app.show_reference_join_confirm_sheet(PathBuf::from("/surfaces/protocol"), request);
+}
 
 /// Open Secrets for this run over a Protocol that needs two secrets nothing
 /// supplies, with no run behind it: the sheet is drawn from its own state.

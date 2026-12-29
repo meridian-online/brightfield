@@ -142,6 +142,7 @@ impl MeridianApp {
                 | SaveReport::NoFile,
             ) => {
                 self.notifications.dismiss(banner);
+                self.protocol.doc.tests.reload_file();
                 return true;
             }
             Some(SaveReport::ConflictArmed) => format!(
