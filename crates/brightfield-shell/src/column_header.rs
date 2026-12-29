@@ -159,14 +159,9 @@ const VALIDITY_ROW: f32 = 12.0;
 /// rather than a bar chart, so it reads as one line at any cell width.
 const VALIDITY_BAND: f32 = 3.0;
 
-/// The row carrying the type: the finetype leaf and the storage type at the
-/// full density, the leaf's catalogue title at the compact one.
-///
-/// The compact density gives the title a row of its own rather than the room
-/// left beside the name: a dashboard's grid pane draws its columns near their
-/// floor, where a title that had to fit beside the name gave way in nearly
-/// every column and left the icon naming the type alone. A taller band is the
-/// price of naming the type in every column.
+/// The row carrying the type at the full density: the finetype leaf and the
+/// storage type. At the compact density, the catalogue title and storage type
+/// move to the hover tooltip rather than taking a row of their own.
 const TYPES_ROW: f32 = 13.0;
 
 /// The row the bar distribution is drawn in at the compact density.
@@ -600,7 +595,9 @@ pub struct BandParts {
     /// The column's type: its leaf and storage type, else its title, else its
     /// glyph. `None` for a column that drew no such thing.
     pub kind: Option<egui::Rect>,
-    /// The validity band with its share of valid values.
+    /// The validity band with its share of valid values at the full density, or
+    /// the amber missing/invalid dot at the compact density (`egui::Rect::NOTHING`
+    /// when a compact column has neither missing nor invalid values).
     pub missing: egui::Rect,
 }
 
@@ -657,10 +654,11 @@ pub struct ColumnBandDrawn {
     /// The density this cell drew at.
     pub density: GridDensity,
     /// The catalogue title naming the column's type, at the compact density,
-    /// when the catalogue had one. Drawn on a row of its own under the
-    /// validity band, elided when the column is narrower than it.
+    /// when the catalogue had one. Carried on [`Self::hover_text`] rather than
+    /// painted on a row of its own, so [`Self::title_rect`] stays `None`.
     pub title: Option<String>,
-    /// Where [`Self::title`] was painted.
+    /// Where [`Self::title`] was painted, if it was drawn in its own row
+    /// (`None` at the compact density, where [`Self::hover_text`] carries it).
     pub title_rect: Option<egui::Rect>,
     /// Legacy field kept empty because the catalogue icon is now drawn as the
     /// leading [`Self::glyph`] rather than separately before [`Self::title`].
@@ -716,13 +714,14 @@ pub struct ColumnBandDrawn {
     /// question instead: is the leaf's own string among the text painted at
     /// its own end of the row, independent of what the other end drew.
     pub type_rects: Option<(egui::Rect, egui::Rect)>,
-    /// One rect per bar of the distribution, at the full density: the distinct
-    /// count of them where that is at most
-    /// [`VALUE_BAR_LIMIT`](brightfield_engine::profile::VALUE_BAR_LIMIT), and
-    /// [`DISPLAY_BINS`](brightfield_engine::profile::DISPLAY_BINS) otherwise. A
-    /// bin holding no row is a zero-height rect and is still here, so the count
-    /// is the shape of the distribution rather than a count of what happened
-    /// to be non-empty.
+    /// One rect per bar of the distribution, at both the compact and full
+    /// densities: for numeric columns, the distinct count where that is at most
+    /// [`VALUE_BAR_LIMIT`](brightfield_engine::profile::VALUE_BAR_LIMIT) and
+    /// [`DISPLAY_BINS`](brightfield_engine::profile::DISPLAY_BINS) otherwise;
+    /// for temporal columns, one rect per temporal distribution bin. A bin
+    /// holding no row is a zero-height rect and is still here, so the count is
+    /// the shape of the distribution rather than a count of what happened to be
+    /// non-empty.
     pub bars: Vec<egui::Rect>,
     /// The statistics rows, at the full density.
     pub stats: Option<BandStats>,
@@ -736,17 +735,16 @@ pub struct ColumnBandDrawn {
     /// is what notices — the distinct row was that block, and nothing could
     /// have failed for it.
     pub stacked: f32,
-    /// The distinct count, at the compact density's own row. `None` for a
-    /// column with no moments, and `None` at the full density too, whose
-    /// [`Self::stats`] carries the same number on its own `distinct` field
-    /// instead.
+    /// The distinct count carried by the compact density's summary row for a
+    /// column without a min..max range (categorical, text, boolean, or constant
+    /// columns). `None` when the range row is drawn, and `None` at the full
+    /// density too, whose [`Self::stats`] carries the same number on its own
+    /// `distinct` field instead.
     pub distinct: Option<u64>,
     /// The text [`Self::distinct`] was painted as.
     pub distinct_text: Option<String>,
-    /// Where [`Self::distinct_text`] was painted — the compact density's own
-    /// row, below the range and never over the rug, which
-    /// `the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug`
-    /// holds. `None` under the same conditions as [`Self::distinct`].
+    /// Where [`Self::distinct_text`] was painted in the compact density's
+    /// summary row. `None` under the same conditions as [`Self::distinct`].
     pub distinct_rect: Option<egui::Rect>,
 }
 

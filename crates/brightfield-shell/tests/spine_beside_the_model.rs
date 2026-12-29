@@ -1399,15 +1399,15 @@ fn close_key(win: &mut Window) {
 }
 
 fn the_model_pane_is_an_open_place_above_its_spine(win: &Window) {
-    assert_eq!(place_labels(win), ["Protocol \u{b7} Model"]);
+    assert!(
+        place_labels(win).is_empty(),
+        "a lone open place stays hidden until a second place opens: {:?}",
+        place_labels(win)
+    );
     assert_eq!(
         win.app.open_model_places().map(|p| p.places().to_vec()),
         Some(vec![brightfield_shell::spine::ModelPlace::Model])
     );
-    // The places stand above the spine, which is drawn below them.
-    let tab = win.app.places_drawn()[0].rect;
-    let model = win.drawn_row(MODEL_STEP);
-    assert!(tab.bottom() <= model.rect.top(), "{tab:?} over {model:?}");
 }
 
 #[test]
@@ -1420,6 +1420,10 @@ fn a_tables_rows_opened_from_the_model_are_a_place_and_its_tab_goes_back() {
         place_labels(&win),
         ["Protocol \u{b7} Model", "customers \u{b7} Grid"]
     );
+    // With two places open, the places strip stands above the spine.
+    let tab = win.app.places_drawn()[0].rect;
+    let model = win.drawn_row(MODEL_STEP);
+    assert!(tab.bottom() <= model.rect.top(), "{tab:?} over {model:?}");
     assert!(win.app.places_drawn()[1].current);
     click_place(&mut win, 0);
     assert!(
@@ -1452,11 +1456,23 @@ fn closing_the_rows_place_goes_back_to_the_model_and_the_model_stays() {
         !win.app.is_model_behind_grid(),
         "⌘W left the rows on the canvas"
     );
-    assert_eq!(place_labels(&win), ["Protocol \u{b7} Model"]);
+    assert!(
+        place_labels(&win).is_empty(),
+        "closing down to one place hides the places strip: {:?}",
+        place_labels(&win)
+    );
+    assert_eq!(
+        win.app.open_model_places().map(|p| p.places().to_vec()),
+        Some(vec![brightfield_shell::spine::ModelPlace::Model])
+    );
     // The last place is never closed: the model stays on the canvas.
     close_key(&mut win);
     assert!(win.app.model_pane().is_some() && !win.app.is_model_behind_grid());
-    assert_eq!(place_labels(&win), ["Protocol \u{b7} Model"]);
+    assert!(place_labels(&win).is_empty());
+    assert_eq!(
+        win.app.open_model_places().map(|p| p.places().to_vec()),
+        Some(vec![brightfield_shell::spine::ModelPlace::Model])
+    );
 }
 
 #[test]

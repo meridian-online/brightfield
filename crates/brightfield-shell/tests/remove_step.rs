@@ -1270,9 +1270,11 @@ fn another_arc_edit_meanwhile_is_not_put_back_when_the_history_is_full() {
 #[test]
 fn a_long_list_of_places_scrolls_in_its_share_of_the_pane() {
     let mut win = Window::opened("remove_places");
-    // Where the list starts, read while it is short and not scrolled.
+    // Open a second place so the places list draws, then read its top while
+    // the list is short and unscrolled.
+    win.saved_statement(&format!("select * from {} limit 1", win.name));
     let top = win.app.places_drawn()[0].rect.top();
-    for n in 1..=16 {
+    for n in 2..=16 {
         win.saved_statement(&format!("select * from {} limit {n}", win.name));
     }
     let drawn = win.app.places_drawn().to_vec();

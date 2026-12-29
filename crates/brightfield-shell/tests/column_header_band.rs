@@ -643,7 +643,7 @@ fn the_compact_bands_own_row_states_the_distinct_count() {
 /// **The compact band's range row is stacked below its distribution bars,
 /// never painted over them.**
 #[test]
-fn the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug() {
+fn the_compact_bands_range_row_draws_below_the_bars() {
     let win = Live::open();
     let drawn = win.drawn();
     let cell = drawn
