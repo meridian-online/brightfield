@@ -685,7 +685,8 @@ pub struct ColumnBandDrawn {
     /// The count at its trailing end.
     pub count_text: String,
     /// Amber dot painted in the compact header when the column has missing or
-    /// invalid values (`None` when all values are valid or at full density).
+    /// invalid values (`None` when neither count is positive or at full
+    /// density).
     pub missing_mark: Option<egui::Rect>,
     /// Hover tooltip text carrying the column's FineType label/title, storage
     /// type, valid share, and distinct count.
@@ -927,23 +928,6 @@ pub fn validity_segments(
 // The paint.
 // ---------------------------------------------------------------------------
 
-/// How wide one cell's band content wants to be, before the density's floor
-/// and the cells beneath it are considered.
-///
-/// The header's own claim on the column's width: the glyph and the name on one
-/// row, at the full density the leaf and the storage type on another, and at
-/// the compact density the catalogue title (up to `RANGE_CLAIM_MAX`, past
-/// which it elides) and the distinct count, each on a row of its own.
-///
-/// **A row that can be wider than the name has to be in this sum**, or the
-/// column is sized for a header it does not have —
-/// `the_width_a_column_claims_covers_its_distinct_row` is what holds that for
-/// the row it was missing. The distinct row was not in it:
-/// `1,234,567 distinct` lays out at 97 points against the 80 of content a
-/// column at the compact floor has, so a seven-figure count ran into the
-/// column beside it. It is the row here with no way to give way — the
-/// two-ended rows elide through [`text_ink::row_ends`] when the column is
-/// narrow, and a lone left-aligned label just keeps going.
 /// Hover tooltip for a column header: FineType title and label (when known),
 /// storage type, share of valid values (with missing and invalid counts when
 /// non-zero), and distinct count.
@@ -988,6 +972,23 @@ pub fn header_tooltip(facts: &ColumnFacts) -> String {
     format!("{}\n{type_line}\n{detail}", facts.column)
 }
 
+/// How wide one cell's band content wants to be, before the density's floor
+/// and the cells beneath it are considered.
+///
+/// The header's own claim on the column's width: the glyph and the name on one
+/// row (plus the amber missing-value dot at the compact density when missing or
+/// invalid values are present), and at the full density the leaf, storage type,
+/// and distinct count.
+///
+/// **A row that can be wider than the name has to be in this sum**, or the
+/// column is sized for a header it does not have —
+/// `the_width_a_column_claims_covers_its_distinct_row` is what holds that for
+/// the row it was missing. The distinct row was not in it:
+/// `1,234,567 distinct` lays out at 97 points against the 80 of content a
+/// column at the compact floor has, so a seven-figure count ran into the
+/// column beside it. It is the row here with no way to give way — the
+/// two-ended rows elide through [`text_ink::row_ends`] when the column is
+/// narrow, and a lone left-aligned label just keeps going.
 #[must_use]
 pub fn band_content_width(
     painter: &egui::Painter,
