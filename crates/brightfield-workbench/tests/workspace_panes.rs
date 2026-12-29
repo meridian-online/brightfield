@@ -950,7 +950,7 @@ fn settled() -> (egui::Context, Workspace, Doc, ItemMap<Doc>) {
 /// on the rule's own foot, so a bar drawn under the wrong tab or off the strip
 /// does not pass for one drawn right. Boxes are looked for in the tab bar's
 /// band alone, and across the strip alone: the pane beside the strip draws a
-/// header band at the same height, rounded at its head as its sheet is.
+/// header band beside it, rounded at its head as its sheet is.
 ///
 /// Watched failing: delete the `if state.active` bar in `PaneChrome::tab_ui` and
 /// no bar is found; delete `top_bar_right_ui` and no rule is; put the old
@@ -1017,17 +1017,21 @@ fn a_panes_tabs_are_line_tabs_the_open_one_over_a_bar_with_no_box_and_no_outline
         "a rect with an outline or a corner was drawn in the tab bar: {boxed:?}"
     );
     // The pane beside the strip is what the strip's span leaves out, and it
-    // does draw a cornered rect there: its header band. Without one the span
-    // test above could be passing by reading no rect at all.
+    // does draw a cornered rect there: its header band (`chrome::header_band_height()`
+    // tall, starting at the strip's top). Without one the span test above could
+    // be passing by reading no rect at all.
+    let header_bottom =
+        bar.bottom() + (chrome::header_band_height() - meridian_design::spacing::ROW_GRID).max(0.0);
     assert!(
         shapes.iter().any(|shape| matches!(
             shape,
             egui::Shape::Rect(r)
-                if r.rect.bottom() <= bar.bottom() + 0.01
+                if r.rect.top() < bar.bottom()
+                    && r.rect.bottom() <= header_bottom + 0.5
                     && r.rect.left() >= rule.right() - 0.01
                     && r.corner_radius != egui::CornerRadius::ZERO
         )),
-        "the pane beside the strip drew no header band at the strip's height"
+        "the pane beside the strip drew no header band beside the strip"
     );
 }
 
