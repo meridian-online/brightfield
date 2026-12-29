@@ -485,6 +485,7 @@ fn infer_symbol_scale(entries: &[(&RecordBatch, &ChannelMap)], ink: ChartInk) ->
     }
 
     let filled = filled.unwrap_or(false);
+    let anchored_to_data = written_domain.is_none();
     let categories = if let Some(domain) = written_domain {
         domain
     } else {
@@ -512,6 +513,7 @@ fn infer_symbol_scale(entries: &[(&RecordBatch, &ChannelMap)], ink: ChartInk) ->
         categories,
         range,
         filled,
+        anchored_to_data,
     })
 }
 

@@ -3632,6 +3632,9 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
                 {
                     false
                 }
+                Some(ValueOrParamRef::Value(SpecValue::String(s))) if *key == "symbol" => {
+                    crate::transform::names_a_column(key, s)
+                }
                 Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                     s.trim().parse::<f64>().is_err()
                 }
@@ -7262,7 +7265,7 @@ plot:
                 "who",
             ),
             (
-                "- { mark: dot, data: { from: t }, x: { sql: \"upper(a)\" }, y: { avg: b }, symbol: kind }\n",
+                "- { mark: dot, data: { from: t }, x: { sql: \"upper(a)\" }, y: { avg: b }, symbol: triangle }\n",
                 "symbol",
             ),
             (
@@ -7291,6 +7294,13 @@ plot:
                 .collect();
             assert_eq!(missing.len(), 1, "{mark}: {warnings:?}");
         }
+        // A grouped dot with a data-bound `symbol` keeps and picks that column.
+        let (kept, kept_warnings) = picks(
+            "- { mark: dot, data: { from: t }, x: { sql: \"upper(a)\" }, y: { avg: b }, symbol: kind }\n\
+             - { select: toggle, channels: [symbol], as: $sel }\n",
+        );
+        assert_eq!(kept.len(), 1, "expected dot symbol pick: {kept_warnings:?}");
+        assert_eq!(kept[0].1.fields[0].column, "kind");
         // An earlier ungrouped mark carrying the channel is still picked.
         let (found, warnings) = picks(
             "- { mark: dot, data: { from: t }, x: v, y: v, channels: { who: author } }\n\

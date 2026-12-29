@@ -439,6 +439,25 @@ impl MarkRenderer for TextRenderer {
 }
 
 impl MarkRenderer for TextAxisRenderer {
+    fn augment_scales(
+        &self,
+        scales: &mut ScaleSet,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        match self.axis {
+            TextAxis::X => {
+                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::X, x_range);
+            }
+            TextAxis::Y => {
+                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range);
+            }
+            TextAxis::Xy => {}
+        }
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -1163,5 +1182,45 @@ mod tests {
             plain_scene.encoding().resources.glyph_runs[0].transform,
             styled_scene.encoding().resources.glyph_runs[0].transform
         );
+    }
+
+    #[test]
+    fn text_x_interval_widens_axis_domain_and_leaves_xy_untouched() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+            ("label", Arc::new(StringArray::from(vec!["a", "b"]))),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Text, "label".into());
+        cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales_x = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_x.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::TextAxisRenderer {
+            axis: super::TextAxis::X,
+        }
+        .augment_scales(&mut scales_x, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        let placed = super::placed_labels_for(super::TextAxis::X, &batch, &cm, &scales_x)
+            .expect("textX placed");
+        assert!(placed.iter().all(|item| (10.0..=110.0).contains(&item.x)));
+
+        let mut scales_xy = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        super::TextAxisRenderer {
+            axis: super::TextAxis::Xy,
+        }
+        .augment_scales(&mut scales_xy, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_max(), Some(3.8));
     }
 }

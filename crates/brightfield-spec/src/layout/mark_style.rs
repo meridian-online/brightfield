@@ -368,7 +368,9 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         _ => String::new(),
     };
     Some(match key {
-        "fillOpacity" | "strokeOpacity" | "strokeWidth" => NumberOrColumn::read(value).is_some(),
+        "fillOpacity" | "strokeOpacity" => NumberOrColumn::read(value).is_some(),
+        "strokeWidth" => NumberOrColumn::read(value)
+            .is_some_and(|read| !matches!(read, NumberOrColumn::Number(n) if n < 0.0)),
         "strokeLinecap" => line_cap(&word()).is_some(),
         "strokeLinejoin" => line_join(&word()).is_some(),
         "strokeMiterlimit" => number(value).is_some_and(|limit| limit >= 1.0),

@@ -952,6 +952,43 @@ fn sqrt_radius_scale_is_refused_under_sampling() {
     );
 }
 
+#[test]
+fn symbol_scale_is_refused_under_sampling_unless_domain_is_written() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("species", DataType::Utf8, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![1.0, 2.0])),
+            Arc::new(Float64Array::from(vec![3.0, 4.0])),
+            Arc::new(StringArray::from(vec!["adelie", "gentoo"])),
+        ],
+    )
+    .unwrap();
+    let inferred_cm = parse_first_mark_cm(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    symbol: species\n",
+    );
+    let inferred_scales = infer_scales(&batch, &inferred_cm, X_RANGE, Y_RANGE);
+    assert_eq!(
+        unrestorable_under_sampling(&inferred_scales, &UnsampledDomains::default()),
+        vec![(Channel::Symbol, Unrestorable::SymbolAnchor)],
+        "a sampled dot plot with inferred symbol categories must be refused"
+    );
+
+    let explicit_cm = parse_first_mark_cm(
+        "symbolDomain: [adelie, chinstrap, gentoo]\n\
+         plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    symbol: species\n",
+    );
+    let explicit_scales = infer_scales(&batch, &explicit_cm, X_RANGE, Y_RANGE);
+    assert!(
+        unrestorable_under_sampling(&explicit_scales, &UnsampledDomains::default()).is_empty(),
+        "a dot plot with explicit symbolDomain stays sampleable"
+    );
+}
+
 /// The outline of each row `kind` draws, which is what it paints.
 fn shapes(kind: MarkKind, batch: &RecordBatch, cm: &ChannelMap) -> Vec<BezPath> {
     let scales = infer_scales(batch, cm, X_RANGE, Y_RANGE);

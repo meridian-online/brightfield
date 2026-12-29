@@ -207,6 +207,38 @@ pub fn row_points_for(
         },
         None => None,
     };
+    let dot_axis = match kind {
+        MarkKind::DotX => Some((DotAxis::X, false)),
+        MarkKind::DotY => Some((DotAxis::Y, false)),
+        MarkKind::Dot => Some((DotAxis::Xy, false)),
+        MarkKind::Circle => Some((DotAxis::Xy, true)),
+        _ => None,
+    };
+    if let Some((axis, circle_only)) = dot_axis {
+        // Oriented (`dotX`/`dotY`), frame-anchored, literal-positioned, or
+        // interval-snapped dots go through `placed_dots`; plain two-axis
+        // `dot`/`circle` marks without `interval` stay on unshifted scale
+        // positions so `dx`/`dy` do not shift nearest-pick distance on scatter plots.
+        let needs_placed = matches!(axis, DotAxis::X | DotAxis::Y)
+            || channel_map.frame_anchor().is_some()
+            || channel_map.literal(Channel::X).is_some()
+            || channel_map.literal(Channel::Y).is_some()
+            || channel_map.style().interval.is_some();
+        if needs_placed {
+            let mut points = vec![None; batch.num_rows()];
+            if let Some(dots) = placed_dots(axis, circle_only, batch, channel_map, scales) {
+                for dot in dots {
+                    if filter_mask.as_ref().is_some_and(|m| !m[dot.row]) {
+                        continue;
+                    }
+                    if dot.x.is_finite() && dot.y.is_finite() {
+                        points[dot.row] = Some(Point::new(dot.x, dot.y));
+                    }
+                }
+            }
+            return points;
+        }
+    }
     let text_axis = match kind {
         MarkKind::TextX => TextAxis::X,
         MarkKind::TextY => TextAxis::Y,
@@ -1295,5 +1327,65 @@ mod tests {
         let iv_points = row_points_for(MarkKind::TextX, &batch, &iv_map, &scales);
         assert!((iv_points[0].expect("p0").x - 20.0).abs() < 1e-6);
         assert!((iv_points[1].expect("p1").x - 60.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn row_points_for_dot_x_uses_placed_dots_while_plain_dot_keeps_unshifted_xy() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            ("x", numbers(&[Some(15.0), Some(35.0)]), false),
+            ("y", numbers(&[Some(50.0), Some(50.0)]), false),
+        ])
+        .expect("batch");
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 120.0,
+                range_end: 20.0,
+            },
+        );
+
+        // `dotX` without `y` defaults `y` to frame middle (70).
+        let mut dot_x = ChannelMap::new();
+        dot_x.insert(Channel::X, "x".to_string());
+        let plain_x = row_points_for(MarkKind::DotX, &batch, &dot_x, &scales);
+        assert!((plain_x[0].expect("p0").x - 30.0).abs() < 1e-6);
+        assert!((plain_x[0].expect("p0").y - 70.0).abs() < 1e-6);
+
+        // `dotX` with `interval: 10` snaps 15 -> 10 (20 px) and 35 -> 30 (60 px).
+        let mut dot_x_iv = dot_x;
+        dot_x_iv.set_style(MarkStyle {
+            interval: Some(Interval::Number(10.0)),
+            ..MarkStyle::default()
+        });
+        let snapped = row_points_for(MarkKind::DotX, &batch, &dot_x_iv, &scales);
+        assert!((snapped[0].expect("p0").x - 20.0).abs() < 1e-6);
+        assert!((snapped[1].expect("p1").x - 60.0).abs() < 1e-6);
+        assert!((snapped[0].expect("p0").y - 70.0).abs() < 1e-6);
+
+        // Ordinary two-axis `dot` without `interval` ignores `dx` in `row_points_for`.
+        let mut scatter = ChannelMap::new();
+        scatter.insert(Channel::X, "x".to_string());
+        scatter.insert(Channel::Y, "y".to_string());
+        scatter.set_style(MarkStyle {
+            dx: 20.0,
+            ..MarkStyle::default()
+        });
+        let scatter_pts = row_points_for(MarkKind::Dot, &batch, &scatter, &scales);
+        assert!((scatter_pts[0].expect("p0").x - 30.0).abs() < 1e-6);
     }
 }

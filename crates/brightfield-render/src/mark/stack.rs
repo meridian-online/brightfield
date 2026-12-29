@@ -11,6 +11,7 @@ use brightfield_spec::layout::{
 };
 
 use crate::channel::{Channel, ChannelMap};
+use crate::scale::{merge_cell_extent, ScaleSet};
 
 use super::{column_as_f64, column_as_labels, value_key};
 
@@ -648,6 +649,41 @@ fn snap_time_us(us: i64, unit: TimeIntervalUnit, count: u32) -> Option<(i64, i64
                 hi_days.checked_mul(US_PER_DAY)?,
             ))
         }
+    }
+}
+
+/// Widen `ch`'s scale to cover the `[lo, hi]` interval buckets produced by
+/// `interval:` on an oriented mark (`dotX`/`dotY`, `textX`/`textY`).
+pub(super) fn widen_interval_axis(
+    scales: &mut ScaleSet,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    ch: Channel,
+    range: (f64, f64),
+) {
+    let Some(iv) = channel_map.style().interval.as_ref() else {
+        return;
+    };
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    if let Some(col) = channel_map.get(ch) {
+        let is_time = column_is_temporal(batch, col);
+        if let Some(vals) = column_as_f64(batch, col) {
+            for v in vals.into_iter().flatten() {
+                if let Some((lo, hi)) = snap_interval(v, is_time, iv) {
+                    min = min.min(lo);
+                    max = max.max(hi);
+                }
+            }
+        }
+    } else if let Some(lit) = channel_map.literal(ch) {
+        if let Some((lo, hi)) = snap_interval(lit, false, iv) {
+            min = min.min(lo);
+            max = max.max(hi);
+        }
+    }
+    if min.is_finite() && max.is_finite() {
+        merge_cell_extent(scales, ch, min, max, range);
     }
 }
 

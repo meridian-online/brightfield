@@ -15,7 +15,7 @@ use crate::scale::{
 use crate::symbol::symbol_path;
 
 use super::outline::{augment_stroke_ramp, is_filled, ring_stroke, Outline};
-use super::stack::{column_is_temporal, snap_interval};
+use super::stack::{column_is_temporal, snap_interval, widen_interval_axis};
 use super::{
     apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_position,
     FillColour, HighlightState, Interpolation, MarkRenderer, Projection, DOT_RADIUS,
@@ -751,6 +751,11 @@ impl MarkRenderer for DotRenderer {
     ) {
         Self::augment_fill_ramp(self.scheme, self.colour_scale, scales, batch, channel_map);
         augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        match self.axis {
+            DotAxis::X => widen_interval_axis(scales, batch, channel_map, Channel::X, x_range),
+            DotAxis::Y => widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range),
+            DotAxis::Xy => {}
+        }
         fit_to_frame(scales, channel_map, x_range, y_range);
     }
 
@@ -1343,6 +1348,7 @@ mod tests {
                 categories,
                 range,
                 filled,
+                ..
             }) => {
                 assert_eq!(categories, &["Adelie", "Chinstrap", "Gentoo"]);
                 assert_eq!(range, &Symbol::OUTLINED);
@@ -1486,5 +1492,45 @@ mod tests {
         assert!((dots_y[0].x - 50.0).abs() < 1e-6);
         assert!((dots_y[0].y - 100.0).abs() < 1e-6);
         assert!((dots_y[1].y - 80.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dot_x_and_dot_y_interval_widen_axis_domain_and_leave_xy_untouched() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter([(
+            "v",
+            Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+        )])
+        .expect("batch");
+        let mut cm_x = ChannelMap::new();
+        cm_x.insert(Channel::X, "v".into());
+        cm_x.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales_x = infer_scales(&batch, &cm_x, (10.0, 110.0), (80.0, 20.0));
+        scales_x.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::DotRenderer {
+            axis: super::DotAxis::X,
+            ..super::DotRenderer::default()
+        }
+        .augment_scales(&mut scales_x, &batch, &cm_x, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        let dots_x = super::placed_dots(super::DotAxis::X, false, &batch, &cm_x, &scales_x)
+            .expect("dotX placed");
+        assert!(dots_x.iter().all(|d| (10.0..=110.0).contains(&d.x)));
+
+        let mut scales_xy = infer_scales(&batch, &cm_x, (10.0, 110.0), (80.0, 20.0));
+        super::DotRenderer::default().augment_scales(
+            &mut scales_xy,
+            &batch,
+            &cm_x,
+            (10.0, 110.0),
+            (80.0, 20.0),
+        );
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_max(), Some(3.8));
     }
 }

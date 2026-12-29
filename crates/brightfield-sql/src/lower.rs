@@ -5399,4 +5399,60 @@ mod tests {
             "expected fallback to species: {sql_ungrouped}"
         );
     }
+
+    #[test]
+    fn dot_grouped_summary_keeps_symbol_and_rotate_columns_and_allows_constant_symbol() {
+        for agg in ["avg", "median"] {
+            let spec = brightfield_spec::parse::parse_spec(
+                &format!(
+                    "data:\n  t: [{{ x: a, v: 10, species: s1, angle: 30 }}]\n\
+                     plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: {{ {agg}: v }}, symbol: species, rotate: angle }}\n"
+                ),
+                brightfield_spec::parse::Format::Yaml,
+            )
+            .expect("parses")
+            .spec;
+            let sql = crate::emit::emit_query(&spec, 0, None, None)
+                .expect("emits")
+                .sql;
+            assert!(
+                sql.contains("GROUP BY")
+                    && sql.contains("\"species\"")
+                    && sql.contains("\"angle\""),
+                "{agg}: expected GROUP BY to keep symbol and rotate columns: {sql}"
+            );
+        }
+
+        // Constant shape word on `symbol` and numeric `rotate` stay on the plain summary.
+        let const_spec = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: a, v: 10 }]\n\
+             plot:\n  - { mark: dot, data: { from: t }, x: x, y: { avg: v }, symbol: triangle, rotate: 15 }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let const_sql = crate::emit::emit_query(&const_spec, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            !const_sql.contains("\"triangle\"") && !const_sql.contains("\"15\""),
+            "constant symbol/rotate must not be grouped as columns: {const_sql}"
+        );
+
+        // `splitting_channels` must not treat `symbol` as splitting binned rects.
+        let rect_spec = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: s1 }]\n\
+             plot:\n  - { mark: rectY, data: { from: t }, x: { bin: x, steps: 5 }, y: { count: null }, symbol: species }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let Some(brightfield_spec::ast::Component::Plot(plot)) = &rect_spec.root else {
+            panic!("plot");
+        };
+        let brightfield_spec::ast::Component::Mark(rect_mark) = &plot.items[0] else {
+            panic!("mark");
+        };
+        assert!(!brightfield_spec::transform::splitting_channels(rect_mark).contains(&"symbol"));
+    }
 }

@@ -1278,6 +1278,8 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::RectX
                 | MarkKind::RectY
                 | MarkKind::Text
+                | MarkKind::TextX
+                | MarkKind::TextY
                 | MarkKind::DenseLine
                 | MarkKind::RasterTile
         )
@@ -1712,6 +1714,10 @@ pub enum Unrestorable {
     /// extent and positive first quartile — a sample would resize the bubbles
     /// (`sqrt_radius_scale_is_refused_under_sampling`).
     RadialAnchor,
+    /// A symbol scale (`Channel::Symbol`) whose categories were inferred from
+    /// the drawn rows rather than an explicit `symbolDomain` — a sample could
+    /// drop or reorder categories and reassign shapes.
+    SymbolAnchor,
 }
 
 impl Unrestorable {
@@ -1733,6 +1739,10 @@ impl Unrestorable {
             Self::ColourUnmeasured => "a colour scale whose unsampled value set was not measured",
             Self::RadialAnchor => {
                 "a square-root radius scale anchored to the drawn rows, which a sample would resize"
+            }
+            Self::SymbolAnchor => {
+                "a symbol scale whose categories were inferred from the drawn rows, which a \
+                 sample could drop or reorder"
             }
         }
     }
@@ -1806,6 +1816,10 @@ pub fn unrestorable_under_sampling(
                 anchored_to_data: true,
                 ..
             }) => Some((c, Unrestorable::RadialAnchor)),
+            Some(Scale::Symbol {
+                anchored_to_data: true,
+                ..
+            }) => Some((c, Unrestorable::SymbolAnchor)),
             _ => None,
         })
         .collect()
@@ -5921,5 +5935,11 @@ yDomain: [0, 100]
             y_scale.domain_min(),
             y_scale.domain_max()
         );
+    }
+
+    #[test]
+    fn colour_categories_apply_includes_text_x_and_text_y() {
+        assert!(colour_categories_apply(&[MarkKind::TextX]));
+        assert!(colour_categories_apply(&[MarkKind::TextY]));
     }
 }

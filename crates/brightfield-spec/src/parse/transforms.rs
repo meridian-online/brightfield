@@ -93,7 +93,9 @@ pub(super) struct MarkSort {
 /// The options that, bound to a column, give each mark a value of its own that
 /// a grouped row does not carry. A `dot` or a `line` that writes one is not
 /// summarised, since the grouped query holds the group and its summary alone.
-pub(crate) const PER_ROW_FIELDS: &[&str] = &["r", "size", "opacity", "text", "channels"];
+pub(crate) const PER_ROW_FIELDS: &[&str] = &[
+    "r", "size", "opacity", "text", "channels", "symbol", "rotate",
+];
 
 /// One mark's lifted positional aggregate over the column on its other axis:
 /// `x: {sum: gold}` with `y: nationality` on a `barX`.
@@ -256,6 +258,7 @@ fn mark_facet_matches(parent: &serde_yaml::Mapping, col: &str) -> bool {
 /// a column, a map or a `$param`. A number written as text is a constant.
 fn per_row(parent: &serde_yaml::Mapping, field: &str) -> bool {
     match parent.get(serde_yaml::Value::String(field.to_string())) {
+        Some(serde_yaml::Value::String(s)) if field == "symbol" => names_a_column(field, s),
         Some(serde_yaml::Value::String(s)) => s.trim().parse::<f64>().is_err(),
         Some(serde_yaml::Value::Mapping(_)) => true,
         _ => false,
@@ -711,9 +714,9 @@ pub(super) fn consumed_option_shape_is_readable(
     if maybe_lift(val).is_some() {
         return true;
     }
-    // A paint or line option has one reader, which says what it takes. `text`
-    // reads its own offsets, below.
-    if mark_name != "text" {
+    // A paint, line, or text-style option has one reader, which says what it
+    // takes. Text marks read their own `dx`/`dy` offsets below.
+    if !(matches!(mark_name, "text" | "textX" | "textY") && matches!(key, "dx" | "dy")) {
         let written = match val {
             serde_yaml::Value::Null => SpecValue::Null,
             serde_yaml::Value::Bool(on) => SpecValue::Bool(*on),
@@ -1548,5 +1551,44 @@ mod tests {
         let serialised = serde_yaml::to_string(&a.spec).expect("serialise");
         let b = parse_spec(&serialised, Format::Yaml).expect("second parse");
         assert_eq!(a.spec, b.spec, "serialised:\n{serialised}");
+    }
+
+    #[test]
+    fn text_marks_validate_paint_and_styling_options_and_numeric_offsets() {
+        for mark_name in ["text", "textX", "textY"] {
+            for (opt, key) in [
+                ("lineAnchor: bogus", "lineAnchor"),
+                ("textOverflow: bogus", "textOverflow"),
+                ("strokeWidth: -1", "strokeWidth"),
+                ("dx: '5'", "dx"),
+            ] {
+                let src = format!(
+                    "data:\n  t: [{{ x: 1, y: 2, label: a }}]\n\
+                     plot:\n  - {{ mark: {mark_name}, data: {{ from: t }}, x: x, y: y, text: label, {opt} }}\n"
+                );
+                let out = parse_spec(&src, Format::Yaml).expect("parses");
+                assert!(
+                    out.warnings.iter().any(|w| matches!(
+                        w,
+                        ParseWarning::UnconsumedMarkOption { mark, key: k }
+                            if mark == mark_name && k == key
+                    )),
+                    "{mark_name} with `{opt}` must warn on `{key}`: {:?}",
+                    out.warnings
+                );
+            }
+            let valid = format!(
+                "data:\n  t: [{{ x: 1, y: 2, label: a }}]\n\
+                 plot:\n  - {{ mark: {mark_name}, data: {{ from: t }}, x: x, y: y, text: label, lineAnchor: top, strokeWidth: 2, dx: 5 }}\n"
+            );
+            let out = parse_spec(&valid, Format::Yaml).expect("valid parses");
+            assert!(
+                !out.warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::UnconsumedMarkOption { .. })),
+                "{mark_name} valid styling/offset options must not warn: {:?}",
+                out.warnings
+            );
+        }
     }
 }

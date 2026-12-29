@@ -244,6 +244,9 @@ pub enum Scale {
         categories: Vec<String>,
         range: Vec<brightfield_spec::layout::Symbol>,
         filled: bool,
+        /// `true` when `categories` were inferred from drawn data rather than
+        /// an explicit `symbolDomain`, mirroring [`Self::Sqrt`].
+        anchored_to_data: bool,
     },
 }
 
