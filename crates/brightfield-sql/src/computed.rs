@@ -437,7 +437,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 aggregates.push(aggregate_expr(key, channel)?);
             }
             Some(ValueOrParamRef::Value(SpecValue::Transform(channel)))
-                if grouped_by_option(mark, key) =>
+                if grouped_by_option(mark, key, &ctx.facets) =>
             {
                 let sql = sql_of(key, channel)?;
                 let column = quoted_name(&computed_column(key));
@@ -457,7 +457,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 aggregates.extend(opt_aggregate(&mark.options, key));
             }
             Some(ValueOrParamRef::Value(SpecValue::String(name)))
-                if grouped_by_option(mark, key) =>
+                if grouped_by_option(mark, key, &ctx.facets) =>
             {
                 keys.push(plain_key(quoted_name(name)));
             }
@@ -475,7 +475,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
     }
     // A dot's extra tooltip channels are read by name, so they are keys too. A
     // binned rect reads none, and one would split its bars.
-    if grouped_by_option(mark, "channels") {
+    if grouped_by_option(mark, "channels", &ctx.facets) {
         if let Some(ValueOrParamRef::Value(SpecValue::Object(extra))) = mark.options.get("channels")
         {
             for value in extra.values() {

@@ -2132,16 +2132,20 @@ fn grouped_by_computed(mark: &Mark) -> bool {
 
 /// Whether `computed::grouped` returns `column` among the group keys of `mark`
 /// (`a_pick_reads_no_column_a_computed_mark_leaves_out`).
-fn computed_grouping_returns(mark: &Mark, column: &str) -> bool {
+fn computed_grouping_returns(
+    mark: &Mark,
+    column: &str,
+    facets: &crate::layout::MarkFacets,
+) -> bool {
     let kept_channel = mark.options.keys().any(|key| {
         key != "channels"
-            && crate::transform::grouped_by_option(mark, key)
+            && crate::transform::grouped_by_option(mark, key, facets)
             && channel_output(mark, key).is_some_and(|output| output.column == column)
     });
     if kept_channel {
         return true;
     }
-    if !crate::transform::grouped_by_option(mark, "channels") {
+    if !crate::transform::grouped_by_option(mark, "channels", facets) {
         return false;
     }
     matches!(
@@ -2184,10 +2188,14 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
 
 /// What a click, hover or region reads for `channel` off a row of `mark`'s drawn
 /// rows, or `None` where those rows do not hold it.
-pub(crate) fn picked_field(mark: &Mark, channel: &str) -> Option<PickField> {
+pub(crate) fn picked_field(
+    mark: &Mark,
+    channel: &str,
+    facets: &crate::layout::MarkFacets,
+) -> Option<PickField> {
     let field = channel_field(mark, channel)?;
     if grouped_by_computed(mark) {
-        return computed_grouping_returns(mark, &field.column).then_some(field);
+        return computed_grouping_returns(mark, &field.column, facets).then_some(field);
     }
     let Some(channels) = grouping_channels(mark) else {
         return Some(field);
@@ -2233,15 +2241,16 @@ pub(crate) fn pick_channels(interactor: &Interactor) -> Option<Vec<String>> {
     }
 }
 
-/// What the interactor at `items[at]`, in the plot at `path`, picks from. `Err`
-/// names the channel that no mark it can pick from draws a column on.
+/// What the interactor at `plot.items[at]`, in the plot at `path`, picks from.
+/// `Err` names the channel that no mark it can pick from draws a column on.
 fn pick_source(
-    items: &[Component],
+    plot: &PlotNode,
     at: usize,
     interactor: &Interactor,
     path: &str,
     params: &IndexMap<String, ParamNode>,
 ) -> Result<PickSource, String> {
+    let items = &plot.items;
     let channels = pick_channels(interactor).ok_or_else(|| "channels".to_string())?;
     // A nearest pick reads the rows' positions, and every other pick a drawn
     // element, which a mark that draws a summary has none of.
@@ -2250,7 +2259,8 @@ fn pick_source(
         InteractorKind::Nearest | InteractorKind::NearestX | InteractorKind::NearestY
     );
     let field = |mark: &Mark, channel: &String| {
-        picked_field(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
+        let facets = crate::layout::resolve_mark_facets(mark, plot);
+        picked_field(mark, channel, &facets).filter(|_| by_position || !mark.kind.draws_a_summary())
     };
     let picked = |mark: &Mark| -> Option<Vec<PickField>> {
         channels.iter().map(|c| field(mark, c)).collect()
@@ -2344,7 +2354,7 @@ fn warn_missing_pick_channels(
         {
             continue;
         }
-        if let Err(channel) = pick_source(&plot.items, i, interactor, path, params) {
+        if let Err(channel) = pick_source(plot, i, interactor, path, params) {
             warnings.push(ParseWarning::InteractorChannelMissing {
                 interactor: interactor.kind.wire_name().to_string(),
                 channel,
@@ -2534,7 +2544,7 @@ fn collect_brushable_bindings(
                         // A channel no mark draws is named to the author by
                         // `ParseWarning::InteractorChannelMissing`.
                         let pick = if kind.picks_elements() {
-                            match pick_source(&p.items, i, intc, path, params) {
+                            match pick_source(p, i, intc, path, params) {
                                 Ok(pick) => Some(pick),
                                 Err(_) => continue,
                             }
@@ -7274,6 +7284,88 @@ plot:
                 .iter()
                 .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
             "{warnings:?}"
+        );
+        // On a plot that cannot split (holding a hexbin layer or a map
+        // projection), `computed::grouped` leaves out `fx`/`fy`, so a pick on
+        // `fx` passes over the grouped mark and warns when none holds it,
+        // unless another grouped channel (such as `fill`) also returns it.
+        let (found, warnings) = picks(
+            "- { mark: hexbin, data: { from: t }, x: a, y: b }\n\
+             - { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, fx: region }\n\
+             - { select: toggle, channels: [fx], as: $sel }\n",
+        );
+        assert!(
+            found.is_empty(),
+            "hexbin plot should not pick fx: {found:?}"
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| matches!(
+                    w,
+                    ParseWarning::InteractorChannelMissing {
+                        interactor,
+                        channel,
+                    } if interactor == "toggle" && channel == "fx"
+                ))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+        let (found, warnings) = picks(
+            "- { mark: hexbin, data: { from: t }, x: a, y: b }\n\
+             - { mark: dot, data: { from: t }, x: a, y: b, fx: region }\n\
+             - { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, fx: region }\n\
+             - { select: toggle, channels: [fx], as: $sel }\n",
+        );
+        assert_eq!(found[0].1.mark.0, "root/plot[1]/mark[dot]");
+        assert_eq!(columns(&found[0].1), ["region"]);
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+            "{warnings:?}"
+        );
+        let (found, warnings) = picks(
+            "- { mark: hexbin, data: { from: t }, x: a, y: b }\n\
+             - { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, fx: region, fill: region }\n\
+             - { select: toggle, channels: [fx], as: $sel }\n",
+        );
+        assert_eq!(found[0].1.mark.0, "root/plot[1]/mark[barX]");
+        assert_eq!(columns(&found[0].1), ["region"]);
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+            "{warnings:?}"
+        );
+        let yaml = "params:\n  sel: { select: crossfilter }\n\
+            plot:\n\
+            - { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, fx: region }\n\
+            - { select: toggle, channels: [fx], as: $sel }\n\
+            projectionType: mercator\n";
+        let parsed = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml).expect("parses");
+        let analysed = analyse_spec(&parsed.spec).expect("analyses");
+        assert!(
+            analysed.brushable_bindings.iter().all(|b| b.pick.is_none()),
+            "{:?}",
+            analysed.brushable_bindings
+        );
+        assert_eq!(
+            analysed
+                .warnings
+                .iter()
+                .filter(|w| matches!(
+                    w,
+                    ParseWarning::InteractorChannelMissing {
+                        interactor,
+                        channel,
+                    } if interactor == "toggle" && channel == "fx"
+                ))
+                .count(),
+            1,
+            "{:?}",
+            analysed.warnings
         );
     }
 
