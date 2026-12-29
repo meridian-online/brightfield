@@ -1,7 +1,7 @@
 //! Tick mark renderer (`tickX` and `tickY`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{BezPath, Stroke};
+use kurbo::{BezPath, Cap, Stroke};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
@@ -58,12 +58,19 @@ pub(super) fn tick_segments(
         TickAxis::Y => (Channel::Y, Channel::X),
     };
     let pos_scale = scales.get(pos_channel)?;
+    let has_band = channel_map.get(band_channel).is_some();
     let positions: Vec<(usize, f64)> = if let Some(lit) = channel_map.literal(pos_channel) {
         let p = pos_scale.map_f64(lit);
-        if p.is_finite() {
-            vec![(0, p)]
-        } else {
+        if !p.is_finite() {
             return Some(Vec::new());
+        }
+        // With a band channel bound, repeat the constant position for every
+        // row so each category band gets a tick; without a band, every row
+        // would draw the same frame-spanning line, so emit it once.
+        if has_band {
+            (0..batch.num_rows()).map(|row| (row, p)).collect()
+        } else {
+            vec![(0, p)]
         }
     } else if let Some(col) = channel_map.get(pos_channel) {
         let nums = column_as_f64(batch, col);
@@ -163,7 +170,11 @@ impl MarkRenderer for TickRenderer {
         let Some(segments) = tick_segments(self.axis, batch, channel_map, scales) else {
             return;
         };
-        let paint = Paint::of(channel_map, batch, Stroke::new(TICK_STROKE_WIDTH));
+        let paint = Paint::of(
+            channel_map,
+            batch,
+            Stroke::new(TICK_STROKE_WIDTH).with_caps(Cap::Butt),
+        );
         let by_row = (channel_map.has(Channel::Stroke) || channel_map.has(Channel::Fill))
             .then(|| Outline::or_fill(scales, channel_map, batch));
         let constant = constant_ink(channel_map, scales.ink());
@@ -198,6 +209,44 @@ impl MarkRenderer for TickRenderer {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use kurbo::Shape;
+
+    use crate::channel::{Channel, ChannelMap};
+    use crate::scale::infer_scales;
+
+    use super::{tick_segments, TickAxis};
+
+    #[test]
+    fn literal_tick_with_band_channel_draws_one_tick_per_row_band() {
+        let batch = RecordBatch::try_from_iter([(
+            "cat",
+            Arc::new(StringArray::from(vec!["a", "b", "c"])) as ArrayRef,
+        )])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "cat".into());
+        cm.insert_literal(Channel::Y, 5.0);
+        let scales = infer_scales(&batch, &cm, (40.0, 280.0), (170.0, 20.0));
+        let segments = tick_segments(TickAxis::Y, &batch, &cm, &scales).expect("segments");
+        assert_eq!(segments.len(), 3, "one tick per category band");
+        let x_scale = scales.get(Channel::X).expect("band x");
+        for (i, cat) in ["a", "b", "c"].into_iter().enumerate() {
+            let bb = segments[i].path.bounding_box();
+            let centre = x_scale.map_category(cat).expect("centre");
+            assert!(
+                (bb.center().x - centre).abs() < 1e-6,
+                "tick {i} centred on {cat}"
+            );
         }
     }
 }

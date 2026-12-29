@@ -2,7 +2,7 @@
 //! resolution for `link` and `arrow`.
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{BezPath, Point, Stroke};
+use kurbo::{BezPath, Cap, Point, Stroke};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
@@ -259,7 +259,9 @@ impl MarkRenderer for LinkRenderer {
         let paint = Paint::of(
             channel_map,
             batch,
-            Stroke::new(LINK_STROKE_WIDTH).with_miter_limit(1.0),
+            Stroke::new(LINK_STROKE_WIDTH)
+                .with_caps(Cap::Butt)
+                .with_miter_limit(1.0),
         );
         let by_row = (channel_map.has(Channel::Stroke) || channel_map.has(Channel::Fill))
             .then(|| Outline::or_fill(scales, channel_map, batch));

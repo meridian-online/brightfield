@@ -110,11 +110,11 @@ vocab_enum! {
         BarY => ("barY", Implemented),
         BarX => ("barX", Implemented),
         // Cells
-        // cell v1 wired end-to-end (density marks, 2026-07-06):
-        // pre-aggregated categorical x × categorical y with a numeric fill
-        // through a Sequential ramp (Utf8 fill keeps the Colour path).
-        // cellX/cellY and the self-aggregating fill: count form stay
-        // Unimplemented (deferred with hexbin).
+        // `cell` bands both axes; `cellX` and `cellY` band their named axis
+        // and span the plot along the omitted one. A numeric `fill` maps
+        // through a sequential ramp, a Utf8 `fill` keeps the categorical
+        // colour path, and an aggregate `fill` (`count`, `avg`, ...) is
+        // grouped by `CellLowerer`.
         Cell => ("cell", Implemented),
         CellX => ("cellX", Implemented),
         CellY => ("cellY", Implemented),

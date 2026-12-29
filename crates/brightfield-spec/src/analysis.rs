@@ -3335,6 +3335,10 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::Text
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Link
+            | MarkKind::Arrow
             | MarkKind::WaffleX
             | MarkKind::WaffleY
             | MarkKind::Hexagon
@@ -3642,6 +3646,8 @@ fn mark_kind_aggregates(kind: MarkKind) -> bool {
             | MarkKind::Contour
             | MarkKind::Raster
             | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
             | MarkKind::Hexbin
             | MarkKind::DenseLine
             | MarkKind::RasterTile
@@ -6686,6 +6692,45 @@ hconcat:
         }
         for mark in ["hull", "voronoiMesh", "delaunayMesh"] {
             assert!(!subscribes(mark), "{mark}");
+        }
+    }
+
+    #[test]
+    fn ticks_links_and_arrows_take_a_highlight_and_cells_warn() {
+        for mark in ["tickX", "tickY", "link", "arrow"] {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b }}\n  \
+                 - {{ select: toggleX, as: $picked }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert_eq!(analysis.highlight_bindings.len(), 1, "{mark}");
+            assert!(
+                analysis
+                    .selection_subscribers
+                    .get("picked")
+                    .is_some_and(|subs| !subs.is_empty()),
+                "{mark} subscribes"
+            );
+        }
+        for mark in ["cell", "cellX", "cellY"] {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, fill: {{ count: }} }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert!(
+                analysis
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+                "{mark} raises HighlightOnAggregate: {:?}",
+                analysis.warnings
+            );
         }
     }
 

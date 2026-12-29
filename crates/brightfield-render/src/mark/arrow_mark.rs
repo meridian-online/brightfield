@@ -32,7 +32,7 @@ pub(super) fn arrow_style_of(channel_map: &ChannelMap) -> ArrowStyle {
         head_length: style.head_length.unwrap_or(defaults.head_length),
         inset_start: style.inset_start.unwrap_or(inset),
         inset_end: style.inset_end.unwrap_or(inset),
-        sweep: style.sweep.map_or(Sweep::Bend, Sweep::from),
+        sweep: style.sweep.unwrap_or(Sweep::Bend),
     }
 }
 

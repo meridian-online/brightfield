@@ -11,8 +11,8 @@ use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
 use super::{
-    apply_highlight, column_as_f64, draw_rect_shape, inset_rect_sides, mark_side_insets,
-    position_keys, rect_radii, FillColour, HighlightState, MarkRenderer,
+    column_as_f64, draw_rect_shape, inset_rect_sides, mark_side_insets, position_keys, rect_radii,
+    FillColour, HighlightState, MarkRenderer,
 };
 
 /// Which axes a cell mark requires bands on.
@@ -138,7 +138,7 @@ impl MarkRenderer for CellRenderer {
         batch: &RecordBatch,
         channel_map: &ChannelMap,
         scales: &ScaleSet,
-        highlight: Option<&HighlightState>,
+        _highlight: Option<&HighlightState>,
     ) {
         let Some(cells) = cell_rects(self.axis, batch, channel_map, scales) else {
             return;
@@ -169,10 +169,7 @@ impl MarkRenderer for CellRenderer {
                 (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                 _ => fill_colour.resolve(i),
             };
-            let colour = apply_highlight(colour, i, highlight);
-            let line = outline
-                .as_ref()
-                .map(|stroke| apply_highlight(stroke.colour(i), i, highlight));
+            let line = outline.as_ref().map(|stroke| stroke.colour(i));
             draw_rect_shape(
                 &paint,
                 scene,
