@@ -37,6 +37,7 @@ use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
 pub mod apply_model;
+pub mod buffer_geometry;
 pub mod build_features;
 pub mod cast_column;
 pub mod classify_neighbours;
@@ -61,21 +62,28 @@ pub mod find_similar;
 pub mod fit_regression;
 pub(crate) mod form;
 pub mod generate_rows;
+pub mod geocode_address;
+pub mod grid_cell;
 pub mod group_matches;
 pub mod header;
 pub mod hide_column;
 pub mod join_fuzzy;
 pub mod join_positional;
 pub mod join_range;
+pub mod join_spatial;
 pub mod join_tables;
 pub mod limit_rows;
 pub mod list_files;
+pub mod make_geometry;
 pub mod manage_ddl;
 pub mod map_schema;
+pub mod map_shapes;
+pub mod measure_geometry;
 pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
+pub mod overlay_geometry;
 pub mod parse_address;
 pub mod parse_xml;
 pub mod patch_rows;
@@ -97,6 +105,7 @@ pub mod rename_column;
 pub mod reorder_columns;
 pub mod resample_series;
 pub mod rollup_rows;
+pub mod route_network;
 pub mod sample_rows;
 pub mod scale_column;
 mod scan;
@@ -108,11 +117,13 @@ pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
 pub mod test_counts;
+pub mod test_geometry_relation;
 pub mod test_groups;
 pub mod test_means;
 pub mod tokenise_text;
 pub mod train_linear_model;
 pub mod train_text_classifier;
+pub mod transform_geometry;
 pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
@@ -695,16 +706,16 @@ pub const OPERATIONS: [(&str, Slot); 98] = [
     ("write-html-table", write_html_table::ui),
     ("write-feed", write_feed::ui),
     ("write-map", write_map::ui),
-    ("make-geometry", unbuilt),
-    ("measure-geometry", unbuilt),
-    ("buffer-geometry", unbuilt),
-    ("transform-geometry", unbuilt),
-    ("overlay-geometry", unbuilt),
-    ("test-geometry-relation", unbuilt),
-    ("geocode-address", unbuilt),
-    ("grid-cell", unbuilt),
-    ("route-network", unbuilt),
-    ("join-spatial", unbuilt),
+    ("make-geometry", make_geometry::ui),
+    ("measure-geometry", measure_geometry::ui),
+    ("buffer-geometry", buffer_geometry::ui),
+    ("transform-geometry", transform_geometry::ui),
+    ("overlay-geometry", overlay_geometry::ui),
+    ("test-geometry-relation", test_geometry_relation::ui),
+    ("geocode-address", geocode_address::ui),
+    ("grid-cell", grid_cell::ui),
+    ("route-network", route_network::ui),
+    ("join-spatial", join_spatial::ui),
     ("read-table", unbuilt),
     ("query-in-database", unbuilt),
 ];

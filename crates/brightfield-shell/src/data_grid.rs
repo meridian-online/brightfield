@@ -2171,9 +2171,21 @@ pub(crate) fn tabulate(
             Look::of(field.data_type(), shown.get(field.name()))
         })
         .collect();
+    let is_geoarrow = |f: &arrow::datatypes::Field| {
+        f.metadata()
+            .get("ARROW:extension:name")
+            .is_some_and(|ext| ext.starts_with("geoarrow."))
+    };
     let kinds: Vec<Option<ColumnKind>> = kept
         .iter()
-        .map(|&at| kind_for_data_type(schema.field(at).data_type()))
+        .map(|&at| {
+            let field = schema.field(at);
+            if is_geoarrow(field) {
+                None
+            } else {
+                kind_for_data_type(field.data_type())
+            }
+        })
         .collect();
     // A unit is named only over cells printed by the representation: a column read as text
     // (a preview of the file as it was written) shows its cells as the file wrote them.
@@ -2189,11 +2201,7 @@ pub(crate) fn tabulate(
                     Look::Number(rep) => rep.grid_unit(),
                     _ => None,
                 },
-                storage: if f
-                    .metadata()
-                    .get("ARROW:extension:name")
-                    .is_some_and(|ext| ext.starts_with("geoarrow."))
-                {
+                storage: if is_geoarrow(f) {
                     Some("GEOMETRY".to_owned())
                 } else {
                     duckdb_type_name(f.data_type())

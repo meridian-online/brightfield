@@ -428,18 +428,23 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 ///
 /// The model is kept as written and is not read back into the operation's
 /// values. What is checked is that it makes the step's own table: after the
-/// header and arc's optional `-- operation:` record line, the model opens with
-/// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
-/// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
-/// `encode-column` write), `SET VARIABLE …` (as `promote-headers` and
-/// `read-html-table` write), or a `SELECT CASE WHEN …;` guard ahead of
-/// `BEGIN TRANSACTION;` or `CREATE` (as `read-google-sheet`, `classify-text`,
-/// and `search-text` write — with `search-text`'s own temporary FTS scratch
-/// table and `PRAGMA create_fts_index` ahead of its transaction), and its sole
+/// header, arc's optional `-- operation:` record line, optional `LOAD`
+/// statements, and an optional exact `SET geometry_always_xy = true;` line
+/// (while other `SET` statements are refused,
+/// `parse_generated_accepts_geometry_always_xy_and_refuses_other_set`), the
+/// model opens with `CREATE OR REPLACE TABLE "<step_name>" AS`,
+/// `BEGIN TRANSACTION;` (with optional pre-checks ahead of the `CREATE`, as
+/// `patch-rows` and `encode-column` write), `SET VARIABLE …` (as
+/// `promote-headers` and `read-html-table` write), or a `SELECT CASE WHEN …;`
+/// guard ahead of `BEGIN TRANSACTION;` or `CREATE` (as `read-google-sheet`,
+/// `overlay-geometry`, `geocode-address`, `join-spatial`, `classify-text`, and
+/// `search-text` write, with `search-text`'s own temporary FTS scratch table
+/// and `PRAGMA create_fts_index` ahead of its transaction), and its sole
 /// `CREATE OR REPLACE TABLE` line makes `step_name`
 /// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`,
 /// `parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`,
-/// `parse_generated_reads_the_text_and_vector_models_arc_writes`).
+/// `parse_generated_reads_the_text_and_vector_models_arc_writes`,
+/// `parse_generated_accepts_geometry_always_xy_and_refuses_other_set`).
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -544,22 +549,45 @@ pub fn parse_any_generated(
         }
         break;
     }
-    let mut makes_it = false;
-    // `classify-text` and `search-text` emit a `SELECT CASE WHEN …;` working-column
-    // guard ahead of their transaction or scratch table, and `read-google-sheet`
-    // emits one ahead of its `CREATE`.
-    if matches!(
-        long_name,
-        "read-google-sheet" | "classify-text" | "search-text"
-    ) && all_sql
+    // Accept arc's exact `SET geometry_always_xy = true;` line right after
+    // `LOAD` lines for earth-surface map steps, while still refusing any other
+    // `SET` (outside `SET VARIABLE`).
+    if all_sql
         .get(idx)
-        .is_some_and(|line| line.starts_with("SELECT CASE WHEN "))
+        .is_some_and(|line| line.trim() == brightfield_engine::GEOMETRY_ALWAYS_XY_LINE)
+    {
+        idx += 1;
+        while idx < all_sql.len() && all_sql[idx].trim().is_empty() {
+            idx += 1;
+        }
+    }
+    // Certain operations emit one `SELECT CASE WHEN …;` pre-check ahead of
+    // their `CREATE`, `BEGIN TRANSACTION;`, or scratch table (Google Sheets'
+    // sign-in guard, and the map and text/search operations' working-column
+    // clash guard).
+    let allows_leading_precheck = matches!(
+        long_name,
+        "read-google-sheet"
+            | "overlay-geometry"
+            | "geocode-address"
+            | "join-spatial"
+            | "classify-text"
+            | "search-text"
+    );
+    if allows_leading_precheck
+        && all_sql
+            .get(idx)
+            .is_some_and(|line| line.trim_start().starts_with("SELECT CASE WHEN "))
     {
         while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
             idx += 1;
         }
         idx += 1;
+        while idx < all_sql.len() && all_sql[idx].trim().is_empty() {
+            idx += 1;
+        }
     }
+    let mut makes_it = false;
     if long_name == "search-text" {
         let want_temp = format!(
             "CREATE OR REPLACE TEMP TABLE {} AS",
@@ -3963,5 +3991,51 @@ steps:
         ));
         let other_table = page.replace("\"table_html\"", "\"other\"");
         assert!(parse_generated("table_html", &other_table).is_err());
+    }
+
+    #[test]
+    fn parse_generated_accepts_geometry_always_xy_and_refuses_other_set() {
+        let earth_measure = "\
+-- generated: measure-geometry on places
+LOAD spatial;
+SET geometry_always_xy = true;
+BEGIN TRANSACTION;
+CREATE OR REPLACE TABLE \"places_measured_geom\" AS
+SELECT *, ST_Area_Spheroid(geom) AS __arc_new_0
+FROM places;
+ALTER TABLE \"places_measured_geom\" RENAME COLUMN __arc_new_0 TO area;
+COMMIT;
+";
+        let step = parse_generated("places_measured_geom", earth_measure)
+            .expect("earth measure-geometry parses");
+        assert_eq!(
+            step.effect,
+            StepEffect::Generated("measure-geometry".into())
+        );
+        assert_eq!(step.reads, vec!["places"]);
+
+        let reverse_geocode = "\
+-- generated: geocode-address on places, known
+LOAD spatial;
+SET geometry_always_xy = true;
+SELECT CASE WHEN count(*) > 0 THEN error('clash') END
+FROM duckdb_columns()
+WHERE lower(table_name) = 'places';
+BEGIN TRANSACTION;
+CREATE OR REPLACE TABLE \"places_geocoded\" AS
+SELECT *, 'x' AS __arc_new_0 FROM places;
+ALTER TABLE \"places_geocoded\" RENAME COLUMN __arc_new_0 TO address;
+COMMIT;
+";
+        let step = parse_generated("places_geocoded", reverse_geocode)
+            .expect("reverse geocode-address parses");
+        assert_eq!(step.effect, StepEffect::Generated("geocode-address".into()));
+        assert_eq!(step.reads, vec!["places", "known"]);
+
+        let bad_set = earth_measure.replace("SET geometry_always_xy = true;", "SET threads = 1;");
+        assert!(
+            parse_generated("places_measured_geom", &bad_set).is_err(),
+            "arbitrary SET must still be refused"
+        );
     }
 }
