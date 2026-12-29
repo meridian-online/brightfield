@@ -1641,6 +1641,7 @@ impl ChartDoc {
         // A column kept while its page loads is the draft's edit, so it lands
         // before the draft's edits are put aside.
         self.settle_shelf_keep();
+        let draft_preview = self.shelf_preview.take();
         let text_saved = self.text_saved_behind_draft();
         self.swap_saved_parts(stash);
         if text_saved {
@@ -1652,6 +1653,7 @@ impl ChartDoc {
             text_saved: text_saved && self.generated_text_saved,
         });
         self.swap_saved_parts(stash);
+        self.shelf_preview = draft_preview;
         // A Save to a new file watched it; the document in view is the draft's.
         self.wire_watch();
         out
@@ -1660,6 +1662,8 @@ impl ChartDoc {
     /// Exchange the parts of a chart a Save reads and writes with `stash`'s.
     fn swap_saved_parts(&mut self, stash: &mut ChartStash) {
         use std::mem::swap;
+        swap(&mut self.live, &mut stash.live);
+        swap(&mut self.composed, &mut stash.composed);
         swap(&mut self.spec_path, &mut stash.spec_path);
         swap(&mut self.unread_chart, &mut stash.unread_chart);
         swap(

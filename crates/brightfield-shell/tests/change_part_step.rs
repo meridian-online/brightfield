@@ -1391,3 +1391,252 @@ height: 300
         win.app.chart_doc().chart_fault()
     );
 }
+
+/// Saving a stashed chart behind a new draft (when YAML text was saved behind
+/// the draft) records the stashed chart's active waiting step into
+/// `arcform.yaml` rather than writing a chart reading an unrecorded step.
+#[test]
+fn saving_stashed_chart_behind_draft_records_its_waiting_step() {
+    let dir = scenes::scratch().join(format!("step-stashed-behind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let csv_path = dir.join("daily.csv");
+    std::fs::write(&csv_path, CLOSED_DAYS_CSV).expect("write csv");
+
+    // Open as an unsaved data file (no `dashboards/daily.yaml` saved yet so
+    // `text_saved_behind_draft()` fires when the YAML editor saves behind a draft).
+    let boot = brightfield_shell::window::Boot::data_file(csv_path.to_str().expect("utf-8"))
+        .expect("open csv");
+    let mut win = Window::open_with_runner(
+        boot,
+        Some(brightfield_shell::run::Runner::at(env!(
+            "CARGO_BIN_EXE_brightfield-shell"
+        ))),
+    );
+    win.press("cmd-alt-c");
+    win.settle();
+
+    // Put `day` on X and `sales` on Y on the generated dashboard hero so
+    // "Leave zeros out" is offered, then keep it -> adds waiting step `daily_no_zeros`.
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "sales",
+        &profiles,
+    );
+    win.settle();
+
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_some(),
+        "leave-zeros-out must be offered on the generated dashboard"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+
+    // Open the YAML editor on the generated dashboard's file before opening
+    // New chart so the editor stays on the stashed dashboard's temp file.
+    crate::support::harness::open_console_tab(
+        &mut win,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(vec![e]),
+    );
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::editor::EDITOR
+    )));
+    win.settle();
+
+    // Open New chart (stashes the generated dashboard + its waiting step behind the draft).
+    win.press("cmd-alt-n");
+    win.settle();
+
+    // Click into the YAML editor on the stashed dashboard's temp file, type a
+    // comment, and run `save-spec` so `text_saved_behind_draft()` becomes true.
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::editor::EDITOR
+    )));
+    win.settle();
+    let rail = win
+        .app
+        .region_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
+        .expect("ledger rail");
+    let body_top = rail.top() + brightfield_workbench::chrome::rail_selector_height();
+    win.click(egui::pos2(rail.left() + 150.0, body_top + 32.0));
+    win.settle();
+    win.run(vec![vec![egui::Event::Key {
+        key: egui::Key::Home,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]]);
+    win.settle();
+    win.type_text("# edited behind draft\n");
+    win.settle();
+    assert!(
+        win.app.chart_doc().editor_buffer().is_some(),
+        "typing into editor must mark editor_buffer dirty"
+    );
+    win.app.open_queue().ask_verb("save-spec");
+    win.settle();
+    assert!(
+        win.app.chart_doc().editor_buffer().is_none(),
+        "save-spec behind draft must save the editor buffer"
+    );
+
+    // Pick a chart cell on the draft and press Cmd+S.
+    let cells = win.app.four_square_specs().expect("four-square specs");
+    let cell = cells
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|t| !t.contains("vconcat:")))
+        .expect("a chart suggestion cell");
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, cell));
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+
+    assert!(
+        manifest_steps(&dir).iter().any(|s| s == "daily_no_zeros"),
+        "saving stashed chart behind draft must record its waiting step in arcform.yaml: {:?}",
+        manifest_steps(&dir)
+    );
+    let saved_dash =
+        std::fs::read_to_string(dir.join("dashboards/daily.yaml")).expect("dashboard written");
+    assert!(
+        saved_dash.contains("daily_no_zeros"),
+        "saved dashboard must read daily_no_zeros:\n{saved_dash}"
+    );
+}
+
+/// A saved step-backed dashboard on the opened table's own page still draws
+/// when the window moves to another chart and returns before Run.
+#[test]
+fn saved_step_dashboard_reopens_cleanly_before_run() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_reopen_before_run",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/other.yaml", saved_line)],
+    );
+    win.press("cmd-alt-c");
+    win.settle();
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "sales",
+        &profiles,
+    );
+    win.settle();
+
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_some(),
+        "leave-zeros-out must be offered on generated dashboard"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    let saved_dash =
+        std::fs::read_to_string(folder(&win).join("dashboards/daily.yaml")).expect("saved dash");
+    assert!(
+        saved_dash.contains("daily_no_zeros"),
+        "saved dashboard should read daily_no_zeros:\n{saved_dash}"
+    );
+
+    // Move away to `other`, then return to `daily`'s own saved dashboard via
+    // Which chart (`open_the_page_again`) without running the Protocol.
+    win.expand_spine();
+    let other_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "other")
+        .expect("other in spine")
+        .rect;
+    win.click(other_row.center());
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+    let daily_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "daily")
+        .expect("daily table in spine")
+        .rect;
+    win.click(daily_row.center());
+    win.settle();
+    win.press("cmd-alt-c");
+    win.settle();
+    if let Some(choices) = win.app.which_chart_choices() {
+        let target_idx = choices
+            .iter()
+            .position(|c| c.starts_with("daily") && c.ends_with("dashboard"))
+            .unwrap_or_else(|| panic!("expected daily dashboard in {choices:?}"));
+        for _ in 0..target_idx {
+            win.press("down");
+            win.settle();
+        }
+        win.press("enter");
+        win.settle();
+    }
+    assert!(
+        !win.said().contains("Could not read the saved chart"),
+        "reopening saved step dashboard must not warn: {}",
+        win.said()
+    );
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "reopened saved step dashboard must draw cleanly before Run: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+}

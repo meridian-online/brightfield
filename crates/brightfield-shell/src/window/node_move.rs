@@ -1165,9 +1165,13 @@ impl MeridianApp {
         let reopened = self.prepare_the_page_again();
         match reopened {
             Ok(page) => {
+                let dir = self.protocol.doc.model.source().map(|s| s.dir.clone());
                 self.park_moved_session();
                 let moved = self.moved.take().expect("moved set above");
                 self.adopt_chart_of(page.boot, Vec::new());
+                if let Some(dir) = dir {
+                    self.attach_recorded_step_parquets(&dir);
+                }
                 self.finish_page_again_banners(page.unread, page.chart);
                 let model = &mut self.protocol.doc.model;
                 model.hold_node(
@@ -1200,10 +1204,17 @@ impl MeridianApp {
         opened.protocol.model_grid = source.model_grid;
         opened.protocol.through_arc = source.through_arc;
         let chart = opened.protocol.chart_file();
+        let step_parquets: Vec<(String, std::path::PathBuf)> = self
+            .recorded_step_parquets
+            .iter()
+            .filter(|e| e.dir == source.dir && e.parquet.is_file())
+            .map(|e| (e.step_name.clone(), e.parquet.clone()))
+            .collect();
         let unread = if source.through_arc {
             None
         } else {
-            Boot::read_saved_chart_tried(&mut opened, self.mode).err()
+            Boot::read_saved_chart_tried_with_step_parquets(&mut opened, self.mode, &step_parquets)
+                .err()
         };
         Ok(ReopenedPage {
             boot: Boot::of_opened_file(opened),
@@ -1257,11 +1268,31 @@ impl MeridianApp {
     /// generated dashboard otherwise. A saved chart that will not read is said
     /// in a banner, and the generated dashboard is drawn.
     pub(super) fn open_the_page_again(&mut self) -> Result<(), String> {
+        let dir = self.protocol.doc.model.source().map(|s| s.dir.clone());
         let page = self.prepare_the_page_again()?;
         self.park_moved_session();
         self.adopt_chart_of(page.boot, Vec::new());
+        if let Some(dir) = dir {
+            self.attach_recorded_step_parquets(&dir);
+        }
         self.finish_page_again_banners(page.unread, page.chart);
         Ok(())
+    }
+
+    /// Keep retained preview Parquet handles and column profiles on the open
+    /// chart document for freshly recorded waiting steps in `dir`.
+    fn attach_recorded_step_parquets(&mut self, dir: &std::path::Path) {
+        for entry in &self.recorded_step_parquets {
+            if entry.dir == dir {
+                self.charts
+                    .doc
+                    .layer_profiles
+                    .insert(entry.step_name.to_lowercase(), Some(entry.profiles.clone()));
+                if let Some(temp_dir) = entry._temp_dir.clone() {
+                    self.charts.doc.kept_step_dirs.push(temp_dir);
+                }
+            }
+        }
     }
 
     /// Take the chart half of `boot` into the chart document, and nothing

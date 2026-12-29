@@ -1086,7 +1086,7 @@ impl MeridianApp {
                         // handle. An edited chart keeps its edits on screen and
                         // keeps its `kept_step_dirs` handle alive.
                         if !pruned_steps.is_empty()
-                            && !self.charts.doc.has_unsaved_edit()
+                            && !self.has_unsaved_work()
                             && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
                                 d.rows.iter().any(|(name, _)| {
                                     pruned_steps.iter().any(|p| p.eq_ignore_ascii_case(name))

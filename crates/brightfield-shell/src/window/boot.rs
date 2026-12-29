@@ -1432,13 +1432,15 @@ impl Boot {
             .map_err(|(_, refusal)| refusal)
     }
 
-    /// [`Self::read_saved_chart_bound`], an error carrying the path of the file that was tried,
-    /// which is the older `panels/` file when no `dashboards/` file is there.
-    pub(super) fn read_saved_chart_tried(
+    /// Read a saved chart beside an opened data file, resolving any extra
+    /// Protocol tables from the last run or `step_parquets` fallback snapshots.
+    pub(super) fn read_saved_chart_tried_with_step_parquets(
         opened: &mut crate::data_file::OpenedFile,
         mode: Mode,
+        step_parquets: &[(String, std::path::PathBuf)],
     ) -> Result<bool, (std::path::PathBuf, String)> {
-        Self::read_saved_chart_tried_with_fallbacks(opened, &[], mode)
+        Self::read_saved_chart_tried_with_fallbacks_and_steps(opened, &[], mode, step_parquets)
+            .map(|bound| bound.is_some())
     }
 
     pub(super) fn read_saved_chart_tried_with_fallbacks(
@@ -1454,6 +1456,15 @@ impl Boot {
         opened: &mut crate::data_file::OpenedFile,
         fallbacks: &[std::path::PathBuf],
         mode: Mode,
+    ) -> Result<Option<String>, (std::path::PathBuf, String)> {
+        Self::read_saved_chart_tried_with_fallbacks_and_steps(opened, fallbacks, mode, &[])
+    }
+
+    fn read_saved_chart_tried_with_fallbacks_and_steps(
+        opened: &mut crate::data_file::OpenedFile,
+        fallbacks: &[std::path::PathBuf],
+        mode: Mode,
+        step_parquets: &[(String, std::path::PathBuf)],
     ) -> Result<Option<String>, (std::path::PathBuf, String)> {
         // Where Save writes, then where a Protocol saved before it did kept the chart,
         // then any caller-supplied legacy fallbacks (such as `dashboards/joins/<rel>.yaml`).
@@ -1474,7 +1485,7 @@ impl Boot {
                 .dir
                 .join(brightfield_model::panel_capture::CHARTS_DIR);
             let (live, composed, bound_text) =
-                load_saved_chart(&chart, &opened.protocol.data, &charts, mode)
+                load_saved_chart(&chart, &opened.protocol.data, &charts, mode, step_parquets)
                     .map_err(|refusal| (chart.clone(), refusal))?;
             opened.live = live;
             opened.composed = composed;
@@ -2406,6 +2417,7 @@ fn load_saved_chart(
     data: &std::path::Path,
     charts: &std::path::Path,
     mode: Mode,
+    step_parquets: &[(String, std::path::PathBuf)],
 ) -> Result<(crate::pipeline::LiveDashboard, Composed, String), String> {
     // The file is read as `parse_spec_path` reads it, but a layout entry that
     // names a chart is replaced by that chart first, so the parser sees one
@@ -2443,24 +2455,52 @@ fn load_saved_chart(
                 .join(crate::model_inspector::GRID_DIR)
                 .join("chart-rows");
             if std::fs::create_dir_all(&into).is_ok() {
-                if let Ok(crate::node_rows::NodeRows::Ready { tables, .. }) =
-                    crate::node_rows::rows_from_run_verbatim(proto_dir, &extra_tables, &into, false)
-                {
-                    for (name, path) in tables {
-                        if let Ok(updated) = crate::draft::with_node_rows(&bound_text, &name, &path)
-                        {
-                            bound_text = updated;
+                let bound_tables: Vec<(String, std::path::PathBuf)> =
+                    match crate::node_rows::rows_from_run_verbatim(
+                        proto_dir,
+                        &extra_tables,
+                        &into,
+                        false,
+                    ) {
+                        Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => tables,
+                        Ok(crate::node_rows::NodeRows::NotReached {
+                            tables: missing, ..
+                        }) if !step_parquets.is_empty() => {
+                            let mut resolved = Vec::new();
+                            for name in &extra_tables {
+                                if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                                    let path = into.join(crate::protocol_panels::parquet_name(
+                                        &name.to_lowercase(),
+                                    ));
+                                    if path.is_file() {
+                                        resolved.push((name.clone(), path));
+                                        continue;
+                                    }
+                                }
+                                if let Some((_, cached)) = step_parquets
+                                    .iter()
+                                    .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
+                                {
+                                    resolved.push((name.clone(), cached.clone()));
+                                }
+                            }
+                            resolved
                         }
-                        parsed.spec.data.insert(
-                            name,
-                            brightfield_spec::ast::DataSource {
-                                kind: brightfield_spec::ast::DataSourceKind::File(
-                                    path.to_string_lossy().into_owned(),
-                                ),
-                                extras: Default::default(),
-                            },
-                        );
+                        _ => Vec::new(),
+                    };
+                for (name, path) in bound_tables {
+                    if let Ok(updated) = crate::draft::with_node_rows(&bound_text, &name, &path) {
+                        bound_text = updated;
                     }
+                    parsed.spec.data.insert(
+                        name,
+                        brightfield_spec::ast::DataSource {
+                            kind: brightfield_spec::ast::DataSourceKind::File(
+                                path.to_string_lossy().into_owned(),
+                            ),
+                            extras: Default::default(),
+                        },
+                    );
                 }
             }
         }
