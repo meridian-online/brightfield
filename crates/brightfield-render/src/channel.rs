@@ -261,6 +261,7 @@ pub struct ChannelMap {
     stack_measure: Option<String>,
     bar_stack: Option<BarStack>,
     area_stack: Option<BarStack>,
+    rect_stack: Option<BarStack>,
     facets: MarkFacets,
     specialist: SpecialistOptions,
     grid_bins: Option<i64>,
@@ -471,15 +472,36 @@ fn symbol_list_attr(
         .filter(|shapes| !shapes.is_empty())
 }
 
+/// Bind a resolved `fill`/`stroke` value onto `cm` without invoking
+/// `from_mark` (so param-bound colours resolve silently and non-recursively).
+fn apply_colour_value(cm: &mut ChannelMap, ch: Channel, value: &SpecValue) {
+    match value {
+        SpecValue::String(s) if is_colour_literal(s) => {
+            if crate::mark::names_plot_background(s) {
+                cm.insert_plot_background(ch);
+            } else if let Some(colour) = crate::mark::parse_colour_literal(s) {
+                cm.insert_colour(ch, colour);
+            }
+        }
+        SpecValue::String(col) => cm.insert(ch, col.clone()),
+        SpecValue::Aggregate { .. } => cm.insert(ch, AGGREGATE_COUNT_COL.to_string()),
+        SpecValue::Transform(_) => cm.insert(ch, computed_column(ch.wire_name())),
+        _ => {}
+    }
+}
+
 /// Whether the first mark in `plot` that sets `symbol:` fills its shapes,
-/// matching the symbol legend's filled/outlined default.
+/// resolving `$param` refs for `fill` and `stroke` to match the symbol
+/// legend's filled/outlined default without emitting per-layer warnings.
 fn plot_symbols_filled(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Option<bool> {
     plot.items.iter().find_map(|item| match item {
         Component::Mark(mark) if mark.options.contains_key("symbol") => {
-            let mut cm = ChannelMap::from_mark(mark);
-            if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("opacity") {
-                if let Some(v) = resolve_option_value(opt, params) {
-                    apply_opacity_option(&mut cm, mark.kind, v);
+            let mut cm = ChannelMap::new();
+            for (ch, key) in [(Channel::Fill, "fill"), (Channel::Stroke, "stroke")] {
+                if let Some(opt) = mark.options.get(key) {
+                    if let Some(value) = resolve_option_value(opt, params) {
+                        apply_colour_value(&mut cm, ch, value);
+                    }
                 }
             }
             Some(crate::mark::mark_is_filled(
@@ -1428,6 +1450,43 @@ impl ChannelMap {
             value,
             whole: false,
         });
+        cm.rect_stack = if matches!(cm.style.series, brightfield_spec::layout::Series::One) {
+            None
+        } else {
+            match mark.kind {
+                MarkKind::RectY
+                    if cm.has(Channel::Y)
+                        && !(mark.options.contains_key("y1")
+                            || mark.options.contains_key("y2"))
+                        && cm.get(Channel::Y1) != Some(STACK_LO_Y_COL)
+                        && !(cm.style.interval.is_some()
+                            && mark.options.contains_key("x1")
+                            && mark.options.contains_key("x2")) =>
+                {
+                    Some(BarStack {
+                        band: Channel::X,
+                        value: Channel::Y,
+                        whole: false,
+                    })
+                }
+                MarkKind::RectX
+                    if cm.has(Channel::X)
+                        && !(mark.options.contains_key("x1")
+                            || mark.options.contains_key("x2"))
+                        && cm.get(Channel::X1) != Some(STACK_LO_X_COL)
+                        && !(cm.style.interval.is_some()
+                            && mark.options.contains_key("y1")
+                            && mark.options.contains_key("y2")) =>
+                {
+                    Some(BarStack {
+                        band: Channel::Y,
+                        value: Channel::X,
+                        whole: false,
+                    })
+                }
+                _ => None,
+            }
+        };
         // Inline scalar array data (`data: [0]` or `data: [2, 6]`) on oriented
         // rule, dot, and text marks reads its primary position from the
         // reserved column emitted by `SimpleLowerer`.
@@ -1492,6 +1551,14 @@ impl ChannelMap {
     #[must_use]
     pub fn area_stack(&self) -> Option<BarStack> {
         self.area_stack
+    }
+
+    /// The axes of an unbinned `rectX` or `rectY` that stacks in the renderer
+    /// (without explicit value bounds, `z: null`, SQL bin-stack edges, or a
+    /// value-axis `interval`). `None` for any other mark.
+    #[must_use]
+    pub fn rect_stack(&self) -> Option<BarStack> {
+        self.rect_stack
     }
 
     /// Whether this mark draws `channel` as bands of categories, so a number
@@ -1804,8 +1871,10 @@ impl ChannelMap {
             if let Some(range) = symbol_list_attr(plot, "symbolRange", params) {
                 cm.set_symbol_range(range);
             }
-            if let Some(filled) = plot_symbols_filled(plot, params) {
-                cm.set_symbol_filled(filled);
+            if mark.options.contains_key("symbol") || cm.symbol_domain().is_some() {
+                if let Some(filled) = plot_symbols_filled(plot, params) {
+                    cm.set_symbol_filled(filled);
+                }
             }
             for axis in [PlotAxis::X, PlotAxis::Y] {
                 if written_continuous(plot, axis, params) {
@@ -2344,5 +2413,79 @@ yDomain: [0, 100]
         let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
         assert_eq!(cm.grid_bins(), Some(100));
         assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
+    }
+
+    #[test]
+    fn plot_symbols_filled_resolves_param_bound_stroke_and_fill() {
+        let yaml = r#"
+params:
+  col: species
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+    stroke: $col
+    symbol: species
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        assert_eq!(super::plot_symbols_filled(plot, &spec.params), Some(false));
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.symbol_filled(), Some(false));
+
+        // When `fill` is also param-bound, symbols default to filled.
+        let yaml_fill = r#"
+params:
+  col: species
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+    fill: $col
+    symbol: species
+"#;
+        let spec_fill =
+            brightfield_spec::parse::parse_spec(yaml_fill, brightfield_spec::parse::Format::Yaml)
+                .expect("parses")
+                .spec;
+        let plot_fill = match spec_fill.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        assert_eq!(
+            super::plot_symbols_filled(plot_fill, &spec_fill.params),
+            Some(true)
+        );
+
+        // Marks without `symbol` or `symbolDomain` do not populate `symbol_filled`.
+        let plain_yaml = "plot:\n  - { mark: dot, data: { from: t }, x: a, y: b }\n";
+        let plain_spec =
+            brightfield_spec::parse::parse_spec(plain_yaml, brightfield_spec::parse::Format::Yaml)
+                .expect("parses")
+                .spec;
+        let plain_plot = match plain_spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let plain_mark = match &plain_plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        assert_eq!(
+            ChannelMap::from_mark_in_spec(plain_mark, Some(plain_plot), &plain_spec.params)
+                .symbol_filled(),
+            None
+        );
     }
 }

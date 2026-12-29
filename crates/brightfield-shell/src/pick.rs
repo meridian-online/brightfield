@@ -89,7 +89,7 @@ impl Pick {
     #[must_use]
     pub fn nearest(&self, scales: &ScaleSet, along: Along, p: kurbo::Point) -> Option<Tuple> {
         let mark = self.mark.as_ref()?;
-        let points = drawn::row_points(&mark.rows, &mark.channels, scales);
+        let points = drawn::row_points_for(mark.kind, &mark.rows, &mark.channels, scales);
         let row = pick::nearest(&points, p, along, self.source.max_radius)?;
         self.tuple(mark, row)
     }

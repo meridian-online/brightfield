@@ -249,7 +249,12 @@ pub(crate) fn stacked_extent(
     }
     let value_col = channel_map.get(stack.value)?;
     let values = column_as_f64(batch, value_col)?;
-    bar_spans_or_interval(batch, channel_map, &bands, value_col, &values, true)
+    let spans = if stack.whole {
+        bar_spans(&bands, &values, true)
+    } else {
+        bar_spans_or_interval(batch, channel_map, &bands, value_col, &values, true)
+    };
+    spans
         .into_iter()
         .flatten()
         .map(|span| (span.from.min(span.to), span.from.max(span.to)))

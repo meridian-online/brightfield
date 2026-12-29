@@ -963,6 +963,20 @@ fn dot_and_text_anchors_match_plot() {
             "plot:\n  - mark: text\n    data: { from: t }\n    x: x\n    y: y\n    text: t\n    rotate: -30\n    dx: 4\n    dy: 6\n",
         );
         let cm = ChannelMap::from_mark(&mark);
+        let entry = &cases["text rotate"][0];
+        let (gx, gy) = parse_translate(entry["group"]["transform"].as_str().unwrap());
+        let attrs_tf = entry["attrs"]["transform"].as_str().unwrap();
+        let (tx, ty) = parse_translate(attrs_tf);
+        let plot_deg: f64 = attrs_tf
+            .split("rotate(")
+            .nth(1)
+            .and_then(|r| r.split(')').next())
+            .expect("rotate angle")
+            .parse()
+            .expect("angle number");
+        let (pivot_x, pivot_y) = (gx + tx, gy + ty);
+        let want_rad = plot_deg.to_radians();
+
         let drawn_els = elements(MarkKind::Text, &batch, &cm, &scales);
         assert_eq!(drawn_els.len(), 1, "text rotate");
         let Outline::Filled(path) = &drawn_els[0].outline else {
@@ -971,12 +985,41 @@ fn dot_and_text_anchors_match_plot() {
                 drawn_els[0].outline
             );
         };
-        assert!(!path.elements().is_empty());
+        // With `lineAnchor` omitted, Brightfield uses baseline offset `0.0`
+        // (preserving existing unrotated baselines) rather than Plot's `0.32em`.
+        let width = brightfield_render::text::measure_width("one", 11.0);
+        let expected_box = Rect::new(-width / 2.0, -11.0, width / 2.0, 0.0);
+        let mut expected_outline = expected_box.to_path(0.01);
+        expected_outline.apply_affine(
+            kurbo::Affine::translate((pivot_x, pivot_y)) * kurbo::Affine::rotate(want_rad),
+        );
+        assert_same("text rotate outline", path, &expected_outline);
+
         let mut scene = Scene::new();
         find_renderer(&registry, MarkKind::Text)
             .expect("text renderer")
             .render(&mut scene, &batch, &cm, &scales, None);
-        assert!(!scene.encoding().resources.glyph_runs.is_empty());
+        let run = scene
+            .encoding()
+            .resources
+            .glyph_runs
+            .first()
+            .expect("glyph run");
+        let run_xform = run.transform.to_kurbo();
+        let [a, b, _, _, _, _] = run_xform.as_coeffs();
+        let got_deg = b.atan2(a).to_degrees();
+        assert!(
+            (got_deg - plot_deg).abs() <= TOLERANCE,
+            "glyph run angle: got {got_deg}, want {plot_deg}"
+        );
+        // `draw_text_styled` folds `translate(-width / 2, 0)` into the run
+        // transform after pivoting at `(pivot_x, pivot_y)`.
+        let run_pivot = run_xform * Point::new(width / 2.0, 0.0);
+        assert!(
+            (run_pivot.x - pivot_x).abs() <= TOLERANCE
+                && (run_pivot.y - pivot_y).abs() <= TOLERANCE,
+            "glyph run pivot: got {run_pivot:?}, want ({pivot_x}, {pivot_y})"
+        );
     }
 
     // 7. `textX` (`[2, 6]`).

@@ -177,6 +177,7 @@ fn font_spec(channel_map: &ChannelMap) -> FontSpec {
 }
 
 /// Resolve every drawable label in `batch` for a standard `text` mark.
+#[cfg(test)]
 pub(super) fn placed_labels(
     batch: &RecordBatch,
     channel_map: &ChannelMap,

@@ -27,7 +27,8 @@ use super::outline::ring_stroke;
 use super::rule::rule_segments;
 use super::series::LinePainter;
 use super::specialist::RowShape;
-use super::text::{placed_labels, placed_labels_for, TextAxis};
+use super::text::placed_labels_for;
+use super::text::TextAxis;
 use super::tick::{tick_segments, TickAxis, TICK_STROKE_WIDTH};
 use super::vector::{hexagons, vectors, VectorShape};
 use super::waffle::waffle_shapes;
@@ -179,8 +180,22 @@ fn lined(shapes: Vec<RowShape>, width: impl Fn(usize) -> f64) -> Vec<Element> {
 /// `frameAnchor` or at a written number is measured to the middle of what is
 /// printed instead, `dx` and `dy` included
 /// (`frame_anchored_text_row_points_use_placed_label_positions`).
+/// [`row_points_for`] for a plain `text` mark (or non-text mark).
 #[must_use]
 pub fn row_points(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<Option<Point>> {
+    row_points_for(MarkKind::Text, batch, channel_map, scales)
+}
+
+/// Where each row of `batch` sits for a mark of `kind`, threading `TextAxis`
+/// so oriented `textX`/`textY` marks default their omitted axis to `middle`
+/// and apply `interval` snapping during nearest-pick.
+#[must_use]
+pub fn row_points_for(
+    kind: MarkKind,
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scales: &ScaleSet,
@@ -192,16 +207,22 @@ pub fn row_points(
         },
         None => None,
     };
-    // Frame-anchored or literal-positioned text marks place each row through
-    // `placed_labels`, so nearest-pick measures to each drawn label's centre
-    // rather than the plot midpoint or `None`.
+    let text_axis = match kind {
+        MarkKind::TextX => TextAxis::X,
+        MarkKind::TextY => TextAxis::Y,
+        _ => TextAxis::Xy,
+    };
+    // Frame-anchored, literal-positioned, or oriented (`textX`/`textY`) text
+    // marks place each row through `placed_labels_for`, so nearest-pick
+    // measures to each drawn label's centre (with `interval` snapping).
     if (channel_map.get(Channel::Text).is_some() || channel_map.literal_texts().is_some())
         && (channel_map.frame_anchor().is_some()
             || channel_map.literal(Channel::X).is_some()
-            || channel_map.literal(Channel::Y).is_some())
+            || channel_map.literal(Channel::Y).is_some()
+            || matches!(text_axis, TextAxis::X | TextAxis::Y))
     {
         let mut points = vec![None; batch.num_rows()];
-        if let Some(placed) = placed_labels(batch, channel_map, scales) {
+        if let Some(placed) = placed_labels_for(text_axis, batch, channel_map, scales) {
             for item in placed {
                 if filter_mask.as_ref().is_some_and(|m| !m[item.row]) {
                     continue;
@@ -1226,5 +1247,53 @@ mod tests {
             "literal x=20 maps to 40 px, not plot midpoint 100 px: got {}",
             p0.x
         );
+    }
+
+    #[test]
+    fn row_points_for_text_x_defaults_y_to_middle_and_snaps_interval() {
+        use brightfield_spec::layout::{FrameAnchor, Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            ("x", numbers(&[Some(15.0), Some(35.0)]), false),
+            ("label", words(&["A", "B"]), false),
+        ])
+        .expect("batch");
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+
+        // Literal `x` on `textX` with no `frameAnchor` defaults `y` to frame middle (70).
+        let mut lit_map = ChannelMap::new();
+        lit_map.insert_literal(Channel::X, 20.0);
+        lit_map.insert(Channel::Text, "label".to_string());
+        let lit_points = row_points_for(MarkKind::TextX, &batch, &lit_map, &scales);
+        let p0 = lit_points[0].expect("textX row 0 placed without explicit frameAnchor");
+        assert!((p0.x - 40.0).abs() < 1e-6, "got {}", p0.x);
+        assert!(
+            p0.y.is_finite() && p0.y > 50.0 && p0.y < 90.0,
+            "got {}",
+            p0.y
+        );
+
+        // `textX` with `frameAnchor: top` and `interval: 10` snaps 15 -> 10 (20 px) and 35 -> 30 (60 px).
+        let mut iv_map = ChannelMap::new();
+        iv_map.insert(Channel::X, "x".to_string());
+        iv_map.insert(Channel::Text, "label".to_string());
+        iv_map.set_frame_anchor(FrameAnchor::Top);
+        iv_map.set_style(MarkStyle {
+            interval: Some(Interval::Number(10.0)),
+            ..MarkStyle::default()
+        });
+        let iv_points = row_points_for(MarkKind::TextX, &batch, &iv_map, &scales);
+        assert!((iv_points[0].expect("p0").x - 20.0).abs() < 1e-6);
+        assert!((iv_points[1].expect("p1").x - 60.0).abs() < 1e-6);
     }
 }

@@ -65,7 +65,7 @@ pub use contour::ContourRenderer;
 pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::{DotAxis, DotRenderer};
-pub use drawn::{band_keys, elements, row_points};
+pub use drawn::{band_keys, elements, row_points, row_points_for};
 pub use frame::FrameRenderer;
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
@@ -2259,6 +2259,10 @@ impl MarkRenderer for ColourOverrideRenderer {
         self.inner.zero_baseline_channel()
     }
 
+    fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
+        self.inner.zero_baseline_channel_for_map(channel_map)
+    }
+
     fn ramp_channels(&self) -> &'static [Channel] {
         self.inner.ramp_channels()
     }
@@ -3737,5 +3741,23 @@ mod tests {
         };
         assert!(!layer_has_rows_to_draw(&empty_entry));
         assert!(elements(MarkKind::Text, &all_false, &filtered_cm, &filtered_scales).is_empty());
+    }
+
+    #[test]
+    fn colour_override_renderer_delegates_zero_baseline_channel_for_map() {
+        let wrapped = ColourOverrideRenderer {
+            inner: Box::new(AreaRenderer { axis: AreaAxis::Y }),
+            override_: ColourOverride::default(),
+        };
+        let mut plain = ChannelMap::new();
+        plain.insert(Channel::X, "x".into());
+        plain.insert(Channel::Y, "y".into());
+        assert_eq!(
+            wrapped.zero_baseline_channel_for_map(&plain),
+            Some(Channel::Y)
+        );
+        let mut bounded = plain;
+        bounded.insert(Channel::Y1, "y1".into());
+        assert_eq!(wrapped.zero_baseline_channel_for_map(&bounded), None);
     }
 }

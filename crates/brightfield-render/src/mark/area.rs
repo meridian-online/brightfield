@@ -454,13 +454,13 @@ impl MarkRenderer for AreaRenderer {
             AreaAxis::Both => Some(Channel::Y),
             AreaAxis::Y
                 if has_channel(channel_map, Channel::Y1)
-                    && has_channel(channel_map, Channel::Y2) =>
+                    || has_channel(channel_map, Channel::Y2) =>
             {
                 None
             }
             AreaAxis::X
                 if has_channel(channel_map, Channel::X1)
-                    && has_channel(channel_map, Channel::X2) =>
+                    || has_channel(channel_map, Channel::X2) =>
             {
                 None
             }
@@ -870,5 +870,39 @@ mod tests {
         let norm_scales = infer_scales(&batch, &norm_cm, (40.0, 400.0), (300.0, 20.0));
         assert_eq!(norm_scales.get(Channel::Y).unwrap().domain_min(), Some(0.0));
         assert_eq!(norm_scales.get(Channel::Y).unwrap().domain_max(), Some(1.0));
+
+        // Single bound (`y1` alone on `areaY`, `x2` alone on `areaX`) disables
+        // both stacking and forced zero baseline.
+        for (yaml, axis, ch) in [
+            (
+                "plot:\n  - { mark: areaY, data: { from: t }, x: x, y1: a, y: b, fill: s }\n",
+                AreaAxis::Y,
+                Channel::Y,
+            ),
+            (
+                "plot:\n  - { mark: areaX, data: { from: t }, y: x, x2: b, fill: s }\n",
+                AreaAxis::X,
+                Channel::X,
+            ),
+        ] {
+            let parsed = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+            let Some(Component::Plot(plot)) = &parsed.root else {
+                panic!("plot");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("mark");
+            };
+            let cm = ChannelMap::from_mark_in(mark, Some(plot));
+            assert!(cm.area_stack().is_none(), "{yaml}");
+            assert!(
+                brightfield_spec::analysis::stacked_area(mark, None).is_none(),
+                "{yaml}"
+            );
+            assert_eq!(
+                AreaRenderer { axis }.zero_baseline_channel_for_map(&cm),
+                None,
+                "{ch:?}: {yaml}"
+            );
+        }
     }
 }

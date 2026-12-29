@@ -41,9 +41,57 @@ pub(super) struct RuleSegment {
     pub(super) line: Line,
 }
 
+/// Optional bound channel along a rule's perpendicular span axis.
+enum RuleBound {
+    Unbound,
+    Literal(f64),
+    Column(Vec<Option<f64>>),
+}
+
+impl RuleBound {
+    fn of(batch: &RecordBatch, channel_map: &ChannelMap, ch: Channel) -> Self {
+        if let Some(col) = channel_map.get(ch) {
+            Self::Column(column_as_f64(batch, col).unwrap_or_default())
+        } else if let Some(lit) = channel_map.literal(ch) {
+            Self::Literal(lit)
+        } else {
+            Self::Unbound
+        }
+    }
+
+    fn is_bound(&self) -> bool {
+        !matches!(self, Self::Unbound)
+    }
+
+    /// Resolve the bound for `row`: `Some(Some(v))` for a finite literal or
+    /// non-null row value, `Some(None)` when a bound column holds `NULL`/missing
+    /// or non-finite value (skip row), and `None` when the channel is unbound.
+    fn at(&self, row: usize) -> Option<Option<f64>> {
+        match self {
+            Self::Unbound => None,
+            Self::Literal(v) => Some(v.is_finite().then_some(*v)),
+            Self::Column(vals) => Some(vals.get(row).copied().flatten().filter(|v| v.is_finite())),
+        }
+    }
+}
+
+/// Apply `(inset_lo, inset_hi)` to pixel span `(a, b)` while preserving the
+/// segment's original direction (`a -> b`). Returns `None` when insets collapse
+/// the segment.
+#[allow(clippy::float_equality_without_abs)]
+fn inset_span(a: f64, b: f64, inset_lo: f64, inset_hi: f64) -> Option<(f64, f64)> {
+    if inset_lo == 0.0 && inset_hi == 0.0 {
+        return Some((a, b));
+    }
+    let (lo, hi) = (a.min(b) + inset_lo, a.max(b) - inset_hi);
+    if (hi - lo) < f64::EPSILON {
+        return None;
+    }
+    Some(if a <= b { (lo, hi) } else { (hi, lo) })
+}
+
 /// Resolve each row's rule segment in plot-local pixels, shared between
 /// [`RuleRenderer::render`] and `mark::drawn` so picking matches drawing.
-#[allow(clippy::float_equality_without_abs)]
 pub(super) fn rule_segments(
     axis: RuleAxis,
     batch: &RecordBatch,
@@ -62,26 +110,19 @@ pub(super) fn rule_segments(
         RuleAxis::X => (it, ib),
         RuleAxis::Y => (il, ir),
     };
-    let style = channel_map.style();
-    let interval = style.interval.as_ref();
+    let interval = channel_map.style().interval.as_ref();
 
-    // Positions in pixels: a literal constant (one rule) or a column value per row.
+    // Positions stay unsnapped: on `ruleX`/`ruleY`, `interval` expands the
+    // perpendicular span channel into `(lo, hi)` bounds.
     let positions: Vec<(usize, f64)> = if let Some(literal) = channel_map.literal(pos_channel) {
-        let v = interval.map_or(Some(literal), |iv| {
-            snap_interval(literal, false, iv).map(|(lo, _)| lo)
-        })?;
-        vec![(0, pos_scale.map_f64(v))]
+        let px = pos_scale.map_f64(literal);
+        px.is_finite().then_some(vec![(0, px)])?
     } else if let Some(col) = channel_map.get(pos_channel) {
-        let is_time = column_is_temporal(batch, col);
         let vals = column_as_f64(batch, col)?;
         vals.iter()
             .enumerate()
             .filter_map(|(row, v)| {
-                let raw = (*v)?;
-                let snapped = interval.map_or(Some(raw), |iv| {
-                    snap_interval(raw, is_time, iv).map(|(lo, _)| lo)
-                })?;
-                let px = pos_scale.map_f64(snapped);
+                let px = pos_scale.map_f64((*v)?);
                 px.is_finite().then_some((row, px))
             })
             .collect()
@@ -89,50 +130,61 @@ pub(super) fn rule_segments(
         return None;
     };
 
-    let bound = |ch: Channel| -> Option<Vec<Option<f64>>> {
-        if let Some(col) = channel_map.get(ch) {
-            column_as_f64(batch, col)
-        } else {
-            channel_map
-                .literal(ch)
-                .map(|lit| vec![Some(lit); batch.num_rows()])
-        }
-    };
-    let lo_vals = bound(lo_ch);
-    let hi_vals = bound(hi_ch);
-    let has_span_bounds = lo_vals.is_some() || hi_vals.is_some();
+    let lo_bound = RuleBound::of(batch, channel_map, lo_ch);
+    let hi_bound = RuleBound::of(batch, channel_map, hi_ch);
+    let has_explicit_bounds = lo_bound.is_bound() || hi_bound.is_bound();
+    let span_interval = (!has_explicit_bounds)
+        .then_some(interval)
+        .flatten()
+        .and_then(|iv| {
+            if let Some(col) = channel_map.get(span_channel) {
+                let is_time = column_is_temporal(batch, col);
+                let vals = column_as_f64(batch, col)?;
+                Some((iv, is_time, RuleBound::Column(vals)))
+            } else {
+                channel_map
+                    .literal(span_channel)
+                    .map(|lit| (iv, false, RuleBound::Literal(lit)))
+            }
+        });
 
     let mut out = Vec::with_capacity(positions.len());
     for (row, p) in positions {
-        let (s0, s1) = if has_span_bounds {
-            let lo_px = lo_vals
-                .as_ref()
-                .and_then(|vals| vals.get(row).copied().flatten())
-                .map_or(raw0, |v| span_scale.map_f64(v));
-            let hi_px = hi_vals
-                .as_ref()
-                .and_then(|vals| vals.get(row).copied().flatten())
-                .map_or(raw1, |v| span_scale.map_f64(v));
+        let (a, b) = if has_explicit_bounds {
+            let lo_px = match lo_bound.at(row) {
+                Some(Some(v)) => span_scale.map_f64(v),
+                Some(None) => continue,
+                None => raw0,
+            };
+            let hi_px = match hi_bound.at(row) {
+                Some(Some(v)) => span_scale.map_f64(v),
+                Some(None) => continue,
+                None => raw1,
+            };
             if !lo_px.is_finite() || !hi_px.is_finite() {
                 continue;
             }
-            if inset_lo == 0.0 && inset_hi == 0.0 {
-                (lo_px, hi_px)
-            } else {
-                let (lo, hi) = (lo_px.min(hi_px) + inset_lo, lo_px.max(hi_px) - inset_hi);
-                if (hi - lo) < f64::EPSILON {
-                    continue;
-                }
-                (lo, hi)
+            (lo_px, hi_px)
+        } else if let Some((iv, is_time, span_bound)) = &span_interval {
+            let Some(Some(v)) = span_bound.at(row) else {
+                continue;
+            };
+            let Some((lo, hi)) = snap_interval(v, *is_time, iv) else {
+                continue;
+            };
+            let (lo_px, hi_px) = (span_scale.map_f64(lo), span_scale.map_f64(hi));
+            if !lo_px.is_finite() || !hi_px.is_finite() {
+                continue;
             }
-        } else if inset_lo == 0.0 && inset_hi == 0.0 {
-            (raw0, raw1)
+            (lo_px, hi_px)
         } else {
-            let (lo, hi) = (raw0.min(raw1) + inset_lo, raw0.max(raw1) - inset_hi);
-            if (hi - lo) < f64::EPSILON {
-                return Some(Vec::new());
+            (raw0, raw1)
+        };
+        let Some((s0, s1)) = inset_span(a, b, inset_lo, inset_hi) else {
+            if has_explicit_bounds || span_interval.is_some() {
+                continue;
             }
-            (lo, hi)
+            return Some(Vec::new());
         };
         let line = match axis {
             RuleAxis::X => Line::new((p, s0), (p, s1)),
@@ -214,8 +266,10 @@ impl MarkRenderer for RuleRenderer {
         };
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
+        let mut has_explicit = false;
         for ch in [lo_ch, hi_ch] {
             if let Some(col) = channel_map.get(ch) {
+                has_explicit = true;
                 if let Some(vals) = column_as_f64(batch, col) {
                     for v in vals.into_iter().flatten().filter(|v| v.is_finite()) {
                         min = min.min(v);
@@ -223,9 +277,30 @@ impl MarkRenderer for RuleRenderer {
                     }
                 }
             } else if let Some(lit) = channel_map.literal(ch) {
+                has_explicit = true;
                 if lit.is_finite() {
                     min = min.min(lit);
                     max = max.max(lit);
+                }
+            }
+        }
+        if !has_explicit {
+            if let Some(iv) = channel_map.style().interval.as_ref() {
+                if let Some(col) = channel_map.get(span_ch) {
+                    let is_time = column_is_temporal(batch, col);
+                    if let Some(vals) = column_as_f64(batch, col) {
+                        for v in vals.into_iter().flatten() {
+                            if let Some((lo, hi)) = snap_interval(v, is_time, iv) {
+                                min = min.min(lo);
+                                max = max.max(hi);
+                            }
+                        }
+                    }
+                } else if let Some(lit) = channel_map.literal(span_ch) {
+                    if let Some((lo, hi)) = snap_interval(lit, false, iv) {
+                        min = min.min(lo);
+                        max = max.max(hi);
+                    }
                 }
             }
         }
@@ -338,13 +413,153 @@ mod tests {
         let segs = super::rule_segments(RuleAxis::X, &batch, &cm, &scales).expect("segs");
         assert_eq!(segs.len(), 2);
         let x_scale = scales.get(Channel::X).unwrap();
-        assert!((segs[0].line.p0.x - x_scale.map_f64(0.0)).abs() < 1e-6);
-        assert!((segs[1].line.p0.x - x_scale.map_f64(4.0)).abs() < 1e-6);
+        // `pos_channel` stays unsnapped when explicit `y1`/`y2` bounds are set.
+        assert!((segs[0].line.p0.x - x_scale.map_f64(1.5)).abs() < 1e-6);
+        assert!((segs[1].line.p0.x - x_scale.map_f64(4.2)).abs() < 1e-6);
 
         let mut scene = Scene::new();
         rule_x.render(&mut scene, &batch, &cm, &scales, None);
         // Two stroked segments plus two markers on each segment.
         assert_eq!(count_scene_paths(&scene), 6);
+    }
+
+    #[test]
+    fn rule_x_interval_expands_perpendicular_y_span_and_leaves_x_unsnapped() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 4.2])) as arrow::array::ArrayRef,
+            ),
+            ("y", Arc::new(Float64Array::from(vec![10.5, 15.2]))),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
+        cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales = infer_scales(&batch, &cm, (40.0, 400.0), (300.0, 20.0));
+        let rule_x = RuleRenderer { axis: RuleAxis::X };
+        rule_x.augment_scales(&mut scales, &batch, &cm, (40.0, 400.0), (300.0, 20.0));
+        let x_scale = scales.get(Channel::X).unwrap();
+        let y_scale = scales.get(Channel::Y).unwrap();
+        assert_eq!(y_scale.domain_min(), Some(10.0));
+        assert_eq!(y_scale.domain_max(), Some(16.0));
+
+        let segs = super::rule_segments(RuleAxis::X, &batch, &cm, &scales).expect("segs");
+        assert_eq!(segs.len(), 2);
+        assert!((segs[0].line.p0.x - x_scale.map_f64(1.5)).abs() < 1e-6);
+        assert!((segs[0].line.p0.y - y_scale.map_f64(10.0)).abs() < 1e-6);
+        assert!((segs[0].line.p1.y - y_scale.map_f64(12.0)).abs() < 1e-6);
+        assert!((segs[1].line.p0.x - x_scale.map_f64(4.2)).abs() < 1e-6);
+        assert!((segs[1].line.p0.y - y_scale.map_f64(14.0)).abs() < 1e-6);
+        assert!((segs[1].line.p1.y - y_scale.map_f64(16.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rule_segments_skip_null_bound_allow_empty_literal_bounds_and_preserve_direction() {
+        // 1. Null `y1` in a bound column skips that row instead of falling back to raw0.
+        let null_batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.0, 2.0])) as arrow::array::ArrayRef,
+            ),
+            ("y1", Arc::new(Float64Array::from(vec![None, Some(10.0)]))),
+            (
+                "y2",
+                Arc::new(Float64Array::from(vec![Some(20.0), Some(30.0)])),
+            ),
+        ])
+        .expect("null_batch");
+        let mut null_cm = ChannelMap::new();
+        null_cm.insert(Channel::X, "x".into());
+        null_cm.insert(Channel::Y1, "y1".into());
+        null_cm.insert(Channel::Y2, "y2".into());
+        let mut null_scales = infer_scales(&null_batch, &null_cm, (40.0, 400.0), (300.0, 20.0));
+        RuleRenderer { axis: RuleAxis::X }.augment_scales(
+            &mut null_scales,
+            &null_batch,
+            &null_cm,
+            (40.0, 400.0),
+            (300.0, 20.0),
+        );
+        let segs =
+            super::rule_segments(RuleAxis::X, &null_batch, &null_cm, &null_scales).expect("segs");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].row, 1);
+
+        // 2. Empty batch with literal `x`, `y1`, `y2` still draws the literal segment.
+        let empty = RecordBatch::new_empty(Arc::new(Schema::new(vec![Field::new(
+            "unused",
+            DataType::Float64,
+            true,
+        )])));
+        let mut lit_cm = ChannelMap::new();
+        lit_cm.insert_literal(Channel::X, 5.0);
+        lit_cm.insert_literal(Channel::Y1, 2.0);
+        lit_cm.insert_literal(Channel::Y2, 7.0);
+        let mut lit_scales = infer_scales(&empty, &lit_cm, (40.0, 400.0), (300.0, 20.0));
+        RuleRenderer { axis: RuleAxis::X }.augment_scales(
+            &mut lit_scales,
+            &empty,
+            &lit_cm,
+            (40.0, 400.0),
+            (300.0, 20.0),
+        );
+        let lit_segs =
+            super::rule_segments(RuleAxis::X, &empty, &lit_cm, &lit_scales).expect("lit segs");
+        assert_eq!(lit_segs.len(), 1);
+        let y_s = lit_scales.get(Channel::Y).unwrap();
+        assert!((lit_segs[0].line.p0.y - y_s.map_f64(2.0)).abs() < 1e-6);
+        assert!((lit_segs[0].line.p1.y - y_s.map_f64(7.0)).abs() < 1e-6);
+
+        // 3. `y1 < y2` (upward on screen because y-range is 300 -> 20) keeps `p0 -> p1`
+        // direction after `insetTop > 0` so `markerEnd: arrow` points upward.
+        let dir_batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![5.0])) as arrow::array::ArrayRef,
+            ),
+            ("y1", Arc::new(Float64Array::from(vec![2.0]))),
+            ("y2", Arc::new(Float64Array::from(vec![8.0]))),
+        ])
+        .expect("dir_batch");
+        let mut dir_cm = ChannelMap::new();
+        dir_cm.insert(Channel::X, "x".into());
+        dir_cm.insert(Channel::Y1, "y1".into());
+        dir_cm.insert(Channel::Y2, "y2".into());
+        dir_cm.set_style(MarkStyle {
+            inset_top: Some(5.0),
+            marker_end: Some(Marker::Arrow),
+            ..MarkStyle::default()
+        });
+        let mut dir_scales = infer_scales(&dir_batch, &dir_cm, (40.0, 400.0), (300.0, 20.0));
+        RuleRenderer { axis: RuleAxis::X }.augment_scales(
+            &mut dir_scales,
+            &dir_batch,
+            &dir_cm,
+            (40.0, 400.0),
+            (300.0, 20.0),
+        );
+        let dir_segs =
+            super::rule_segments(RuleAxis::X, &dir_batch, &dir_cm, &dir_scales).expect("dir segs");
+        assert_eq!(dir_segs.len(), 1);
+        assert!(
+            dir_segs[0].line.p0.y > dir_segs[0].line.p1.y,
+            "y1=2 sits lower on screen than y2=8 after insetTop: {:?}",
+            dir_segs[0].line
+        );
+        let mut scene = Scene::new();
+        RuleRenderer { axis: RuleAxis::X }.render(
+            &mut scene,
+            &dir_batch,
+            &dir_cm,
+            &dir_scales,
+            None,
+        );
+        assert_eq!(count_scene_paths(&scene), 2);
     }
 
     #[test]

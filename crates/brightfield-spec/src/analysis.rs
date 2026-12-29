@@ -3492,12 +3492,12 @@ pub fn stacked_area(
 ) -> Option<StackedRows> {
     let (value_key, band_key) = match mark.kind {
         MarkKind::AreaY
-            if !(mark.options.contains_key("y1") && mark.options.contains_key("y2")) =>
+            if !(mark.options.contains_key("y1") || mark.options.contains_key("y2")) =>
         {
             ("y", "x")
         }
         MarkKind::AreaX
-            if !(mark.options.contains_key("x1") && mark.options.contains_key("x2")) =>
+            if !(mark.options.contains_key("x1") || mark.options.contains_key("x2")) =>
         {
             ("x", "y")
         }
