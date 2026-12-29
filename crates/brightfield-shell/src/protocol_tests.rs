@@ -96,6 +96,10 @@ pub struct TestsRunFinished {
     pub only: Option<String>,
     /// Per-test outcomes parsed from JUnit XML and enriched with `risk`.
     pub results: Vec<TestCaseResult>,
+    /// Per-test YAML definition fingerprints read right before `arc test`
+    /// started, so a test edited while `arc test` is in flight stays `NotRun`
+    /// when the stale run lands.
+    pub tested_fingerprints: BTreeMap<String, u64>,
     /// Top-level error when `arc test` refused to run or wrote no JUnit file.
     pub error: Option<String>,
     /// Combined stdout and stderr output from `arc test`.
@@ -215,17 +219,15 @@ impl ProtocolTestsState {
             self.results_by_name.clear();
             self.last_order.clear();
         }
-        let fingerprints: BTreeMap<&str, u64> = self
-            .declared
-            .list()
-            .iter()
-            .map(|t| (t.name.as_str(), t.fingerprint))
-            .collect();
         for result in finished.results {
             if !self.last_order.contains(&result.name) {
                 self.last_order.push(result.name.clone());
             }
-            let fp = fingerprints.get(result.name.as_str()).copied().unwrap_or(0);
+            let fp = finished
+                .tested_fingerprints
+                .get(result.name.as_str())
+                .copied()
+                .unwrap_or(0);
             self.results_by_name
                 .insert(result.name.clone(), (fp, result));
         }
@@ -447,6 +449,7 @@ impl TestsRun {
                     dir: self.dir.clone(),
                     only: None,
                     results: Vec::new(),
+                    tested_fingerprints: BTreeMap::new(),
                     error: Some("The test worker stopped before returning results.".to_string()),
                     log: String::new(),
                     succeeded: false,
@@ -463,6 +466,7 @@ impl TestsRun {
             dir: self.dir.clone(),
             only: None,
             results: Vec::new(),
+            tested_fingerprints: BTreeMap::new(),
             error: Some("The test worker stopped before returning results.".to_string()),
             log: String::new(),
             succeeded: false,
@@ -477,16 +481,23 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
             dir: dir.to_path_buf(),
             only,
             results: Vec::new(),
+            tested_fingerprints: BTreeMap::new(),
             error: Some(reason.clone()),
             log: reason,
             succeeded: false,
         };
     }
 
-    let declared_risks: BTreeMap<String, String> = read_declared_tests(dir)
+    let declared = read_declared_tests(dir);
+    let declared_risks: BTreeMap<String, String> = declared
         .list()
         .iter()
         .map(|t| (t.name.clone(), t.risk.clone()))
+        .collect();
+    let tested_fingerprints: BTreeMap<String, u64> = declared
+        .list()
+        .iter()
+        .map(|t| (t.name.clone(), t.fingerprint))
         .collect();
 
     let scratch = match tempfile::tempdir() {
@@ -497,6 +508,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                 dir: dir.to_path_buf(),
                 only,
                 results: Vec::new(),
+                tested_fingerprints: BTreeMap::new(),
                 error: Some(msg.clone()),
                 log: msg,
                 succeeded: false,
@@ -528,6 +540,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                 dir: dir.to_path_buf(),
                 only,
                 results: Vec::new(),
+                tested_fingerprints: BTreeMap::new(),
                 error: Some(msg.clone()),
                 log: msg,
                 succeeded: false,
@@ -573,6 +586,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                     dir: dir.to_path_buf(),
                     only,
                     results,
+                    tested_fingerprints,
                     error: None,
                     log,
                     succeeded,
@@ -583,6 +597,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                     dir: dir.to_path_buf(),
                     only,
                     results: Vec::new(),
+                    tested_fingerprints: BTreeMap::new(),
                     error: Some(format!("Could not read test results: {parse_err}")),
                     log,
                     succeeded: false,
@@ -612,6 +627,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
         dir: dir.to_path_buf(),
         only,
         results: Vec::new(),
+        tested_fingerprints: BTreeMap::new(),
         error,
         log,
         succeeded,
@@ -875,6 +891,15 @@ mod tests {
         assert_eq!(tests[1].risk, "Null IDs slip into the final table");
     }
 
+    fn fingerprints_of(state: &ProtocolTestsState) -> BTreeMap<String, u64> {
+        state
+            .declared
+            .list()
+            .iter()
+            .map(|t| (t.name.clone(), t.fingerprint))
+            .collect()
+    }
+
     #[test]
     fn editing_a_tests_definition_invalidates_only_that_tests_result() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -887,6 +912,7 @@ mod tests {
 
         let mut state = ProtocolTestsState::default();
         state.sync_dir(Some(tmp.path()));
+        let tested_fingerprints = fingerprints_of(&state);
         state.apply_finished(TestsRunFinished {
             dir: tmp.path().to_path_buf(),
             only: None,
@@ -904,6 +930,7 @@ mod tests {
                     seconds: Some(0.1),
                 },
             ],
+            tested_fingerprints,
             error: None,
             log: String::new(),
             succeeded: true,
@@ -918,6 +945,60 @@ mod tests {
         )
         .expect("rewrite");
         state.reload_file();
+
+        assert_eq!(state.counts(), (1, 0, 1));
+        let rows = state.rows();
+        assert_eq!(rows[0].outcome, TestOutcome::Passed);
+        assert_eq!(rows[1].outcome, TestOutcome::NotRun);
+    }
+
+    #[test]
+    fn editing_a_test_while_a_run_is_in_flight_shows_not_run_when_old_run_lands() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n\
+             - name: b\n  risk: risk b\n  checks:\n    - SELECT 1 WHERE 1 = 0\n",
+        )
+        .expect("write");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(tmp.path()));
+        // Capture fingerprints from when `arc test` started.
+        let started_fingerprints = fingerprints_of(&state);
+
+        // User edits `b` and saves while `arc test` is still running.
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n\
+             - name: b\n  risk: risk b\n  checks:\n    - SELECT 1 WHERE 1 = 1\n",
+        )
+        .expect("rewrite mid-run");
+        state.reload_file();
+
+        // The older `arc test` finishes and reports results from the earlier definitions.
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: None,
+            results: vec![
+                TestCaseResult {
+                    name: "a".to_string(),
+                    risk: "risk a".to_string(),
+                    outcome: TestOutcome::Passed,
+                    seconds: Some(0.1),
+                },
+                TestCaseResult {
+                    name: "b".to_string(),
+                    risk: "risk b".to_string(),
+                    outcome: TestOutcome::Passed,
+                    seconds: Some(0.1),
+                },
+            ],
+            tested_fingerprints: started_fingerprints,
+            error: None,
+            log: String::new(),
+            succeeded: true,
+        });
 
         assert_eq!(state.counts(), (1, 0, 1));
         let rows = state.rows();
@@ -972,6 +1053,7 @@ mod tests {
         let mut state = ProtocolTestsState::default();
         state.sync_dir(Some(tmp.path()));
         assert_eq!(state.counts(), (0, 0, 2));
+        let tested_fingerprints = fingerprints_of(&state);
 
         state.apply_finished(TestsRunFinished {
             dir: tmp.path().to_path_buf(),
@@ -992,6 +1074,7 @@ mod tests {
                     seconds: Some(0.3),
                 },
             ],
+            tested_fingerprints: tested_fingerprints.clone(),
             error: None,
             log: String::new(),
             succeeded: false,
@@ -1008,6 +1091,7 @@ mod tests {
                 outcome: TestOutcome::Passed,
                 seconds: Some(0.15),
             }],
+            tested_fingerprints,
             error: None,
             log: String::new(),
             succeeded: true,

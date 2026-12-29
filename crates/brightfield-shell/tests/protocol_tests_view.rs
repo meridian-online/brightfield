@@ -597,3 +597,109 @@ fn tests_view_refuses_to_run_on_an_untrusted_protocol() {
     );
     assert!(!win.app.tests_in_progress());
 }
+
+#[test]
+fn dirty_tests_yaml_survives_internal_table_navigation_in_same_protocol() {
+    use brightfield_shell::protocol::SpineRole;
+
+    let (_held, root) = isolate("tests_view_dirty_internal_nav");
+    let folder = root.join("two_tables");
+    std::fs::create_dir_all(folder.join("models")).expect("models dir");
+    std::fs::create_dir_all(folder.join("data")).expect("data dir");
+    std::fs::write(folder.join("data/orders.csv"), "id,amount\n1,10\n2,25\n").expect("orders.csv");
+    std::fs::write(
+        folder.join("models/01_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv_auto('data/orders.csv');\n",
+    )
+    .expect("01_orders.sql");
+    std::fs::write(
+        folder.join("models/02_summary.sql"),
+        "CREATE OR REPLACE TABLE summary AS SELECT count(*) AS n, sum(amount) AS total FROM orders;\n",
+    )
+    .expect("02_summary.sql");
+    std::fs::write(
+        folder.join(arc::spec::MANIFEST_FILENAME),
+        "name: two_tables\nengine: duckdb\nsteps:\n  - name: load_orders\n    sql: models/01_orders.sql\n  - name: build_summary\n    sql: models/02_summary.sql\n",
+    )
+    .expect("arcform.yaml");
+    std::fs::write(
+        folder.join("tests.yaml"),
+        "- name: smoke\n  risk: Empty summary\n  checks:\n    - SELECT 1 WHERE (SELECT count(*) FROM summary) = 0\n",
+    )
+    .expect("tests.yaml");
+
+    trust::Store::current()
+        .trust(&folder)
+        .expect("trust folder");
+
+    let mut win = Window::over(Boot::empty(), &root.join("history"), runner());
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &folder.to_string_lossy());
+    win.settle();
+
+    // Run once so both tables exist for internal table navigation.
+    assert!(win.app.run_protocol(&ctx));
+    let start = Instant::now();
+    while win.app.run_in_progress() {
+        assert!(start.elapsed() < TEST_PATIENCE, "timed out waiting for run");
+        std::thread::sleep(Duration::from_millis(30));
+        win.run(Vec::new());
+    }
+    win.settle();
+
+    // Expand the spine to List width if needed so asset rows are clickable.
+    if win.app.spine_rows().is_empty() {
+        win.app.open_queue().ask_verb("cycle-navigator");
+        win.settle();
+    }
+    let click_table = |win: &mut Window, name: &str| {
+        let rect = win
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.role == SpineRole::Asset && r.label == name)
+            .unwrap_or_else(|| panic!("spine drew no asset row labelled {name:?}"))
+            .rect;
+        win.click(rect.center());
+    };
+
+    click_table(&mut win, "orders");
+
+    // Open tests.yaml in the Editor and type unsaved edits.
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
+    let edit_btn = win
+        .text_pos("Edit tests.yaml")
+        .expect("Edit tests.yaml button drawn");
+    win.click(edit_btn);
+    win.focus_editor_surface();
+    win.run(vec![press(egui::Key::Home, egui::Modifiers::NONE)]);
+    win.run(vec![egui::Event::Text(
+        "# unsaved tests edit kept across tables\n".to_string(),
+    )]);
+    win.settle();
+    win.leave_text_focus();
+    assert!(
+        win.app
+            .chart_doc()
+            .editor_buffer()
+            .is_some_and(|(_, text)| text.contains("# unsaved tests edit kept across tables")),
+        "tests.yaml buffer must hold the unsaved edit before moving tables"
+    );
+
+    // Move to the second table in the same Protocol: dirty tests.yaml must stay open
+    // and editable rather than disappearing into Versions.
+    click_table(&mut win, "summary");
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("tests.yaml")
+    );
+    let (_, text) = win
+        .app
+        .chart_doc()
+        .editor_buffer()
+        .expect("dirty tests.yaml buffer must survive internal table navigation");
+    assert!(
+        text.contains("# unsaved tests edit kept across tables"),
+        "dirty tests.yaml text was lost across table move: {text}"
+    );
+}

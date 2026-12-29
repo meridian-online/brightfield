@@ -1334,10 +1334,13 @@ impl Item<ChartDoc> for EditorPane {
             self.publish_buffer(doc);
             return;
         }
-        // When `tests.yaml` (or another file override) is open over a chart or
-        // step SQL, offer a one-click return without forcing a node change.
+        // When `tests.yaml` (or another file override) is open over a chart,
+        // a draft backed by a chart file, or step SQL, offer a one-click return
+        // without forcing a node change.
         if doc.editor_file_override().is_some()
-            && (doc.spec_path.is_some() || doc.step_sql().is_some())
+            && (doc.spec_path.is_some()
+                || doc.behind_draft_path().is_some()
+                || doc.step_sql().is_some())
         {
             let back_label = if doc.step_sql().is_some() {
                 "Back to step SQL"
@@ -1360,7 +1363,13 @@ impl Item<ChartDoc> for EditorPane {
                 };
                 if can_leave {
                     doc.set_editor_file_override(None);
-                    if self.path().is_some_and(is_tests_yaml) {
+                    if doc.spec_path.is_none() && doc.step_sql().is_none() {
+                        if let Some(behind) = doc.behind_draft_path().map(PathBuf::from) {
+                            self.open_file(behind);
+                        } else if self.path().is_some_and(is_tests_yaml) {
+                            self.file = None;
+                        }
+                    } else if self.path().is_some_and(is_tests_yaml) {
                         self.file = None;
                     }
                     self.publish_buffer(doc);
