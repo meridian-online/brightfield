@@ -1,16 +1,18 @@
 //! The design system's corners at this repo's own call sites, read out of the
 //! paint list.
 //!
-//! The design system draws the chrome nearly square: chips round by 2,
-//! controls and cards by 3, and rows, their fills, bars, rules and bands that
-//! run edge to edge stay square, so a rule and a bar do what a wash did. This
-//! file asks the surfaces the shell draws whether they keep to it, because a
-//! pinned revision can name the corners and a call site can still hand a
-//! radius of its own to a painter, round a row, or draw a ring outside the
-//! edge it belongs to. The claims below are made of what a frame painted: a
-//! `RectShape` says its rect, its corner, its stroke and where the stroke sits,
-//! so "the ring lies inside its edge" is a claim about that shape and not about
-//! pixels an antialiasing fringe would blur.
+//! The design system draws softened chrome corners: chips round by 5, controls
+//! by 6, cards and panels by 10, while grid rows, table cells, bars, rules and
+//! full-width bands stay square. Spine rows paint their hover, cursor and
+//! selection fills as inset chip-rounded highlights (`radius::CHIP`) while
+//! keeping the leading cursor bar square. This file asks the surfaces the shell
+//! draws whether they keep to the radius ladder, because a pinned revision can
+//! name the corners and a call site can still hand a radius of its own to a
+//! painter or draw a ring outside the edge it belongs to. The claims below are
+//! made of what a frame painted: a `RectShape` says its rect, its corner, its
+//! stroke and where the stroke sits, so "the ring lies inside its edge" is a
+//! claim about that shape and not about pixels an antialiasing fringe would
+//! blur.
 //!
 //! WHICH SURFACES. The gallery's specimens of the status pill, the key, the
 //! picker, the modal card and the focus ring, the toast the feedback specimen
@@ -357,6 +359,7 @@ struct Rail {
     ctx: egui::Context,
     screen: egui::Rect,
     mode: Mode,
+    time_s: f64,
 }
 
 impl Rail {
@@ -368,6 +371,7 @@ impl Rail {
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)),
             mode,
+            time_s: 0.0,
         };
         for _ in 0..3 {
             rail.frame(Vec::new());
@@ -387,10 +391,14 @@ impl Rail {
         rail
     }
 
-    /// One frame with `events`, and every shape it painted.
+    /// One frame with `events`, and every shape it painted. Advances the frame
+    /// clock past `DURATION_MICRO_S` (`120 ms`) so bounded hover transitions
+    /// settle cleanly.
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        self.time_s += 0.25;
         let raw = egui::RawInput {
             screen_rect: Some(self.screen),
+            time: Some(self.time_s),
             events,
             ..Default::default()
         };
@@ -454,14 +462,20 @@ fn fills_over(rects: &[RectShape], rect: egui::Rect) -> Vec<egui::Color32> {
         .collect()
 }
 
+/// The inset highlight rect a `meridian_egui::step_row` paints for hover,
+/// cursor, and focused states (`rect.shrink2(vec2(2.0, 1.0))`).
+fn inset_of(rect: egui::Rect) -> egui::Rect {
+    rect.shrink2(egui::vec2(2.0, 1.0))
+}
+
 /// The bar a row draws on its leading edge: the design system's row-bar width
 /// and the row's own height.
 fn bar_of(row: &SpineRowDrawn) -> egui::Rect {
     egui::Rect::from_min_size(row.rect.min, egui::vec2(ROW_BAR_WIDTH, row.rect.height()))
 }
 
-/// **A row of the spine draws no fill at rest and the rows token's hover fill
-/// under the pointer**: the spine's asset rows, in both modes.
+/// **A row of the spine draws no fill at rest and the rows token's inset hover
+/// fill under the pointer**: the spine's asset rows, in both modes.
 ///
 /// The row the canvas holds is the exception at rest: the step row draws it
 /// focused, in the selection wash, which the next test pins.
@@ -483,11 +497,11 @@ fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
             .unwrap_or_else(|| panic!("{mode:?}: no asset row that acts and is off the canvas"));
         for row in rows.iter().filter(|r| r.on_canvas.is_none()) {
             assert!(
-                fills_over(&rest, row.rect).is_empty(),
+                fills_over(&rest, inset_of(row.rect)).is_empty(),
                 "{mode:?}: {:?} ({:?}) drew a fill at rest: {:?}",
                 row.label,
                 row.role,
-                fills_over(&rest, row.rect)
+                fills_over(&rest, inset_of(row.rect))
             );
         }
 
@@ -495,7 +509,7 @@ fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
             let target = asset;
             let under = rail.hover(target.rect.center());
             assert_eq!(
-                fills_over(&under, target.rect),
+                fills_over(&under, inset_of(target.rect)),
                 vec![hover],
                 "{mode:?}: {:?} ({:?}) under the pointer",
                 target.label,
@@ -511,7 +525,7 @@ fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
                 .filter(|r| r.rect != target.rect && r.on_canvas.is_none())
             {
                 assert!(
-                    fills_over(&under, other.rect).is_empty(),
+                    fills_over(&under, inset_of(other.rect)).is_empty(),
                     "{mode:?}: {:?} drew a fill with the pointer on {:?}",
                     other.label,
                     target.label
@@ -531,9 +545,9 @@ fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
     }
 }
 
-/// **A picked row draws the cursor fill and a 3px bar in the focus ink on its
-/// leading edge, with no outline and no corner**: an asset of the spine,
-/// picked by a click.
+/// **A picked row draws the inset cursor fill at chip radius and a 3px square
+/// bar in the focus ink on its leading edge, with no outline**: an asset of the
+/// spine, picked by a click.
 #[test]
 fn a_picked_row_draws_the_cursor_fill_and_a_three_wide_bar_in_the_focus_ink() {
     for mode in MODES {
@@ -554,7 +568,7 @@ fn a_picked_row_draws_the_cursor_fill_and_a_three_wide_bar_in_the_focus_ink() {
             let row = rail.row(label);
             assert!(row.washed, "{mode:?}: a click on {label:?} did not pick it");
             assert_eq!(
-                fills_over(&rects, row.rect),
+                fills_over(&rects, inset_of(row.rect)),
                 vec![cursor],
                 "{mode:?}: the picked row {label:?} is filled with the cursor fill and nothing else"
             );
@@ -571,22 +585,23 @@ fn a_picked_row_draws_the_cursor_fill_and_a_three_wide_bar_in_the_focus_ink() {
             );
             let on_row: Vec<&RectShape> = rects
                 .iter()
-                .filter(|r| same_rect(r.rect, row.rect))
+                .filter(|r| same_rect(r.rect, inset_of(row.rect)))
                 .collect();
+            let chip = egui::CornerRadius::same(radius::CHIP as u8);
             assert!(
                 on_row
                     .iter()
-                    .all(|r| r.stroke.is_empty() && r.corner_radius == egui::CornerRadius::ZERO),
-                "{mode:?}: the picked row {label:?} draws an outline or a corner: {on_row:?}"
+                    .all(|r| r.stroke.is_empty() && r.corner_radius == chip),
+                "{mode:?}: the picked row {label:?} draws an unexpected outline or corner: {on_row:?}"
             );
         }
     }
 }
 
-/// **The spine row the canvas holds is drawn focused**: the selection wash and
-/// its 1px inside rule over the whole row, and no bar in the focus ink, which
-/// is the cursor's. The head row, while the canvas holds the graph, carries a
-/// 3px bar in the secondary ink.
+/// **The spine row the canvas holds is drawn focused**: the inset chip-rounded
+/// selection wash with its `0.5 px` surface-ring border, and no bar in the
+/// focus ink, which is the cursor's. The head row, while the canvas holds the
+/// graph, carries a 3px bar in the secondary ink.
 #[test]
 fn the_row_the_canvas_holds_is_washed_and_the_head_carries_a_bar_for_the_graph() {
     for mode in MODES {
@@ -604,11 +619,16 @@ fn the_row_the_canvas_holds_is_washed_and_the_head_carries_a_bar_for_the_graph()
         );
         let wash: Vec<&RectShape> = rects
             .iter()
-            .filter(|r| same_rect(r.rect, dashboard.rect))
+            .filter(|r| same_rect(r.rect, inset_of(dashboard.rect)))
             .collect();
+        let chip = egui::CornerRadius::same(radius::CHIP as u8);
         assert!(
-            wash.iter()
-                .any(|r| r.fill == washed && r.stroke.color == rule && r.stroke.width == 1.0),
+            wash.iter().any(|r| {
+                r.fill == washed
+                    && r.stroke.color == rule
+                    && r.stroke.width == meridian_design::elevation::SURFACE_RING
+                    && r.corner_radius == chip
+            }),
             "{mode:?}: the row the canvas holds is not in the selection wash: {wash:?}"
         );
         assert!(

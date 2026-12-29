@@ -966,19 +966,22 @@ fn draw_completions_popup(
     if let Some(shadow) = Elevation::Overlay.shadow(dark) {
         painter.add(
             egui::epaint::Shadow {
-                offset: [shadow.x as i8, shadow.y as i8],
-                blur: shadow.blur as u8,
+                offset: [shadow.x.round() as i8, shadow.y.round() as i8],
+                blur: shadow.blur.round() as u8,
                 spread: 0,
                 color: chrome::colour(shadow.colour),
             }
-            .as_shape(popup_rect, radius::CONTROL),
+            .as_shape(popup_rect, radius::PANEL),
         );
     }
-    painter.rect_filled(popup_rect, radius::CONTROL, to_color32(sem.surfaces.raised));
+    painter.rect_filled(popup_rect, radius::PANEL, to_color32(sem.surfaces.overlay));
     painter.rect_stroke(
         popup_rect,
-        radius::CONTROL,
-        egui::Stroke::new(1.0, to_color32(sem.borders.default_)),
+        radius::PANEL,
+        egui::Stroke::new(
+            meridian_design::elevation::SURFACE_RING,
+            to_color32(meridian_design::elevation::overlay(dark).ring),
+        ),
         egui::StrokeKind::Inside,
     );
 

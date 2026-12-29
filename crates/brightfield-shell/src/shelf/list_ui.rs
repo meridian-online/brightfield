@@ -476,7 +476,18 @@ impl ColumnList {
     /// while the rows have the keys and not while the query has them:
     /// `the_foot_prints_slash_while_the_rows_have_the_keys_and_not_while_the_query_has_them`.
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
-        let mut drawn = self.show_tab(ui, mode);
+        self.show_inner(ui, mode, true)
+    }
+
+    /// Draw the list inside a floating card whose own frame paints the outer
+    /// surface ring and panel corners (omitting the standalone square focus
+    /// border).
+    pub(super) fn show_in_card(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
+        self.show_inner(ui, mode, false)
+    }
+
+    fn show_inner(&mut self, ui: &mut egui::Ui, mode: Mode, draw_border: bool) -> ListDrawn {
+        let mut drawn = self.show_tab(ui, mode, draw_border);
         // Turned once the frame is drawn, so the strip and the rows under it
         // are the same tab's.
         if let Some(tab) = drawn.tabs.as_ref().and_then(|tabs| tabs.clicked) {
@@ -486,7 +497,7 @@ impl ColumnList {
     }
 
     /// Draw the list on the tab it is on.
-    fn show_tab(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
+    fn show_tab(&mut self, ui: &mut egui::Ui, mode: Mode, draw_border: bool) -> ListDrawn {
         let sem = semantic(mode.is_dark());
         let b = control::binding(spacing::ROW_DENSE);
         let painter = ui.painter().clone();
@@ -576,6 +587,7 @@ impl ColumnList {
                     tabs,
                     query: line,
                 },
+                draw_border,
             );
         }
 
@@ -590,6 +602,7 @@ impl ColumnList {
                     tabs,
                     query: line,
                 },
+                draw_border,
             );
         }
 
@@ -751,12 +764,14 @@ impl ColumnList {
         let (foot, _) = self.show_foot(ui, mode, None);
         let rect =
             egui::Rect::from_min_max(heading.min, egui::pos2(heading.right(), foot.bottom()));
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
-            egui::StrokeKind::Inside,
-        );
+        if draw_border {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let mut reports = Vec::new();
         if let Some(i) = clicked {
@@ -787,7 +802,13 @@ impl ColumnList {
     /// The mark list: every Mosaic mark, available marks ahead of greyed-out
     /// ones with a subtle divider between them, and the cursor's greyed-out
     /// reason printed in the foot.
-    fn show_marks(&mut self, ui: &mut egui::Ui, mode: Mode, head: SettingsHead) -> ListDrawn {
+    fn show_marks(
+        &mut self,
+        ui: &mut egui::Ui,
+        mode: Mode,
+        head: SettingsHead,
+        draw_border: bool,
+    ) -> ListDrawn {
         let sem = semantic(mode.is_dark());
         let b = control::binding(spacing::ROW_DENSE);
         let painter = ui.painter().clone();
@@ -941,12 +962,14 @@ impl ColumnList {
             head.heading.min,
             egui::pos2(head.heading.right(), foot.bottom()),
         );
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
-            egui::StrokeKind::Inside,
-        );
+        if draw_border {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let mut reports = Vec::new();
         if let Some(i) = clicked {
@@ -1142,6 +1165,7 @@ impl ColumnList {
         ui: &mut egui::Ui,
         mode: Mode,
         head: SettingsHead,
+        draw_border: bool,
     ) -> ListDrawn {
         let sem = semantic(mode.is_dark());
         let b = control::binding(spacing::ROW_DENSE);
@@ -1883,12 +1907,14 @@ impl ColumnList {
             head.heading.min,
             egui::pos2(head.heading.right(), foot.bottom()),
         );
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
-            egui::StrokeKind::Inside,
-        );
+        if draw_border {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         // The pointer moves the cursor and a click leaves it there; a click on
         // the value of a row that steps does what `l` does, the chip of `←`

@@ -263,7 +263,7 @@ fn title_name_ui(
     );
     let size = egui::vec2(
         galley.size().x + 2.0 * spacing::SPACE_3,
-        meridian_design::control::HEIGHT_MD,
+        meridian_design::control::CHROME_MD,
     );
     let sense = if renames.is_some() {
         egui::Sense::click()

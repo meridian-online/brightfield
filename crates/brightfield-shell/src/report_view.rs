@@ -910,12 +910,12 @@ fn draw_report_header(
     let mut action = ReportViewAction::None;
     let sem = semantic(mode.is_dark());
     let total_width = ui.available_width();
-    let row_h = control::HEIGHT_MD + spacing::SPACE_2;
+    let row_h = control::CHROME_MD + spacing::SPACE_2;
     let stacked = total_width < NARROW_HEADER_WRAP_WIDTH;
     let bar_h = if stacked {
         row_h * 2.0 + spacing::SPACE_1
     } else {
-        control::HEIGHT_MD + spacing::SPACE_3
+        control::CHROME_MD + spacing::SPACE_3
     };
     let (bar_rect, _) =
         ui.allocate_exact_size(egui::vec2(total_width, bar_h), egui::Sense::hover());

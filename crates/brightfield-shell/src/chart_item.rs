@@ -1961,22 +1961,24 @@ fn hover_probe_channels_only(probe: &NearestProbe, layer: &HoverLayer) -> Neares
 }
 
 /// The shared Meridian overlay card frame used by the chart's hover readout and
-/// its axis action tooltip: overlay fill, one-pixel default border, panel
-/// corner radius, and hard overlay shadow.
+/// its axis action tooltip: overlay fill, `0.5 px` warm surface ring, panel
+/// corner radius (`10 px`), and diffused overlay shadow.
 fn overlay_card_frame(mode: Mode) -> egui::Frame {
     let dark = mode.is_dark();
-    let sem = semantic(dark);
     let mut frame = chrome::overlay_frame(mode)
         .inner_margin(egui::Margin::symmetric(
             spacing::SPACE_4 as i8,
             spacing::SPACE_3 as i8,
         ))
-        .stroke(egui::Stroke::new(1.0, chrome::colour(sem.borders.default_)))
+        .stroke(egui::Stroke::new(
+            meridian_design::elevation::SURFACE_RING,
+            chrome::colour(meridian_design::elevation::overlay(dark).ring),
+        ))
         .corner_radius(radius::PANEL);
     if let Some(shadow) = Elevation::Overlay.shadow(dark) {
         frame = frame.shadow(egui::epaint::Shadow {
-            offset: [shadow.x as i8, shadow.y as i8],
-            blur: shadow.blur as u8,
+            offset: [shadow.x.round() as i8, shadow.y.round() as i8],
+            blur: shadow.blur.round() as u8,
             spread: 0,
             color: chrome::colour(shadow.colour),
         });
@@ -1998,11 +2000,10 @@ fn overlay_card_frame(mode: Mode) -> egui::Frame {
 /// edge would be cut in half by it. `constrain` keeps it inside the window
 /// instead, which is the bound that matters.
 ///
-/// The frame is the workbench's own overlay treatment plus the shadow
-/// [`Elevation::Overlay`] declares — read off the design system rather than
-/// typed here, so a change to what an overlay looks like moves this with the
-/// rest of the chrome. A card and hard: a one-pixel rule in the default border
-/// ink, the card's corner, and a shadow with no blur.
+/// The frame is the workbench's own overlay treatment plus the warm surface
+/// ring and diffused shadow [`Elevation::Overlay`] declares — read off the
+/// design system rather than typed here, so a change to what an overlay looks
+/// like moves this with the rest of the chrome.
 fn hover_readout(ctx: &egui::Context, readout: &HoverReadout, mode: Mode) {
     let sem = semantic(mode.is_dark());
     let frame = overlay_card_frame(mode);
@@ -5811,18 +5812,18 @@ mod tests {
         }
     }
 
-    /// **The hover readout is drawn as a hard card**: a 1px rule in the
-    /// default border ink, the card's corner, and the overlay's shadow — the
-    /// card's own rect offset by the token, with no blur.
+    /// **The hover readout is drawn as an elevated overlay card**: a `0.5 px`
+    /// warm surface ring (`elevation::SURFACE_RING`), the panel corner radius,
+    /// and the diffused overlay shadow offset and blurred by the token.
     ///
     /// Read off the paint list of the frame the readout is drawn in, in both
-    /// modes: the card is the rect that carries the rule, and the shadow is
+    /// modes: the card is the rect that carries the ring, and the shadow is
     /// found by its own rect and colour, so neither is taken for the other.
     #[test]
-    fn the_hover_readout_draws_a_one_pixel_rule_and_a_hard_shadow_at_the_cards_corner() {
+    fn the_hover_readout_draws_the_surface_ring_and_diffused_overlay_shadow() {
         for mode in [Mode::Light, Mode::Dark] {
             let dark = mode.is_dark();
-            let sem = semantic(dark);
+            let ring = meridian_design::elevation::overlay(dark).ring;
             let shadow = Elevation::Overlay
                 .shadow(dark)
                 .expect("an overlay casts a shadow");
@@ -5856,21 +5857,22 @@ mod tests {
             );
             let card = card[0];
             assert_eq!(
-                card.stroke.width, 1.0,
-                "{mode:?}: the rule is {} wide",
+                card.stroke.width,
+                meridian_design::elevation::SURFACE_RING,
+                "{mode:?}: the surface ring is {} wide",
                 card.stroke.width
             );
             assert_eq!(
                 card.stroke.color,
-                chrome::colour(sem.borders.default_),
-                "{mode:?}: the rule is not the default border ink"
+                chrome::colour(ring),
+                "{mode:?}: the ring is not the overlay surface ring ink"
             );
             assert_eq!(
                 card.corner_radius,
                 egui::CornerRadius::same(radius::PANEL as u8),
-                "{mode:?}: the readout does not round as a card"
+                "{mode:?}: the readout does not round as a panel card"
             );
-            let hard = rects
+            let cast = rects
                 .iter()
                 .find(|r| r.fill == chrome::colour(shadow.colour) && r.rect != card.rect)
                 .unwrap_or_else(|| {
@@ -5879,18 +5881,22 @@ mod tests {
                         shadow.colour
                     )
                 });
-            assert_eq!(hard.blur_width, 0.0, "{mode:?}: the shadow is blurred");
             assert_eq!(
-                hard.corner_radius, card.corner_radius,
+                cast.blur_width,
+                shadow.blur.round(),
+                "{mode:?}: the shadow blur does not match the overlay token"
+            );
+            assert_eq!(
+                cast.corner_radius, card.corner_radius,
                 "{mode:?}: the shadow does not follow the card's corner"
             );
             assert!(
-                (hard.rect.min - card.rect.min - egui::vec2(shadow.x, shadow.y))
+                (cast.rect.min - card.rect.min - egui::vec2(shadow.x, shadow.y))
                     .abs()
                     .max_elem()
                     < 0.51,
                 "{mode:?}: the shadow {:?} is not the card {:?} offset by the token",
-                hard.rect,
+                cast.rect,
                 card.rect
             );
         }
@@ -6254,7 +6260,7 @@ plot:
     fn axis_tooltip_draws_action_label_and_key_chip_in_overlay_card() {
         for mode in [Mode::Light, Mode::Dark] {
             let dark = mode.is_dark();
-            let sem = semantic(dark);
+            let ring = meridian_design::elevation::overlay(dark).ring;
             let ctx = egui::Context::default();
             meridian_egui::theme::apply(&ctx, mode);
             let mut rects = Vec::new();
@@ -6288,11 +6294,11 @@ plot:
             );
             assert!(
                 rects.iter().any(|r| {
-                    r.stroke.width == 1.0
-                        && r.stroke.color == chrome::colour(sem.borders.default_)
+                    r.stroke.width == meridian_design::elevation::SURFACE_RING
+                        && r.stroke.color == chrome::colour(ring)
                         && r.corner_radius == egui::CornerRadius::same(radius::PANEL as u8)
                 }),
-                "{mode:?}: axis tooltip did not draw the Meridian overlay card border"
+                "{mode:?}: axis tooltip did not draw the Meridian overlay card surface ring"
             );
         }
     }

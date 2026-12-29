@@ -1,7 +1,7 @@
 //! The shelf's list as a card hung from the open cell of the band.
 
 use brightfield_workbench::chrome;
-use meridian_design::{radius, semantic, spacing, Elevation};
+use meridian_design::{elevation, radius, spacing, Elevation};
 
 use super::list::{ColumnList, ListReport};
 use super::list_ui::ListDrawn;
@@ -14,8 +14,8 @@ use crate::design::Mode;
 /// How wide the card is, rule to rule.
 pub const CARD_WIDTH: f32 = 320.0;
 
-/// The card's rule, one pixel in the default border ink.
-const CARD_RULE: f32 = 1.0;
+/// The card's surface ring, `0.5 px` in the warm overlay surface-ring ink.
+const CARD_RULE: f32 = elevation::SURFACE_RING;
 
 /// How far the card's foot, its rule included, stands from the window's when the
 /// list is longer than the room under the cell: the design system's `SPACE_4`.
@@ -75,9 +75,9 @@ pub fn card_placement(cell: egui::Rect, bounds: egui::Rect) -> CardPlacement {
     }
 }
 
-/// The frame of a floating card: the workbench's overlay fill, a one-pixel rule
-/// in the default border ink, the corner the control radius names, and the
-/// shadow [`Elevation::Overlay`] declares, which has no blur.
+/// The frame of a floating card: the workbench's overlay fill, a `0.5 px`
+/// warm surface ring (`elevation::SURFACE_RING`), the panel corner radius
+/// (`10 px`), and the diffused shadow [`Elevation::Overlay`] declares.
 ///
 /// Read off the design system rather than typed here, so a change to what an
 /// overlay looks like moves the card with the rest of the chrome. It carries no
@@ -88,13 +88,13 @@ pub fn floating_card_frame(mode: Mode) -> egui::Frame {
         .inner_margin(egui::Margin::ZERO)
         .stroke(egui::Stroke::new(
             CARD_RULE,
-            chrome::colour(semantic(dark).borders.default_),
+            chrome::colour(elevation::overlay(dark).ring),
         ))
-        .corner_radius(radius::CONTROL);
+        .corner_radius(radius::PANEL);
     if let Some(shadow) = Elevation::Overlay.shadow(dark) {
         frame = frame.shadow(egui::epaint::Shadow {
-            offset: [shadow.x as i8, shadow.y as i8],
-            blur: shadow.blur as u8,
+            offset: [shadow.x.round() as i8, shadow.y.round() as i8],
+            blur: shadow.blur.round() as u8,
             spread: 0,
             color: chrome::colour(shadow.colour),
         });
@@ -166,7 +166,7 @@ impl ColumnList {
                     egui::ScrollArea::vertical()
                         .max_height(room)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| self.show(ui, mode))
+                        .show(ui, |ui| self.show_in_card(ui, mode))
                         .inner
                 })
             });

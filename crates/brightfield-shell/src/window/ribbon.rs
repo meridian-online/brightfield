@@ -85,7 +85,7 @@ fn ribbon_button_width(ui: &egui::Ui, view: &crate::ribbon::CommandView) -> f32 
         part_count += 1;
         t.keycap_inset_in_control
     } else {
-        t.space[4]
+        t.chrome_pad_x
     };
     let gaps = gap * part_count.saturating_sub(1) as f32;
     lead + parts_w + gaps + trailing
@@ -123,7 +123,7 @@ fn overflow_slot_width(ui: &egui::Ui, label: &str) -> f32 {
     use meridian_egui::MeridianUi;
     let t = ui.tokens();
     let gap = t.icon_label_gap;
-    let pad = t.space[4];
+    let pad = t.chrome_pad_x;
     let label_w = ui
         .painter()
         .layout_no_wrap(

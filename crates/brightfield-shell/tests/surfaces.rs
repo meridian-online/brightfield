@@ -1333,21 +1333,24 @@ fn shadow_reach(mode: Mode) -> f32 {
 fn card_padding_bands(card: egui::Rect) -> [Region; 3] {
     let t = &meridian_egui::TOKENS;
     let inset = 1.0 + meridian_design::radius::PANEL;
+    // Stay 1 px clear of both the outer surface ring and the inner content edge
+    // so antialiased glyphs or rules on the 0.5 px frame boundary cannot bleed
+    // into the pure-padding opacity check.
     [
         Region {
             x0: (card.min.x + inset).ceil() as u32,
             y0: (card.min.y + 1.0).ceil() as u32,
             x1: (card.max.x - inset).floor() as u32,
-            y1: (card.min.y + t.modal_padding).floor() as u32,
+            y1: (card.min.y + t.modal_padding - 1.0).floor() as u32,
         },
         Region {
             x0: (card.min.x + 1.0).ceil() as u32,
             y0: (card.min.y + inset).ceil() as u32,
-            x1: (card.min.x + t.modal_padding).floor() as u32,
+            x1: (card.min.x + t.modal_padding - 1.0).floor() as u32,
             y1: (card.max.y - inset).floor() as u32,
         },
         Region {
-            x0: (card.max.x - t.modal_padding).ceil() as u32,
+            x0: (card.max.x - t.modal_padding + 1.0).ceil() as u32,
             y0: (card.min.y + inset).ceil() as u32,
             x1: (card.max.x - 1.0).floor() as u32,
             y1: (card.max.y - inset).floor() as u32,
