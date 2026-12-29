@@ -58,8 +58,8 @@ fn figure(mark: &Mark) -> Option<(AggregateFunc, Option<String>)> {
         .find_map(|(value, group)| match value_of(mark, value) {
             Some(SpecValue::Aggregate { func, .. }) => Some((*func, column_name_of(mark, group))),
             Some(SpecValue::Transform(computed)) => computed
-                .as_aggregate_struct_field()
-                .map(|(func, _, _)| (func, column_name_of(mark, group))),
+                .as_simple_aggregate()
+                .map(|(func, _)| (func, column_name_of(mark, group))),
             _ => None,
         })
 }

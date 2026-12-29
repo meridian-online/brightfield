@@ -157,6 +157,42 @@ impl ComputedChannel {
         let label = sql.label.clone().unwrap_or_else(|| path.join("."));
         Some((func, path, label))
     }
+
+    /// When this computed channel is a plain summary (`count` with 0 or 1 arg,
+    /// or `sum`/`avg`/`min`/`max` with 1 arg) over a column name or a struct
+    /// field access, with no window or `distinct` modifiers, return
+    /// `(func, column_display_name)`.
+    #[must_use]
+    pub fn as_simple_aggregate(&self) -> Option<(AggregateFunc, Option<String>)> {
+        let ChannelExpr::Call(call) = &self.expr else {
+            return None;
+        };
+        if call.distinct
+            || !call.partition_by.is_empty()
+            || !call.order_by.is_empty()
+            || call.frame.is_some()
+        {
+            return None;
+        }
+        let func = match call.name {
+            TransformName::Count => AggregateFunc::Count,
+            TransformName::Sum => AggregateFunc::Sum,
+            TransformName::Avg => AggregateFunc::Avg,
+            TransformName::Min => AggregateFunc::Min,
+            TransformName::Max => AggregateFunc::Max,
+            _ => return None,
+        };
+        match call.args.as_slice() {
+            [] if func == AggregateFunc::Count => Some((AggregateFunc::Count, None)),
+            [ChannelExpr::Column(name)] => Some((func, Some(name.clone()))),
+            [ChannelExpr::Sql(sql)] if sql.params.is_empty() => {
+                let path = parse_struct_sql_path(&sql.text)?;
+                let label = sql.label.clone().unwrap_or_else(|| path.join("."));
+                Some((func, Some(label)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Parse a DuckDB quoted struct-field path such as `"category"."name"` or

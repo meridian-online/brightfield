@@ -1910,6 +1910,12 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
             .ok()
             .filter(|n| key == "opacity" && n.is_finite())
             .map_or_else(|| MarkNumber::TheFiles(word.clone()), MarkNumber::Number),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_struct_field().map_or_else(
+                || MarkNumber::TheFiles(AN_EXPRESSION.to_string()),
+                |(_, label)| MarkNumber::TheFiles(label),
+            )
+        }
         Some(ValueOrParamRef::Value(_)) => MarkNumber::TheFiles(AN_EXPRESSION.to_string()),
     }
 }
@@ -2788,5 +2794,19 @@ mod tests {
         for said in [range, pivot, over, word] {
             assert!(plain(&said), "{said}");
         }
+    }
+
+    #[test]
+    fn mark_number_reads_struct_field_label() {
+        let yaml = "data:\n  t: { file: 'x.parquet' }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: { sql: '\"category\".\"margin\"', label: 'category.margin' }\n";
+        let spec = brightfield_spec::parse_spec(yaml, brightfield_spec::Format::Yaml)
+            .expect("parse")
+            .spec;
+        let plot = brightfield_spec::edit::plot_at_path(&spec, "root").expect("plot");
+        let mark = crate::shelf_edit::marks_of(plot)[0];
+        assert!(matches!(
+            super::mark_number(mark, "r"),
+            super::MarkNumber::TheFiles(ref s) if s == "category.margin"
+        ));
     }
 }

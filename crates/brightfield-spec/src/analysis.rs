@@ -3393,23 +3393,24 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
 #[must_use]
 pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    if !matches!(
-        mark.options.get(band_key),
-        Some(ValueOrParamRef::Value(SpecValue::String(_)))
-    ) {
+    let band_is_column = match mark.options.get(band_key) {
+        Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+        Some(ValueOrParamRef::Value(SpecValue::Transform(c))) => c.as_struct_field().is_some(),
+        _ => false,
+    };
+    if !band_is_column {
         return None;
     }
-    match mark.options.get(value_key)? {
-        ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })
-            if matches!(
-                func,
-                AggregateFunc::Avg | AggregateFunc::Min | AggregateFunc::Max
-            ) =>
-        {
-            Some(*func)
-        }
-        _ => None,
-    }
+    let func = match mark.options.get(value_key)? {
+        ValueOrParamRef::Value(SpecValue::Aggregate { func, .. }) => *func,
+        ValueOrParamRef::Value(SpecValue::Transform(c)) => c.as_simple_aggregate()?.0,
+        _ => return None,
+    };
+    matches!(
+        func,
+        AggregateFunc::Avg | AggregateFunc::Min | AggregateFunc::Max
+    )
+    .then_some(func)
 }
 
 /// The columns of a mark that stacks its rows.
@@ -3659,12 +3660,37 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
 /// `line`, `area` or `text` with an aggregate on one axis; or any mark with a transform
-/// that groups its rows. Its rows are groups, so it
-/// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
+/// that groups its rows (except a bar whose value axis carries a plain
+/// aggregate over a column or struct field beside a column or struct band
+/// axis, where additive `count`/`sum` can highlight and non-additive
+/// `avg`/`min`/`max` are handled by [`non_additive_bar_aggregate`]). Its rows
+/// are groups, so it has no row to dim under a highlight and, unlike a bar, no
+/// part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
-    let groups = mark.options.values().any(|value| {
-        matches!(value, ValueOrParamRef::Value(SpecValue::Transform(computed))
-            if computed.expr.aggregates())
+    let bar_value_key = mark
+        .kind
+        .band_aggregate_axes()
+        .and_then(|(value_key, band_key)| {
+            let band_ok = match mark.options.get(band_key) {
+                Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(c))) => {
+                    c.as_struct_field().is_some()
+                }
+                _ => false,
+            };
+            band_ok.then_some(value_key)
+        });
+    let groups = mark.options.iter().any(|(key, value)| {
+        let ValueOrParamRef::Value(SpecValue::Transform(computed)) = value else {
+            return false;
+        };
+        if !computed.expr.aggregates() {
+            return false;
+        }
+        // A bar's own simple aggregate on its value axis (`{ count: }`,
+        // `{ sum: ... }`, `{ avg: ... }`, ...) is either additive (allowed to
+        // highlight) or non-additive (handled by `non_additive_bar_aggregate`).
+        !(bar_value_key == Some(key.as_str()) && computed.as_simple_aggregate().is_some())
     });
     groups
         || mark.kind.band_aggregate_axes().is_none()

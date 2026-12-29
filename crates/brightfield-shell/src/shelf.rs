@@ -469,11 +469,8 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
             Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
                 if channel != COLOUR_KEY =>
             {
-                match computed.as_aggregate_struct_field() {
-                    Some((func, _, label)) => Binding::Summary {
-                        func,
-                        column: Some(label),
-                    },
+                match computed.as_simple_aggregate() {
+                    Some((func, column)) => Binding::Summary { func, column },
                     None => Binding::Expression,
                 }
             }

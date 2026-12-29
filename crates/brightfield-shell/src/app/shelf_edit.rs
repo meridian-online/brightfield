@@ -509,8 +509,8 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
         SpecValue::Transform(computed) => {
             if let Some((_, label)) = computed.as_struct_field() {
                 out.insert(label);
-            } else if let Some((_, _, label)) = computed.as_aggregate_struct_field() {
-                out.insert(label);
+            } else if let Some((_, column)) = computed.as_simple_aggregate() {
+                out.extend(column);
             } else {
                 columns_named(&computed.written, out);
             }

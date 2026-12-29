@@ -78,9 +78,9 @@ fn aggregate_of(mark: &Mark, channel: &str) -> Option<(AggregateFunc, Option<Str
         Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column })) => {
             Some((*func, column.clone()))
         }
-        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => computed
-            .as_aggregate_struct_field()
-            .map(|(func, _, label)| (func, Some(label))),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_simple_aggregate()
+        }
         _ => None,
     }
 }

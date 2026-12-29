@@ -2098,7 +2098,7 @@ fn channel_state(mark: &Mark, key: &str, table: &[ColumnProfile]) -> ChannelStat
         Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
             if let Some((_, name)) = computed.as_struct_field() {
                 ChannelState::Column(classify_column(&name, table))
-            } else if computed.as_aggregate_struct_field().is_some() {
+            } else if computed.as_simple_aggregate().is_some() {
                 ChannelState::Aggregate
             } else {
                 ChannelState::Other

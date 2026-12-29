@@ -335,9 +335,15 @@ fn dashboard_and_four_square_generate_executable_specs_over_folded_struct_fields
     let mut live_dash = LiveDashboard::load_str(&dash_yaml, None)
         .expect("generated dashboard over folded struct fields loads cleanly");
     assert!(
-        live_dash.diagnostics().blocking().is_empty(),
-        "unexpected blocking diagnostics on generated dashboard: {:?}",
-        live_dash.diagnostics().blocking()
+        live_dash.diagnostics().diagnostics.is_empty(),
+        "unexpected diagnostics on generated dashboard: {:?}",
+        live_dash.diagnostics().diagnostics
+    );
+    let parsed_dash = parse_spec(&dash_yaml, Format::Yaml).expect("parse dash");
+    let dash_analysis = analyse_spec(&parsed_dash.spec).expect("analyse dash");
+    assert!(
+        !dash_analysis.highlight_bindings.is_empty(),
+        "generated dashboard with struct-field barX tiles must retain highlight bindings"
     );
     let composed_dash = live_dash
         .present()
@@ -361,9 +367,9 @@ fn dashboard_and_four_square_generate_executable_specs_over_folded_struct_fields
             let mut live = LiveDashboard::load_str(&full, None)
                 .unwrap_or_else(|e| panic!("four-square load failed: {e}\n{full}"));
             assert!(
-                live.diagnostics().blocking().is_empty(),
-                "unexpected blocking diagnostics on four-square cell: {:?}\n{full}",
-                live.diagnostics().blocking()
+                live.diagnostics().diagnostics.is_empty(),
+                "unexpected diagnostics on four-square cell: {:?}\n{full}",
+                live.diagnostics().diagnostics
             );
             let composed = live
                 .present()
@@ -569,4 +575,195 @@ fn struct_point_map_and_country_field_behaviour() {
         Some(&SpecValue::String("equirectangular".to_string())),
         "restoring struct lon must re-add projectionType"
     );
+}
+
+/// Struct-field band channels lift simple bar summaries (`{ count: }`,
+/// `{ avg: col }`), honour `select: highlight` for additive summaries while
+/// withholding it for non-additive ones, preserve shelf summary recognition
+/// across save/reparse, and merge host saved preferences with folded dataset
+/// `FieldRecord` metadata in `data_file::settled`.
+#[test]
+fn struct_bar_highlight_summary_and_settled_preference_merge() {
+    let (_dir, parquet) = write_folded_products_parquet();
+    let (_session, raw_profiles) = load_and_profile(&parquet);
+    let expanded = ColumnProfile::expand_struct_fields(&raw_profiles);
+    let pq = parquet.to_string_lossy().replace('\'', "''");
+
+    // 1. Additive bar summaries over a struct band channel (`{ count: }` and
+    //    `{ sum: { sql: ... } }`) honour `select: highlight` with zero warnings
+    //    and emit `__bf_selected_count` under an active selection.
+    for value_yaml in [
+        "{ count: }",
+        "{ sum: { sql: '\"category\".\"margin\"', label: 'category.margin' } }",
+    ] {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\ndata:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: barX\n    data: {{ from: products }}\n    x: {value_yaml}\n    y: {{ sql: '\"category\".\"name\"', label: 'category.name' }}\n  - select: toggleY\n    as: $sel\n  - select: highlight\n    by: $sel\n"
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parse additive barX");
+        assert!(
+            parsed.warnings.is_empty(),
+            "unexpected parse warnings for {value_yaml}: {:?}",
+            parsed.warnings
+        );
+        let analysis = analyse_spec(&parsed.spec).expect("analyse additive barX");
+        assert!(
+            analysis.warnings.is_empty(),
+            "unexpected analysis warnings for {value_yaml}: {:?}",
+            analysis.warnings
+        );
+        assert_eq!(
+            analysis.highlight_bindings.len(),
+            1,
+            "additive barX over struct band must bind highlight for {value_yaml}"
+        );
+        let selections = vec![(
+            "sel".to_string(),
+            vec![(
+                "root/other".to_string(),
+                brightfield_sql::ir::Predicate::Expr("unit_price > 3.0".to_string()),
+            )],
+        )];
+        let emitted = brightfield_sql::emit::emit_query(&parsed.spec, 0, None, Some(&selections))
+            .expect("emit");
+        assert!(
+            emitted.sql.contains("__bf_selected_count"),
+            "additive barX over struct band must project __bf_selected_count for {value_yaml}: {}",
+            emitted.sql
+        );
+    }
+
+    // Non-additive bar summaries (`{ avg: unit_price }` and `{ avg: { sql: ... } }`)
+    // withhold highlight with `HighlightOnNonAdditiveAggregate`.
+    for value_yaml in [
+        "{ avg: unit_price }",
+        "{ avg: { sql: '\"category\".\"margin\"', label: 'category.margin' } }",
+    ] {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\ndata:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: barY\n    data: {{ from: products }}\n    x: {{ sql: '\"category\".\"name\"', label: 'category.name' }}\n    y: {value_yaml}\n  - select: toggleX\n    as: $sel\n  - select: highlight\n    by: $sel\n"
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parse non-additive barY");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse non-additive barY");
+        assert!(
+            analysis.highlight_bindings.is_empty(),
+            "non-additive barY must withhold highlight for {value_yaml}"
+        );
+        assert!(
+            analysis.warnings.iter().any(|w| matches!(
+                w,
+                brightfield_spec::ParseWarning::HighlightOnNonAdditiveAggregate { .. }
+            )),
+            "expected HighlightOnNonAdditiveAggregate for {value_yaml}: {:?}",
+            analysis.warnings
+        );
+    }
+
+    // 2. Putting a struct field on `x` beside `y: { avg: unit_price }` keeps
+    //    exact AST equality across save/reparse and stays recognised as a
+    //    summary on the shelf.
+    let bar_yaml = format!(
+        "data:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: barY\n    data: {{ from: products }}\n    x: sku\n    y: {{ avg: unit_price }}\n"
+    );
+    let mut spec = parse_spec(&bar_yaml, Format::Yaml).expect("parse").spec;
+    let plot_path = ComponentPath("root".to_string());
+    let edits = shelf_edit::put_column(
+        &mut spec,
+        &plot_path,
+        PlotAxis::X,
+        "category.name",
+        &expanded,
+    )
+    .expect("put category.name on x");
+    let mut saved = bar_yaml;
+    for edit in &edits {
+        saved = write_chart_edit(&saved, edit).expect("write_chart_edit");
+    }
+    let reparsed = parse_spec(&saved, Format::Yaml).expect("reparse saved barY");
+    assert_eq!(reparsed.spec, spec, "exact AST round-trip:\n{saved}");
+    let plot = brightfield_spec::edit::plot_at_path(&reparsed.spec, "root").expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("shelf channels");
+    assert_eq!(channels.x, Binding::Column("category.name".to_string()));
+    assert_eq!(
+        channels.y,
+        Binding::Summary {
+            func: AggregateFunc::Avg,
+            column: Some("unit_price".to_string()),
+        }
+    );
+    let summary = shelf_edit::axis_summary(plot, 0, PlotAxis::Y).expect("axis_summary");
+    assert_eq!(summary.func, Some(AggregateFunc::Avg));
+    assert_eq!(summary.column.as_deref(), Some("unit_price"));
+
+    // 3. `data_file::settled` merges host saved display preferences with the
+    //    folded dataset's FineType label and `written` metadata.
+    let proto_dir = tempfile::tempdir().expect("proto tempdir");
+    let proto = proto_dir.path();
+    std::fs::write(proto.join("arcform.yaml"), "name: retail\n").expect("arcform.yaml");
+    std::fs::write(proto.join("model.ossie.yaml"), MODEL_YAML).expect("model.ossie.yaml");
+    let pkg_dir = proto.join("packages").join("retail");
+    std::fs::create_dir_all(&pkg_dir).expect("pkg dir");
+    let pkg_path = pkg_dir.join("datapackage.json");
+    let mut cat_fields = std::collections::BTreeMap::new();
+    cat_fields.insert(
+        "margin".to_string(),
+        brightfield_shell::column_record::FieldRecord {
+            label: Some("finance.currency.amount".to_string()),
+            nominated: true,
+            written: brightfield_shell::column_record::Written {
+                currency_symbol: Some("$".to_string()),
+                negatives: Some(brightfield_shell::column_record::Negatives::Parentheses),
+            },
+            prefer: brightfield_shell::column_record::Prefer::default(),
+        },
+    );
+    brightfield_shell::column_record::write_record(
+        &pkg_path,
+        "categories",
+        &brightfield_shell::column_record::SourceRecord {
+            fields: cat_fields,
+            source: None,
+        },
+    )
+    .expect("write categories package record");
+    brightfield_shell::column_record::write_record(
+        &pkg_path,
+        "products",
+        &brightfield_shell::column_record::SourceRecord::default(),
+    )
+    .expect("write products package record");
+
+    let grid_dir = proto.join(".grid");
+    std::fs::create_dir_all(&grid_dir).expect("grid dir");
+    let grid_parquet = grid_dir.join("products.parquet");
+    std::fs::copy(&parquet, &grid_parquet).expect("copy grid parquet");
+
+    brightfield_shell::data_file::set_preference_record(
+        &grid_parquet,
+        "category.margin",
+        brightfield_shell::column_record::Prefer {
+            number_format: Some("$,.2f".to_string()),
+            date_format: None,
+        },
+    )
+    .expect("save preference on folded struct field");
+
+    let settled = brightfield_shell::data_file::settled(&grid_parquet);
+    assert_eq!(
+        settled
+            .given_labels
+            .get("category.margin")
+            .map(String::as_str),
+        Some("finance.currency.amount"),
+        "settled must keep folded dataset FineType label after saving host preference"
+    );
+    let rec = settled
+        .fields
+        .get("category.margin")
+        .expect("category.margin field record");
+    assert!(rec.nominated);
+    assert_eq!(rec.written.currency_symbol.as_deref(), Some("$"));
+    assert_eq!(
+        rec.written.negatives,
+        Some(brightfield_shell::column_record::Negatives::Parentheses)
+    );
+    assert_eq!(rec.prefer.number_format.as_deref(), Some("$,.2f"));
 }
