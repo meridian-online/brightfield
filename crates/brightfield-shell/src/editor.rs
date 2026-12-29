@@ -1108,6 +1108,7 @@ impl EditorPane {
     /// buffer changes only while the pane draws or performs a verb, so it is
     /// published from both.
     fn publish_buffer(&self, doc: &mut ChartDoc) {
+        doc.set_editor_open_path(self.file.as_ref().map(|f| f.path.clone()));
         let now = match (self.dirty(), &self.file) {
             (Dirty::Edited, Some(file)) => Some((file.path.as_path(), file.buffer.as_str())),
             _ => None,

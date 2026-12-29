@@ -2530,13 +2530,17 @@ impl MeridianApp {
         self.last_copied_uri = None;
         self.versions_hold = false;
         let had_override = self.charts.doc.editor_file_override().is_some();
+        let holding_tests_yaml = self.charts.doc.editor_open_path().is_some_and(|p| {
+            p.file_name()
+                .is_some_and(|n| n == crate::protocol_tests::TESTS_FILENAME)
+        });
         if matches!(rails, RailUpdate::Defaults) {
             self.charts.doc.set_editor_file_override(None);
-            if had_override && !self.editor_unsaved() {
+            if (had_override || holding_tests_yaml) && !self.editor_unsaved() {
                 self.drop_editor_buffer();
             }
             self.protocol.doc.tests.reset();
-        } else if had_override && !self.editor_unsaved() {
+        } else if (had_override || holding_tests_yaml) && !self.editor_unsaved() {
             self.charts.doc.set_editor_file_override(None);
             self.drop_editor_buffer();
         }

@@ -479,6 +479,19 @@ impl ChartDoc {
         self.editor_file_override = path;
     }
 
+    /// The file currently open in the console's Editor pane, whether clean or dirty.
+    #[must_use]
+    pub fn editor_open_path(&self) -> Option<&std::path::Path> {
+        self.editor_open_path.as_deref()
+    }
+
+    /// Record the file currently open in the console's Editor pane.
+    pub(crate) fn set_editor_open_path(&mut self, path: Option<std::path::PathBuf>) {
+        if self.editor_open_path != path {
+            self.editor_open_path = path;
+        }
+    }
+
     /// Consume the pending editor-saved notice flag.
     pub(crate) fn take_editor_saved(&mut self) -> bool {
         std::mem::take(&mut self.editor_saved_notice)

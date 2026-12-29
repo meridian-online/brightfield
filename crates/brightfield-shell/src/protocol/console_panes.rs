@@ -392,25 +392,9 @@ impl Item<ProtocolDoc> for TestsPane {
 
         ui.add_space(spacing::SPACE_2);
 
-        if let DeclaredTests::Invalid(err) = &doc.tests.declared {
-            ui.label(
-                egui::RichText::new(err)
-                    .font(mono_font())
-                    .color(status_colour(SeamStatus::Failed, cx.mode)),
-            );
-            ui.add_space(spacing::SPACE_4);
-        }
-
-        if let Some(err) = &doc.tests.last_error {
-            ui.label(
-                egui::RichText::new(err)
-                    .font(mono_font())
-                    .color(status_colour(SeamStatus::Failed, cx.mode)),
-            );
-            ui.add_space(spacing::SPACE_4);
-        }
-
-        if !has_file && rows.is_empty() && doc.tests.last_error.is_none() {
+        let has_error_text = matches!(doc.tests.declared, DeclaredTests::Invalid(_))
+            || doc.tests.last_error.is_some();
+        if !has_file && rows.is_empty() && !has_error_text {
             ui.label(
                 egui::RichText::new(format!(
                     "No {TESTS_FILENAME} in this Protocol folder yet. Add {TESTS_FILENAME} \
@@ -419,10 +403,7 @@ impl Item<ProtocolDoc> for TestsPane {
                 .font(ui_font())
                 .color(chrome::colour(sem.text.secondary)),
             );
-        } else if rows.is_empty()
-            && !matches!(doc.tests.declared, DeclaredTests::Invalid(_))
-            && doc.tests.last_error.is_none()
-        {
+        } else if rows.is_empty() && !has_error_text {
             ui.label(
                 egui::RichText::new(format!(
                     "{TESTS_FILENAME} has no tests yet. Open it in the Editor tab to add one."
@@ -435,6 +416,24 @@ impl Item<ProtocolDoc> for TestsPane {
                 .id_salt("protocol-tests-list")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if let DeclaredTests::Invalid(err) = &doc.tests.declared {
+                        ui.label(
+                            egui::RichText::new(err)
+                                .font(mono_font())
+                                .color(status_colour(SeamStatus::Failed, cx.mode)),
+                        );
+                        ui.add_space(spacing::SPACE_4);
+                    }
+
+                    if let Some(err) = &doc.tests.last_error {
+                        ui.label(
+                            egui::RichText::new(err)
+                                .font(mono_font())
+                                .color(status_colour(SeamStatus::Failed, cx.mode)),
+                        );
+                        ui.add_space(spacing::SPACE_4);
+                    }
+
                     for row in &rows {
                         let (badge, colour) = match &row.outcome {
                             TestOutcome::Passed => {

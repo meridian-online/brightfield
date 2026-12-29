@@ -1427,6 +1427,7 @@ impl MeridianApp {
             *editor = Box::new(crate::editor::EditorPane::new());
         }
         self.charts.doc.set_editor_buffer(None);
+        self.charts.doc.set_editor_open_path(None);
     }
 
     /// Drop the YAML editor buffer during an internal transition within the
@@ -1435,6 +1436,27 @@ impl MeridianApp {
         if !self.editor_unsaved_is_tests() {
             self.drop_editor_buffer();
         }
+    }
+
+    /// Run `swap` (a same-Protocol `adopt_boot` transition such as moving
+    /// between the Model view and a table's grid) while preserving an unsaved
+    /// `tests.yaml` buffer's file override so `EditorPane` does not overwrite it
+    /// with the incoming table's chart file.
+    pub(super) fn keeping_dirty_tests_override<T>(
+        &mut self,
+        swap: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let dirty_tests_override = self
+            .editor_unsaved_is_tests()
+            .then(|| self.charts.doc.editor_file_override().map(PathBuf::from))
+            .flatten();
+        let out = swap(self);
+        if let Some(path) = dirty_tests_override {
+            if self.editor_unsaved_is_tests() {
+                self.charts.doc.set_editor_file_override(Some(path));
+            }
+        }
+        out
     }
 }
 

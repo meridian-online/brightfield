@@ -100,6 +100,10 @@ pub struct TestsRunFinished {
     /// started, so a test edited while `arc test` is in flight stays `NotRun`
     /// when the stale run lands.
     pub tested_fingerprints: BTreeMap<String, u64>,
+    /// Digest of `arcform.yaml`, referenced step files, and test fixtures read
+    /// right before `arc test` started, so editing the Protocol invalidates
+    /// cached pass/fail results.
+    pub tested_protocol_fingerprint: u64,
     /// Top-level error when `arc test` refused to run or wrote no JUnit file.
     pub error: Option<String>,
     /// Combined stdout and stderr output from `arc test`.
@@ -115,13 +119,18 @@ pub struct ProtocolTestsState {
     pub dir: Option<PathBuf>,
     /// Last observed `(mtime, len)` of `<dir>/tests.yaml`.
     file_stat: Option<(Option<SystemTime>, u64)>,
+    /// Last observed `(path, mtime, len)` snapshot of `arcform.yaml`, step
+    /// files, and fixtures watched for Protocol-wide invalidation.
+    protocol_stat: Vec<(PathBuf, Option<SystemTime>, u64)>,
+    /// Current content digest of `arcform.yaml`, step files, and fixtures.
+    protocol_fingerprint: u64,
     /// Declared tests read from `<dir>/tests.yaml`.
     pub declared: DeclaredTests,
     /// Whether a test run is currently in progress for this folder.
     pub running: bool,
     /// Results from runs in this session, keyed by test name alongside the
-    /// definition fingerprint that was tested.
-    results_by_name: BTreeMap<String, (u64, TestCaseResult)>,
+    /// `(test_fingerprint, protocol_fingerprint)` pair that was tested.
+    results_by_name: BTreeMap<String, (u64, u64, TestCaseResult)>,
     /// Ordering of results from the last run when `tests.yaml` is invalid or
     /// tests were renamed during a run.
     last_order: Vec<String>,
@@ -138,6 +147,8 @@ impl Default for ProtocolTestsState {
         Self {
             dir: None,
             file_stat: None,
+            protocol_stat: Vec::new(),
+            protocol_fingerprint: 0,
             declared: DeclaredTests::Missing,
             running: false,
             results_by_name: BTreeMap::new(),
@@ -156,7 +167,8 @@ impl ProtocolTestsState {
     }
 
     /// Sync the state with the open Protocol's `dir` and re-read `tests.yaml`
-    /// whenever the folder, file existence, mtime, or length changed.
+    /// or Protocol input digests whenever the folder, `tests.yaml`,
+    /// `arcform.yaml`, step files, or fixtures changed.
     pub fn sync_dir(&mut self, dir: Option<&Path>) {
         let same_dir = self.dir.as_deref() == dir;
         if !same_dir {
@@ -170,18 +182,28 @@ impl ProtocolTestsState {
         let stat = std::fs::metadata(&path)
             .ok()
             .map(|m| (m.modified().ok(), m.len()));
-        if !same_dir || stat != self.file_stat {
+        let tests_changed = !same_dir || stat != self.file_stat;
+        if tests_changed {
             self.file_stat = stat;
             self.declared = read_declared_tests(dir);
-            if same_dir {
-                self.prune_stale_results();
-            }
+        }
+
+        let protocol_changed =
+            !same_dir || tests_changed || protocol_stat_changed(&self.protocol_stat);
+        if protocol_changed {
+            let (fp, next_stat) = protocol_inputs_fingerprint(dir);
+            self.protocol_fingerprint = fp;
+            self.protocol_stat = next_stat;
+        }
+
+        if same_dir && (tests_changed || protocol_changed) {
+            self.prune_stale_results();
         }
     }
 
-    /// Force an immediate re-read of `tests.yaml` from disk (e.g. after saving
-    /// `tests.yaml` in the Editor tab), invalidating cached results for any
-    /// test whose definition changed.
+    /// Force an immediate re-read of `tests.yaml` and Protocol inputs from disk
+    /// (e.g. after saving `tests.yaml` or step SQL), invalidating cached results
+    /// whose test definition or Protocol inputs changed.
     pub fn reload_file(&mut self) {
         let Some(dir) = self.dir.clone() else {
             return;
@@ -191,11 +213,15 @@ impl ProtocolTestsState {
             .ok()
             .map(|m| (m.modified().ok(), m.len()));
         self.declared = read_declared_tests(&dir);
+        let (fp, next_stat) = protocol_inputs_fingerprint(&dir);
+        self.protocol_fingerprint = fp;
+        self.protocol_stat = next_stat;
         self.prune_stale_results();
     }
 
-    /// Drop cached results for tests removed from `tests.yaml` or whose YAML
-    /// definition changed since they last ran, and clear stale setup errors.
+    /// Drop cached results for tests removed from `tests.yaml`, whose YAML
+    /// definition changed, or whose underlying Protocol inputs changed since
+    /// they last ran, and clear stale setup errors.
     fn prune_stale_results(&mut self) {
         self.last_error = None;
         let current: BTreeMap<&str, u64> = self
@@ -204,8 +230,10 @@ impl ProtocolTestsState {
             .iter()
             .map(|t| (t.name.as_str(), t.fingerprint))
             .collect();
-        self.results_by_name
-            .retain(|name, (fp, _)| current.get(name.as_str()).is_some_and(|cur| cur == fp));
+        let cur_proto = self.protocol_fingerprint;
+        self.results_by_name.retain(|name, (test_fp, proto_fp, _)| {
+            *proto_fp == cur_proto && current.get(name.as_str()).is_some_and(|cur| cur == test_fp)
+        });
         self.last_order
             .retain(|name| self.results_by_name.contains_key(name));
     }
@@ -219,6 +247,7 @@ impl ProtocolTestsState {
             self.results_by_name.clear();
             self.last_order.clear();
         }
+        let proto_fp = finished.tested_protocol_fingerprint;
         for result in finished.results {
             if !self.last_order.contains(&result.name) {
                 self.last_order.push(result.name.clone());
@@ -229,7 +258,7 @@ impl ProtocolTestsState {
                 .copied()
                 .unwrap_or(0);
             self.results_by_name
-                .insert(result.name.clone(), (fp, result));
+                .insert(result.name.clone(), (fp, proto_fp, result));
         }
     }
 
@@ -237,12 +266,13 @@ impl ProtocolTestsState {
     #[must_use]
     pub fn rows(&self) -> Vec<TestCaseResult> {
         let declared = self.declared.list();
+        let cur_proto = self.protocol_fingerprint;
         if !declared.is_empty() {
             return declared
                 .iter()
                 .map(|test| {
-                    if let Some((fp, ran)) = self.results_by_name.get(&test.name) {
-                        if *fp == test.fingerprint {
+                    if let Some((fp, proto_fp, ran)) = self.results_by_name.get(&test.name) {
+                        if *fp == test.fingerprint && *proto_fp == cur_proto {
                             return TestCaseResult {
                                 name: test.name.clone(),
                                 risk: if test.risk.is_empty() {
@@ -266,7 +296,12 @@ impl ProtocolTestsState {
         }
         self.last_order
             .iter()
-            .filter_map(|name| self.results_by_name.get(name).map(|(_, r)| r.clone()))
+            .filter_map(|name| {
+                self.results_by_name
+                    .get(name)
+                    .filter(|(_, proto_fp, _)| *proto_fp == cur_proto)
+                    .map(|(_, _, r)| r.clone())
+            })
             .collect()
     }
 
@@ -348,12 +383,151 @@ pub fn read_declared_tests(dir: &Path) -> DeclaredTests {
 /// `checks:`, `fixtures:`, `break:`, or `expect:` invalidates its cached result.
 fn fingerprint_yaml_entry(entry: &serde_yaml::Value) -> u64 {
     let serialized = serde_yaml::to_string(entry).unwrap_or_default();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in serialized.as_bytes() {
+    fnv1a_bytes(0xcbf2_9ce4_8422_2325, serialized.as_bytes())
+}
+
+fn fnv1a_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
+}
+
+/// Fast per-frame stat check: returns `true` if any previously watched file's
+/// `(mtime, len)` changed or disappeared.
+fn protocol_stat_changed(watched: &[(PathBuf, Option<SystemTime>, u64)]) -> bool {
+    if watched.is_empty() {
+        return true;
+    }
+    watched.iter().any(|(path, prev_mtime, prev_len)| {
+        let cur = std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        cur != Some((*prev_mtime, *prev_len))
+    })
+}
+
+/// Collect relative file paths referenced by `arcform.yaml` (steps, checks,
+/// measures, scripts, sources) and `tests.yaml` (`fixtures:`), plus files under
+/// `models/` and `fixtures/`, excluding `tests.yaml` itself so editing a single
+/// test only invalidates that test.
+fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
+    let mut set = std::collections::BTreeSet::new();
+    let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
+    if manifest_path.is_file() {
+        set.insert(manifest_path.clone());
+        if let Ok(text) = std::fs::read_to_string(&manifest_path) {
+            if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
+                collect_yaml_local_files(dir, &val, &mut set);
+            }
+        }
+    }
+    let tests_path = dir.join(TESTS_FILENAME);
+    if let Ok(text) = std::fs::read_to_string(&tests_path) {
+        if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
+            if let Some(seq) = val.as_sequence() {
+                for entry in seq {
+                    if let Some(fixtures) = entry.get("fixtures") {
+                        collect_yaml_local_files(dir, fixtures, &mut set);
+                    }
+                }
+            }
+        }
+    }
+    for subdir in ["models", "fixtures"] {
+        collect_dir_files(&dir.join(subdir), 3, &mut set);
+    }
+    set.remove(&tests_path);
+    set.into_iter().collect()
+}
+
+fn collect_yaml_local_files(
+    dir: &Path,
+    value: &serde_yaml::Value,
+    out: &mut std::collections::BTreeSet<PathBuf>,
+) {
+    match value {
+        serde_yaml::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty()
+                && !trimmed.contains('\n')
+                && !trimmed.contains("://")
+                && trimmed.len() <= 260
+            {
+                let candidate = dir.join(trimmed);
+                if candidate.is_file() {
+                    out.insert(candidate);
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(seq) => {
+            for item in seq {
+                collect_yaml_local_files(dir, item, out);
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (_, v) in map {
+                collect_yaml_local_files(dir, v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_dir_files(dir: &Path, depth: usize, out: &mut std::collections::BTreeSet<PathBuf>) {
+    if depth == 0 || !dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            out.insert(path);
+        } else if path.is_dir() {
+            collect_dir_files(&path, depth - 1, out);
+        }
+    }
+}
+
+/// Deterministic content digest and stat snapshot of `arcform.yaml`, step SQL/check
+/// files, and declared test fixtures inside `dir`.
+fn protocol_inputs_fingerprint(dir: &Path) -> (u64, Vec<(PathBuf, Option<SystemTime>, u64)>) {
+    let paths = collect_protocol_input_paths(dir);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut stats = Vec::with_capacity(paths.len());
+    for path in paths {
+        let rel = path
+            .strip_prefix(dir)
+            .unwrap_or(path.as_path())
+            .to_string_lossy();
+        hash = fnv1a_bytes(hash, rel.as_bytes());
+        hash = fnv1a_bytes(hash, &[0]);
+        if let Ok(meta) = std::fs::metadata(&path) {
+            let mtime = meta.modified().ok();
+            let len = meta.len();
+            stats.push((path.clone(), mtime, len));
+            // Hash file bytes for reasonable text/fixture files; fall back to
+            // `(mtime, len)` for large data files so large CSVs/Parquets stay fast.
+            if len <= 2 * 1024 * 1024 {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    hash = fnv1a_bytes(hash, &bytes);
+                }
+            } else {
+                hash = fnv1a_bytes(hash, &len.to_le_bytes());
+                if let Some(secs) = mtime
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                {
+                    hash = fnv1a_bytes(hash, &secs.to_le_bytes());
+                }
+            }
+        }
+        hash = fnv1a_bytes(hash, &[0xff]);
+    }
+    (hash, stats)
 }
 
 /// In the managed App Sandbox edition, `arc test` creates each test's temporary
@@ -450,6 +624,7 @@ impl TestsRun {
                     only: None,
                     results: Vec::new(),
                     tested_fingerprints: BTreeMap::new(),
+                    tested_protocol_fingerprint: 0,
                     error: Some("The test worker stopped before returning results.".to_string()),
                     log: String::new(),
                     succeeded: false,
@@ -467,6 +642,7 @@ impl TestsRun {
             only: None,
             results: Vec::new(),
             tested_fingerprints: BTreeMap::new(),
+            tested_protocol_fingerprint: 0,
             error: Some("The test worker stopped before returning results.".to_string()),
             log: String::new(),
             succeeded: false,
@@ -482,6 +658,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
             only,
             results: Vec::new(),
             tested_fingerprints: BTreeMap::new(),
+            tested_protocol_fingerprint: 0,
             error: Some(reason.clone()),
             log: reason,
             succeeded: false,
@@ -499,6 +676,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
         .iter()
         .map(|t| (t.name.clone(), t.fingerprint))
         .collect();
+    let (tested_protocol_fingerprint, _) = protocol_inputs_fingerprint(dir);
 
     let scratch = match tempfile::tempdir() {
         Ok(tmp) => tmp,
@@ -509,6 +687,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                 only,
                 results: Vec::new(),
                 tested_fingerprints: BTreeMap::new(),
+                tested_protocol_fingerprint,
                 error: Some(msg.clone()),
                 log: msg,
                 succeeded: false,
@@ -541,6 +720,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                 only,
                 results: Vec::new(),
                 tested_fingerprints: BTreeMap::new(),
+                tested_protocol_fingerprint,
                 error: Some(msg.clone()),
                 log: msg,
                 succeeded: false,
@@ -587,6 +767,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                     only,
                     results,
                     tested_fingerprints,
+                    tested_protocol_fingerprint,
                     error: None,
                     log,
                     succeeded,
@@ -598,6 +779,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
                     only,
                     results: Vec::new(),
                     tested_fingerprints: BTreeMap::new(),
+                    tested_protocol_fingerprint,
                     error: Some(format!("Could not read test results: {parse_err}")),
                     log,
                     succeeded: false,
@@ -628,6 +810,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
         only,
         results: Vec::new(),
         tested_fingerprints: BTreeMap::new(),
+        tested_protocol_fingerprint,
         error,
         log,
         succeeded,
@@ -913,6 +1096,7 @@ mod tests {
         let mut state = ProtocolTestsState::default();
         state.sync_dir(Some(tmp.path()));
         let tested_fingerprints = fingerprints_of(&state);
+        let tested_protocol_fingerprint = state.protocol_fingerprint;
         state.apply_finished(TestsRunFinished {
             dir: tmp.path().to_path_buf(),
             only: None,
@@ -931,6 +1115,7 @@ mod tests {
                 },
             ],
             tested_fingerprints,
+            tested_protocol_fingerprint,
             error: None,
             log: String::new(),
             succeeded: true,
@@ -953,6 +1138,50 @@ mod tests {
     }
 
     #[test]
+    fn editing_step_sql_invalidates_all_cached_test_results() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(tmp.path().join("models")).expect("models");
+        std::fs::write(
+            tmp.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: p\nengine: duckdb\nsteps:\n  - name: s\n    sql: models/s.sql\n",
+        )
+        .expect("manifest");
+        std::fs::write(tmp.path().join("models/s.sql"), "SELECT 1 AS n;\n").expect("sql");
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n",
+        )
+        .expect("tests");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(tmp.path()));
+        let tested_fingerprints = fingerprints_of(&state);
+        let tested_protocol_fingerprint = state.protocol_fingerprint;
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: None,
+            results: vec![TestCaseResult {
+                name: "a".to_string(),
+                risk: "risk a".to_string(),
+                outcome: TestOutcome::Passed,
+                seconds: Some(0.1),
+            }],
+            tested_fingerprints,
+            tested_protocol_fingerprint,
+            error: None,
+            log: String::new(),
+            succeeded: true,
+        });
+        assert_eq!(state.counts(), (1, 0, 0));
+
+        // Edit step SQL without touching tests.yaml: cached pass must return to NotRun.
+        std::fs::write(tmp.path().join("models/s.sql"), "SELECT -1 AS n;\n").expect("rewrite sql");
+        state.sync_dir(Some(tmp.path()));
+        assert_eq!(state.counts(), (0, 0, 1));
+        assert_eq!(state.rows()[0].outcome, TestOutcome::NotRun);
+    }
+
+    #[test]
     fn editing_a_test_while_a_run_is_in_flight_shows_not_run_when_old_run_lands() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(
@@ -966,6 +1195,7 @@ mod tests {
         state.sync_dir(Some(tmp.path()));
         // Capture fingerprints from when `arc test` started.
         let started_fingerprints = fingerprints_of(&state);
+        let started_proto_fp = state.protocol_fingerprint;
 
         // User edits `b` and saves while `arc test` is still running.
         std::fs::write(
@@ -995,6 +1225,7 @@ mod tests {
                 },
             ],
             tested_fingerprints: started_fingerprints,
+            tested_protocol_fingerprint: started_proto_fp,
             error: None,
             log: String::new(),
             succeeded: true,
@@ -1054,6 +1285,7 @@ mod tests {
         state.sync_dir(Some(tmp.path()));
         assert_eq!(state.counts(), (0, 0, 2));
         let tested_fingerprints = fingerprints_of(&state);
+        let tested_protocol_fingerprint = state.protocol_fingerprint;
 
         state.apply_finished(TestsRunFinished {
             dir: tmp.path().to_path_buf(),
@@ -1075,6 +1307,7 @@ mod tests {
                 },
             ],
             tested_fingerprints: tested_fingerprints.clone(),
+            tested_protocol_fingerprint,
             error: None,
             log: String::new(),
             succeeded: false,
@@ -1092,6 +1325,7 @@ mod tests {
                 seconds: Some(0.15),
             }],
             tested_fingerprints,
+            tested_protocol_fingerprint,
             error: None,
             log: String::new(),
             succeeded: true,

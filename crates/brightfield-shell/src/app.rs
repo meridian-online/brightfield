@@ -805,6 +805,10 @@ pub struct ChartDoc {
     /// (such as `<dir>/tests.yaml`), taking precedence over `spec_path` and
     /// read-only `step_sql` until cleared or the document changes.
     editor_file_override: Option<std::path::PathBuf>,
+    /// The file path currently open in the console's Editor pane (clean or dirty),
+    /// kept across `ChartDoc::open` so document swaps can release a clean
+    /// `tests.yaml` belonging to a previous Protocol even before the Editor tab draws.
+    editor_open_path: Option<std::path::PathBuf>,
     /// The tables an arc Protocol's panel reads from the Protocol's database,
     /// when this document is such a panel opened against a snapshot of them:
     /// the `data:` entries [`with_protocol_tables`](crate::protocol_panels::with_protocol_tables)
@@ -1101,6 +1105,7 @@ impl ChartDoc {
             bench_focused_tile: None,
             spec_path: None,
             editor_file_override: None,
+            editor_open_path: None,
             protocol_tables: Vec::new(),
             layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
@@ -1227,6 +1232,7 @@ impl ChartDoc {
             bench_focused_tile: None,
             spec_path: None,
             editor_file_override: None,
+            editor_open_path: None,
             protocol_tables: Vec::new(),
             layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,

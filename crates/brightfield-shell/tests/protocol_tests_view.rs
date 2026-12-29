@@ -479,8 +479,9 @@ fn edit_tests_yaml_preserves_unsaved_chart_edits_returns_to_chart_and_clears_on_
         .expect("chart YAML redrawn after Back to chart");
     assert_eq!(drawn_chart.title, chart_title);
 
-    // Re-open tests.yaml, then swap to a chartless Protocol B: Protocol A's tests.yaml
-    // must NOT remain open in the Editor tab.
+    // Re-open tests.yaml, switch back to Tests so Editor is NOT drawn on the swap,
+    // then swap to a chartless Protocol B: Protocol A's tests.yaml must be dropped
+    // immediately so the 4th tab strip reads "Editor" even before clicking Editor.
     open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
     let edit_btn = win
         .text_pos("Edit tests.yaml")
@@ -490,6 +491,7 @@ fn edit_tests_yaml_preserves_unsaved_chart_edits_returns_to_chart_and_clears_on_
         win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
         Some("tests.yaml")
     );
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
 
     let proto_b = root.join("chartless_b");
     write_test_protocol(&proto_b);
@@ -499,6 +501,20 @@ fn edit_tests_yaml_preserves_unsaved_chart_edits_returns_to_chart_and_clears_on_
     let ctx = win.ctx.clone();
     win.app.open_protocol_path(&ctx, &proto_b.to_string_lossy());
     win.settle();
+    // Reopen the console on Tests (not Editor) because one-step Protocols open collapsed,
+    // and assert the 4th tab strip reads "Editor" rather than Protocol A's "tests.yaml"
+    // before the Editor tab is ever clicked or drawn.
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
+    let editor_tab_rect = win
+        .app
+        .rail_name_rect(LEDGER_RAIL, 3)
+        .expect("console strip draws Editor tab at index 3");
+    assert!(
+        !win.last_text
+            .iter()
+            .any(|(pos, text)| editor_tab_rect.contains(*pos) && text == "tests.yaml"),
+        "swapping to Protocol B while Tests is in front must drop Protocol A's tests.yaml from the Editor tab immediately"
+    );
     open_console_tab(&mut win, ConsoleTab::Editor, |w| &w.app, |w, e| w.run(e));
     assert_ne!(
         win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
@@ -569,6 +585,45 @@ fn run_protocol_tests_saves_dirty_step_sql_before_running() {
         }
         other => panic!("expected Failed outcome after breaking step SQL, got {other:?}"),
     }
+
+    // Also verify a refused `run_protocol_tests` (e.g. a dirty step SQL conflict)
+    // does NOT mark the Protocol's own last run as failed.
+    assert!(win.app.run_protocol(&ctx));
+    let start = Instant::now();
+    while win.app.run_in_progress() {
+        assert!(start.elapsed() < TEST_PATIENCE, "timed out waiting for run");
+        std::thread::sleep(Duration::from_millis(30));
+        win.run(Vec::new());
+    }
+    win.settle();
+    let run_before = win.app.last_run();
+    assert!(
+        run_before
+            .as_ref()
+            .is_some_and(|r| r.state == brightfield_workbench::RunState::Fresh),
+        "expected Fresh run before conflict check, got {run_before:?}"
+    );
+    // Open step SQL, edit in memory, then modify on disk to arm a save conflict.
+    win.app.set_step_sql_text(
+        &ctx,
+        "load_orders",
+        "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id, 50 AS amount;\n",
+    );
+    win.settle();
+    std::fs::write(
+        folder.join("models/01_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id, 77 AS amount;\n",
+    )
+    .expect("external edit to 01_orders.sql");
+    assert!(
+        !win.app.run_protocol_tests(None, &ctx),
+        "conflicted step SQL must refuse run_protocol_tests"
+    );
+    assert_eq!(
+        win.app.last_run(),
+        run_before,
+        "a refused run_protocol_tests must not mark the Protocol's last_run as failed"
+    );
 }
 
 #[test]
@@ -596,6 +651,81 @@ fn tests_view_refuses_to_run_on_an_untrusted_protocol() {
         "run_protocol_tests must refuse on an untrusted Protocol"
     );
     assert!(!win.app.tests_in_progress());
+}
+
+#[test]
+fn dirty_tests_yaml_survives_model_to_grid_table_switches() {
+    use brightfield_render::model_scene::Selection;
+
+    let (_held, root) = isolate("tests_view_model_grid_switch");
+    let input = root.join("input");
+    std::fs::create_dir_all(&input).expect("input dir");
+    let a = input.join("customers.csv");
+    let b = input.join("orders.csv");
+    std::fs::write(&a, "customer_id,name\n1,Ada\n2,Lin\n").expect("customers.csv");
+    std::fs::write(&b, "order_id,customer_id,amount\n10,1,42\n11,2,19\n").expect("orders.csv");
+
+    let mut win = Window::over(Boot::empty(), &root.join("history"), runner());
+    win.app
+        .open_queue()
+        .push(OpenRequest::AddSources(vec![a, b]));
+    win.settle();
+    assert!(
+        win.app.model_pane().is_some(),
+        "two-source Protocol should open onto the Model view"
+    );
+
+    let dir = win
+        .app
+        .held_protocol_dir()
+        .expect("model Protocol has a folder");
+    std::fs::write(
+        dir.join("tests.yaml"),
+        "- name: smoke\n  risk: Empty customers\n  checks:\n    - SELECT 1 WHERE false\n",
+    )
+    .expect("write tests.yaml");
+    win.settle();
+
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".to_string())));
+    win.settle();
+
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
+    let edit_btn = win
+        .text_pos("Edit tests.yaml")
+        .expect("Edit tests.yaml button drawn");
+    win.click(edit_btn);
+    win.focus_editor_surface();
+    win.run(vec![press(egui::Key::Home, egui::Modifiers::NONE)]);
+    win.run(vec![egui::Event::Text(
+        "# dirty tests across model-grid switch\n".to_string(),
+    )]);
+    win.settle();
+    win.leave_text_focus();
+
+    assert!(win.app.back_to_model());
+    win.settle();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("orders".to_string())));
+    win.settle();
+
+    open_console_tab(&mut win, ConsoleTab::Editor, |w| &w.app, |w, e| w.run(e));
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("tests.yaml")
+    );
+    let (_, text) = win
+        .app
+        .chart_doc()
+        .editor_buffer()
+        .expect("dirty tests.yaml must survive model-to-grid table switch");
+    assert!(
+        text.contains("# dirty tests across model-grid switch"),
+        "dirty tests.yaml text was lost across model-grid switch: {text}"
+    );
 }
 
 #[test]

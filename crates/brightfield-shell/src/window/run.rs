@@ -579,10 +579,10 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
-        if let Some(answer) = self.save_edit_before_run(ctx) {
+        if let Some(answer) = self.save_edit_before_run(ctx, true) {
             return answer;
         }
-        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx) {
+        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx, true) {
             return answer;
         }
         self.run_protocol_as_it_is(ctx)
@@ -660,10 +660,10 @@ impl MeridianApp {
         {
             return self.run_as_it_stands(ctx);
         }
-        if let Some(answer) = self.save_edit_before_run(ctx) {
+        if let Some(answer) = self.save_edit_before_run(ctx, true) {
             return answer;
         }
-        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx) {
+        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx, true) {
             return answer;
         }
         self.run_as_it_stands(ctx)
@@ -677,7 +677,11 @@ impl MeridianApp {
     /// way, which is the same press: the edit stays open and unsaved rather
     /// than rewriting the manifest under that run, and the status band says so
     /// (`run_saves_a_valid_edit_first_and_refuses_an_invalid_one`).
-    fn save_edit_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+    fn save_edit_before_run(
+        &mut self,
+        ctx: &egui::Context,
+        record_run_failure: bool,
+    ) -> Option<bool> {
         let doc = &self.charts.doc;
         let editing = doc
             .making_operator()
@@ -700,7 +704,9 @@ impl MeridianApp {
         {
             None
         } else {
-            self.note_run_not_started();
+            if record_run_failure {
+                self.note_run_not_started();
+            }
             Some(false)
         }
     }
@@ -1515,11 +1521,11 @@ impl MeridianApp {
             return false;
         };
         // Settle open step forms and dirty step SQL buffers before running `arc test`,
-        // just as `run_protocol` does, so tests run against what is on screen.
-        if self.save_edit_before_run(ctx).is_some() {
+        // without marking a refused save as a failed Protocol run.
+        if self.save_edit_before_run(ctx, false).is_some() {
             return false;
         }
-        if self.save_dirty_step_sql_before_run(ctx).is_some() {
+        if self.save_dirty_step_sql_before_run(ctx, false).is_some() {
             return false;
         }
         if !self.charts.doc.pending_in_order().is_empty() {
