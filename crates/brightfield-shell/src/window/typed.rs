@@ -186,7 +186,15 @@ impl MeridianApp {
             // loads it from its grid copy, where the folder holds one written since the
             // Protocol's database last changed. The spine writes the copy of each table an
             // operation takes.
-            file_roots: self.current_model_file_roots(),
+            file_roots: {
+                let mut roots = self.current_model_file_roots();
+                for (table, path) in self.current_operator_table_file_roots() {
+                    if !roots.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
+                        roots.push((table, path));
+                    }
+                }
+                roots
+            },
             load_extensions,
             extensions,
         })

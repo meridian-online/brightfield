@@ -158,13 +158,7 @@ impl Window {
         self.settle();
     }
 
-    fn click_text(&mut self, label: &str) {
-        let pos = self
-            .last_text
-            .iter()
-            .find(|(_, text)| text == label)
-            .map(|(p, _)| *p)
-            .unwrap_or_else(|| panic!("no painted text {label:?} in {:?}", self.last_text));
+    fn click_at(&mut self, pos: egui::Pos2) {
         self.run(vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {
@@ -181,6 +175,16 @@ impl Window {
             },
         ]);
         self.settle();
+    }
+
+    fn click_text(&mut self, label: &str) {
+        let pos = self
+            .last_text
+            .iter()
+            .find(|(_, text)| text == label)
+            .map(|(p, _)| *p)
+            .unwrap_or_else(|| panic!("no painted text {label:?} in {:?}", self.last_text));
+        self.click_at(pos);
     }
 
     fn wait_for_model_summary(&mut self) -> brightfield_shell::model_summary::ModelSummary {
@@ -460,6 +464,119 @@ fn model_store_saves_and_loads_a_trained_model_end_to_end() {
         differing, 0,
         "loaded model matches trained model row for row"
     );
+    drop(conn);
+
+    // 3. Apply the model loaded by `model_store@1` (`loaded_nb`) to `iris` via
+    //    `apply-model`, verifying that operator-produced tables snapshot cleanly
+    //    for live preview, Keep, Save, and Run.
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        if let Some(caret) = win
+            .app
+            .rail_collapse_rect(brightfield_workbench::arrangement::NAVIGATOR_RAIL)
+        {
+            win.click_at(caret.center());
+        }
+    }
+    let iris_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|row| {
+            row.role == brightfield_shell::protocol::SpineRole::Asset && row.label == "iris"
+        })
+        .expect("iris asset row in spine")
+        .rect
+        .center();
+    win.click_at(iris_row);
+    assert!(
+        win.app.focus_pane(brightfield_workbench::PaneKey::new(
+            brightfield_shell::data_grid::DATA
+        )),
+        "focus iris grid pane"
+    );
+    win.settle();
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 1 });
+    win.settle();
+    let pick_start = Instant::now();
+    while win.app.spine_pick().is_none() {
+        win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
+        win.settle();
+        assert_eq!(win.app.open_overlay(), Some("palette"), "palette opened");
+        win.run(vec![egui::Event::Text("predict_proba".to_string())]);
+        win.settle();
+        win.enter();
+        if win.app.spine_pick().is_some() {
+            break;
+        }
+        assert!(
+            pick_start.elapsed() < DESCRIBE_PATIENCE,
+            "apply-model spine pick did not open; said={:?}",
+            win.app.operation_said()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    // Move the spine pick to `loaded_nb` (selecting it by arrow keys).
+    for _ in 0..8 {
+        if win
+            .app
+            .spine_pick()
+            .and_then(|p| p.under_cursor())
+            .is_some_and(|c| c.table == "loaded_nb")
+        {
+            break;
+        }
+        win.run(vec![press(egui::Key::ArrowDown, egui::Modifiers::NONE)]);
+        win.settle();
+    }
+    assert_eq!(
+        win.app
+            .spine_pick()
+            .and_then(|p| p.under_cursor())
+            .map(|c| c.table.as_str()),
+        Some("loaded_nb"),
+        "loaded_nb must be selectable in apply-model's spine pick"
+    );
+    let cols_deadline = Instant::now() + Duration::from_secs(30);
+    while win
+        .app
+        .spine_pick()
+        .and_then(|p| p.under_cursor())
+        .is_some_and(|c| c.columns.is_none())
+    {
+        assert!(
+            Instant::now() < cols_deadline,
+            "loaded_nb columns never arrived in spine pick"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    win.settle();
+    win.enter();
+    assert!(
+        win.app.finish_operation_reads(Duration::from_secs(60)),
+        "apply-model over loaded_nb preview reads did not settle; said={:?}",
+        win.app.operation_said()
+    );
+    win.settle();
+    assert!(
+        win.app.making().is_some(),
+        "apply-model draft over loaded_nb must open; said={:?}",
+        win.app.operation_said()
+    );
+    win.enter();
+    win.cmd_s();
+    win.run_and_wait();
+
+    let conn = duckdb::Connection::open(&db).expect("reopen db");
+    let exact: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM iris_scored_loaded_nb WHERE prediction = species",
+            [],
+            |r| r.get(0),
+        )
+        .expect("query scored iris predictions");
+    assert_eq!(exact, 12, "loaded_nb scores all 12 iris rows accurately");
 }
 
 #[test]

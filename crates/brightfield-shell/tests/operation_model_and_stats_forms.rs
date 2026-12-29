@@ -177,6 +177,24 @@ fn train_linear_model_and_apply_model_show_model_and_run_end_to_end() {
     assert_eq!(summary.classes, vec!["a", "b"]);
     assert!(!summary.parameters.is_empty());
 
+    // Reopening the kept model step for correction must populate its column
+    // selectors from the original `study` input table, not the 9 model-output
+    // columns currently shown in front.
+    until_making(&mut win, |win| win.palette("GaussianNB"));
+    win.settle_reads();
+    {
+        let making = win.app.making().expect("reopened train-linear-model");
+        assert!(
+            making.with.columns.iter().any(|c| c == "group2")
+                && making.with.columns.iter().any(|c| c == "x1")
+                && !making.with.columns.iter().any(|c| c == "parameter"),
+            "correcting a kept model step must offer input columns, got {:?}",
+            making.with.columns
+        );
+    }
+    win.key(egui::Key::Escape);
+    win.settle();
+
     // 2. Apply the trained model to `study` via palette alias (`predict_proba`).
     let base = win.table();
     win.show_grid_of(&base);
@@ -363,12 +381,29 @@ fn statistical_tests_means_groups_and_counts_preview_keep_save_and_run() {
     win.settle_reads();
     assert!(!win.grid_faded(), "{:?}", win.said());
     win.key(egui::Key::Enter);
-    win.settle_reads();
+    win.wait_for_preview();
+    win.settle();
     let means_step = format!("{base}_ttest_x1");
     assert_eq!(
         win.kept().last().map(|s| s.name.as_str()),
         Some(means_step.as_str())
     );
+    // Reopening the kept `test-means` step for correction must offer the
+    // original input table's columns, not the t-test result columns (`p_value`).
+    until_making(&mut win, |win| win.palette("t-test"));
+    win.settle_reads();
+    {
+        let making = win.app.making().expect("reopened test-means");
+        assert!(
+            making.with.columns.iter().any(|c| c == "x1")
+                && making.with.columns.iter().any(|c| c == "group2")
+                && !making.with.columns.iter().any(|c| c == "p_value"),
+            "correcting a kept test-means step must offer input columns, got {:?}",
+            making.with.columns
+        );
+    }
+    win.key(egui::Key::Escape);
+    win.settle();
 
     // 2. `test-groups` via palette alias (`ANOVA`).
     win.show_grid_of(&base);

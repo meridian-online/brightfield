@@ -1665,19 +1665,66 @@ fn read_loaded_extension_versions(
 /// Inline pre-read `extension_version` literals for arc's
 /// `duckdb_extensions()` version subquery (which otherwise scans the extension
 /// repository directory and fails under `enable_external_access = false`).
+///
+/// Uses the SQL lexer so only executable version-subquery token spans are
+/// replaced; single-quoted strings, dollar-quoted text, quoted identifiers,
+/// and comments are left untouched.
 pub(crate) fn inline_preloaded_extension_versions(
     sql: &str,
     loaded_versions: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    let mut out = sql.to_string();
-    for (ext, version) in loaded_versions {
-        let needle = format!(
-            "(SELECT extension_version FROM duckdb_extensions() WHERE extension_name = '{ext}')"
-        );
-        if out.contains(&needle) {
-            let literal = format!("'{}'", version.replace('\'', "''"));
-            out = out.replace(&needle, &literal);
+    use crate::sql_ast::{is_code, is_punct, is_word, lex_sql, SqlToken, SqlTokenKind};
+
+    if loaded_versions.is_empty() {
+        return sql.to_string();
+    }
+    let code: Vec<SqlToken> = lex_sql(sql).into_iter().filter(is_code).collect();
+    if code.len() < 12 {
+        return sql.to_string();
+    }
+    let unquote_single = |tok: &SqlToken| -> Option<String> {
+        if tok.kind != SqlTokenKind::String {
+            return None;
         }
+        let raw = &sql[tok.span.clone()];
+        let inner = raw.strip_prefix('\'')?.strip_suffix('\'')?;
+        Some(inner.replace("''", "'"))
+    };
+    let is_eq =
+        |tok: &SqlToken| tok.kind == SqlTokenKind::Operator && &sql[tok.span.clone()] == "=";
+
+    let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut i = 0;
+    while i + 11 < code.len() {
+        let matched = is_punct(sql, &code[i], "(")
+            && is_word(sql, &code[i + 1], "SELECT")
+            && is_word(sql, &code[i + 2], "extension_version")
+            && is_word(sql, &code[i + 3], "FROM")
+            && is_word(sql, &code[i + 4], "duckdb_extensions")
+            && is_punct(sql, &code[i + 5], "(")
+            && is_punct(sql, &code[i + 6], ")")
+            && is_word(sql, &code[i + 7], "WHERE")
+            && is_word(sql, &code[i + 8], "extension_name")
+            && is_eq(&code[i + 9])
+            && is_punct(sql, &code[i + 11], ")");
+        if matched {
+            if let Some(ext) = unquote_single(&code[i + 10]) {
+                if let Some(version) = loaded_versions.get(&ext.to_ascii_lowercase()) {
+                    let literal = format!("'{}'", version.replace('\'', "''"));
+                    replacements.push((code[i].span.start..code[i + 11].span.end, literal));
+                    i += 12;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    if replacements.is_empty() {
+        return sql.to_string();
+    }
+    let mut out = sql.to_string();
+    for (span, literal) in replacements.into_iter().rev() {
+        out.replace_range(span, &literal);
     }
     out
 }
@@ -4733,15 +4780,29 @@ ORDER BY matched.filename, line_number;
     fn prepare_preview_model_sql_inlines_preloaded_extension_version_only() {
         let mut versions = std::collections::BTreeMap::new();
         versions.insert("stats_duck".to_string(), "v0.9.1".to_string());
-        let sql = "SELECT (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'stats_duck') AS v1, \
-                   (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'other') AS v2;";
-        let prepared = prepare_preview_model_sql(sql, &BTreeSet::new(), &versions);
+        let needle =
+            "(SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'stats_duck')";
+        let sql = format!(
+            "SELECT {needle} AS v1, \
+             (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'other') AS v2, \
+             $${needle}$$ AS dq, \
+             \"{needle}\" AS qi;"
+        );
+        let prepared = prepare_preview_model_sql(&sql, &BTreeSet::new(), &versions);
         assert!(prepared.contains("'v0.9.1' AS v1"), "{prepared}");
         assert!(
             prepared.contains(
                 "(SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'other') AS v2"
             ),
             "{prepared}"
+        );
+        assert!(
+            prepared.contains(&format!("$${needle}$$ AS dq")),
+            "dollar-quoted string must not be rewritten: {prepared}"
+        );
+        assert!(
+            prepared.contains(&format!("\"{needle}\" AS qi")),
+            "quoted identifier must not be rewritten: {prepared}"
         );
     }
 }

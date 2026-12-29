@@ -3747,8 +3747,8 @@ impl MeridianApp {
                     .writes
                     .into_iter()
                     .find(|(id, _)| {
-                        self.protocol.doc.model.inspector(Some(id)).kind
-                            == brightfield_protocol::graph::AssetKind::Table
+                        self.protocol.doc.model.kind_of(id)
+                            == Some(brightfield_protocol::graph::AssetKind::Table)
                     })
                     .map(|(_, label)| label)?
             }

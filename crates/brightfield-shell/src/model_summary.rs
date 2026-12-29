@@ -129,7 +129,11 @@ impl QueryWatchdog {
                     if stop.is_stopped() || started.elapsed() >= deadline {
                         interrupted_bg.store(true, Ordering::SeqCst);
                         interrupt.interrupt();
-                        break;
+                        let (g, _) = cvar
+                            .wait_timeout(guard, Duration::from_millis(20))
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard = g;
+                        continue;
                     }
                     let remaining = deadline.saturating_sub(started.elapsed());
                     let step = remaining.min(Duration::from_millis(20));
@@ -248,8 +252,12 @@ impl ModelSummary {
             let lib_ver = cell_opt(row, i_lib_ver)?;
             match &header {
                 None => header = Some((alg, target, target_type, lib, lib_ver)),
-                Some((a, t, _, l, lv))
-                    if a == &alg && t == &target && l == &lib && lv == &lib_ver => {}
+                Some((a, t, tt, l, lv))
+                    if a == &alg
+                        && t == &target
+                        && tt == &target_type
+                        && l == &lib
+                        && lv == &lib_ver => {}
                 Some(_) => return None,
             }
             let param = cell_opt(row, i_param)?;
@@ -333,15 +341,18 @@ fn read_from_duckdb_outcome(db_path: &Path, table: &str, stop: &PreviewStop) -> 
             ReadOutcome::Ready(None)
         };
     }
-    let summary = query_model_summary(&conn, table);
+    let summary = query_model_summary(&conn, table, stop);
     if stop.is_stopped() || watchdog.was_interrupted() {
         return ReadOutcome::Deferred;
     }
     ReadOutcome::Ready(summary.map(Arc::new))
 }
 
-fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
+fn query_model_summary(conn: &Connection, table: &str, stop: &PreviewStop) -> Option<ModelSummary> {
     let quoted = quote_table_ref(table);
+    if stop.is_stopped() {
+        return None;
+    }
 
     let mut describe = conn
         .prepare(&format!("DESCRIBE SELECT * FROM {quoted}"))
@@ -351,32 +362,125 @@ fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
         .ok()?
         .filter_map(Result::ok)
         .collect();
-    if !is_model_table_columns(&col_names) {
+    if !is_model_table_columns(&col_names) || stop.is_stopped() {
         return None;
     }
 
-    let total: i64 = conn
-        .query_row(&format!("SELECT count(*) FROM {quoted}"), [], |r| r.get(0))
+    // Validate whole-table single-model identity (including target_type and
+    // non-null metadata) before sampling parameters, so mixed/appended models
+    // suppress the summary even when a second model begins past row 200.
+    let (
+        total,
+        n_alg,
+        n_target,
+        n_target_type,
+        n_lib,
+        n_lib_ver,
+        nn_alg,
+        nn_target,
+        nn_lib,
+        nn_lib_ver,
+        algorithm,
+        target,
+        target_type,
+        library,
+        library_version,
+    ): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            &format!(
+                "SELECT \
+                    count(*), \
+                    count(DISTINCT CAST(algorithm AS VARCHAR)), \
+                    count(DISTINCT CAST(target AS VARCHAR)), \
+                    count(DISTINCT COALESCE(CAST(target_type AS VARCHAR), '')), \
+                    count(DISTINCT CAST(library AS VARCHAR)), \
+                    count(DISTINCT CAST(library_version AS VARCHAR)), \
+                    count(algorithm), \
+                    count(target), \
+                    count(library), \
+                    count(library_version), \
+                    min(CAST(algorithm AS VARCHAR)), \
+                    min(CAST(target AS VARCHAR)), \
+                    min(COALESCE(CAST(target_type AS VARCHAR), '')), \
+                    min(CAST(library AS VARCHAR)), \
+                    min(CAST(library_version AS VARCHAR)) \
+                 FROM {quoted}"
+            ),
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                ))
+            },
+        )
         .ok()?;
-    if total <= 0 {
+    if total <= 0
+        || n_alg != 1
+        || n_target != 1
+        || n_target_type != 1
+        || n_lib != 1
+        || n_lib_ver != 1
+        || nn_alg != total
+        || nn_target != total
+        || nn_lib != total
+        || nn_lib_ver != total
+        || stop.is_stopped()
+    {
         return None;
     }
+    let algorithm = algorithm?;
+    let target = target?;
+    let target_type = target_type.unwrap_or_default();
+    let library = library?;
+    let library_version = library_version?;
 
     let (classes, total_classes) = distinct_non_null_strings(conn, &quoted, "class")?;
+    if stop.is_stopped() {
+        return None;
+    }
     let (features, total_features) = distinct_non_null_strings(conn, &quoted, "feature")?;
+    if stop.is_stopped() {
+        return None;
+    }
 
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT CAST(algorithm AS VARCHAR), CAST(target AS VARCHAR), \
-                    CAST(target_type AS VARCHAR), CAST(class AS VARCHAR), \
-                    CAST(feature AS VARCHAR), CAST(parameter AS VARCHAR), \
-                    CAST(value AS DOUBLE), CAST(library AS VARCHAR), \
-                    CAST(library_version AS VARCHAR) \
+            "SELECT CAST(class AS VARCHAR), CAST(feature AS VARCHAR), \
+                    CAST(parameter AS VARCHAR), CAST(value AS DOUBLE) \
              FROM {quoted} \
              LIMIT {MAX_DISPLAY_PARAMETERS}"
         ))
         .ok()?;
-    let mut header: Option<(String, String, String, String, String)> = None;
     let mut parameters = Vec::new();
     let iter = stmt
         .query_map([], |row| {
@@ -384,29 +488,14 @@ fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<f64>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<f64>>(3)?,
             ))
         })
         .ok()?;
     for item in iter {
-        let (alg, target, target_type, class, feature, param, value, lib, lib_ver) = item.ok()?;
-        let alg = alg?;
-        let target = target?;
-        let target_type = target_type.unwrap_or_default();
+        let (class, feature, param, value) = item.ok()?;
         let param = param?;
         let value = value?;
-        let lib = lib?;
-        let lib_ver = lib_ver?;
-        match &header {
-            None => header = Some((alg, target, target_type, lib, lib_ver)),
-            Some((a, t, _, l, lv)) if a == &alg && t == &target && l == &lib && lv == &lib_ver => {}
-            Some(_) => return None,
-        }
         parameters.push(ModelParameter {
             class,
             feature,
@@ -414,7 +503,6 @@ fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
             value,
         });
     }
-    let (algorithm, target, target_type, library, library_version) = header?;
     let total_parameters = Some(usize::try_from(total).unwrap_or(parameters.len()));
     Some(ModelSummary {
         algorithm,
@@ -1079,5 +1167,54 @@ mod tests {
         // Further polls on the same file stamp must stay cached and spawn no worker.
         assert!(cache.poll_or_start_in(dir.path(), "m", &ctx).is_none());
         assert!(!cache.is_loading());
+    }
+
+    #[test]
+    fn suppresses_summary_when_mixed_models_appear_past_parameter_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("mixed.duckdb");
+        {
+            let conn = Connection::open(&db).expect("open db");
+            conn.execute_batch(
+                "CREATE TABLE mixed_model (
+                    algorithm VARCHAR,
+                    target VARCHAR,
+                    target_type VARCHAR,
+                    class VARCHAR,
+                    feature VARCHAR,
+                    parameter VARCHAR,
+                    value DOUBLE,
+                    library VARCHAR,
+                    library_version VARCHAR
+                );",
+            )
+            .expect("create table");
+            let mut stmt = conn
+                .prepare("INSERT INTO mixed_model VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .expect("prepare");
+            for i in 0..(MAX_DISPLAY_PARAMETERS + 5) {
+                let target_type = if i == MAX_DISPLAY_PARAMETERS + 4 {
+                    "INTEGER"
+                } else {
+                    "DOUBLE"
+                };
+                stmt.execute(duckdb::params![
+                    "linear_regression",
+                    "y",
+                    target_type,
+                    Option::<String>::None,
+                    format!("f{i}"),
+                    "coefficient",
+                    i as f64,
+                    "stats_duck",
+                    "v0.9.0",
+                ])
+                .expect("insert");
+            }
+        }
+        assert!(
+            ModelSummary::read_from_duckdb(&db, "mixed_model").is_none(),
+            "mixed model identity past row 200 must suppress summary"
+        );
     }
 }

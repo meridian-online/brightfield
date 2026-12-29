@@ -1026,16 +1026,59 @@ impl MeridianApp {
             return true;
         }
         let model = taken.as_ref().and_then(|_| self.relationship_model());
+        // When correcting a kept step whose result schema differs from its
+        // input (such as a trained model or statistical test), populate the
+        // form's column selectors and facts from the original `on` table rather
+        // than the kept step's output table currently shown in front.
+        let (target_table, input_columns, input_facts) = match corrects
+            .as_ref()
+            .and_then(|step| step.operation.as_ref())
+            .and_then(|request| request.on.as_deref())
+        {
+            Some(on_table) => {
+                if let Some(source) = self
+                    .protocol
+                    .doc
+                    .model
+                    .source()
+                    .filter(|s| s.name.eq_ignore_ascii_case(on_table))
+                {
+                    let cols: Vec<String> =
+                        source.columns.iter().map(|c| c.column.clone()).collect();
+                    (on_table.to_string(), cols, source.columns.clone())
+                } else if let Some(cols) = cx
+                    .tables
+                    .iter()
+                    .find(|(t, _)| t.eq_ignore_ascii_case(on_table))
+                    .and_then(|(_, cols)| cols.clone())
+                {
+                    (on_table.to_string(), cols, Vec::new())
+                } else if on_table.eq_ignore_ascii_case(&front.table) {
+                    (
+                        front.table.clone(),
+                        front.columns.clone(),
+                        self.facts_for_front(&front),
+                    )
+                } else {
+                    (on_table.to_string(), Vec::new(), Vec::new())
+                }
+            }
+            None => (
+                front.table.clone(),
+                front.columns.clone(),
+                self.facts_for_front(&front),
+            ),
+        };
         // Each name a draft may write as SQL: the table's columns, and for an
         // operation the spine fed, the tables taken and their columns, with the
         // table in front, as a join's condition names them.
-        let mut names = front.columns.clone();
+        let mut names = input_columns.clone();
         for (table, columns) in taken.iter().flatten() {
             names.push(table.clone());
             names.extend(columns.iter().cloned());
         }
-        if taken.is_some() && !front.table.is_empty() {
-            names.push(front.table.clone());
+        if taken.is_some() && !target_table.is_empty() {
+            names.push(target_table.clone());
         }
         // A correction skips the pick, so the tables its kept step reads are
         // spelled from that step.
@@ -1044,14 +1087,13 @@ impl MeridianApp {
             .and_then(|step| step.operation.as_ref())
             .map(|request| request.reads.iter().map(|(_, table)| table.clone()));
         names.extend(kept_reads.into_iter().flatten());
-        let facts = self.facts_for_front(&front);
         let mut with = BegunWith {
             start,
-            table: Some(front.table.clone()).filter(|t| !t.is_empty()),
+            table: Some(target_table).filter(|t| !t.is_empty()),
             column: column.clone(),
             spelled: self.quoted_columns(&names),
-            columns: front.columns.clone(),
-            facts,
+            columns: input_columns,
+            facts: input_facts,
             description,
             taken: taken.unwrap_or_default(),
             model,
@@ -1481,13 +1523,6 @@ impl MeridianApp {
     /// one. Whether it began; when it did not, the status band says why.
     pub(super) fn begin_making(&mut self, ctx: &egui::Context, mut making: Making) -> bool {
         let (spec, draft) = (making.spec, &making.draft);
-        let Some(source) = self.typed_source(making.corrects.as_deref()) else {
-            self.say_operation(
-                ctx,
-                operation_ui::open::sentence(spec, Need::Condition(Condition::ProtocolSource)),
-            );
-            return false;
-        };
         let reads_tables = if making
             .patch
             .as_ref()
@@ -1496,6 +1531,17 @@ impl MeridianApp {
             draft.on.clone().into_iter().collect()
         } else {
             crate::typed_sql::tables_read(&draft.request())
+        };
+        if let Err(why) = self.ensure_operator_table_copies(&reads_tables) {
+            self.say_operation(ctx, why);
+            return false;
+        }
+        let Some(source) = self.typed_source(making.corrects.as_deref()) else {
+            self.say_operation(
+                ctx,
+                operation_ui::open::sentence(spec, Need::Condition(Condition::ProtocolSource)),
+            );
+            return false;
         };
         let needs_join_proposal = spec.long_name == "join-tables"
             && making.corrects.is_none()
@@ -2639,11 +2685,19 @@ impl MeridianApp {
     /// to is read from its grid copy. The grid's own table is loaded already,
     /// and is read as the loaded table and the steps after it are.
     fn pick_tables(&self, cx: &OperationContext) -> Vec<crate::spine_pick::Listed> {
-        let of_model = self.model_file_roots();
+        let mut of_model = self.model_file_roots();
+        for (table, copy) in self.current_operator_table_file_roots() {
+            if !of_model.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
+                of_model.push((table, copy));
+            }
+        }
         cx.tables
             .iter()
             .map(|(table, columns)| {
-                let source = match of_model.iter().find(|(name, _)| name == table) {
+                let source = match of_model
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(table))
+                {
                     Some((_, grid_copy)) => CandidateSource::ModelTable {
                         grid_copy: grid_copy.clone(),
                     },
@@ -2652,6 +2706,144 @@ impl MeridianApp {
                 (table.clone(), columns.clone(), source)
             })
             .collect()
+    }
+
+    /// Names of tables produced by operator steps in the open Protocol (such as
+    /// `sklearn_linear@1` or `model_store@1`), which run on Run rather than in
+    /// preview and are bridged into previews via guarded Parquet snapshots once
+    /// materialised in the Protocol's DuckDB database.
+    fn operator_table_names(&self) -> Vec<String> {
+        self.protocol
+            .doc
+            .model
+            .generated()
+            .into_iter()
+            .flat_map(|g| &g.steps)
+            .filter_map(|step| match &step.effect {
+                crate::generated::StepEffect::Operator { produces_table, .. } => {
+                    produces_table.clone()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn operator_table_snapshot_path(dir: &std::path::Path, table: &str) -> std::path::PathBuf {
+        dir.join(crate::model_inspector::GRID_DIR)
+            .join(format!("{table}.parquet"))
+    }
+
+    fn operator_table_snapshot_is_current(
+        dir: &std::path::Path,
+        table: &str,
+        db_mtime: Option<std::time::SystemTime>,
+    ) -> bool {
+        let path = Self::operator_table_snapshot_path(dir, table);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        let Ok(copy_mtime) = meta.modified() else {
+            return false;
+        };
+        db_mtime.is_none_or(|db_time| copy_mtime >= db_time)
+    }
+
+    /// Guarded Parquet snapshots of materialised operator-produced tables in
+    /// the open single-file Protocol that are current with the Protocol's
+    /// database, handed to [`TypedSource::file_roots`] so previews (such as
+    /// `apply-model` over a `model_store@1` or `sklearn_linear@1` table) can
+    /// read them without re-running the operator.
+    pub(super) fn current_operator_table_file_roots(&self) -> Vec<(String, std::path::PathBuf)> {
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            return Vec::new();
+        }
+        let Some(source) = self.protocol.doc.model.source() else {
+            return Vec::new();
+        };
+        let dir = &source.dir;
+        let running = self.runs_folder(dir);
+        let db_mtime = arc::spec::protocol_db_path(dir)
+            .ok()
+            .and_then(|db| std::fs::metadata(db).ok())
+            .and_then(|m| m.modified().ok());
+        self.operator_table_names()
+            .into_iter()
+            .filter_map(|table| {
+                let path = Self::operator_table_snapshot_path(dir, &table);
+                let ready = Self::operator_table_snapshot_is_current(dir, &table, db_mtime)
+                    || (running && path.is_file());
+                ready.then_some((table, path))
+            })
+            .collect()
+    }
+
+    /// Best-effort refresh of snapshots for already-materialised operator
+    /// tables before opening a spine pick, ignoring unrun tables so they remain
+    /// selectable and give an actionable Run prompt if chosen.
+    fn refresh_materialised_operator_table_copies(&self) {
+        let names = self.operator_table_names();
+        for table in names {
+            let _ = self.ensure_operator_table_copies(std::slice::from_ref(&table));
+        }
+    }
+
+    /// Ensure any operator-produced table in `tables` has a current Parquet
+    /// snapshot in `.grid/` read from the Protocol's DuckDB database. Returns
+    /// an actionable Run message if the operator table has not been
+    /// materialised yet.
+    fn ensure_operator_table_copies(&self, tables: &[String]) -> Result<(), String> {
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            return Ok(());
+        }
+        let Some(source) = self.protocol.doc.model.source() else {
+            return Ok(());
+        };
+        let dir = &source.dir;
+        let operator_tables = self.operator_table_names();
+        let needed: Vec<String> = tables
+            .iter()
+            .filter(|t| operator_tables.iter().any(|op| op.eq_ignore_ascii_case(t)))
+            .cloned()
+            .collect();
+        if needed.is_empty() {
+            return Ok(());
+        }
+        if self.runs_folder(dir) {
+            return Err(PICK_AFTER_THE_RUN.to_string());
+        }
+        let db_path = arc::spec::protocol_db_path(dir)
+            .map_err(|_| format!("Run the Protocol first so {} is built.", needed[0]))?;
+        if !db_path.is_file() {
+            return Err(format!(
+                "Run the Protocol first so {} is built before previewing it.",
+                needed[0]
+            ));
+        }
+        let db_mtime = std::fs::metadata(&db_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        for table in needed {
+            if Self::operator_table_snapshot_is_current(dir, &table, db_mtime) {
+                continue;
+            }
+            let gate = brightfield_engine::ProtocolDbGate::for_db(&db_path);
+            let _attach = gate.lock_attach();
+            if gate.is_run_active() {
+                return Err(PICK_AFTER_THE_RUN.to_string());
+            }
+            let Some(_lock) = crate::own_files::try_protocol_database_lock(dir) else {
+                return Err(PICK_AFTER_THE_RUN.to_string());
+            };
+            let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+            let sql = format!("SELECT * FROM {quoted}");
+            crate::model_inspector::snapshot(dir, &table, &sql).map_err(|_| {
+                format!("Run the Protocol first so {table} is built before previewing it.")
+            })?;
+        }
+        Ok(())
     }
 
     /// **The model's tables a preview over the grid's table can read**, each
@@ -2945,6 +3137,7 @@ impl MeridianApp {
             return false;
         }
         let front = cx.in_front.clone().unwrap_or_default();
+        self.refresh_materialised_operator_table_copies();
         let tables = self.pick_tables(cx);
         let copies = self.model_protocol_beside_the_grid().cloned();
         let relationships: Vec<(String, String)> = self
@@ -3026,6 +3219,7 @@ impl MeridianApp {
             return false;
         }
         let front = cx.in_front.clone().unwrap_or_default();
+        self.refresh_materialised_operator_table_copies();
         let tables = self.pick_tables(cx);
         let copies = self.model_protocol_beside_the_grid().cloned();
         let relationships: Vec<(String, String)> = self
