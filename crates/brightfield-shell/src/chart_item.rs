@@ -6419,10 +6419,11 @@ plot:
     }
 
     /// A brush over a `TIMESTAMPTZ` axis writes UTC bounds
-    /// (`make_timestamp(us) AT TIME ZONE 'UTC'`), so under a non-UTC session
-    /// `TimeZone` (here `Australia/Sydney`, UTC+11 in January) the filtered
-    /// chart keeps the exact brushed hours rather than shifting by the UTC
-    /// offset.
+    /// (`ScalarValue::TimestampTzMicros`, cast from text with a `+00` offset
+    /// rather than `AT TIME ZONE`, which needs the `icu` extension), so under
+    /// a non-UTC session `TimeZone` (here `Australia/Sydney`, UTC+11 in
+    /// January) the filtered chart keeps the exact brushed hours rather than
+    /// shifting by the UTC offset.
     #[test]
     fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
         for x in [

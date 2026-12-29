@@ -2112,10 +2112,10 @@ fn channel_field(mark: &Mark, channel: &str) -> Option<PickField> {
     })
 }
 
-/// Whether the rows `mark` is drawn from are grouped by every channel that is
-/// not an aggregate, as a mark with a computed channel and an aggregate is
+/// Whether the rows `mark` is drawn from are grouped by `computed::grouped`,
+/// as a mark with a computed channel and an aggregate is
 /// (`a_pick_reads_the_channels_a_computed_mark_is_grouped_by`).
-fn grouped_by_every_channel(mark: &Mark) -> bool {
+fn grouped_by_computed(mark: &Mark) -> bool {
     let holds = |found: fn(&SpecValue) -> bool| {
         mark.options
             .values()
@@ -2130,6 +2130,29 @@ fn grouped_by_every_channel(mark: &Mark) -> bool {
         })
 }
 
+/// Whether `computed::grouped` returns `column` among the group keys of `mark`
+/// (`a_pick_reads_no_column_a_computed_mark_leaves_out`).
+fn computed_grouping_returns(mark: &Mark, column: &str) -> bool {
+    let kept_channel = mark.options.keys().any(|key| {
+        key != "channels"
+            && crate::transform::grouped_by_option(mark, key)
+            && channel_output(mark, key).is_some_and(|output| output.column == column)
+    });
+    if kept_channel {
+        return true;
+    }
+    if !crate::transform::grouped_by_option(mark, "channels") {
+        return false;
+    }
+    matches!(
+        mark.options.get("channels"),
+        Some(ValueOrParamRef::Value(SpecValue::Object(extra)))
+            if extra
+                .values()
+                .any(|value| matches!(value, SpecValue::String(name) if name == column))
+    )
+}
+
 /// The channels whose columns the rows `mark` is drawn from are grouped by, or
 /// `None` where the rows are not grouped. Grouped rows keep those columns and
 /// drop the rest (`a_pick_reads_no_column_a_grouped_mark_leaves_out`).
@@ -2140,9 +2163,6 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
     let holds = |channel: &str, found: fn(&SpecValue) -> bool| matches!(mark.options.get(channel), Some(ValueOrParamRef::Value(value)) if found(value));
     let summed = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Aggregate { .. }));
     let binned = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Bin { .. }));
-    if grouped_by_every_channel(mark) {
-        return None;
-    }
     match mark.kind {
         // A fitted line's rows are its coefficients, and a mesh or frame has none, so
         // none of them holds a row's place for a hover to find.
@@ -2166,15 +2186,15 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
 /// rows, or `None` where those rows do not hold it.
 pub(crate) fn picked_field(mark: &Mark, channel: &str) -> Option<PickField> {
     let field = channel_field(mark, channel)?;
+    if grouped_by_computed(mark) {
+        return computed_grouping_returns(mark, &field.column).then_some(field);
+    }
     let Some(channels) = grouping_channels(mark) else {
         return Some(field);
     };
     channels
         .iter()
-        .any(|key| {
-            crate::transform::channel_output(mark, key)
-                .is_some_and(|output| output.column == field.column)
-        })
+        .any(|key| channel_output(mark, key).is_some_and(|output| output.column == field.column))
         .then_some(field)
 }
 
@@ -7146,8 +7166,8 @@ plot:
         assert_eq!(columns(&found[1].1), ["kind"]);
     }
 
-    /// A mark with a computed channel and an aggregate is grouped by every other
-    /// channel, so its rows hold them all.
+    /// A mark with a computed channel and an aggregate is grouped by the
+    /// channels its grouping keeps, so its rows hold them.
     #[test]
     fn a_pick_reads_the_channels_a_computed_mark_is_grouped_by() {
         let (found, _) = picks(
@@ -7166,6 +7186,94 @@ plot:
                     clause: ChannelField::Column("shop".to_string()),
                 },
             ]
+        );
+        // Extra `channels:` on a non-binning grouped mark, a column kept by
+        // another grouped channel, and a computed `symbol` are all returned.
+        for (items, expected_column) in [
+            (
+                "- { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, channels: { who: author } }\n\
+                 - { select: toggle, channels: [who], as: $sel }\n",
+                "author",
+            ),
+            (
+                "- { mark: rectY, data: { from: t }, x: { bin: v, step: 5 }, y: { count: }, fill: author, channels: { who: author } }\n\
+                 - { select: toggle, channels: [who], as: $sel }\n",
+                "author",
+            ),
+            (
+                "- { mark: dot, data: { from: t }, x: a, y: { avg: b }, symbol: { sql: \"upper(kind)\" } }\n\
+                 - { select: toggle, channels: [symbol], as: $sel }\n",
+                "__bf_ch_symbol",
+            ),
+        ] {
+            let (found, warnings) = picks(items);
+            assert_eq!(columns(&found[0].1), [expected_column], "{items}");
+            assert!(
+                !warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+                "{items}: {warnings:?}"
+            );
+        }
+    }
+
+    /// A grouped computed mark leaves out extra `channels:` on a binned rect,
+    /// plain columns on `symbol`, and a `fx`/`fy` disabled with `facet: null`,
+    /// so a pick over them passes over the mark and warns when none is left.
+    #[test]
+    fn a_pick_reads_no_column_a_computed_mark_leaves_out() {
+        for (mark, channel) in [
+            (
+                "- { mark: rectY, data: { from: t }, x: { bin: v, step: 5 }, y: { count: }, channels: { who: author } }\n",
+                "who",
+            ),
+            (
+                "- { mark: rectX, data: { from: t }, y: { bin: v, step: 5 }, x: { count: }, channels: { who: author } }\n",
+                "who",
+            ),
+            (
+                "- { mark: dot, data: { from: t }, x: { sql: \"upper(a)\" }, y: { avg: b }, symbol: kind }\n",
+                "symbol",
+            ),
+            (
+                "- { mark: rectY, data: { from: t }, x: { bin: v, step: 5 }, y: { count: }, symbol: kind }\n",
+                "symbol",
+            ),
+            (
+                "- { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, fx: region, facet: null }\n",
+                "fx",
+            ),
+        ] {
+            let toggle = format!("- {{ select: toggle, channels: [{channel}], as: $sel }}\n");
+            let (found, warnings) = picks(&format!("{mark}{toggle}"));
+            assert!(found.is_empty(), "{mark}: {found:?}");
+            let missing: Vec<_> = warnings
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w,
+                        ParseWarning::InteractorChannelMissing {
+                            interactor,
+                            channel: ch,
+                        } if interactor == "toggle" && ch == channel
+                    )
+                })
+                .collect();
+            assert_eq!(missing.len(), 1, "{mark}: {warnings:?}");
+        }
+        // An earlier ungrouped mark carrying the channel is still picked.
+        let (found, warnings) = picks(
+            "- { mark: dot, data: { from: t }, x: v, y: v, channels: { who: author } }\n\
+             - { mark: rectY, data: { from: t }, x: { bin: v, step: 5 }, y: { count: }, channels: { who: author } }\n\
+             - { select: toggle, channels: [who], as: $sel }\n",
+        );
+        assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]");
+        assert_eq!(columns(&found[0].1), ["author"]);
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+            "{warnings:?}"
         );
     }
 

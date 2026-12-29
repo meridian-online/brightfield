@@ -805,6 +805,47 @@ pub fn names_a_column(key: &str, value: &str) -> bool {
     }
 }
 
+/// Whether a grouped computed mark keeps `key` among its `GROUP BY` keys (or,
+/// for `"channels"`, keeps the columns in its `channels:` map).
+///
+/// - Direct channels: a non-aggregating computed channel (other than a bin,
+///   which is grouped as a bin span) is kept; a plain string is kept only when
+///   `key` is in [`FIELD_CHANNELS`] and [`names_a_column`] accepts it, so
+///   `symbol` and constant values are left out; `fx` and `fy` are kept only
+///   when `mark` splits on them.
+/// - `"channels"`: kept only when `mark` does not bin positionally
+///   ([`MarkKind::bins_positionally`]), since a binned `rectX` or `rectY`
+///   ignores extra channels so they do not split its bars.
+///
+/// Shared by `computed::grouped` in `brightfield-sql` and `picked_field` in
+/// [`crate::analysis`] so a click, hover or region accepts a field only when
+/// the grouping returns it.
+#[must_use]
+pub fn grouped_by_option(mark: &Mark, key: &str) -> bool {
+    let Some(ValueOrParamRef::Value(value)) = mark.options.get(key) else {
+        return false;
+    };
+    if key == "channels" {
+        return !mark.kind.bins_positionally() && matches!(value, SpecValue::Object(_));
+    }
+    if matches!(key, "fx" | "fy") {
+        let facets = crate::layout::named_mark_facets(mark);
+        let kept = match key {
+            "fx" => facets.fx.is_some(),
+            "fy" => facets.fy.is_some(),
+            _ => false,
+        };
+        if !kept {
+            return false;
+        }
+    }
+    match value {
+        SpecValue::Transform(channel) => channel.as_bin().is_none() && !channel.expr.aggregates(),
+        SpecValue::String(name) => FIELD_CHANNELS.contains(&key) && names_a_column(key, name),
+        _ => false,
+    }
+}
+
 /// The channels that split each bin of a `rectY` or `rectX` into segments, in
 /// the order the segments are stacked: `fill` first, then the rest. A channel
 /// splits when it holds a column or a value worked out for each row, and a split
