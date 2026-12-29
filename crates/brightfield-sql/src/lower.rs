@@ -13,7 +13,8 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::contributor::spares;
 use brightfield_spec::layout::{
-    DomainReadings, MarkFacets, PlotAxis, PlotScales, ScaleType, StackOffset,
+    DomainReadings, MarkFacets, MarkStackOffset, MarkStyle, PlotAxis, PlotScales, ScaleType,
+    StackOffset, StackOrder,
 };
 use brightfield_spec::vocab::MarkKind;
 
@@ -253,6 +254,101 @@ fn is_constant_rule(mark: &Mark, ctx: &LowerCtx<'_>) -> bool {
     })
 }
 
+/// Reserved output column emitted for `ruleX`/`ruleY` marks with inline scalar
+/// array data (`data: [0]`). Must match `brightfield-render::channel`'s
+/// `RULE_VALUE_COL`.
+pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
+
+/// Maximum number of inline rows/scalars accepted on a mark (`source.rs` limit).
+const MAX_INLINE_RULE_ITEMS: usize = 1000;
+
+/// Whether `name` in `params` holds a Mosaic `{ date: '...' }` value.
+fn is_date_param(name: &str, params: &IndexMap<String, ParamNode>) -> bool {
+    matches!(
+        params.get(name),
+        Some(ParamNode::Value(SpecValue::Object(map)))
+            if map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
+    )
+}
+
+/// Projection SQL for a positional `$param` channel, leaving `{ date: ... }`
+/// params typed as `DATE`/`TIMESTAMP` instead of casting them to `DOUBLE`.
+fn param_channel_expr(name: &str, params: &IndexMap<String, ParamNode>) -> String {
+    if is_date_param(name, params) {
+        format!("${name} AS {}", quoted_name(name))
+    } else {
+        format!("CAST(${name} AS DOUBLE) AS {}", quoted_name(name))
+    }
+}
+
+/// Whether `item` in a rule's `data: [...]` list is a scalar value (including
+/// a `{ date: '...' }` object or `$param` ref) rather than a row object/array.
+fn is_rule_scalar(item: &SpecValue) -> bool {
+    match item {
+        SpecValue::Object(map) => {
+            map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
+        }
+        SpecValue::Array(_) => false,
+        _ => true,
+    }
+}
+
+/// Lower a `ruleX`/`ruleY` with inline scalar array data (`data: [0]`) or no
+/// `data:` block (`x: $point`, `y: 0`). Returns `None` for any other mark or
+/// data shape.
+fn lower_rule_without_table(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+) -> Option<Result<QueryPlan, EmitError>> {
+    let pos_key = match mark.kind {
+        MarkKind::RuleX => "x",
+        MarkKind::RuleY => "y",
+        _ => return None,
+    };
+    match &mark.data {
+        Some(MarkData::Inline(items)) if !items.is_empty() && items.iter().all(is_rule_scalar) => {
+            if items.len() > MAX_INLINE_RULE_ITEMS {
+                return Some(Err(EmitError::InlineRowLimit { count: items.len() }));
+            }
+            let rows = items
+                .iter()
+                .map(|v| vec![crate::emit::param_literal(v)])
+                .collect();
+            let base = QueryPlan::InlineRows {
+                columns: vec![RULE_VALUE_COL.to_string()],
+                rows,
+            };
+            Some(Ok(project_param_channels(mark, base, ctx.params)))
+        }
+        None => {
+            let mut seen: Vec<String> = Vec::new();
+            let mut columns: Vec<String> = Vec::new();
+            for key in POSITIONAL_CHANNEL_KEYS {
+                if let Some(ValueOrParamRef::Param(pr)) = mark.options.get(*key) {
+                    if !seen.iter().any(|s| s == &pr.0) {
+                        seen.push(pr.0.clone());
+                        columns.push(param_channel_expr(&pr.0, ctx.params));
+                    }
+                }
+            }
+            if columns.is_empty() {
+                if matches!(
+                    mark.options.get(pos_key),
+                    Some(ValueOrParamRef::Value(
+                        SpecValue::Integer(_) | SpecValue::Float(_) | SpecValue::String(_)
+                    ))
+                ) {
+                    columns.push("1 AS __bf_rule".to_string());
+                } else {
+                    return None;
+                }
+            }
+            Some(Ok(QueryPlan::Singleton { columns }))
+        }
+        _ => None,
+    }
+}
+
 impl MarkLower for SimpleLowerer {
     fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
         if is_constant_rule(mark, ctx) {
@@ -260,13 +356,16 @@ impl MarkLower for SimpleLowerer {
                 columns: vec!["1 AS __bf_rule".to_string()],
             });
         }
+        if let Some(plan) = lower_rule_without_table(mark, ctx) {
+            return plan;
+        }
         match &mark.data {
             Some(MarkData::From { source, extras, .. }) => {
                 let base = QueryPlan::Source {
                     table: source.clone(),
                 };
                 let filtered = apply_data_filter(extras, base);
-                Ok(project_param_channels(mark, filtered))
+                Ok(project_param_channels(mark, filtered, ctx.params))
             }
             Some(MarkData::Inline(rows)) => {
                 let (columns, values) =
@@ -283,7 +382,7 @@ impl MarkLower for SimpleLowerer {
                     columns,
                     rows: values,
                 };
-                Ok(project_param_channels(mark, base))
+                Ok(project_param_channels(mark, base, ctx.params))
             }
             None => Err(EmitError::UnsupportedMark {
                 kind: mark.kind.wire_name().to_string(),
@@ -386,7 +485,7 @@ impl MarkLower for GeoLowerer {
         } else if src == canon {
             // Inline VARCHAR GeoJSON, default column — pass through unwrapped,
             // exactly like SimpleLowerer (byte-identical).
-            Ok(project_param_channels(mark, filtered))
+            Ok(project_param_channels(mark, filtered, ctx.params))
         } else {
             // Inline VARCHAR GeoJSON under a custom `geometry:` column — rename it
             // to the canonical `geom` so the renderer finds it (no ST_AsGeoJSON:
@@ -605,22 +704,21 @@ fn mark_filter_projection(mark: &Mark) -> Option<String> {
 /// `{ sql: ... }` `filter:` expression, wrap `base` in a Projection that keeps
 /// `*` and adds each projected column. A no-op when neither is present, leaving
 /// the plain `SELECT *` plan (and every existing test) untouched.
-fn project_param_channels(mark: &Mark, base: QueryPlan) -> QueryPlan {
+fn project_param_channels(
+    mark: &Mark,
+    base: QueryPlan,
+    params: &IndexMap<String, ParamNode>,
+) -> QueryPlan {
     let mut seen: Vec<String> = Vec::new();
     let mut cols: Vec<String> = vec!["*".to_string()];
     for key in POSITIONAL_CHANNEL_KEYS {
         if let Some(ValueOrParamRef::Param(pr)) = mark.options.get(*key) {
             if !seen.iter().any(|s| s == &pr.0) {
                 seen.push(pr.0.clone());
-                // CAST to DOUBLE so a FRACTIONAL param value doesn't type the
-                // column as DECIMAL — the renderer's column_as_f64 reads
-                // Float/Int but not Decimal, so a bare `3.5 AS "k"` would silently
-                // render nothing. DOUBLE covers integer and float params alike.
-                cols.push(format!(
-                    "CAST(${} AS DOUBLE) AS {}",
-                    pr.0,
-                    quoted_name(&pr.0)
-                ));
+                // CAST numeric params to DOUBLE so a fractional value does not
+                // type as DECIMAL (which `column_as_f64` skips); keep
+                // `{ date: ... }` params typed as `DATE`/`TIMESTAMP`.
+                cols.push(param_channel_expr(&pr.0, params));
             }
         }
     }
@@ -1653,6 +1751,9 @@ impl MarkLower for RectLowerer {
             group_by.push(facet.clone());
             keys.push((facet, SortDir::Asc));
         }
+        let style = MarkStyle::of(mark, ctx.params);
+        let mark_normalizes = matches!(style.offset, Some(MarkStackOffset::Normalize))
+            || (style.offset.is_none() && ctx.stack_offset == StackOffset::Normalize);
         if let (Some(fill), Some(fill_q)) = (group, fill_q) {
             group_by.push(fill_q.clone());
             let mut partition = low_edge;
@@ -1660,16 +1761,23 @@ impl MarkLower for RectLowerer {
                 partition.push_str(", ");
                 partition.push_str(&facet);
             }
+            let (offset, order_sql) = sql_stack_config(
+                mark,
+                ctx,
+                &quoted_name(fill),
+                "CAST(COUNT(*) AS DOUBLE)",
+                Some(&quoted_name(fill)),
+            );
             aggregates.extend(stack_exprs(&Stack {
                 partition: &partition,
-                order: &quoted_name(fill),
+                order: &order_sql,
                 measure: "CAST(COUNT(*) AS DOUBLE)",
                 signed: false,
                 axis,
-                offset: ctx.stack_offset,
+                offset,
             }));
             keys.push((fill_q, SortDir::Asc));
-        } else if ctx.stack_offset == StackOffset::Normalize {
+        } else if mark_normalizes {
             // An ungrouped binned count rect (such as a grey ghost layer behind
             // a grouped stacked foreground) shares the plot's value axis with
             // its grouped sibling. Under `stackOffset: normalize` every
@@ -1820,6 +1928,44 @@ pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
         )),
         AggregateExpr::Raw(format!("{} AS {hi_col}", measured(running.clone()))),
     ]
+}
+
+/// Resolve the SQL-computable stack offset and `ORDER BY` clause for a binned
+/// rect. Modes requiring cross-bin or nested-window passes (`center`, `wiggle`,
+/// `sum`, `appearance`, `inside-out`) fall back to unshifted `StackOffset::None`
+/// edges in default order so `brightfield-render` recomputes them cleanly from
+/// the emitted measure column without double-applying `reverse`.
+pub(crate) fn sql_stack_config(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    default_order: &str,
+    measure: &str,
+    z_col: Option<&str>,
+) -> (StackOffset, String) {
+    let style = MarkStyle::of(mark, ctx.params);
+    if matches!(
+        style.offset,
+        Some(MarkStackOffset::Center | MarkStackOffset::Wiggle)
+    ) || matches!(
+        style.order,
+        Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut)
+    ) {
+        return (StackOffset::None, default_order.to_string());
+    }
+    let offset = match style.offset {
+        Some(MarkStackOffset::Normalize) => StackOffset::Normalize,
+        Some(MarkStackOffset::None) => StackOffset::None,
+        _ => ctx.stack_offset,
+    };
+    let dir = if style.reverse { " DESC" } else { "" };
+    let order_key = match &style.order {
+        Some(StackOrder::Z) => z_col.unwrap_or(default_order).to_string(),
+        Some(StackOrder::Value) => measure.to_string(),
+        Some(StackOrder::Column(col)) => quoted_name(col),
+        Some(StackOrder::None) | None => default_order.to_string(),
+        _ => unreachable!("handled above"),
+    };
+    (offset, format!("{order_key}{dir}"))
 }
 
 /// What [`stack_exprs`] stacks.
@@ -2605,6 +2751,7 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::Line, Box::new(SummaryLowerer)),
         (MarkKind::LineY, Box::new(SummaryLowerer)),
         (MarkKind::LineX, Box::new(SummaryLowerer)),
+        (MarkKind::Area, Box::new(SummaryLowerer)),
         (MarkKind::AreaY, Box::new(SummaryLowerer)),
         (MarkKind::AreaX, Box::new(SummaryLowerer)),
         (MarkKind::RuleX, Box::new(SimpleLowerer)),
@@ -3410,10 +3557,11 @@ mod tests {
             MarkKind::Frame,
             MarkKind::CellX,
             MarkKind::CellY,
+            MarkKind::Area,
         ] {
             assert!(kinds.contains(&kind), "{kind:?}");
         }
-        assert_eq!(kinds.len(), 50);
+        assert_eq!(kinds.len(), 51);
     }
 
     #[test]
@@ -4589,15 +4737,23 @@ mod tests {
             "SELECT * FROM (VALUES ('O''Hare', NULL), ('JFK', 'busy')) AS _i(\"label\", \"note\")"
         );
 
-        // Scalar inline rows (e.g. `data: [0]` on ruleY) stay unsupported.
-        let scalar = brightfield_spec::parse_spec(
+        // Scalar inline rows lower for `ruleY` (`data: [0]`), while non-rule
+        // marks still reject scalar inline data.
+        let scalar_rule = brightfield_spec::parse_spec(
             "plot:\n  - mark: ruleY\n    data: [0]\n",
             brightfield_spec::Format::Yaml,
         )
         .expect("parses")
         .spec;
+        assert!(crate::emit::emit_query(&scalar_rule, 0, None, None).is_ok());
+        let scalar_dot = brightfield_spec::parse_spec(
+            "plot:\n  - mark: dot\n    data: [0]\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
         assert!(matches!(
-            crate::emit::emit_query(&scalar, 0, None, None),
+            crate::emit::emit_query(&scalar_dot, 0, None, None),
             Err(EmitError::UnsupportedMark { .. })
         ));
     }
@@ -4858,6 +5014,78 @@ mod tests {
         assert!(
             matches!(stroke_plan, QueryPlan::Source { .. }),
             "{stroke_plan:?}"
+        );
+    }
+
+    #[test]
+    fn inline_scalar_and_dataless_rules_lower_cleanly() {
+        let mut ctx = make_ctx();
+        let inline_rule = Mark {
+            kind: MarkKind::RuleY,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: Some(MarkData::Inline(vec![SpecValue::Integer(0)])),
+            options: IndexMap::new(),
+        };
+        let plan = SimpleLowerer
+            .lower(&inline_rule, &ctx)
+            .expect("inline scalar rule lowers");
+        match plan {
+            QueryPlan::InlineRows { columns, rows } => {
+                assert_eq!(columns, vec![RULE_VALUE_COL]);
+                assert_eq!(rows, vec![vec!["0"]]);
+            }
+            other => panic!("expected InlineRows, got {other:?}"),
+        }
+
+        let mut params = IndexMap::new();
+        let mut date_obj = IndexMap::new();
+        date_obj.insert("date".into(), SpecValue::String("2013-05-13".into()));
+        params.insert(
+            "point".into(),
+            ParamNode::Value(SpecValue::Object(date_obj)),
+        );
+        ctx.params = &params;
+        let mut opts = IndexMap::new();
+        opts.insert(
+            "x".into(),
+            ValueOrParamRef::Param(brightfield_spec::ast::ParamRef::new("point")),
+        );
+        let dataless_rule = Mark {
+            kind: MarkKind::RuleX,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: None,
+            options: opts,
+        };
+        let plan = SimpleLowerer
+            .lower(&dataless_rule, &ctx)
+            .expect("dataless date rule lowers");
+        assert_eq!(
+            plan,
+            QueryPlan::Singleton {
+                columns: vec!["$point AS \"point\"".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn area_is_registered_and_stacked_binned_rect_honours_order_z_reverse() {
+        let kinds: Vec<_> = default_lowerers().into_iter().map(|(k, _)| k).collect();
+        assert!(kinds.contains(&MarkKind::Area));
+
+        let spec = brightfield_spec::parse::parse_spec(
+            "data:\n  proteins: [{ plddt_total: 70, version: a }]\n\
+             plot:\n  - mark: rectY\n    data: { from: proteins }\n    \
+             x: { bin: plddt_total, steps: 60 }\n    y: { count: null }\n    \
+             z: version\n    fill: version\n    order: z\n    reverse: true\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let emitted = crate::emit::emit_query(&spec, 0, None, None).expect("emits sql");
+        assert!(
+            emitted.sql.contains("ORDER BY \"version\" DESC"),
+            "expected descending z stack order in SQL: {}",
+            emitted.sql
         );
     }
 }

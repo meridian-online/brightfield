@@ -1,0 +1,665 @@
+//! Shared stack ordering, stack offsets, and interval snapping helpers for
+//! `area`, `areaX`, `areaY`, `barX`, `barY`, `rect`, `rectX`, `rectY`, `ruleX`,
+//! and `ruleY`.
+
+use std::collections::HashMap;
+
+use arrow::datatypes::DataType;
+use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::{
+    Interval, MarkStackOffset, MarkStyle, SortSpec, StackOrder, TimeIntervalUnit,
+};
+
+use crate::channel::{Channel, ChannelMap};
+
+use super::{column_as_f64, column_as_labels, value_key};
+
+/// Explicit key used when ordering stacked rows by a column (`order: col`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum OrderKey<'a> {
+    Number(f64),
+    Text(&'a str),
+}
+
+impl OrderKey<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.total_cmp(b),
+            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Number(_), Self::Text(_)) => std::cmp::Ordering::Less,
+            (Self::Text(_), Self::Number(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+/// One row entering a stack computation.
+pub(super) struct StackItem<'a> {
+    pub(super) row: usize,
+    pub(super) panel: usize,
+    pub(super) stack_id: u64,
+    pub(super) pos: f64,
+    pub(super) series: Option<&'a str>,
+    pub(super) order_key: Option<OrderKey<'a>>,
+    pub(super) value: f64,
+}
+
+/// Resulting stacked span for one row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StackSpan {
+    /// End closer to the baseline (or bottom of this segment).
+    pub(super) from: f64,
+    /// End away from the baseline (or top of this segment).
+    pub(super) to: f64,
+    /// Whether this row sits at the outer tip of its signed stack.
+    pub(super) outermost: bool,
+}
+
+/// Whether `style` requests a stack offset or order that SQL's single-SELECT
+/// `stack_exprs` defers to `brightfield-render`.
+pub(super) fn needs_render_recompute(style: &MarkStyle) -> bool {
+    matches!(
+        style.offset,
+        Some(MarkStackOffset::Center | MarkStackOffset::Wiggle)
+    ) || matches!(
+        style.order,
+        Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut)
+    )
+}
+
+/// Whether `style` asks for stacking transforms even on a single series.
+pub(super) fn offset_is_active(style: &MarkStyle) -> bool {
+    matches!(
+        style.offset,
+        Some(MarkStackOffset::Normalize | MarkStackOffset::Center | MarkStackOffset::Wiggle)
+    )
+}
+
+/// Read an explicit `order: col` column from `batch` as numbers or strings.
+pub(super) struct OrderKeys {
+    numbers: Option<Vec<Option<f64>>>,
+    labels: Option<Vec<Option<String>>>,
+}
+
+impl OrderKeys {
+    pub(super) fn of(batch: &RecordBatch, style: &MarkStyle) -> Option<Self> {
+        let Some(StackOrder::Column(col)) = &style.order else {
+            return None;
+        };
+        let numbers = column_as_f64(batch, col);
+        let labels = if numbers.is_none() {
+            column_as_labels(batch, col)
+        } else {
+            None
+        };
+        if numbers.is_none() && labels.is_none() {
+            return None;
+        }
+        Some(Self { numbers, labels })
+    }
+
+    pub(super) fn get(&self, row: usize) -> Option<OrderKey<'_>> {
+        if let Some(nums) = &self.numbers {
+            return nums.get(row).copied().flatten().map(OrderKey::Number);
+        }
+        self.labels
+            .as_ref()?
+            .get(row)?
+            .as_deref()
+            .map(OrderKey::Text)
+    }
+}
+
+/// One placed row within a stack bucket before final offset shifting.
+struct PlacedSegment<'a> {
+    row: usize,
+    series: Option<&'a str>,
+    value: f64,
+    from: f64,
+    to: f64,
+    outermost: bool,
+}
+
+/// Pair of nullable lower/upper edge vectors returned for a recomputed binned stack.
+pub(super) type EdgeColumns = (Vec<Option<f64>>, Vec<Option<f64>>);
+
+/// Compute stacked `(from, to, outermost)` spans for every row in `items`,
+/// matching Observable Plot's `order`, `reverse`, and `offset` rules.
+pub(super) fn compute_stacks(
+    num_rows: usize,
+    items: Vec<StackItem<'_>>,
+    order: Option<&StackOrder>,
+    reverse: bool,
+    offset: MarkStackOffset,
+) -> Vec<Option<StackSpan>> {
+    let mut out = vec![None; num_rows];
+    if items.is_empty() {
+        return out;
+    }
+
+    // Group items by panel so `center`/`wiggle` and `sum`/`appearance` stay
+    // scoped to each small-multiple panel.
+    let mut by_panel: HashMap<usize, Vec<StackItem<'_>>> = HashMap::new();
+    for item in items {
+        if item.value.is_finite() {
+            by_panel.entry(item.panel).or_default().push(item);
+        }
+    }
+
+    for panel_items in by_panel.into_values() {
+        let series_rank = build_series_rank(&panel_items, order);
+
+        // Group by stack bucket and sort buckets by `pos` (needed for wiggle).
+        let mut buckets: HashMap<u64, (f64, Vec<StackItem<'_>>)> = HashMap::new();
+        for item in panel_items {
+            let entry = buckets
+                .entry(item.stack_id)
+                .or_insert_with(|| (item.pos, Vec::new()));
+            entry.1.push(item);
+        }
+        let mut sorted_buckets: Vec<(u64, f64, Vec<StackItem<'_>>)> = buckets
+            .into_iter()
+            .map(|(id, (pos, rows))| (id, pos, rows))
+            .collect();
+        sorted_buckets.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        // Order each bucket's items and compute base signed stacks.
+        let mut stacked_buckets: Vec<Vec<PlacedSegment<'_>>> =
+            Vec::with_capacity(sorted_buckets.len());
+
+        for (_, _, mut bucket) in sorted_buckets {
+            sort_bucket(&mut bucket, order, &series_rank);
+            if reverse {
+                bucket.reverse();
+            }
+
+            let mut pos_acc = 0.0;
+            let mut neg_acc = 0.0;
+            let mut last_pos: Option<usize> = None;
+            let mut last_neg: Option<usize> = None;
+            let mut placed: Vec<PlacedSegment<'_>> = Vec::with_capacity(bucket.len());
+
+            for item in &bucket {
+                let (from, to) = if item.value < 0.0 {
+                    let from = neg_acc;
+                    neg_acc += item.value;
+                    if let Some(prev) = last_neg {
+                        placed[prev].outermost = false;
+                    }
+                    last_neg = Some(placed.len());
+                    (from, neg_acc)
+                } else {
+                    let from = pos_acc;
+                    pos_acc += item.value;
+                    if let Some(prev) = last_pos {
+                        placed[prev].outermost = false;
+                    }
+                    last_pos = Some(placed.len());
+                    (from, pos_acc)
+                };
+                placed.push(PlacedSegment {
+                    row: item.row,
+                    series: item.series,
+                    value: item.value,
+                    from,
+                    to,
+                    outermost: true,
+                });
+            }
+
+            match offset {
+                MarkStackOffset::None => {}
+                MarkStackOffset::Normalize => {
+                    let abs_total: f64 = bucket.iter().map(|it| it.value.abs()).sum();
+                    if abs_total > 0.0 {
+                        let neg_sum = neg_acc;
+                        for entry in &mut placed {
+                            entry.from = (entry.from - neg_sum) / abs_total;
+                            entry.to = (entry.to - neg_sum) / abs_total;
+                        }
+                    }
+                }
+                MarkStackOffset::Center => {
+                    let mid = (neg_acc + pos_acc) * 0.5;
+                    for entry in &mut placed {
+                        entry.from -= mid;
+                        entry.to -= mid;
+                    }
+                }
+                MarkStackOffset::Wiggle => {}
+            }
+
+            stacked_buckets.push(placed);
+        }
+
+        if offset == MarkStackOffset::Wiggle {
+            apply_wiggle_offset(&mut stacked_buckets);
+        }
+
+        if matches!(offset, MarkStackOffset::Center | MarkStackOffset::Wiggle) {
+            let mut global_min = f64::INFINITY;
+            for bucket in &stacked_buckets {
+                for entry in bucket {
+                    global_min = global_min.min(entry.from.min(entry.to));
+                }
+            }
+            if global_min.is_finite() {
+                for bucket in &mut stacked_buckets {
+                    for entry in bucket {
+                        entry.from -= global_min;
+                        entry.to -= global_min;
+                    }
+                }
+            }
+        }
+
+        for bucket in stacked_buckets {
+            for entry in bucket {
+                out[entry.row] = Some(StackSpan {
+                    from: entry.from,
+                    to: entry.to,
+                    outermost: entry.outermost,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+/// Build a series-key rank map for whole-panel orders (`sum`, `appearance`,
+/// `inside-out`). Returns `None` for per-stack or input-order modes.
+fn build_series_rank<'a>(
+    items: &[StackItem<'a>],
+    order: Option<&StackOrder>,
+) -> Option<HashMap<Option<&'a str>, usize>> {
+    match order {
+        Some(StackOrder::Sum) => {
+            let mut totals: HashMap<Option<&'a str>, f64> = HashMap::new();
+            for item in items {
+                *totals.entry(item.series).or_insert(0.0) += item.value;
+            }
+            let mut ranked: Vec<(Option<&'a str>, f64)> = totals.into_iter().collect();
+            ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            Some(
+                ranked
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (s, _))| (s, i))
+                    .collect(),
+            )
+        }
+        Some(StackOrder::Appearance | StackOrder::InsideOut) => {
+            let mut peaks: HashMap<Option<&'a str>, (f64, f64, f64)> = HashMap::new();
+            for item in items {
+                let entry = peaks
+                    .entry(item.series)
+                    .or_insert((item.pos, f64::NEG_INFINITY, 0.0));
+                if item.value > entry.1 {
+                    entry.0 = item.pos;
+                    entry.1 = item.value;
+                }
+                entry.2 += item.value.abs();
+            }
+            let mut ordered: Vec<(Option<&'a str>, f64, f64)> = peaks
+                .into_iter()
+                .map(|(s, (pos, _, sum))| (s, pos, sum))
+                .collect();
+            ordered.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            if matches!(order, Some(StackOrder::InsideOut)) {
+                let (mut top_sum, mut bot_sum) = (0.0, 0.0);
+                let mut tops = Vec::new();
+                let mut bots = Vec::new();
+                for (s, _, sum) in ordered {
+                    if top_sum < bot_sum {
+                        top_sum += sum;
+                        tops.push(s);
+                    } else {
+                        bot_sum += sum;
+                        bots.push(s);
+                    }
+                }
+                bots.reverse();
+                bots.extend(tops);
+                Some(bots.into_iter().enumerate().map(|(i, s)| (s, i)).collect())
+            } else {
+                Some(
+                    ordered
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (s, _, _))| (s, i))
+                        .collect(),
+                )
+            }
+        }
+        _ => None,
+    }
+}
+
+fn sort_bucket<'a>(
+    bucket: &mut [StackItem<'a>],
+    order: Option<&StackOrder>,
+    series_rank: &Option<HashMap<Option<&'a str>, usize>>,
+) {
+    match order {
+        None | Some(StackOrder::None) => {}
+        Some(StackOrder::Z) => {
+            bucket.sort_by(|a, b| match (a.series, b.series) {
+                (Some(sa), Some(sb)) => sa.cmp(sb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+        }
+        Some(StackOrder::Value) => {
+            bucket.sort_by(|a, b| a.value.total_cmp(&b.value));
+        }
+        Some(StackOrder::Column(_)) => {
+            bucket.sort_by(|a, b| match (&a.order_key, &b.order_key) {
+                (Some(ka), Some(kb)) => ka.cmp(kb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+        }
+        Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut) => {
+            if let Some(rank) = series_rank {
+                bucket.sort_by_key(|item| rank.get(&item.series).copied().unwrap_or(usize::MAX));
+            }
+        }
+    }
+}
+
+/// Apply the Byron & Wattenberg `wiggle` baseline offset across ordered stacks.
+fn apply_wiggle_offset(buckets: &mut [Vec<PlacedSegment<'_>>]) {
+    if buckets.len() < 2 {
+        return;
+    }
+    let mut y0 = 0.0;
+    let mut prev_vals: HashMap<Option<&str>, f64> = buckets[0]
+        .iter()
+        .map(|entry| (entry.series, entry.value.abs()))
+        .collect();
+
+    for bucket in buckets.iter_mut().skip(1) {
+        let s1: f64 = bucket.iter().map(|entry| entry.value.abs()).sum();
+        if s1 > 0.0 {
+            let mut cum_diff = 0.0;
+            let mut s4 = 0.0;
+            for entry in bucket.iter() {
+                let curr = entry.value.abs();
+                let prev = prev_vals.get(&entry.series).copied().unwrap_or(0.0);
+                let diff = curr - prev;
+                s4 += (cum_diff + 0.5 * diff) * curr;
+                cum_diff += diff;
+            }
+            y0 -= s4 / s1;
+        }
+        for entry in bucket.iter_mut() {
+            entry.from += y0;
+            entry.to += y0;
+        }
+        prev_vals = bucket
+            .iter()
+            .map(|entry| (entry.series, entry.value.abs()))
+            .collect();
+    }
+}
+
+/// Recompute stacked edges for a binned `rectX`/`rectY` batch when the mark
+/// requests a stack mode (`center`, `wiggle`, `sum`, `appearance`, `inside-out`)
+/// that SQL leaves unshifted.
+pub(super) fn recompute_binned_stack(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    bin_channel: Channel,
+    group_col: &str,
+    measure_col: &str,
+) -> Option<EdgeColumns> {
+    let style = channel_map.style();
+    let bins = column_as_f64(batch, channel_map.get(bin_channel)?)?;
+    let groups = column_as_labels(batch, group_col)?;
+    let measures = column_as_f64(batch, measure_col)?;
+    let order_keys = OrderKeys::of(batch, style);
+    let panels = (!channel_map.facets().is_empty())
+        .then(|| crate::facet::row_panels(batch, channel_map.facets()));
+
+    let items: Vec<StackItem<'_>> = (0..batch.num_rows())
+        .filter_map(|row| {
+            let pos = bins[row].filter(|v| v.is_finite())?;
+            let value = measures[row].filter(|v| v.is_finite())?;
+            let panel = panels.as_ref().map_or(0, |p| p[row]);
+            let stack_id = combine_panel_key(panel, value_key(pos));
+            Some(StackItem {
+                row,
+                panel,
+                stack_id,
+                pos,
+                series: groups[row].as_deref(),
+                order_key: order_keys.as_ref().and_then(|k| k.get(row)),
+                value,
+            })
+        })
+        .collect();
+
+    let spans = compute_stacks(
+        batch.num_rows(),
+        items,
+        style.order.as_ref(),
+        style.reverse,
+        style.offset.unwrap_or(MarkStackOffset::None),
+    );
+    let lo = spans.iter().map(|s| s.map(|sp| sp.from)).collect();
+    let hi = spans.iter().map(|s| s.map(|sp| sp.to)).collect();
+    Some((lo, hi))
+}
+
+/// Mix a panel index with a numeric key hash so buckets in different panels
+/// cannot collide.
+fn combine_panel_key(panel: usize, key: u64) -> u64 {
+    key ^ (panel as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// Resolve a `SortSpec`'s per-row sort keys for `area*` and `line*` marks.
+pub(super) struct RowSortKeys {
+    numbers: Option<Vec<Option<f64>>>,
+    labels: Option<Vec<Option<String>>>,
+    pub(super) descending: bool,
+}
+
+impl RowSortKeys {
+    pub(super) fn of(batch: &RecordBatch, channel_map: &ChannelMap) -> Option<Self> {
+        let (col, descending) = match channel_map.style().sort.as_ref()? {
+            SortSpec::None => return None,
+            SortSpec::Column { name, descending } => (name.as_str(), *descending),
+            SortSpec::Channel {
+                channel,
+                descending,
+            } => {
+                let ch = Channel::from_wire(channel)?;
+                (channel_map.get(ch)?, *descending)
+            }
+        };
+        let numbers = column_as_f64(batch, col);
+        let labels = if numbers.is_none() {
+            column_as_labels(batch, col)
+        } else {
+            None
+        };
+        if numbers.is_none() && labels.is_none() {
+            return None;
+        }
+        Some(Self {
+            numbers,
+            labels,
+            descending,
+        })
+    }
+
+    pub(super) fn cmp_rows(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        let ord = if let Some(nums) = &self.numbers {
+            match (
+                nums.get(a).copied().flatten(),
+                nums.get(b).copied().flatten(),
+            ) {
+                (Some(x), Some(y)) => x.total_cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        } else if let Some(labels) = &self.labels {
+            match (
+                labels.get(a).and_then(|v| v.as_deref()),
+                labels.get(b).and_then(|v| v.as_deref()),
+            ) {
+                (Some(x), Some(y)) => x.cmp(y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        if self.descending {
+            ord.reverse()
+        } else {
+            ord
+        }
+    }
+}
+
+/// Whether `col` in `batch` holds a date or timestamp (scaled as microseconds).
+pub(super) fn column_is_temporal(batch: &RecordBatch, col: &str) -> bool {
+    batch
+        .schema()
+        .field_with_name(col)
+        .is_ok_and(|f| matches!(f.data_type(), DataType::Date32 | DataType::Timestamp(_, _)))
+}
+
+/// Snap a finite numeric or microsecond-temporal value to its interval bounds
+/// `(lo, hi)`.
+pub(super) fn snap_interval(value: f64, is_time: bool, interval: &Interval) -> Option<(f64, f64)> {
+    if !value.is_finite() {
+        return None;
+    }
+    match interval {
+        Interval::Number(step) => {
+            if !step.is_finite() || *step <= 0.0 {
+                return None;
+            }
+            let lo = (value / step).floor() * step;
+            Some((lo, lo + step))
+        }
+        Interval::Time { unit, count } => {
+            if !is_time || *count == 0 {
+                return None;
+            }
+            snap_time_us(value.floor() as i64, *unit, *count).map(|(lo, hi)| (lo as f64, hi as f64))
+        }
+    }
+}
+
+const US_PER_SEC: i64 = 1_000_000;
+const US_PER_DAY: i64 = 86_400 * US_PER_SEC;
+
+/// Floor a UTC microsecond timestamp to its calendar interval `(lo, hi)`.
+fn snap_time_us(us: i64, unit: TimeIntervalUnit, count: u32) -> Option<(i64, i64)> {
+    let c = i64::from(count);
+    match unit {
+        TimeIntervalUnit::Second => {
+            let step = c.checked_mul(US_PER_SEC)?;
+            let lo = us.div_euclid(step) * step;
+            Some((lo, lo.checked_add(step)?))
+        }
+        TimeIntervalUnit::Minute => {
+            let step = c.checked_mul(60 * US_PER_SEC)?;
+            let lo = us.div_euclid(step) * step;
+            Some((lo, lo.checked_add(step)?))
+        }
+        TimeIntervalUnit::Hour => {
+            let step = c.checked_mul(3600 * US_PER_SEC)?;
+            let lo = us.div_euclid(step) * step;
+            Some((lo, lo.checked_add(step)?))
+        }
+        TimeIntervalUnit::Day => {
+            let days = us.div_euclid(US_PER_DAY);
+            let lo_days = days.div_euclid(c) * c;
+            Some((
+                lo_days.checked_mul(US_PER_DAY)?,
+                lo_days.checked_add(c)?.checked_mul(US_PER_DAY)?,
+            ))
+        }
+        TimeIntervalUnit::Week => {
+            // 1970-01-01 was Thursday (offset 4 from Sunday).
+            let days = us.div_euclid(US_PER_DAY);
+            let span = c.checked_mul(7)?;
+            let lo_days = (days + 4).div_euclid(span) * span - 4;
+            Some((
+                lo_days.checked_mul(US_PER_DAY)?,
+                lo_days.checked_add(span)?.checked_mul(US_PER_DAY)?,
+            ))
+        }
+        TimeIntervalUnit::Month | TimeIntervalUnit::Quarter => {
+            let span_months = if unit == TimeIntervalUnit::Quarter {
+                c.checked_mul(3)?
+            } else {
+                c
+            };
+            let days = us.div_euclid(US_PER_DAY);
+            let (year, month, _) = civil_from_days(days);
+            let total_months = year * 12 + i64::from(month - 1);
+            let lo_total = total_months.div_euclid(span_months) * span_months;
+            let hi_total = lo_total.checked_add(span_months)?;
+            let lo_days = days_from_civil(
+                lo_total.div_euclid(12),
+                (lo_total.rem_euclid(12) + 1) as u32,
+                1,
+            );
+            let hi_days = days_from_civil(
+                hi_total.div_euclid(12),
+                (hi_total.rem_euclid(12) + 1) as u32,
+                1,
+            );
+            Some((
+                lo_days.checked_mul(US_PER_DAY)?,
+                hi_days.checked_mul(US_PER_DAY)?,
+            ))
+        }
+        TimeIntervalUnit::Year => {
+            let days = us.div_euclid(US_PER_DAY);
+            let (year, _, _) = civil_from_days(days);
+            let lo_year = year.div_euclid(c) * c;
+            let hi_year = lo_year.checked_add(c)?;
+            let lo_days = days_from_civil(lo_year, 1, 1);
+            let hi_days = days_from_civil(hi_year, 1, 1);
+            Some((
+                lo_days.checked_mul(US_PER_DAY)?,
+                hi_days.checked_mul(US_PER_DAY)?,
+            ))
+        }
+    }
+}
+
+/// Convert Unix epoch days to `(year, month 1..=12, day 1..=31)` in proleptic Gregorian calendar.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+/// Convert `(year, month 1..=12, day 1..=31)` to Unix epoch days.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = i64::from(m) + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}

@@ -13,7 +13,7 @@ use brightfield_spec::ast::{
 use brightfield_spec::layout::{
     plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
     resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
-    MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
+    MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -55,6 +55,10 @@ pub(crate) const STACK_LO_X_COL: &str = "__bf_stack_x1";
 pub(crate) const STACK_HI_X_COL: &str = "__bf_stack_x2";
 pub(crate) const STACK_LO_Y_COL: &str = "__bf_stack_y1";
 pub(crate) const STACK_HI_Y_COL: &str = "__bf_stack_y2";
+
+/// Reserved output column emitted for `ruleX`/`ruleY` marks with inline scalar
+/// array data (`data: [0]`). Must match `brightfield-sql`'s `RULE_VALUE_COL`.
+pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
 
 /// Visual encoding channels recognised by the rendering pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1233,8 +1237,16 @@ impl ChannelMap {
             whole: matches!(mark.kind, MarkKind::WaffleX | MarkKind::WaffleY),
         });
         cm.area_stack = match mark.kind {
-            MarkKind::AreaY => Some((Channel::X, Channel::Y)),
-            MarkKind::AreaX => Some((Channel::Y, Channel::X)),
+            MarkKind::AreaY
+                if !(mark.options.contains_key("y1") && mark.options.contains_key("y2")) =>
+            {
+                Some((Channel::X, Channel::Y))
+            }
+            MarkKind::AreaX
+                if !(mark.options.contains_key("x1") && mark.options.contains_key("x2")) =>
+            {
+                Some((Channel::Y, Channel::X))
+            }
             _ => None,
         }
         .map(|(band, value)| BarStack {
@@ -1242,6 +1254,29 @@ impl ChannelMap {
             value,
             whole: false,
         });
+        // A `ruleX`/`ruleY` with inline scalar array data (`data: [0]`) reads
+        // its position from the reserved column emitted by `SimpleLowerer`.
+        if matches!(mark.kind, MarkKind::RuleX | MarkKind::RuleY) {
+            let pos = match mark.kind {
+                MarkKind::RuleX => Channel::X,
+                _ => Channel::Y,
+            };
+            if !mark.options.contains_key(pos.wire_name()) {
+                if let Some(brightfield_spec::ast::MarkData::Inline(items)) = &mark.data {
+                    let scalar = !items.is_empty()
+                        && items.iter().all(|v| match v {
+                            SpecValue::Object(m) => {
+                                m.len() == 1 && matches!(m.get("date"), Some(SpecValue::String(_)))
+                            }
+                            SpecValue::Array(_) => false,
+                            _ => true,
+                        });
+                    if scalar {
+                        cm.insert(pos, RULE_VALUE_COL.to_string());
+                    }
+                }
+            }
+        }
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1550,7 +1585,9 @@ impl ChannelMap {
             if matches!(
                 mark.kind,
                 MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
-            ) && resolve_plot_stack_offset(plot) == StackOffset::Normalize
+            ) && (matches!(cm.style.offset, Some(MarkStackOffset::Normalize))
+                || (cm.style.offset.is_none()
+                    && resolve_plot_stack_offset(plot) == StackOffset::Normalize))
             {
                 cm.bind_stacked_value_axis(mark, true);
             }

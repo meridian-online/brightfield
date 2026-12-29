@@ -118,6 +118,7 @@ const SHAPES: &str = r#"data:
 /// The channels a mark needs to draw something.
 fn channels(mark: &str) -> &'static str {
     match mark {
+        "area" => "x1: a, x2: n, y1: b, y2: m",
         "barX" => "x: b, y: c",
         "barY" => "x: c, y: b",
         "cell" => "x: c, y: d",
@@ -153,6 +154,7 @@ fn beside(key: &str) -> &'static str {
         "tension" => "curve: cardinal",
         "markerStart" | "markerMid" | "markerEnd" => "marker: dot",
         "sweep" => "bend: 20",
+        "order" | "reverse" => "z: d",
         "facet" => "fx: d",
         "preserveAspectRatio" => "width: 40, height: 10",
         "weight" => "pixelSize: 20",
@@ -181,10 +183,14 @@ fn values(key: &str) -> &'static [&'static str] {
         "sweep" => &["-x", "-1"],
         "headAngle" => &["30"],
         "headLength" => &["16"],
+        "offset" => &["normalize", "center", "wiggle"],
+        "order" => &["value", "sum", "appearance", "inside-out", "z"],
+        "reverse" => &["true"],
+        "interval" => &["2", "3"],
         "curve" => &["step"],
         "tension" => &["0.8"],
         "marker" | "markerStart" | "markerMid" | "markerEnd" => &["arrow", "none"],
-        "z" => &["c"],
+        "z" => &["c", "m"],
         "r" => &["9", "n"],
         "fontSize" => &["20"],
         "x" | "y" => &["n", "d"],
@@ -360,6 +366,18 @@ fn pictures() -> Arc<Pictures> {
     Arc::new(pictures)
 }
 
+/// Stacked inline data with repeated positions per series so `order`, `reverse`,
+/// and `offset` visibly reorder or rescale stacked marks.
+const STACK_DATA: &str = "data:
+  t:
+    - { a: 1, b: 4, c: p, d: u, n: 1, m: 0.2 }
+    - { a: 1, b: 7, c: q, d: v, n: 2, m: 0.9 }
+    - { a: 2, b: 5, c: p, d: u, n: 3, m: 0.4 }
+    - { a: 2, b: 2, c: q, d: v, n: 4, m: 0.6 }
+    - { a: 3, b: 9, c: p, d: u, n: 5, m: 0.8 }
+    - { a: 3, b: 3, c: q, d: v, n: 6, m: 0.3 }
+";
+
 /// A chart of one `mark` with `options`, each written as `key: value`. A later
 /// one takes the place of an earlier one with its key.
 fn chart(mark: &str, options: &[(&str, &str)]) -> String {
@@ -374,7 +392,17 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
         .iter()
         .map(|(key, value)| format!("    {key}: {value}\n"))
         .collect();
-    let data = if mark == "geo" { SHAPES } else { DATA };
+    let uses_stack_data = matches!(mark, "area" | "areaX" | "areaY")
+        && kept
+            .iter()
+            .any(|(k, _)| matches!(*k, "offset" | "order" | "reverse"));
+    let data = if mark == "geo" {
+        SHAPES
+    } else if uses_stack_data {
+        STACK_DATA
+    } else {
+        DATA
+    };
     // A globe is drawn through a projection, and only there.
     let plot = if matches!(mark, "sphere" | "graticule") {
         "projectionType: orthographic\n"
@@ -416,12 +444,76 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             }
             // A link or arrow with both x1 and x2 set has no fallback for `x`
             // (and symmetrically for `y`).
-            if matches!(mark, "link" | "arrow") {
+            if matches!(mark, "link" | "arrow" | "area") {
                 if key == "x" {
                     with.retain(|(name, _)| *name != "x2");
                 } else if key == "y" {
                     with.retain(|(name, _)| *name != "y2");
                 }
+            }
+            // On `bar*` / `rect*`, `z` alone only splits series; pair it with
+            // `order: z` so grouping affects segment stacking order.
+            if matches!(mark, "barX" | "barY" | "rect" | "rectX" | "rectY") && key == "z" {
+                with.push(("order", "z"));
+            }
+            // Bare `area` with explicit x1/x2/y1/y2 ignores stack options and
+            // has no bare `x` channel for `{ channel: '-x' }`; switch to
+            // single-value `y: b` over `x: a` so offset/order/reverse/sort
+            // exercise stacking and row sorting.
+            if mark == "area" && matches!(key, "offset" | "order" | "reverse" | "sort") {
+                with.retain(|(name, _)| !matches!(*name, "x1" | "x2" | "y1" | "y2"));
+                with.push(("x", "a"));
+                with.push(("y", "b"));
+            }
+            // `areaX` has `y` as its along axis; pair `offset`/`order`/`reverse`
+            // with `x: b, y: a` so `STACK_DATA` stacks two series at each `y`.
+            if mark == "areaX" && matches!(key, "offset" | "order" | "reverse") {
+                with.push(("x", "b"));
+                with.push(("y", "a"));
+            }
+            // `rect` / `rectX` / `rectY` with `interval` expand a single
+            // positional channel instead of pre-specified end pairs.
+            if key == "interval" {
+                match mark {
+                    "rect" => {
+                        with.retain(|(name, _)| !matches!(*name, "x1" | "x2" | "y1" | "y2"));
+                        with.push(("x", "a"));
+                        with.push(("y", "b"));
+                    }
+                    "rectY" => {
+                        with.retain(|(name, _)| !matches!(*name, "x1" | "x2"));
+                        with.push(("x", "a"));
+                    }
+                    "rectX" => {
+                        with.retain(|(name, _)| !matches!(*name, "y1" | "y2"));
+                        with.push(("y", "a"));
+                    }
+                    _ => {}
+                }
+            }
+            // `rectX` / `rectY` with `order` / `reverse` / `z` need rows sharing
+            // an interval bucket so stacking order changes pixel positions.
+            if matches!(mark, "rectX" | "rectY")
+                && matches!(key, "offset" | "order" | "reverse" | "z")
+            {
+                with.retain(|(name, _)| !matches!(*name, "x1" | "x2" | "y1" | "y2"));
+                if mark == "rectY" {
+                    with.push(("x1", "0"));
+                    with.push(("x2", "1"));
+                    with.push(("y", "b"));
+                } else {
+                    with.push(("y1", "0"));
+                    with.push(("y2", "1"));
+                    with.push(("x", "b"));
+                }
+            }
+            // `rect` with `offset` / `order` / `reverse` / `z`: use `y` value
+            // stacking over a shared x interval.
+            if mark == "rect" && matches!(key, "offset" | "order" | "reverse" | "z") {
+                with.retain(|(name, _)| !matches!(*name, "y1" | "y2"));
+                with.push(("x1", "0"));
+                with.push(("x2", "1"));
+                with.push(("y", "b"));
             }
             // A straight 2-point link has no interior vertex or corner; a step
             // curve has both.

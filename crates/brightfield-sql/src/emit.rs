@@ -1956,7 +1956,7 @@ pub fn interpolate_params(sql: &str, params: &ParamValues) -> String {
 
 /// A param's value as a literal. A param written `{ date: '2013-05-13' }` holds
 /// an instant, as it does in Mosaic, and not a struct with one field.
-fn param_literal(value: &SpecValue) -> String {
+pub(crate) fn param_literal(value: &SpecValue) -> String {
     if let SpecValue::Object(map) = value {
         if let (1, Some(SpecValue::String(written))) = (map.len(), map.get("date")) {
             let kind = if written.len() > "2013-05-13".len() {

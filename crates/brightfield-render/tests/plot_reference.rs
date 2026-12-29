@@ -669,4 +669,47 @@ fn insets_frames_ticks_and_rounded_rects_match_plot() {
         assert!((f64::from(coords[2]) - p1.x).abs() <= TOLERANCE, "{name}");
         assert!((f64::from(coords[3]) - p1.y).abs() <= TOLERANCE, "{name}");
     }
+
+    // 5. `ruleX y1 y2` reference case from `rects.json` (`x: 4, y1: 2, y2: 7, insetTop: 3`).
+    // Plot 0.6.17 applies `y1 + insetTop` (140 + 3 = 143) rather than shifting
+    // the top edge (65 + 3 = 68); Brightfield normalises segment endpoints so
+    // `insetTop` always shrinks the top edge (`65 -> 68`) and `insetBottom`
+    // always shrinks the bottom edge (`140 -> 137`), matching `barY`, `rect`,
+    // `frame`, and full-frame `ruleX`.
+    {
+        let want = ref_lines(&cases["ruleX y1 y2"])[0];
+        let batch = RecordBatch::try_from_iter([(
+            "__bf_rule",
+            Arc::new(Float64Array::from(vec![1.0])) as ArrayRef,
+        )])
+        .expect("singleton");
+        let mut plain_cm = ChannelMap::new();
+        plain_cm.insert_literal(Channel::X, 4.0);
+        plain_cm.insert_literal(Channel::Y1, 2.0);
+        plain_cm.insert_literal(Channel::Y2, 7.0);
+        let plain = elements(MarkKind::RuleX, &batch, &plain_cm, &scales);
+        assert_eq!(plain.len(), 1);
+        let Outline::Stroke { path, .. } = &plain[0].outline else {
+            panic!("expected stroke");
+        };
+        let bb = path.bounding_box();
+        assert!((bb.x0 - want.0.x).abs() <= TOLERANCE);
+        assert!((bb.x1 - want.1.x).abs() <= TOLERANCE);
+        assert!((bb.y0 - want.1.y).abs() <= TOLERANCE);
+        assert!((bb.y1 - (want.0.y - 3.0)).abs() <= TOLERANCE);
+
+        let mut inset_cm = plain_cm;
+        inset_cm.set_style(MarkStyle {
+            inset_top: Some(3.0),
+            ..MarkStyle::default()
+        });
+        let inset = elements(MarkKind::RuleX, &batch, &inset_cm, &scales);
+        let Outline::Stroke { path, .. } = &inset[0].outline else {
+            panic!("expected stroke");
+        };
+        let bb = path.bounding_box();
+        assert!((bb.x0 - want.0.x).abs() <= TOLERANCE);
+        assert!((bb.y0 - (want.1.y + 3.0)).abs() <= TOLERANCE);
+        assert!((bb.y1 - (want.0.y - 3.0)).abs() <= TOLERANCE);
+    }
 }

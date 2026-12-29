@@ -325,6 +325,45 @@ pub(super) fn mark_sort(kind: MarkKind, parent: &serde_yaml::Mapping) -> Option<
     })
 }
 
+/// Whether `parent`'s `sort:` option is a row-ordering specification that
+/// `area`, `areaX`, `areaY`, `line`, `lineX`, or `lineY` honours directly.
+pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping) -> bool {
+    if !matches!(
+        kind,
+        MarkKind::Area
+            | MarkKind::AreaX
+            | MarkKind::AreaY
+            | MarkKind::Line
+            | MarkKind::LineX
+            | MarkKind::LineY
+    ) {
+        return false;
+    }
+    let Some(raw) = parent.get(serde_yaml::Value::String("sort".to_string())) else {
+        return false;
+    };
+    let Some(value) = yaml_to_sort_value(raw) else {
+        return false;
+    };
+    crate::layout::read_sort_spec(&value).is_some()
+}
+
+fn yaml_to_sort_value(raw: &serde_yaml::Value) -> Option<SpecValue> {
+    Some(match raw {
+        serde_yaml::Value::Null => SpecValue::Null,
+        serde_yaml::Value::Bool(b) => SpecValue::Bool(*b),
+        serde_yaml::Value::String(s) => SpecValue::String(s.clone()),
+        serde_yaml::Value::Mapping(m) => {
+            let mut obj = indexmap::IndexMap::new();
+            for (k, v) in m {
+                obj.insert(k.as_str()?.to_string(), yaml_to_sort_value(v)?);
+            }
+            SpecValue::Object(obj)
+        }
+        _ => return None,
+    })
+}
+
 /// The column name written plainly at `channel` — a bare string that is not a
 /// `$param` reference. `None` for every other shape.
 fn plain_column_at(parent: &serde_yaml::Mapping, channel: &str) -> Option<String> {

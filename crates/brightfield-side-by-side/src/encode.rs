@@ -290,7 +290,7 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
     }
 }
 
-/// Shape, inset and arrow options resolved through `MarkStyle`.
+/// Shape, inset, stack and arrow options resolved through `MarkStyle`.
 const SHAPE_OPTION_KEYS: &[&str] = &[
     "insetTop",
     "insetRight",
@@ -302,6 +302,10 @@ const SHAPE_OPTION_KEYS: &[&str] = &[
     "sweep",
     "headAngle",
     "headLength",
+    "offset",
+    "order",
+    "reverse",
+    "interval",
 ];
 
 /// The paint, line and shape options `mark` sets to one value, where its
@@ -375,6 +379,10 @@ fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str
         Series::Column(column) => Some(column.as_str()),
         _ => None,
     };
+    let order_col = match &style.order {
+        Some(brightfield_spec::layout::StackOrder::Column(column)) => Some(column.as_str()),
+        _ => None,
+    };
     [
         (
             "fillOpacity",
@@ -392,6 +400,7 @@ fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str
             style.stroke_width.as_ref().and_then(NumberOrColumn::column),
         ),
         ("z", series),
+        ("order", order_col),
     ]
     .into_iter()
     .filter(|(option, _)| mark_option_is_consumed_by(kind.wire_name(), option))

@@ -58,6 +58,7 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
             | MarkKind::Line
             | MarkKind::LineX
             | MarkKind::LineY
+            | MarkKind::Area
             | MarkKind::AreaX
             | MarkKind::AreaY
             | MarkKind::BarX

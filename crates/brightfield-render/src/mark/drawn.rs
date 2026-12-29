@@ -16,13 +16,14 @@ use crate::text::{measure_width, TextAnchor};
 
 use super::area::{area_shapes, AreaAxis};
 use super::arrow_mark::arrow_shapes;
-use super::bar::bar_spans;
+use super::bar::{bar_spans_for_mark, snap_bar_values};
 use super::cell::{cell_rects, CellAxis};
 use super::delaunay::{net_shapes, DelaunayKind};
 use super::dot::{dot_position, DotRadius};
 use super::image::picture_shapes;
 use super::line::line_series;
 use super::link::{link_paths, LINK_STROKE_WIDTH};
+use super::rule::rule_segments;
 use super::series::LinePainter;
 use super::specialist::RowShape;
 use super::text::{placed_labels, TEXT_MARK_SIZE};
@@ -75,6 +76,7 @@ pub fn elements(
         MarkKind::CellY => cells(CellAxis::Y, batch, channel_map, scales),
         MarkKind::Line | MarkKind::LineY => lines(LineAxis::Y, batch, channel_map, scales),
         MarkKind::LineX => lines(LineAxis::X, batch, channel_map, scales),
+        MarkKind::Area => areas(AreaAxis::Both, batch, channel_map, scales),
         MarkKind::AreaY => areas(AreaAxis::Y, batch, channel_map, scales),
         MarkKind::AreaX => areas(AreaAxis::X, batch, channel_map, scales),
         MarkKind::RuleX => rules(RuleAxis::X, batch, channel_map, scales),
@@ -344,8 +346,9 @@ fn bars(
     let (band_scale, value_scale) = (scales.get(band)?, scales.get(value)?);
     let half = band_scale.band_width()? / 2.0;
     let keys = position_keys(batch, map.get(band)?, band_scale)?;
-    let values = column_as_f64(batch, map.get(value)?)?;
-    let spans = bar_spans(&keys, &values, map.bar_stack().is_some());
+    let value_col = map.get(value)?;
+    let values = snap_bar_values(batch, map, value_col, column_as_f64(batch, value_col)?);
+    let spans = bar_spans_for_mark(batch, map, &keys, &values, map.bar_stack().is_some());
     let insets = mark_side_insets(map);
     let radii = rect_radii(map);
     Some(
@@ -516,67 +519,27 @@ fn areas(
     )
 }
 
-#[allow(clippy::float_equality_without_abs)]
 fn rules(
     axis: RuleAxis,
     batch: &RecordBatch,
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let (position, span) = match axis {
-        RuleAxis::X => (Channel::X, Channel::Y),
-        RuleAxis::Y => (Channel::Y, Channel::X),
-    };
-    let (scale, across) = (scales.get(position)?, scales.get(span)?);
-    let values = match map.literal(position) {
-        Some(value) => vec![Some(value)],
-        None => column_as_f64(batch, map.get(position)?)?,
-    };
-    let (raw0, raw1) = (across.range_start(), across.range_end());
-    let (il, it, ir, ib) = mark_side_insets(map);
-    let (from, to) = match axis {
-        RuleAxis::X if it == 0.0 && ib == 0.0 => (raw0, raw1),
-        RuleAxis::Y if il == 0.0 && ir == 0.0 => (raw0, raw1),
-        RuleAxis::X => {
-            let (lo, hi) = (raw0.min(raw1) + it, raw0.max(raw1) - ib);
-            if (hi - lo) < f64::EPSILON {
-                return Some(Vec::new());
-            }
-            (lo, hi)
-        }
-        RuleAxis::Y => {
-            let (lo, hi) = (raw0.min(raw1) + il, raw0.max(raw1) - ir);
-            if (hi - lo) < f64::EPSILON {
-                return Some(Vec::new());
-            }
-            (lo, hi)
-        }
-    };
     let width = stroke_width(batch, map);
     Some(
-        values
+        rule_segments(axis, batch, map, scales)?
             .into_iter()
-            .enumerate()
-            .filter_map(|(row, value)| {
-                let at = scale.map_f64(value?);
+            .map(|seg| {
                 let mut path = BezPath::new();
-                match axis {
-                    RuleAxis::X => {
-                        path.move_to((at, from));
-                        path.line_to((at, to));
-                    }
-                    RuleAxis::Y => {
-                        path.move_to((from, at));
-                        path.line_to((to, at));
-                    }
-                }
-                Some(Element {
-                    row,
+                path.move_to(seg.line.p0);
+                path.line_to(seg.line.p1);
+                Element {
+                    row: seg.row,
                     outline: Outline::Stroke {
                         path,
-                        width: width(row),
+                        width: width(seg.row),
                     },
-                })
+                }
             })
             .collect(),
     )

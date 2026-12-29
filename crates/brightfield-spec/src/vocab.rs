@@ -104,7 +104,7 @@ vocab_enum! {
     /// renderer for it.
     pub enum MarkKind {
         // Area / bar / column
-        Area => ("area", Unimplemented),
+        Area => ("area", Implemented),
         AreaY => ("areaY", Implemented),
         AreaX => ("areaX", Implemented),
         BarY => ("barY", Implemented),
@@ -648,8 +648,11 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `tickX`, `tickY`: `TICK_X_KEYS` / `TICK_Y_KEYS` (cross-axis insets) —
 ///   read by `TickRenderer` via `mark_side_insets`.
 /// - `ruleX`, `ruleY`: cross-axis insets (`inset` plus `insetTop`/`insetBottom`
-///   or `insetLeft`/`insetRight`) — read by `RuleRenderer` via
-///   `mark_side_insets`.
+///   or `insetLeft`/`insetRight`), `interval`, and rule markers (`marker`,
+///   `markerStart`, `markerMid`, `markerEnd`) — read by `RuleRenderer`.
+/// - `area`, `areaX`, `areaY`: `offset`, `order`, `reverse`, `sort` — read by
+///   `AreaRenderer`.
+/// - `line`, `lineX`, `lineY`: `sort`, `reverse` — read by `LineRenderer`.
 /// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
 ///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
 ///   `ChannelMap::inset` and `MarkStyle`.
@@ -669,19 +672,25 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["tip"]),
     ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
-    ("barX", RECT_BOX_KEYS),
-    ("barY", RECT_BOX_KEYS),
-    ("rect", RECT_BOX_KEYS),
-    ("rectX", RECT_BOX_KEYS),
-    ("rectY", RECT_BOX_KEYS),
+    ("area", AREA_KEYS),
+    ("areaX", AREA_KEYS),
+    ("areaY", AREA_KEYS),
+    ("line", LINE_ORDER_KEYS),
+    ("lineX", LINE_ORDER_KEYS),
+    ("lineY", LINE_ORDER_KEYS),
+    ("barX", STACK_RECT_KEYS),
+    ("barY", STACK_RECT_KEYS),
+    ("rect", STACK_RECT_KEYS),
+    ("rectX", STACK_RECT_KEYS),
+    ("rectY", STACK_RECT_KEYS),
     ("cell", RECT_BOX_KEYS),
     ("cellX", RECT_BOX_KEYS),
     ("cellY", RECT_BOX_KEYS),
     ("frame", FRAME_KEYS),
     ("tickX", TICK_X_KEYS),
     ("tickY", TICK_Y_KEYS),
-    ("ruleX", &["inset", "insetTop", "insetBottom"]),
-    ("ruleY", &["inset", "insetLeft", "insetRight"]),
+    ("ruleX", RULE_X_KEYS),
+    ("ruleY", RULE_Y_KEYS),
     ("arrow", ARROW_KEYS),
     ("dot", &["r", "channels"]),
     ("hexagon", HEXAGON_KEYS),
@@ -701,8 +710,54 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("hull", DELAUNAY_KEYS),
 ];
 
-/// Read by `BarRenderer`, `RectRenderer` and `CellRenderer`: per-side insets
-/// and corner radii.
+/// Read by `BarRenderer` and `RectRenderer`: per-side insets, corner radii,
+/// series grouping, stack order/offset/reverse, and interval snapping.
+const STACK_RECT_KEYS: &[&str] = &[
+    "inset",
+    "insetTop",
+    "insetRight",
+    "insetBottom",
+    "insetLeft",
+    "rx",
+    "ry",
+    "z",
+    "offset",
+    "order",
+    "reverse",
+    "interval",
+];
+
+/// Read by `AreaRenderer`: stack order/offset/reverse and row sorting.
+const AREA_KEYS: &[&str] = &["offset", "order", "reverse", "sort"];
+
+/// Read by `LineRenderer`: row sorting and reversal.
+const LINE_ORDER_KEYS: &[&str] = &["sort", "reverse"];
+
+/// Read by `RuleRenderer` for vertical rules (`ruleX`).
+const RULE_X_KEYS: &[&str] = &[
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+];
+
+/// Read by `RuleRenderer` for horizontal rules (`ruleY`).
+const RULE_Y_KEYS: &[&str] = &[
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+];
+
+/// Read by `CellRenderer`: per-side insets and corner radii.
 const RECT_BOX_KEYS: &[&str] = &[
     "inset",
     "insetTop",
@@ -856,7 +911,9 @@ fn mark_reads_style(kind: MarkKind, key: &str) -> bool {
             key,
             "curve" | "tension" | "marker" | "markerStart" | "markerMid" | "markerEnd"
         ),
-        MarkKind::AreaX | MarkKind::AreaY => matches!(key, "curve" | "tension" | "z"),
+        MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY => {
+            matches!(key, "curve" | "tension" | "z")
+        }
         _ => false,
     }
 }
@@ -896,7 +953,10 @@ const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
 /// author of a file that sets one is told it had no effect.
 fn mark_passes_over(mark: &str, key: &str) -> bool {
     match key {
-        "sort" => !matches!(mark, "barX" | "barY"),
+        "sort" => !matches!(
+            mark,
+            "barX" | "barY" | "area" | "areaX" | "areaY" | "line" | "lineX" | "lineY"
+        ),
         "text" => mark != "text",
         "type" => !matches!(mark, "regressionX" | "regressionY"),
         "stroke" => mark == "text" || PICTURES.contains(&mark),
@@ -914,8 +974,6 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         // Each bins the axis it is named for, and the counts make the other.
         "x" => mark == "densityY",
         "y" => mark == "densityX",
-        "x1" | "x2" => matches!(mark, "areaX" | "rectX" | "ruleY"),
-        "y1" | "y2" => matches!(mark, "areaY" | "rectY" | "ruleX"),
         _ => false,
     }
 }
@@ -1418,7 +1476,7 @@ mod tests {
         }
         assert!(!mark_option_is_consumed_by("dot", "inset"));
         assert!(mark_option_is_consumed_by("rectY", "x1"));
-        assert!(!mark_option_is_consumed_by("rectY", "y1"));
+        assert!(mark_option_is_consumed_by("rectY", "y1"));
         assert!(mark_option_is_consumed_by("barX", "sort"));
         assert!(!mark_option_is_consumed_by("dot", "sort"));
     }

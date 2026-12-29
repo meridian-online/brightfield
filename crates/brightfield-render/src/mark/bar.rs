@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::MarkStackOffset;
 use kurbo::Rect;
 use peniko::Color;
 use vello::Scene;
@@ -13,9 +14,13 @@ use crate::scale::ScaleSet;
 use crate::text::{draw_text, TextAnchor};
 
 use super::outline::{is_filled, outline_stroke, Outline};
+use super::series::series_column;
+use super::stack::{
+    column_is_temporal, compute_stacks, offset_is_active, snap_interval, OrderKeys, StackItem,
+};
 use super::{
-    apply_highlight, column_as_f64, draw_rect_inked, draw_rect_shape, inset_rect_sides,
-    mark_side_insets, position_keys, rect_radii, remainder_ink, selected_counts,
+    apply_highlight, column_as_f64, column_as_labels, draw_rect_inked, draw_rect_shape,
+    inset_rect_sides, mark_side_insets, position_keys, rect_radii, remainder_ink, selected_counts,
     selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
 };
 
@@ -118,6 +123,90 @@ pub(super) fn bar_spans(
     spans
 }
 
+/// Apply `interval:` snapping to a bar's numeric/temporal value column when set.
+pub(super) fn snap_bar_values(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    value_col: &str,
+    values: Vec<Option<f64>>,
+) -> Vec<Option<f64>> {
+    let Some(interval) = &channel_map.style().interval else {
+        return values;
+    };
+    let is_time = column_is_temporal(batch, value_col);
+    values
+        .into_iter()
+        .map(|v| v.and_then(|x| snap_interval(x, is_time, interval).map(|(lo, _)| lo)))
+        .collect()
+}
+
+/// Compute per-row bar spans honouring `z`, `order`, `offset`, and `reverse`.
+/// Falls back to [`bar_spans`] when no ordering/offset option is set.
+pub(super) fn bar_spans_for_mark(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    bands: &[Option<String>],
+    values: &[Option<f64>],
+    stacked: bool,
+) -> Vec<Option<BarSpan>> {
+    let style = channel_map.style();
+    let uses_custom_stack = stacked
+        && (style.order.is_some()
+            || style.reverse
+            || offset_is_active(style)
+            || !matches!(style.series, brightfield_spec::layout::Series::ByColour));
+    if !uses_custom_stack {
+        return bar_spans(bands, values, stacked);
+    }
+    let series_col = series_column(channel_map, Channel::Fill);
+    let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
+    let order_keys = OrderKeys::of(batch, style);
+    let panels = (!channel_map.facets().is_empty())
+        .then(|| crate::facet::row_panels(batch, channel_map.facets()));
+
+    let mut band_ids: HashMap<(usize, &str), (u64, f64)> = HashMap::new();
+    let mut next_id: u64 = 0;
+    let items: Vec<StackItem<'_>> = (0..values.len())
+        .filter_map(|row| {
+            let band = bands[row].as_deref()?;
+            let value = values[row].filter(|v| v.is_finite())?;
+            let panel = panels.as_ref().map_or(0, |p| p[row]);
+            let (stack_id, pos) = *band_ids.entry((panel, band)).or_insert_with(|| {
+                let id = next_id;
+                next_id += 1;
+                (id, id as f64)
+            });
+            Some(StackItem {
+                row,
+                panel,
+                stack_id,
+                pos,
+                series: series_labels
+                    .as_ref()
+                    .and_then(|labels| labels[row].as_deref()),
+                order_key: order_keys.as_ref().and_then(|k| k.get(row)),
+                value,
+            })
+        })
+        .collect();
+    compute_stacks(
+        values.len(),
+        items,
+        style.order.as_ref(),
+        style.reverse,
+        style.offset.unwrap_or(MarkStackOffset::None),
+    )
+    .into_iter()
+    .map(|sp| {
+        sp.map(|sp| BarSpan {
+            from: sp.from,
+            to: sp.to,
+            outermost: sp.outermost,
+        })
+    })
+    .collect()
+}
+
 /// The lowest and highest ends of the stacks `channel_map`'s bar draws from
 /// `batch`, or `None` for a mark that does not stack or a band axis that is not
 /// a band. A waffle with no categories is one stack. On a plot split into small multiples a stack starts again in each
@@ -145,11 +234,17 @@ pub(crate) fn stacked_extent(
             }
         }
     }
-    let values = column_as_f64(batch, channel_map.get(stack.value)?)?;
-    bar_spans(&bands, &values, true)
+    let value_col = channel_map.get(stack.value)?;
+    let values = snap_bar_values(
+        batch,
+        channel_map,
+        value_col,
+        column_as_f64(batch, value_col)?,
+    );
+    bar_spans_for_mark(batch, channel_map, &bands, &values, true)
         .into_iter()
         .flatten()
-        .map(|span| (span.to, span.to))
+        .map(|span| (span.from.min(span.to), span.from.max(span.to)))
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
@@ -268,12 +363,13 @@ pub fn plan_bar_x_labels(
     let Some(band_step) = band_scale.band_step() else {
         return Vec::new();
     };
-    let (Some(band_str), Some(value_f64)) = (
+    let (Some(band_str), Some(raw_values)) = (
         position_keys(batch, band_col, band_scale),
         column_as_f64(batch, value_col),
     ) else {
         return Vec::new();
     };
+    let value_f64 = snap_bar_values(batch, channel_map, value_col, raw_values);
 
     let baseline = value_scale.map_f64(0.0);
     let counts = selected_counts(batch);
@@ -284,7 +380,13 @@ pub fn plan_bar_x_labels(
     let size = bar_x_label_size(band_step);
     let centre_offset = label_baseline_offset(size);
 
-    let spans = bar_spans(&band_str, &value_f64, channel_map.bar_stack().is_some());
+    let spans = bar_spans_for_mark(
+        batch,
+        channel_map,
+        &band_str,
+        &value_f64,
+        channel_map.bar_stack().is_some(),
+    );
     let mut placed_labels: Vec<PlacedBarXLabel> = Vec::with_capacity(batch.num_rows());
     for i in 0..batch.num_rows() {
         let Some(cat) = band_str[i].as_deref() else {
@@ -544,7 +646,7 @@ impl MarkRenderer for BarRenderer {
             None => return,
         };
         let value_f64 = match column_as_f64(batch, value_col) {
-            Some(v) => v,
+            Some(v) => snap_bar_values(batch, channel_map, value_col, v),
             None => return,
         };
 
@@ -568,7 +670,13 @@ impl MarkRenderer for BarRenderer {
         let outline = Outline::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
-        let spans = bar_spans(&band_str, &value_f64, channel_map.bar_stack().is_some());
+        let spans = bar_spans_for_mark(
+            batch,
+            channel_map,
+            &band_str,
+            &value_f64,
+            channel_map.bar_stack().is_some(),
+        );
         let mut runs: Vec<BarRun> = Vec::new();
         // The run each stack is still growing, by category and side of zero.
         let mut growing: HashMap<(&str, bool), usize> = HashMap::new();
@@ -1575,5 +1683,51 @@ mod tests {
             .collect();
         texts.sort();
         assert_eq!(texts, ["10", "30"]);
+    }
+
+    #[test]
+    fn bar_stack_honours_order_offset_reverse_and_interval() {
+        use arrow::array::ArrayRef;
+        use brightfield_spec::layout::{Interval, MarkStackOffset, MarkStyle, StackOrder};
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "cat",
+                Arc::new(StringArray::from(vec!["a", "a"])) as ArrayRef,
+            ),
+            ("v", Arc::new(Float64Array::from(vec![3.0, 7.0]))),
+            ("grp", Arc::new(StringArray::from(vec!["x", "y"]))),
+        ])
+        .expect("batch");
+        let bands = [Some("a".to_string()), Some("a".to_string())];
+        let vals = [Some(3.0), Some(7.0)];
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "cat".into());
+        cm.insert(Channel::Y, "v".into());
+        cm.insert(Channel::Fill, "grp".into());
+
+        cm.set_style(MarkStyle {
+            order: Some(StackOrder::Value),
+            reverse: true,
+            ..MarkStyle::default()
+        });
+        let spans = super::bar_spans_for_mark(&batch, &cm, &bands, &vals, true);
+        assert_eq!(spans[1].map(|s| (s.from, s.to)), Some((0.0, 7.0)));
+        assert_eq!(spans[0].map(|s| (s.from, s.to)), Some((7.0, 10.0)));
+
+        cm.set_style(MarkStyle {
+            offset: Some(MarkStackOffset::Normalize),
+            ..MarkStyle::default()
+        });
+        let norm = super::bar_spans_for_mark(&batch, &cm, &bands, &vals, true);
+        assert_eq!(norm[0].map(|s| (s.from, s.to)), Some((0.0, 0.3)));
+        assert_eq!(norm[1].map(|s| (s.from, s.to)), Some((0.3, 1.0)));
+
+        cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let snapped = super::snap_bar_values(&batch, &cm, "v", vals.to_vec());
+        assert_eq!(snapped, vec![Some(2.0), Some(6.0)]);
     }
 }

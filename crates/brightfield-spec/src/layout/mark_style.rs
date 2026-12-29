@@ -7,7 +7,9 @@
 
 use indexmap::IndexMap;
 
-use super::shape_words::{ArrowSweep, Curve, FrameEdge, Marker};
+use super::shape_words::{
+    ArrowSweep, Curve, FrameEdge, Interval, MarkStackOffset, Marker, SortSpec, StackOrder,
+};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
 
@@ -171,6 +173,16 @@ pub struct MarkStyle {
     pub head_length: Option<f64>,
     /// `anchor:` on `frame`: one edge of the plot frame rather than all four.
     pub anchor: Option<FrameEdge>,
+    /// `offset:` on stacked marks (`area*`, `bar*`, `rect*`).
+    pub offset: Option<MarkStackOffset>,
+    /// `order:` on stacked marks (`area*`, `bar*`, `rect*`).
+    pub order: Option<StackOrder>,
+    /// `reverse:` on stacked marks (`area*`, `bar*`, `rect*`) and lines.
+    pub reverse: bool,
+    /// `interval:` on bars, rects, and rules.
+    pub interval: Option<Interval>,
+    /// `sort:` on `area*` and `line*` marks.
+    pub sort: Option<SortSpec>,
 }
 
 /// What `z:` says about which rows make one line or one area.
@@ -273,6 +285,11 @@ impl MarkStyle {
             head_angle: finite("headAngle"),
             head_length: finite("headLength"),
             anchor: word("anchor").and_then(|word| FrameEdge::from_wire(&word)),
+            offset: value("offset").and_then(read_stack_offset),
+            order: value("order").and_then(read_stack_order),
+            reverse: matches!(value("reverse"), Some(SpecValue::Bool(true))),
+            interval: value("interval").and_then(read_interval),
+            sort: value("sort").and_then(read_sort_spec),
         }
     }
 
@@ -335,8 +352,94 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         | "headAngle" | "headLength" => finite_number(value).is_some(),
         "bend" => read_bend(value).is_some(),
         "sweep" => read_sweep(value).is_some(),
+        "offset" => read_stack_offset(value).is_some(),
+        "order" => read_stack_order(value).is_some(),
+        "reverse" => matches!(value, SpecValue::Bool(_)),
+        "interval" => read_interval(value).is_some(),
         _ => return None,
     })
+}
+
+/// Parse a mark-level `offset:` option (`null`, `"none"`, `"normalize"`,
+/// `"center"`, `"wiggle"`).
+fn read_stack_offset(value: &SpecValue) -> Option<MarkStackOffset> {
+    match value {
+        SpecValue::Null => Some(MarkStackOffset::None),
+        SpecValue::String(word) => MarkStackOffset::from_wire(word),
+        _ => None,
+    }
+}
+
+/// Parse a mark-level `order:` option (`null`, built-in keyword, or column name).
+fn read_stack_order(value: &SpecValue) -> Option<StackOrder> {
+    match value {
+        SpecValue::Null => Some(StackOrder::None),
+        SpecValue::String(word) => StackOrder::from_wire(word),
+        _ => None,
+    }
+}
+
+/// Parse a mark-level `interval:` option (positive finite number or time unit string).
+fn read_interval(value: &SpecValue) -> Option<Interval> {
+    match value {
+        SpecValue::Integer(n) if *n > 0 => Some(Interval::Number(*n as f64)),
+        SpecValue::Float(f) if f.is_finite() && *f > 0.0 => Some(Interval::Number(*f)),
+        SpecValue::String(text) => Interval::from_time_wire(text),
+        _ => None,
+    }
+}
+
+/// Parse a row-ordering `sort:` option on `area*` and `line*` marks.
+#[must_use]
+pub fn read_sort_spec(value: &SpecValue) -> Option<SortSpec> {
+    match value {
+        SpecValue::Null => Some(SortSpec::None),
+        SpecValue::String(text) => {
+            let trimmed = text.trim();
+            let (descending, rest) = trimmed
+                .strip_prefix('-')
+                .map_or((false, trimmed), |r| (true, r.trim()));
+            (!rest.is_empty()).then(|| SortSpec::Column {
+                name: rest.to_string(),
+                descending,
+            })
+        }
+        SpecValue::Object(map) => {
+            let mut channel: Option<String> = None;
+            let mut descending = false;
+            let mut reverse = false;
+            for (k, v) in map {
+                match k.as_str() {
+                    "channel" => {
+                        let SpecValue::String(raw) = v else {
+                            return None;
+                        };
+                        let trimmed = raw.trim();
+                        let (desc, rest) = trimmed
+                            .strip_prefix('-')
+                            .map_or((false, trimmed), |r| (true, r.trim()));
+                        if rest.is_empty() {
+                            return None;
+                        }
+                        descending = desc;
+                        channel = Some(rest.to_string());
+                    }
+                    "reverse" => {
+                        let SpecValue::Bool(b) = v else {
+                            return None;
+                        };
+                        reverse = *b;
+                    }
+                    _ => return None,
+                }
+            }
+            Some(SortSpec::Channel {
+                channel: channel?,
+                descending: descending ^ reverse,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A finite numeric literal (`Integer` or `Float`), rejecting strings.
@@ -507,5 +610,53 @@ mod tests {
     #[test]
     fn a_mark_that_sets_nothing_has_the_default_style() {
         assert_eq!(style(""), MarkStyle::default());
+    }
+
+    #[test]
+    fn stack_order_offset_reverse_interval_and_sort_parse() {
+        let s = style(
+            "  offset: wiggle\n  order: inside-out\n  reverse: true\n  interval: 5\n  sort: { channel: '-x' }\n",
+        );
+        assert_eq!(s.offset, Some(MarkStackOffset::Wiggle));
+        assert_eq!(s.order, Some(StackOrder::InsideOut));
+        assert!(s.reverse);
+        assert_eq!(s.interval, Some(Interval::Number(5.0)));
+        assert_eq!(
+            s.sort,
+            Some(SortSpec::Channel {
+                channel: "x".into(),
+                descending: true
+            })
+        );
+
+        let col_sort =
+            style("  offset: null\n  order: version\n  interval: '3 months'\n  sort: '-y'\n");
+        assert_eq!(col_sort.offset, Some(MarkStackOffset::None));
+        assert_eq!(col_sort.order, Some(StackOrder::Column("version".into())));
+        assert_eq!(
+            col_sort.interval,
+            Some(Interval::Time {
+                unit: crate::layout::TimeIntervalUnit::Month,
+                count: 3
+            })
+        );
+        assert_eq!(
+            col_sort.sort,
+            Some(SortSpec::Column {
+                name: "y".into(),
+                descending: true
+            })
+        );
+
+        assert_eq!(style("  interval: 0\n").interval, None);
+        assert_eq!(style("  interval: -2\n").interval, None);
+        assert_eq!(style("  offset: bogus\n").offset, None);
+        assert_eq!(
+            style("  sort: { channel: '-x', reverse: true }\n").sort,
+            Some(SortSpec::Channel {
+                channel: "x".into(),
+                descending: false
+            })
+        );
     }
 }

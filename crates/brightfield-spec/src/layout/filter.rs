@@ -62,6 +62,7 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
             | MarkKind::Line
             | MarkKind::LineX
             | MarkKind::LineY
+            | MarkKind::Area
             | MarkKind::AreaX
             | MarkKind::AreaY
             | MarkKind::BarX
@@ -130,6 +131,7 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
         | MarkKind::Line
         | MarkKind::LineX
         | MarkKind::LineY
+        | MarkKind::Area
         | MarkKind::AreaX
         | MarkKind::AreaY
         | MarkKind::Text => mark

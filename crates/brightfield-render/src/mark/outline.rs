@@ -226,6 +226,10 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
         self.mark.zero_baseline_channel()
     }
 
+    fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
+        self.mark.zero_baseline_channel_for_map(channel_map)
+    }
+
     fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
         self.mark.reach(batch, channel_map)
     }
@@ -280,6 +284,7 @@ mod tests {
         map.insert(Channel::Stroke, "n".to_string());
         let (across, down) = ((40.0, 600.0), (450.0, 20.0));
         for kind in [
+            MarkKind::Area,
             MarkKind::AreaY,
             MarkKind::BarY,
             MarkKind::RectY,

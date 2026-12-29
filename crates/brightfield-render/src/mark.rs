@@ -48,6 +48,7 @@ mod regression;
 mod rule;
 mod series;
 mod specialist;
+mod stack;
 mod text;
 mod tick;
 mod vector;
@@ -448,6 +449,13 @@ pub trait MarkRenderer {
     /// scale's domain to include 0 before rendering.
     fn zero_baseline_channel(&self) -> Option<Channel> {
         None
+    }
+
+    /// Like [`Self::zero_baseline_channel`], but aware of the mark's bindings
+    /// (for example `areaY` and `rectY` skip the zero baseline when both `y1`
+    /// and `y2` are given explicitly).
+    fn zero_baseline_channel_for_map(&self, _channel_map: &ChannelMap) -> Option<Channel> {
+        self.zero_baseline_channel()
     }
 
     /// The colour channels this mark builds a ramp under when the channel names
@@ -1937,9 +1945,10 @@ fn specialist_renderer(
 }
 
 /// The marks [`shape_renderer`] draws.
-const SHAPES: [MarkKind; 13] = [
+const SHAPES: [MarkKind; 14] = [
     MarkKind::BarX,
     MarkKind::BarY,
+    MarkKind::Area,
     MarkKind::AreaY,
     MarkKind::AreaX,
     MarkKind::RuleX,
@@ -1968,6 +1977,7 @@ fn shape_renderer(
     Some(match kind {
         MarkKind::BarX => bar(BarAxis::X),
         MarkKind::BarY => bar(BarAxis::Y),
+        MarkKind::Area => area(AreaAxis::Both),
         MarkKind::AreaY => area(AreaAxis::Y),
         MarkKind::AreaX => area(AreaAxis::X),
         MarkKind::RuleX => rule(RuleAxis::X),

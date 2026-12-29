@@ -264,7 +264,10 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     // Anchor the value axis at zero for marks that need it (e.g. bars), so the
     // baseline lands on the axis rather than extrapolating off the plot. Applied
     // before any view-extent override so an explicit pan/zoom still wins.
-    if let Some(ch) = data.renderer.zero_baseline_channel() {
+    if let Some(ch) = data
+        .renderer
+        .zero_baseline_channel_for_map(data.channel_map)
+    {
         if let Some(scale) = scales.get(ch) {
             let zeroed = extend_domain_to_zero(scale);
             scales.insert(ch, zeroed);
@@ -1256,7 +1259,8 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
     marks.iter().any(|kind| {
         matches!(
             kind,
-            MarkKind::AreaY
+            MarkKind::Area
+                | MarkKind::AreaY
                 | MarkKind::AreaX
                 | MarkKind::BarY
                 | MarkKind::BarX
@@ -1857,7 +1861,10 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
     // Anchor value axes at zero for any mark that needs it (e.g. bars).
     let mut zero_channels: Vec<Channel> = Vec::new();
     for entry in entries {
-        if let Some(ch) = entry.renderer.zero_baseline_channel() {
+        if let Some(ch) = entry
+            .renderer
+            .zero_baseline_channel_for_map(entry.channel_map)
+        {
             if !zero_channels.contains(&ch) {
                 zero_channels.push(ch);
             }
@@ -2389,7 +2396,7 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     // place on a band axis (names, or a band a bar/cell put on the axis). Its
     // rows count as placed through the band all the same, which would send the
     // reason below astray.
-    if matches!(kind, MarkKind::AreaX | MarkKind::AreaY) {
+    if matches!(kind, MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY) {
         for channel in [Channel::X, Channel::Y] {
             if cm.has(channel) && matches!(scales.get(channel), Some(Scale::Band { .. })) {
                 let what = cm
@@ -2410,7 +2417,7 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     // true one instead.
     let joined = match kind {
         MarkKind::Line | MarkKind::LineX | MarkKind::LineY => Some("a line"),
-        MarkKind::AreaX | MarkKind::AreaY => Some("an area"),
+        MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY => Some("an area"),
         _ => None,
     };
     if let Some(shape) = joined {

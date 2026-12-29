@@ -290,3 +290,179 @@ impl ArrowSweep {
         }
     }
 }
+
+/// How a mark's stacked series are offset along the value axis (`offset:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum MarkStackOffset {
+    /// Stack from zero without rescaling.
+    #[default]
+    None,
+    /// Rescale each stack to fill `[0, 1]`.
+    Normalize,
+    /// Centre each stack around its midpoint and shift the lowest edge to zero.
+    Center,
+    /// Shift stacks to minimise slope wiggle and shift the lowest edge to zero.
+    Wiggle,
+}
+
+impl MarkStackOffset {
+    /// Parse a Mosaic / Observable Plot stack offset word (`none`, `normalize`,
+    /// `center`, `wiggle`), matching case-insensitively.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "normalize" => Self::Normalize,
+            "center" => Self::Center,
+            "wiggle" => Self::Wiggle,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Normalize => "normalize",
+            Self::Center => "center",
+            Self::Wiggle => "wiggle",
+        }
+    }
+}
+
+/// How stacked series are ordered within each stack (`order:`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
+pub enum StackOrder {
+    /// Keep input / default order.
+    #[default]
+    None,
+    /// Order by each segment's value.
+    Value,
+    /// Order by each series' total sum across the plot.
+    Sum,
+    /// Order by the position where each series reaches its maximum value.
+    Appearance,
+    /// Place the earliest-peaking series on the inside (for streamgraphs).
+    InsideOut,
+    /// Order by the series key (`z`, or the grouping colour channel).
+    Z,
+    /// Order by an explicit column name.
+    Column(String),
+}
+
+impl StackOrder {
+    /// Parse a Mosaic / Observable Plot stack order word or column name.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(match trimmed.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "value" | "x" | "y" => Self::Value,
+            "sum" => Self::Sum,
+            "appearance" => Self::Appearance,
+            "inside-out" => Self::InsideOut,
+            "z" => Self::Z,
+            _ => Self::Column(trimmed.to_string()),
+        })
+    }
+}
+
+/// A named calendar interval unit understood by `interval:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeIntervalUnit {
+    /// Seconds.
+    Second,
+    /// Minutes.
+    Minute,
+    /// Hours.
+    Hour,
+    /// Days.
+    Day,
+    /// Weeks (starting Sunday).
+    Week,
+    /// Calendar months.
+    Month,
+    /// Calendar quarters.
+    Quarter,
+    /// Calendar years.
+    Year,
+}
+
+impl TimeIntervalUnit {
+    /// Parse a time interval unit name (singular or plural, case-insensitive).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        let bare = lower.strip_prefix("utc-").unwrap_or(&lower);
+        Some(match bare {
+            "second" | "seconds" => Self::Second,
+            "minute" | "minutes" => Self::Minute,
+            "hour" | "hours" => Self::Hour,
+            "day" | "days" => Self::Day,
+            "week" | "weeks" => Self::Week,
+            "month" | "months" => Self::Month,
+            "quarter" | "quarters" => Self::Quarter,
+            "year" | "years" => Self::Year,
+            _ => return None,
+        })
+    }
+}
+
+/// A positional interval step (`interval:`): either a positive numeric step or
+/// a calendar interval (with optional positive multiplier, e.g. `"3 months"`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Interval {
+    /// Snap numeric values to integer multiples of this positive step.
+    Number(f64),
+    /// Snap dates/timestamps to multiples of this calendar interval.
+    Time {
+        /// Calendar unit.
+        unit: TimeIntervalUnit,
+        /// Positive multiplier (1 for `"month"`, 3 for `"3 months"`).
+        count: u32,
+    },
+}
+
+impl Interval {
+    /// Parse a time-interval string such as `"day"` or `"3 months"`.
+    #[must_use]
+    pub fn from_time_wire(text: &str) -> Option<Self> {
+        let trimmed = text.trim();
+        if let Some(unit) = TimeIntervalUnit::from_wire(trimmed) {
+            return Some(Self::Time { unit, count: 1 });
+        }
+        let (count_str, unit_str) = trimmed.split_once(char::is_whitespace)?;
+        let count: u32 = count_str.parse().ok()?;
+        if count == 0 {
+            return None;
+        }
+        let unit = TimeIntervalUnit::from_wire(unit_str.trim())?;
+        Some(Self::Time { unit, count })
+    }
+}
+
+/// Row-ordering specification (`sort:`) for `area`, `areaX`, `areaY`, `line`,
+/// `lineX`, and `lineY`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortSpec {
+    /// `sort: null`: preserve input row order without re-sorting.
+    None,
+    /// Sort rows within each series by a named column.
+    Column {
+        /// Column name in the batch.
+        name: String,
+        /// Descending order when `true` (leading `-` in the spec).
+        descending: bool,
+    },
+    /// Sort rows within each series by a mark channel (`{ channel: "-x" }`).
+    Channel {
+        /// Channel wire name (`x`, `y`, `x1`, `x2`, `y1`, `y2`, `fill`, `stroke`, etc.).
+        channel: String,
+        /// Descending order when `true`.
+        descending: bool,
+    },
+}

@@ -3486,8 +3486,16 @@ pub fn stacked_area(
     params: Option<&IndexMap<String, SpecValue>>,
 ) -> Option<StackedRows> {
     let (value_key, band_key) = match mark.kind {
-        MarkKind::AreaY => ("y", "x"),
-        MarkKind::AreaX => ("x", "y"),
+        MarkKind::AreaY
+            if !(mark.options.contains_key("y1") && mark.options.contains_key("y2")) =>
+        {
+            ("y", "x")
+        }
+        MarkKind::AreaX
+            if !(mark.options.contains_key("x1") && mark.options.contains_key("x2")) =>
+        {
+            ("x", "y")
+        }
         _ => return None,
     };
     let z = match mark.options.get("z") {

@@ -22,7 +22,7 @@ use brightfield_spec::analysis::ChannelField;
 use brightfield_spec::ast::{
     AggregateFunc, DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
-use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
+use brightfield_spec::layout::{MarkStackOffset, MarkStyle, PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, grouped_by_option,
     splitting_channels, takes_aggregate, BinOptions, ChannelExpr, ComputedChannel, TransformCall,
@@ -36,7 +36,7 @@ use crate::error::EmitError;
 use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SortDir};
 use crate::lower::{
     aggregate_output_column, apply_split_sort, data_filter_sql, label_aggregate, opt_aggregate,
-    opt_sort, quoted_name, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
+    opt_sort, quoted_name, sql_stack_config, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
     POSITIONAL_CHANNEL_KEYS,
 };
 
@@ -595,8 +595,11 @@ fn stacked(
         .map(|output| as_grouped(keys, quoted_name(&output.column)))
         .collect::<Vec<_>>()
         .join(", ");
+    let style = MarkStyle::of(mark, ctx.params);
+    let mark_normalizes = matches!(style.offset, Some(MarkStackOffset::Normalize))
+        || (style.offset.is_none() && ctx.stack_offset == StackOffset::Normalize);
     if order.is_empty() {
-        if ctx.stack_offset != StackOffset::Normalize {
+        if !mark_normalizes {
             return Vec::new();
         }
         let (from, to) = axis.stack_columns();
@@ -608,6 +611,11 @@ fn stacked(
     // The measure without its alias.
     let written = measured.to_string();
     let measure = crate::cube::find_top_level_as(&written).map_or(&*written, |at| &written[..at]);
+    let z_col = match &style.series {
+        brightfield_spec::layout::Series::Column(col) => Some(as_grouped(keys, quoted_name(col))),
+        _ => None,
+    };
+    let (offset, order_sql) = sql_stack_config(mark, ctx, &order, measure, z_col.as_deref());
     let partition = std::iter::once(low.to_string())
         .chain(
             ctx.facet_keys(&[])
@@ -618,11 +626,11 @@ fn stacked(
         .join(", ");
     stack_exprs(&Stack {
         partition: &partition,
-        order: &order,
+        order: &order_sql,
         measure,
         signed: !counts(mark, grows_on),
         axis,
-        offset: ctx.stack_offset,
+        offset,
     })
 }
 
