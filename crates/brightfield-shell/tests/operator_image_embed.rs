@@ -543,8 +543,8 @@ fn image_vectors_rollback_pack_pin_when_record_is_refused() {
         "Save must have passed save_to and reached record_operator"
     );
     assert!(
-        win.saw("duplicate") || win.saw("already") || win.saw(&step_name),
-        "refusal banner must report arc's duplicate-step refusal from record_operator"
+        win.saw("Could not record the operator step") && win.saw("duplicate step name"),
+        "refusal banner must report Could not record the operator step with arc's duplicate step name error"
     );
     let after = std::fs::read_to_string(&manifest_path).expect("read manifest after refused save");
     assert_eq!(

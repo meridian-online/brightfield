@@ -631,6 +631,7 @@ mod tests {
                 "parse_international_address",
                 "reconcile",
                 "splink",
+                "image_embed",
             ]
         );
         for (name, _) in OPERATORS {

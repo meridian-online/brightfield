@@ -22,11 +22,13 @@ fn follow(draft: &OperatorDraft) -> Option<(&'static str, String)> {
     output_beside_input(draft, "_vectors")
 }
 
-fn looks_like_image_path(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    ["image", "photo", "picture", "img", "path", "file"]
+const IMAGE_WORDS: [&str; 4] = ["image", "photo", "picture", "img"];
+const PATH_WORDS: [&str; 2] = ["path", "file"];
+
+fn has_any_word(column: &str, targets: &[&str]) -> bool {
+    super::standardise_contact::words(column)
         .iter()
-        .any(|needle| lower.contains(needle))
+        .any(|word| targets.contains(&word.as_str()))
 }
 
 fn defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -44,7 +46,14 @@ fn defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
                 .columns
                 .iter()
                 .map(String::as_str)
-                .find(|column| looks_like_image_path(column))
+                .find(|column| has_any_word(column, &IMAGE_WORDS))
+        })
+        .or_else(|| {
+            begin
+                .columns
+                .iter()
+                .map(String::as_str)
+                .find(|column| has_any_word(column, &PATH_WORDS))
         })
         .or_else(|| begin.columns.first().map(String::as_str));
     if let Some(column) = column {
@@ -166,6 +175,18 @@ mod tests {
         assert_eq!(
             column(&seeded(&["id", "caption", "image_path"], None)),
             Some("image_path")
+        );
+        assert_eq!(
+            column(&seeded(&["profile_id", "pathology", "image_path"], None)),
+            Some("image_path")
+        );
+        assert_eq!(
+            column(&seeded(&["file_size", "photo"], None)),
+            Some("photo")
+        );
+        assert_eq!(
+            column(&seeded(&["id", "file_path"], None)),
+            Some("file_path")
         );
         assert_eq!(column(&seeded(&["id", "caption"], None)), Some("id"));
         assert_eq!(column(&seeded(&[], None)), None);
