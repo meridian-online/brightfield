@@ -428,7 +428,7 @@ fn title_tabs_ui(
             .map(TabPick::Stage),
         RibbonPick::Context => tabs.contextual.is_some().then_some(TabPick::Contextual),
     };
-    let height = meridian_design::spacing::ROW_GRID;
+    let height = meridian_design::control::CHROME_MD;
     let rect = egui::Rect::from_min_size(
         egui::pos2(left, band.bottom() - height),
         egui::vec2(width, height),

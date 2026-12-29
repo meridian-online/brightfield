@@ -144,10 +144,14 @@ fn ui_font() -> egui::FontId {
     egui::FontId::proportional(typography::UI_SIZE)
 }
 
-/// Monospace UI font for numeric status counts so rolling digits keep stable
-/// tabular width without shifting adjacent status entries horizontally.
+/// Monospace UI font for numeric status counts (including while `· working`
+/// is shown via `ActivityIndicator`) so rolling digits keep stable tabular
+/// width without shifting adjacent status entries horizontally.
 fn status_entry_font(entry: &StatusEntry) -> egui::FontId {
-    if matches!(entry.id, "status-count" | "chart-selected-rows") {
+    if matches!(
+        entry.id,
+        "status-count" | "chart-selected-rows" | crate::activity::ActivityIndicator::ID
+    ) {
         egui::FontId::monospace(typography::UI_SIZE)
     } else {
         ui_font()

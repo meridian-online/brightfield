@@ -2336,6 +2336,17 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_flag_parses_and_defaults_none() {
+        assert_eq!(run_args(&[]).reduced_motion_override, None);
+        let flag_only = run_args(&["--reduced-motion"]);
+        assert_eq!(flag_only.reduced_motion_override, Some(true));
+        assert!(flag_only.spec.is_none());
+        let with_file = run_args(&["sample.csv", "--reduced-motion"]);
+        assert_eq!(with_file.reduced_motion_override, Some(true));
+        assert_eq!(with_file.spec.as_deref(), Some("sample.csv"));
+    }
+
+    #[test]
     fn launch_mode_classifies_welcome_file_start_and_protocol() {
         assert_eq!(classify_launch_mode(None, true, false), "welcome");
         assert_eq!(classify_launch_mode(None, false, false), "start");

@@ -110,6 +110,20 @@ fn the_command_row_draws_under_the_title_band_at_its_declared_height() {
         (drawn_row_height - RIBBON_BAND_HEIGHT).abs() < 1e-3,
         "meridian_egui::ribbon_row drew {drawn_row_height}pt tall against RIBBON_BAND_HEIGHT ({RIBBON_BAND_HEIGHT}pt)"
     );
+    let tab_rects = win.app.ribbon_tab_rects();
+    assert!(!tab_rects.is_empty(), "the title band drew no ribbon tabs");
+    for (pick, rect) in tab_rects {
+        assert!(
+            (rect.height() - meridian_design::control::CHROME_MD).abs() < 1e-3,
+            "ribbon tab {pick:?} drew {}pt tall against CHROME_MD ({}pt)",
+            rect.height(),
+            meridian_design::control::CHROME_MD
+        );
+        assert!(
+            title.contains_rect(*rect),
+            "ribbon tab {pick:?} at {rect:?} left title band {title:?}"
+        );
+    }
     assert!(
         (row.top() - title.bottom()).abs() < 1e-3,
         "the ribbon band starts at {} and the title band ends at {}",
