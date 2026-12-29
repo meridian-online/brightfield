@@ -307,6 +307,7 @@ impl ChartDoc {
         let not_recorded = versions.and_then(|versions| versions.finish(&placed).err());
         let path = std::path::absolute(&written).unwrap_or(written);
         self.pending_edits.clear();
+        self.waiting_steps.clear();
         self.stepped_back = None;
         // The file now holds what the document shows: it is adopted, and the next Save places
         // into it as into any chart file.
@@ -321,6 +322,7 @@ impl ChartDoc {
                 super::ExploratoryMove::ChartTweak { .. }
                     | super::ExploratoryMove::PlotEdit { .. }
                     | super::ExploratoryMove::DraftPicked { .. }
+                    | super::ExploratoryMove::ChartWithStep { .. }
             )
         });
         if self.spec_path.as_deref() == Some(path.as_path()) {
@@ -500,7 +502,8 @@ impl ChartDoc {
         let Some(save) = self.save_text(panel).map_err(|e| e.to_string())? else {
             return Ok(());
         };
-        brightfield_protocol::record_unsaved(store, panel, &save.text, &[])
+        let waiting = self.waiting_step_pending();
+        brightfield_protocol::record_unsaved(store, panel, &save.text, &waiting)
             .map_err(|e| e.reason().to_string())
     }
 
@@ -511,7 +514,8 @@ impl ChartDoc {
     /// statement as typed.
     #[must_use]
     pub fn pending_steps(&self) -> Vec<brightfield_protocol::PendingStep> {
-        self.pending_in_order()
+        let mut out: Vec<brightfield_protocol::PendingStep> = self
+            .pending_in_order()
             .into_iter()
             .filter_map(|work| match work {
                 PendingWork::View => {
@@ -552,7 +556,9 @@ impl ChartDoc {
                     sql: String::new(),
                 }),
             })
-            .collect()
+            .collect();
+        out.extend(self.waiting_step_pending());
+        out
     }
 
     /// The ledger's Versions panel's state.
@@ -835,6 +841,8 @@ impl ChartDoc {
                 added: 0,
                 unstep: Some(unstep),
                 before_named_chart_paths,
+                waiting_step: None,
+                added_protocol_table: false,
             },
         );
         self.exploratory_moves

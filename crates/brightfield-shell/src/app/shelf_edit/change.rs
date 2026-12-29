@@ -8,7 +8,7 @@ use brightfield_engine::ColumnProfile;
 use brightfield_spec::ast::Spec;
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::{ChartDoc, ChartFault, RowLayer, ShelfKeep, SHELF_REFUSED};
+use super::{ChartDoc, ChartFault, RowLayer, ShelfKeep, WaitingStepJob, SHELF_REFUSED};
 use crate::outcomes::{apply_edits, Change};
 use crate::shelf_edit::{
     put_colour_layer, put_column_layer, put_label_layer, put_mark_layer, put_size_layer,
@@ -98,6 +98,58 @@ impl ChartDoc {
                     }
                 }
             }
+            Change::WithStep { step, edits } => {
+                let held = held_as(name);
+                if self
+                    .shelf_load
+                    .as_ref()
+                    .is_some_and(|l| l.layer == layer && l.column == held)
+                {
+                    return false;
+                }
+                self.settle_shelf_keep();
+                self.return_to_now();
+                if self
+                    .shelf_preview
+                    .as_ref()
+                    .is_some_and(|p| p.layer == layer && p.column == held)
+                {
+                    self.cancel_shelf_load();
+                    return false;
+                }
+                if self.refuse_edit_on_named_chart_plot(plot) {
+                    self.drop_shelf_preview();
+                    return false;
+                }
+                let Some((_, spec)) = self.shelf_kept_target(plot) else {
+                    return false;
+                };
+                let output_parquet = match self.next_waiting_step_parquet(&step.step_name) {
+                    Ok(path) => path,
+                    Err(why) => {
+                        self.drop_shelf_preview();
+                        self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, why));
+                        return false;
+                    }
+                };
+                let source_alias = (!spec.data.contains_key(&step.on)
+                    && spec.data.contains_key(crate::data_file::SOURCE))
+                .then(|| (crate::data_file::SOURCE.to_string(), step.on.clone()));
+                self.install_shelf_preview_with_step(super::ShelfPreviewRequest {
+                    spec,
+                    layer,
+                    channel: ShelfChannel::Mark,
+                    column: held,
+                    row: None,
+                    edits: edits.clone(),
+                    waiting_step: Some(WaitingStepJob {
+                        step: step.clone(),
+                        edits: edits.clone(),
+                        output_parquet,
+                        source_alias,
+                    }),
+                })
+            }
         }
     }
 
@@ -120,7 +172,7 @@ impl ChartDoc {
             Change::Column { channel, column } => {
                 self.keep_shelf_column_layer(plot, layer, *channel, column, table)
             }
-            Change::Edits(_) => {
+            Change::Edits(_) | Change::WithStep { .. } => {
                 self.preview_change(plot, layer, name, change, table);
                 let held = held_as(name);
                 if let Some(load) = self
@@ -198,6 +250,7 @@ impl ChartDoc {
                     .map(|(spec, _)| spec);
             }
             Change::Edits(edits) => return apply_edits(&spec, edits).ok().flatten(),
+            Change::WithStep { edits, .. } => return apply_edits(&spec, edits).ok().flatten(),
             Change::Mark(kind) => put_mark_layer(&mut spec, &path, layer, *kind, table),
             Change::Column { channel, column } => {
                 let axis = match channel {

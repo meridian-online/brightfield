@@ -425,6 +425,7 @@ impl MeridianApp {
             None => Ok(crate::one_step::OneStepProtocol::manifest_path_in(&dir)),
         }
         .and_then(|path| {
+            let had_waiting_steps = !self.charts.doc.active_waiting_steps().is_empty();
             let recorded = self.record_pending();
             // The Protocol was written whether or not a view was recorded:
             // remember it (once persistent), and write the chart (when holding
@@ -447,10 +448,14 @@ impl MeridianApp {
                         opened_at: now_secs(),
                     });
             }
-            if let Some(source) = &source {
-                self.save_chart_beside_protocol(source);
-            } else {
-                let _ = self.save_the_saved_chart();
+            // Do not write a chart file pointing at a waiting step that failed
+            // to record into the Protocol manifest.
+            if recorded.is_ok() || !had_waiting_steps {
+                if let Some(source) = &source {
+                    self.save_chart_beside_protocol(source);
+                } else {
+                    let _ = self.save_the_saved_chart();
+                }
             }
             recorded.map(|_| path).map_err(Refused::Recording)
         });
@@ -710,7 +715,14 @@ impl MeridianApp {
     pub fn record_pending(&mut self) -> Result<Vec<String>, String> {
         use crate::app::PendingWork;
         let pending = self.charts.doc.pending_in_order();
-        if pending.is_empty() {
+        let waiting_steps: Vec<crate::app::WaitingChartStep> = self
+            .charts
+            .doc
+            .active_waiting_steps()
+            .into_iter()
+            .cloned()
+            .collect();
+        if pending.is_empty() && waiting_steps.is_empty() {
             return Ok(Vec::new());
         }
         let source = self.protocol.doc.model.source().cloned();
@@ -1027,7 +1039,59 @@ impl MeridianApp {
                 }
             }
         }
+        let mut recorded_waiting = Vec::new();
+        for step in waiting_steps {
+            if let Err(why) =
+                crate::operation::record_step(&runner, &dir, &step.name, &step.request)
+            {
+                if !recorded_waiting.is_empty() {
+                    let recorded_steps = self
+                        .charts
+                        .doc
+                        .mark_waiting_steps_recorded(&recorded_waiting);
+                    self.remember_recorded_step_parquets(&dir, recorded_steps);
+                }
+                return Err(why);
+            }
+            recorded_waiting.push(step.name.clone());
+            recorded.push(step.name);
+        }
+        if !recorded_waiting.is_empty() {
+            let recorded_steps = self
+                .charts
+                .doc
+                .mark_waiting_steps_recorded(&recorded_waiting);
+            self.remember_recorded_step_parquets(&dir, recorded_steps);
+        }
         Ok(recorded)
+    }
+
+    /// Keep the temporary preview Parquet snapshots of freshly saved waiting
+    /// steps alive in memory so opening the saved chart immediately after Save
+    /// displays its rows before the next Run creates those tables in DuckDB.
+    fn remember_recorded_step_parquets(
+        &mut self,
+        dir: &std::path::Path,
+        recorded: crate::app::RecordedWaitingSteps,
+    ) {
+        for crate::app::RecordedWaitingParquet {
+            step_name,
+            parquet,
+            profiles,
+        } in recorded.parquets
+        {
+            self.recorded_step_parquets.retain(|entry| {
+                !(entry.dir == dir && entry.step_name.eq_ignore_ascii_case(&step_name))
+            });
+            self.recorded_step_parquets
+                .push(super::RecordedStepParquet {
+                    dir: dir.to_path_buf(),
+                    step_name,
+                    parquet,
+                    profiles,
+                    _temp_dir: recorded.temp_dir.clone(),
+                });
+        }
     }
 
     /// **The entry of the Protocol file's `secrets:` the kept step `step` names** when

@@ -33,8 +33,19 @@ const NAMED_CHARTS_NEXT: &str =
 /// the chart left as it was kept.
 const SHELF_REFUSED: &str = "Could not update the chart";
 
-/// What loading a page hands back: its live session and its composition.
-type LoadedPage = Result<(LiveDashboard, Composed), String>;
+/// What loading a page hands back: its live session, its composition, and any
+/// waiting Protocol step materialised during the load.
+type LoadedPage = Result<(LiveDashboard, Composed, Option<super::WaitingChartStep>), String>;
+
+/// Inputs for running a waiting step's SQL model inside [`load_page`], writing
+/// its preview rows to a temp Parquet file outside the Protocol folder before
+/// applying `edits` and loading the page.
+pub(super) struct WaitingStepJob {
+    pub(super) step: crate::outcomes::PendingOperation,
+    pub(super) edits: Vec<ChartEdit>,
+    pub(super) output_parquet: std::path::PathBuf,
+    pub(super) source_alias: Option<(String, String)>,
+}
 
 /// What keeping a [`ShelfLoad`] records once its worker page lands.
 pub(super) enum ShelfKeep {
@@ -136,6 +147,8 @@ struct PageLoad {
     /// The grid's `where`, as the page's selections hold it
     /// ([`ChartDoc::grid_clauses_for`]).
     clauses: Vec<(String, ComponentPath, SqlPredicate)>,
+    /// Optional waiting Protocol step to materialise before loading the page.
+    waiting_step: Option<WaitingStepJob>,
 }
 
 /// **Load a page from `load.spec`**, set to what the window decided about the
@@ -144,7 +157,45 @@ struct PageLoad {
 /// are composed (`placements`, `None` for each). It is composed once under
 /// `clauses` where it can be ([`LiveDashboard::present_holding`]). `dir`
 /// is the base the first load resolved relative `file:` sources against.
-fn load_page(load: PageLoad) -> LoadedPage {
+fn load_page(mut load: PageLoad) -> LoadedPage {
+    let waiting = if let Some(job) = load.waiting_step.take() {
+        let built = job.step.operation_model()?;
+        let alias = job
+            .source_alias
+            .as_ref()
+            .map(|(from, to)| (from.as_str(), to.as_str()));
+        let profiles = brightfield_engine::preview_chart_step_to_parquet(
+            &load.spec,
+            load.dir.as_deref(),
+            alias,
+            &job.step.step_name,
+            &built.model,
+            &job.output_parquet,
+        )?;
+        load.spec.data.insert(
+            job.step.step_name.clone(),
+            brightfield_spec::ast::DataSource {
+                kind: brightfield_spec::ast::DataSourceKind::File(
+                    job.output_parquet.to_string_lossy().into_owned(),
+                ),
+                extras: Default::default(),
+            },
+        );
+        load.spec = crate::outcomes::apply_edits(&load.spec, &job.edits)
+            .map_err(|e| e.to_string())?
+            .unwrap_or(load.spec);
+        Some(super::WaitingChartStep {
+            name: job.step.step_name.clone(),
+            request: job.step.step_request(),
+            model: built.model,
+            summary: job.step.spine_summary.clone(),
+            parent_table: job.step.on.clone(),
+            preview_parquet: job.output_parquet,
+            profiles,
+        })
+    } else {
+        None
+    };
     LiveDashboard::load(load.spec, load.dir.as_deref()).and_then(|mut live| {
         live.set_viewport(load.viewport);
         live.set_mode(load.mode);
@@ -153,7 +204,7 @@ fn load_page(load: PageLoad) -> LoadedPage {
         live.set_named_chart_paths(load.named_chart_paths);
         let _ = live.set_plot_placements(load.placements);
         live.present_holding(load.clauses)
-            .map(|composed| (live, composed))
+            .map(|composed| (live, composed, waiting))
     })
 }
 
@@ -317,6 +368,9 @@ pub(super) struct ShelfPreview {
     pub(super) kept: (LiveDashboard, Composed),
     /// Slider drag handles belonging to `kept`, restored on `drop_shelf_preview`.
     kept_drags: crate::interval_drag::IntervalDrags,
+    /// Waiting Protocol step materialised for this preview, kept when the
+    /// preview is kept and discarded when the preview is dropped.
+    waiting_step: Option<super::WaitingChartStep>,
 }
 
 /// One column kept from the shelf's list, or one step back to a saved version,
@@ -334,6 +388,11 @@ pub(super) struct KeptShelfEdit {
     /// The dashboard's named-chart entry paths before this edit, restored on
     /// undo so a step back or legend move recovers the exact prior paths.
     pub(super) before_named_chart_paths: Vec<String>,
+    /// Waiting Protocol step added by this move, removed together with the
+    /// chart edits on one undo / Step back.
+    pub(super) waiting_step: Option<String>,
+    /// Whether this move added `waiting_step` to `ChartDoc::protocol_tables`.
+    pub(super) added_protocol_table: bool,
 }
 
 /// **What a step back went over**: the edits held and the version stepped back
@@ -595,6 +654,18 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// Preview inputs bundled for [`ChartDoc::install_shelf_preview_with_step`]
+/// and [`ChartDoc::begin_shelf_load`].
+struct ShelfPreviewRequest {
+    spec: brightfield_spec::ast::Spec,
+    layer: usize,
+    channel: ShelfChannel,
+    column: String,
+    row: Option<&'static str>,
+    edits: Vec<ChartEdit>,
+    waiting_step: Option<WaitingStepJob>,
 }
 
 impl ChartDoc {
@@ -921,13 +992,14 @@ impl ChartDoc {
             placements,
             named_chart_paths,
             clauses,
+            waiting_step: None,
         });
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
         if rebuilt.is_ok() {
             self.interaction_fault = None;
         }
-        rebuilt.map_err(|e| e.to_string())
+        rebuilt.map(|(l, c, _)| (l, c)).map_err(|e| e.to_string())
     }
 
     /// **Draw the plot at `plot` with `column` on `channel`, as a preview**: the
@@ -1164,10 +1236,53 @@ impl ChartDoc {
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
     ) -> bool {
+        self.install_shelf_preview_with_step(ShelfPreviewRequest {
+            spec,
+            layer,
+            channel,
+            column,
+            row,
+            edits,
+            waiting_step: None,
+        })
+    }
+
+    fn install_shelf_preview_with_step(&mut self, req: ShelfPreviewRequest) -> bool {
         if self.shelf_pages_on_a_worker {
-            return self.begin_shelf_load(spec, layer, channel, column, row, edits);
+            return self.begin_shelf_load(req);
         }
-        let rebuilt = self.rebuild(spec);
+        let ShelfPreviewRequest {
+            spec,
+            layer,
+            channel,
+            column,
+            row,
+            edits,
+            waiting_step,
+        } = req;
+        let rebuilt = if let Some(job) = waiting_step {
+            let Some(live) = self.live.as_ref() else {
+                return false;
+            };
+            let load = PageLoad {
+                dir: live.base_dir().map(std::path::Path::to_path_buf),
+                viewport: live.viewport(),
+                mode: live.mode(),
+                region_columns: live.region_columns().to_vec(),
+                pictures: live.pictures().clone(),
+                placements: self.opening_placements_for(&spec),
+                named_chart_paths: live.named_chart_paths().to_vec(),
+                clauses: self.grid_clauses_for(&spec),
+                spec,
+                waiting_step: Some(job),
+            };
+            self.activity.begin(Activity::EngineQuery);
+            let page = load_page(load);
+            self.activity.end(Activity::EngineQuery);
+            page
+        } else {
+            self.rebuild(spec).map(|(l, c)| (l, c, None))
+        };
         self.show_shelf_page(rebuilt, layer, channel, column, row, edits)
     }
 
@@ -1208,7 +1323,7 @@ impl ChartDoc {
         edits: Vec<ChartEdit>,
     ) -> bool {
         match page {
-            Ok((live, composed)) => {
+            Ok((live, composed, waiting_step)) => {
                 let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page before this one is the kept page when no preview
@@ -1228,6 +1343,7 @@ impl ChartDoc {
                     edits,
                     kept,
                     kept_drags,
+                    waiting_step,
                 });
                 self.publish_grid_condition();
                 self.canvas.invalidate();
@@ -1285,15 +1401,16 @@ impl ChartDoc {
     /// Ask a worker for the page `spec` draws, as the shelf's preview of
     /// `column` (or of `row`) on `channel`. A load already under way is
     /// dropped: the last page asked for is the one drawn.
-    fn begin_shelf_load(
-        &mut self,
-        spec: brightfield_spec::ast::Spec,
-        layer: usize,
-        channel: ShelfChannel,
-        column: String,
-        row: Option<&'static str>,
-        edits: Vec<ChartEdit>,
-    ) -> bool {
+    fn begin_shelf_load(&mut self, req: ShelfPreviewRequest) -> bool {
+        let ShelfPreviewRequest {
+            spec,
+            layer,
+            channel,
+            column,
+            row,
+            edits,
+            waiting_step,
+        } = req;
         // A keep under way is never replaced: it lands first.
         self.settle_shelf_keep();
         let Some(live) = self.live.as_ref() else {
@@ -1319,6 +1436,7 @@ impl ChartDoc {
                 placements,
                 named_chart_paths,
                 clauses,
+                waiting_step,
             },
             send,
         });
@@ -1420,7 +1538,7 @@ impl ChartDoc {
         };
         self.activity.end(Activity::EngineQuery);
         // The window may have resized or changed its ink while the page loaded.
-        let page = page.map(|(mut live, mut composed)| {
+        let page = page.map(|(mut live, mut composed, waiting)| {
             if let Some(shown) = self.live.as_ref() {
                 let moved = live.set_viewport(shown.viewport());
                 let inked = live.set_mode(shown.mode());
@@ -1430,7 +1548,7 @@ impl ChartDoc {
                     }
                 }
             }
-            (live, composed)
+            (live, composed, waiting)
         });
         if page.is_ok() {
             self.interaction_fault = None;
@@ -1454,7 +1572,7 @@ impl ChartDoc {
                 } else {
                     self.drop_shelf_preview();
                 }
-                self.apply_axis_row_page(page, *axis_keep);
+                self.apply_axis_row_page(page.map(|(l, c, _)| (l, c)), *axis_keep);
                 // Rebind on both success and failure: success updates scales
                 // and marks from the landed page, while failure reverts any
                 // optimistic display of the pending spec in the open list.
@@ -1629,6 +1747,8 @@ impl ChartDoc {
                         added,
                         unstep: None,
                         before_named_chart_paths,
+                        waiting_step: None,
+                        added_protocol_table: false,
                     },
                 );
                 self.exploratory_moves
@@ -1715,6 +1835,8 @@ impl ChartDoc {
                         added,
                         unstep: None,
                         before_named_chart_paths,
+                        waiting_step: None,
+                        added_protocol_table: false,
                     },
                 );
                 self.exploratory_moves
@@ -1790,17 +1912,46 @@ impl ChartDoc {
     fn keep_preview_as(&mut self, preview: ShelfPreview, words: String) {
         let before = preview.kept.0.spec().clone();
         let before_named_chart_paths = preview.kept.0.named_chart_paths().to_vec();
+        let (waiting_step_name, added_protocol_table, exploratory) =
+            if let Some(step) = preview.waiting_step {
+                let added_pt = !self
+                    .protocol_tables
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&step.name));
+                if added_pt {
+                    self.protocol_tables.push(step.name.clone());
+                }
+                self.layer_profiles
+                    .insert(step.name.to_lowercase(), Some(step.profiles.clone()));
+                let mv = super::ExploratoryMove::ChartWithStep {
+                    step_name: step.name.clone(),
+                    summary: step.summary.clone(),
+                    parent_table: step.parent_table.clone(),
+                };
+                let step_name = step.name.clone();
+                self.waiting_steps.push(step);
+                (Some(step_name), added_pt, mv)
+            } else {
+                (
+                    None,
+                    false,
+                    super::ExploratoryMove::ChartTweak {
+                        summary: words.clone(),
+                    },
+                )
+            };
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words: words.clone(),
+                words,
                 added: preview.edits.len(),
                 unstep: None,
                 before_named_chart_paths,
+                waiting_step: waiting_step_name,
+                added_protocol_table,
             },
         );
-        self.exploratory_moves
-            .push(super::ExploratoryMove::ChartTweak { summary: words });
+        self.exploratory_moves.push(exploratory);
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
@@ -2138,6 +2289,7 @@ impl ChartDoc {
                 placements,
                 named_chart_paths,
                 clauses,
+                waiting_step: None,
             },
             send,
         }) {
@@ -2181,7 +2333,11 @@ impl ChartDoc {
 
     /// Commit a loaded page produced for [`Self::set_axis_row`], updating
     /// `self.live`, `self.composed`, undo history, and `pending_edits`.
-    fn apply_axis_row_page(&mut self, page: LoadedPage, keep: AxisRowKeep) -> bool {
+    fn apply_axis_row_page(
+        &mut self,
+        page: Result<(LiveDashboard, Composed), String>,
+        keep: AxisRowKeep,
+    ) -> bool {
         match page {
             Ok((live, composed)) => {
                 self.install_rebuilt_live(live, composed);
@@ -2203,6 +2359,8 @@ impl ChartDoc {
                             added: step.applied.len(),
                             unstep: None,
                             before_named_chart_paths: step.before_named_chart_paths,
+                            waiting_step: None,
+                            added_protocol_table: false,
                         },
                     );
                     self.exploratory_moves
@@ -2910,6 +3068,8 @@ impl ChartDoc {
                     words,
                     added,
                     unstep,
+                    waiting_step,
+                    added_protocol_table,
                     ..
                 } = edit;
                 if let Some(unstep) = unstep {
@@ -2921,7 +3081,36 @@ impl ChartDoc {
                     let kept = self.pending_edits.len().saturating_sub(added);
                     self.pending_edits.truncate(kept);
                 }
-                if sync_moves {
+                if let Some(step_name) = waiting_step {
+                    if let Some(pos) = self
+                        .waiting_steps
+                        .iter()
+                        .rposition(|s| s.name.eq_ignore_ascii_case(&step_name))
+                    {
+                        self.waiting_steps.remove(pos);
+                    }
+                    if added_protocol_table {
+                        if let Some(pos) = self
+                            .protocol_tables
+                            .iter()
+                            .rposition(|t| t.eq_ignore_ascii_case(&step_name))
+                        {
+                            self.protocol_tables.remove(pos);
+                        }
+                    }
+                    self.layer_profiles.remove(&step_name.to_lowercase());
+                    if sync_moves {
+                        if let Some(pos) = self.exploratory_moves.iter().rposition(|m| {
+                            matches!(
+                                m,
+                                super::ExploratoryMove::ChartWithStep { step_name: s, .. }
+                                    if s.eq_ignore_ascii_case(&step_name)
+                            )
+                        }) {
+                            self.exploratory_moves.remove(pos);
+                        }
+                    }
+                } else if sync_moves {
                     if let Some(pos) = self
                         .exploratory_moves
                         .iter()

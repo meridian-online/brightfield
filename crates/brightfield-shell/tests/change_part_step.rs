@@ -1,0 +1,925 @@
+//! **Outcomes that reshape data add one waiting step.**
+//!
+//! Covers outcomes that add one waiting step:
+//! - Picking a step-backed outcome on a new draft chart or a saved chart adds
+//!   a dashed pending step row on the spine without touching the Protocol
+//!   folder on disk (every file hash in the folder stays byte-for-byte
+//!   identical before Save).
+//! - One `Step back` removes the waiting step and the chart's edits together.
+//! - `⌘S` writes the step through arc and then writes the chart reading it by
+//!   name, with no injected `file:` entry.
+//! - A waiting step that no chart reads leaves the spine, and returns if Step
+//!   back restores the chart reading it.
+//! - Closing without saving preserves the waiting step in Versions history.
+//! - On a read-only or untrusted Protocol, chart-only outcomes still preview
+//!   and keep while step-backed outcomes are greyed with the existing reason.
+//! - Prototype tasks: comparing five columns over time (`unpivot-table`) and
+//!   closed days (`clear zeros` and `leave zeros out`), plus `top five and the
+//!   rest as Other`.
+//! - The country map's unsaved steps draw dashed on the spine until Save, and
+//!   one `Step back` takes them back.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use brightfield_protocol::chart_history::{HistoryKind, LocalHistory};
+use brightfield_protocol::HistoryStore;
+use brightfield_shell::outcomes::Part;
+use brightfield_shell::protocol::{SpineMarker, SpineRole, ThinMarkKind};
+use brightfield_shell::spine::SpineWidth;
+use brightfield_shell::window::Leaving;
+use brightfield_spec::ast::{Component, Mark, MarkData, PlotNode, Spec};
+use brightfield_spec::edit::plot_at_path;
+
+use crate::support::scenes::{self, Window};
+
+/// Hash every file under `dir` (skipping nothing) as a sorted map of relative
+/// path to raw bytes, proving no file was created, removed, or edited.
+fn folder_snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(cur) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if path.is_file() {
+                let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                out.insert(rel, bytes);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// The Protocol folder behind `win`.
+fn folder(win: &Window) -> PathBuf {
+    win.app
+        .protocol_model()
+        .source()
+        .map(|s| s.dir.clone())
+        .expect("window holds a Protocol folder")
+}
+
+/// The step names recorded in `arcform.yaml` under `dir`.
+fn manifest_steps(dir: &Path) -> Vec<String> {
+    let manifest = dir.join("arcform.yaml");
+    let Ok(text) = std::fs::read_to_string(manifest) else {
+        return Vec::new();
+    };
+    brightfield_protocol::parse_manifest_str(&text)
+        .expect("manifest parses")
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
+        .collect()
+}
+
+/// Write a CSV fixture into a fresh scratch folder, open it as a saved
+/// Protocol with `scenes::Window`, optionally write saved chart files, and
+/// return the window.
+fn saved_protocol_with_csv(
+    stem: &str,
+    table_name: &str,
+    csv: &str,
+    charts: &[(&str, &str)],
+) -> Window {
+    let dir = scenes::scratch().join(format!("{stem}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let csv_path = dir.join(format!("{table_name}.csv"));
+    std::fs::write(&csv_path, csv).expect("write csv");
+
+    let boot = brightfield_shell::window::Boot::data_file(csv_path.to_str().expect("utf-8"))
+        .expect("open csv");
+    let mut win = Window::open_with_runner(
+        boot,
+        Some(brightfield_shell::run::Runner::at(env!(
+            "CARGO_BIN_EXE_brightfield-shell"
+        ))),
+    );
+    win.press("cmd-s");
+    win.settle();
+    assert!(
+        dir.join("arcform.yaml").is_file(),
+        "initial save wrote no manifest: {}",
+        win.said()
+    );
+    if !charts.is_empty() {
+        for (rel, body) in charts {
+            let path = dir.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("chart parent dir");
+            }
+            std::fs::write(&path, body).expect("write chart");
+        }
+        let manifest = dir.join("arcform.yaml");
+        win.open_path(&manifest);
+        win.settle();
+    }
+    win
+}
+
+/// The drawn hero plot's marks.
+fn hero_marks(win: &Window) -> Vec<Mark> {
+    let spec: &Spec = win.app.chart_doc().live_dashboard().expect("live").spec();
+    let plot: &PlotNode =
+        plot_at_path(spec, &win.app.chart_doc().composed.plots[0].path).expect("hero plot");
+    plot.items
+        .iter()
+        .filter_map(|item| match item {
+            Component::Mark(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The table name read by the hero plot's first mark.
+fn hero_source(win: &Window) -> Option<String> {
+    hero_marks(win).into_iter().find_map(|m| match m.data {
+        Some(MarkData::From { source, .. }) => Some(source),
+        _ => None,
+    })
+}
+
+/// Center of the Change section row for `id`.
+fn change_row(win: &Window, id: &str) -> egui::Pos2 {
+    let change = win.app.change_section().expect("Change section open");
+    change
+        .drawn()
+        .rows
+        .iter()
+        .find(|(held, _, _)| held == id)
+        .unwrap_or_else(|| panic!("no row {id} in {:?}", change.drawn().rows))
+        .2
+        .center()
+}
+
+/// Open the Change section via the `change-chart` verb and search for `query`.
+fn search_change(win: &mut Window, query: &str) {
+    while win.app.change_section().is_some() {
+        win.press("escape");
+        win.settle();
+    }
+    win.app.open_queue().ask_verb("change-chart");
+    win.settle();
+    assert_eq!(
+        win.app.change_section().map(|c| c.part()),
+        Some(Part::Marks),
+        "Change section did not open: {}",
+        win.said()
+    );
+    win.type_text(query);
+    win.settle();
+}
+
+/// Count dashed pending step rows on the List spine whose drawn leading text
+/// equals `summary`.
+fn pending_spine_step_rows(win: &mut Window, summary: &str) -> usize {
+    win.expand_spine();
+    win.settle();
+    win.app
+        .spine_rows()
+        .iter()
+        .filter(|r| {
+            r.role == SpineRole::Pending
+                && r.marker == SpineMarker::Unrecorded
+                && r.label == "step"
+                && r.kind == "unsaved"
+                && win
+                    .drawn
+                    .iter()
+                    .any(|(rect, text)| r.rect.intersects(*rect) && text == summary)
+        })
+        .count()
+}
+
+/// Wide five-region monthly table for the comparing-columns prototype task.
+const WIDE_CSV: &str = "\
+day,north,south,east,west,central
+2026-01-01,10,20,15,8,12
+2026-01-02,14,18,19,11,15
+2026-01-03,12,24,17,9,14
+2026-01-04,19,21,22,13,18
+2026-01-05,22,25,20,16,21
+";
+
+/// Daily sales table with zero values on closed days for the closed-days task.
+const CLOSED_DAYS_CSV: &str = "\
+day,sales
+2026-01-01,120
+2026-01-02,145
+2026-01-03,0
+2026-01-04,0
+2026-01-05,160
+2026-01-06,155
+";
+
+/// Eight-category bar table for the top-five-and-Other outcome.
+const EIGHT_CATS_CSV: &str = "\
+category,amount
+alpha,100
+beta,90
+gamma,80
+delta,70
+epsilon,60
+zeta,20
+eta,10
+theta,5
+";
+
+/// Prototype task 2 (comparing columns): wide five-column table on a new draft
+/// chart. Picking "One line for each column" adds a dashed pending step on the
+/// spine, leaves every file in the Protocol folder untouched before Save,
+/// removes both step and chart edit on one Step back, and on Save records the
+/// `unpivot-table` step then the chart reading it by name.
+#[test]
+fn comparing_columns_on_a_new_chart_adds_waiting_step_steps_back_and_saves() {
+    let mut win = saved_protocol_with_csv("step_unpivot_draft", "wide", WIDE_CSV, &[]);
+    let dir = folder(&win);
+
+    // Open a new draft chart and pick a chart cell over `wide`.
+    win.press("cmd-alt-n");
+    win.settle();
+    let cells = win.app.four_square_specs().expect("four-square specs");
+    let cell = cells
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|t| !t.contains("vconcat:")))
+        .expect("a chart suggestion cell");
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, cell));
+    win.settle();
+    let draft_name = win.app.draft().expect("picked draft").name.clone();
+
+    // Ensure x is `day` and y is `north` so `unpivot-columns` applies cleanly.
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "north",
+        &profiles,
+    );
+    win.settle();
+
+    let before_pick = folder_snapshot(&dir);
+
+    // Open Change section, verify "Adds a step: unpivot columns" note, and pick
+    // "One line for each column" by pointer.
+    search_change(&mut win, "unpivot");
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, text)| text.contains("Adds a step: unpivot columns")),
+        "missing step note in Change section"
+    );
+    let row_pos = change_row(&win, "unpivot-columns");
+    win.click(row_pos);
+    win.settle();
+    win.press("escape");
+    win.settle();
+
+    // Chart now reads `wide_unpivoted` as a multi-line chart with `stroke: series`.
+    assert_eq!(hero_source(&win).as_deref(), Some("wide_unpivoted"));
+    let marks = hero_marks(&win);
+    assert_eq!(marks[0].kind.wire_name(), "lineY");
+    assert!(marks[0].options.contains_key("stroke"));
+
+    // Dashed pending step row appears on the spine before Save.
+    assert_eq!(
+        pending_spine_step_rows(&mut win, "unpivot columns"),
+        1,
+        "waiting unpivot step must draw dashed on the spine"
+    );
+
+    // Protocol folder is byte-for-byte identical before Save.
+    assert_eq!(
+        folder_snapshot(&dir),
+        before_pick,
+        "picking a step-backed outcome must write nothing into the Protocol folder before Save"
+    );
+
+    // One Step back removes BOTH the dashed spine row and the chart change.
+    win.press("cmd-alt-z");
+    win.settle();
+    assert_eq!(
+        pending_spine_step_rows(&mut win, "unpivot columns"),
+        0,
+        "one Step back must remove the dashed step row"
+    );
+    assert_eq!(
+        hero_source(&win).as_deref(),
+        Some("wide"),
+        "one Step back must restore the chart's source"
+    );
+    assert_eq!(folder_snapshot(&dir), before_pick);
+
+    // Pick again via keyboard and Save with ⌘S.
+    search_change(&mut win, "one line for each column");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("wide_unpivoted"));
+    assert_eq!(pending_spine_step_rows(&mut win, "unpivot columns"), 1);
+
+    win.press("cmd-s");
+    win.settle();
+    assert!(
+        !win.app.has_unsaved_work(),
+        "Save left unsaved work: {}",
+        win.said()
+    );
+    assert_eq!(pending_spine_step_rows(&mut win, "unpivot columns"), 0);
+
+    let recorded = manifest_steps(&dir);
+    assert!(
+        recorded.iter().any(|s| s == "wide_unpivoted"),
+        "Save did not record wide_unpivoted in arcform.yaml: {recorded:?}"
+    );
+    let chart_file = dir.join("charts").join(format!("{draft_name}.yaml"));
+    let chart_text = std::fs::read_to_string(&chart_file)
+        .unwrap_or_else(|e| panic!("{} missing ({e}): {}", chart_file.display(), win.said()));
+    assert!(
+        chart_text.contains("from: wide_unpivoted"),
+        "saved chart does not read wide_unpivoted:\n{chart_text}"
+    );
+    assert!(
+        !chart_text.contains("file:"),
+        "saved chart leaked temp preview path:\n{chart_text}"
+    );
+    assert!(
+        !win.app.chart_doc().composed.plots.is_empty(),
+        "saved chart should still draw immediately after Save"
+    );
+}
+
+/// Prototype task 8 (closed days) on a saved chart opened again: both "Clear
+/// zeros" (`derive-column`) and "Leave zeros out" (`filter-rows`) leave the
+/// Protocol folder untouched before Save, show a dashed spine row, step back
+/// in one move, and Save writes the step then updates the saved chart file.
+#[test]
+fn closed_days_on_a_saved_chart_clears_and_filters_zeros_and_saves() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_closed_days",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/sales_trend.yaml", saved_line)],
+    );
+    let dir = folder(&win);
+
+    // Open the saved chart from the spine.
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "sales_trend")
+        .expect("saved chart sales_trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+
+    let before_pick = folder_snapshot(&dir);
+
+    // 1. Pick "Leave zeros out" (`filter-rows`), verify dashed row & unchanged
+    //    folder, then Step back in one move.
+    search_change(&mut win, "leave zeros out");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+    assert_eq!(pending_spine_step_rows(&mut win, "leave zeros out"), 1);
+    assert_eq!(
+        folder_snapshot(&dir),
+        before_pick,
+        "leave zeros out wrote to the Protocol folder before Save"
+    );
+
+    win.press("cmd-alt-z");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+    assert_eq!(pending_spine_step_rows(&mut win, "leave zeros out"), 0);
+    assert_eq!(folder_snapshot(&dir), before_pick);
+
+    // 2. Pick "Clear zeros" (`derive-column` NULLIF), verify dashed row &
+    //    unchanged folder, then Save with ⌘S.
+    search_change(&mut win, "clear zeros");
+    let pos = change_row(&win, "clear-zeros");
+    win.click(pos);
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+    assert_eq!(pending_spine_step_rows(&mut win, "clear zeros"), 1);
+    assert_eq!(
+        folder_snapshot(&dir),
+        before_pick,
+        "clear zeros wrote to the Protocol folder before Save"
+    );
+
+    win.press("cmd-s");
+    win.settle();
+    assert!(
+        !win.app.has_unsaved_work(),
+        "Save left unsaved work: {}",
+        win.said()
+    );
+    assert_eq!(pending_spine_step_rows(&mut win, "clear zeros"), 0);
+    let recorded = manifest_steps(&dir);
+    assert!(
+        recorded.iter().any(|s| s == "daily_clear_zeros"),
+        "Save did not record daily_clear_zeros: {recorded:?}"
+    );
+    let chart_text =
+        std::fs::read_to_string(dir.join("charts/sales_trend.yaml")).expect("read saved chart");
+    assert!(
+        chart_text.contains("from: daily_clear_zeros"),
+        "saved chart was not updated to read daily_clear_zeros:\n{chart_text}"
+    );
+    assert!(
+        chart_text.contains("sales_without_zeros"),
+        "saved chart was not updated to read sales_without_zeros:\n{chart_text}"
+    );
+    assert!(
+        !chart_text.contains("file:"),
+        "saved chart leaked temp file:\n{chart_text}"
+    );
+}
+
+/// "Top five and the rest as Other" on a saved bar chart with 8 categories:
+/// adds a waiting step, leaves the folder untouched before Save, steps back in
+/// one move, and saves cleanly.
+#[test]
+fn top_five_and_other_adds_waiting_step_and_saves() {
+    let bars = "\
+plot:
+  - mark: barY
+    data: { from: cats }
+    x: category
+    y: { sum: amount }
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_top_five",
+        "cats",
+        EIGHT_CATS_CSV,
+        &[("charts/by_cat.yaml", bars)],
+    );
+    let dir = folder(&win);
+
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "by_cat")
+        .expect("by_cat in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    let before_pick = folder_snapshot(&dir);
+
+    search_change(&mut win, "top five");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+
+    assert_eq!(hero_source(&win).as_deref(), Some("cats_top_five"));
+    assert_eq!(pending_spine_step_rows(&mut win, "top five and Other"), 1);
+    assert_eq!(folder_snapshot(&dir), before_pick);
+
+    win.press("cmd-s");
+    win.settle();
+    assert!(
+        manifest_steps(&dir).iter().any(|s| s == "cats_top_five"),
+        "cats_top_five not recorded"
+    );
+    let chart_text = std::fs::read_to_string(dir.join("charts/by_cat.yaml")).expect("saved chart");
+    assert!(chart_text.contains("from: cats_top_five"), "{chart_text}");
+    assert!(chart_text.contains("category_top_5"), "{chart_text}");
+}
+
+/// A waiting step that no chart reads is not listed on the spine (and is kept
+/// in Versions when closed without saving).
+#[test]
+fn unused_waiting_step_leaves_spine_and_close_keeps_step_in_versions() {
+    let history_root = scenes::scratch().join(format!("step-versions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_unused_and_versions",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    win.settle();
+    let dir = folder(&win);
+    let chart_file = dir.join("charts/trend.yaml");
+
+    // Open `trend`, make a saved version first so Versions has a baseline.
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    // Save one tweak first so Versions holds a recorded version of `trend` we
+    // can step back to, proving an unused waiting step leaves the spine and
+    // returns when Step back restores the chart reading it.
+    search_change(&mut win, "hide y grid lines");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("y-grid"))
+            .is_some(),
+        "y-grid outcome must match"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert!(win.app.has_unsaved_work(), "y-grid tweak must mark unsaved");
+    win.press("cmd-s");
+    win.settle();
+
+    // Pick "Clear zeros" -> waiting step on spine + in ChartDoc::pending_steps.
+    search_change(&mut win, "clear zeros");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(pending_spine_step_rows(&mut win, "clear zeros"), 1);
+
+    // Step back to the earlier saved version in Versions (which reads `daily`,
+    // not `daily_clear_zeros`): the unused waiting step leaves the spine!
+    let store = HistoryStore::At(history_root.clone());
+    win.app.chart_doc_mut().versions_mut().sync(
+        Some(brightfield_shell::versions::Source {
+            store: store.clone(),
+            file: chart_file.clone(),
+            older: None,
+            dir: dir.clone(),
+        }),
+        true,
+        &|_| String::new(),
+        &[],
+        None,
+        Vec::new,
+    );
+    assert!(win.app.chart_doc_mut().move_version_cursor(true));
+    assert!(win.app.chart_doc_mut().step_back_to_cursor());
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+    assert_eq!(
+        pending_spine_step_rows(&mut win, "clear zeros"),
+        0,
+        "a waiting step that no chart reads must leave the spine"
+    );
+    assert!(
+        win.app.chart_doc().active_waiting_steps().is_empty(),
+        "an unused waiting step must not be active"
+    );
+
+    // One Step back undoes the version step-back, restoring the chart reading
+    // `daily_clear_zeros` and returning the waiting step to the spine!
+    win.press("cmd-alt-z");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+    assert_eq!(
+        pending_spine_step_rows(&mut win, "clear zeros"),
+        1,
+        "Step back restoring the chart must return its waiting step to the spine"
+    );
+
+    let pending = win.app.chart_doc().pending_steps();
+    assert!(
+        pending
+            .iter()
+            .any(|p| p.words.contains("daily_clear_zeros") && p.sql.contains("NULLIF")),
+        "ChartDoc::pending_steps must carry the waiting step for Versions: {pending:?}"
+    );
+
+    // Close without saving (Home -> CloseWithoutSaving) records the waiting
+    // step in Versions history and leaves the Protocol's manifest, models and
+    // charts untouched (only `protocol-versions.jsonl` appends the unsaved entry).
+    let mut before_close = folder_snapshot(&dir);
+    before_close.remove(Path::new("protocol-versions.jsonl"));
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Home);
+    win.settle();
+    win.app.answer_close_question(
+        &ctx,
+        brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+    );
+    win.settle();
+    let mut after_close = folder_snapshot(&dir);
+    after_close.remove(Path::new("protocol-versions.jsonl"));
+    assert_eq!(after_close, before_close);
+
+    let history = LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&chart_file)
+        .expect("read Versions history");
+    let unsaved = entries
+        .iter()
+        .find(|e| e.kind == HistoryKind::Unsaved)
+        .expect("unsaved version recorded on close");
+    let body = store
+        .read_version(&chart_file, &unsaved.id)
+        .expect("read unsaved version text");
+    assert!(
+        body.contains("daily_clear_zeros") && body.contains("NULLIF"),
+        "unsaved version in Versions did not keep the waiting step:\n{body}"
+    );
+}
+
+/// On a read-only Protocol, chart-only outcomes still preview and keep while
+/// step-backed outcomes are greyed with the existing read-only refusal reason
+/// and cannot be previewed or kept.
+#[cfg(unix)]
+#[test]
+fn read_only_protocol_greys_step_outcomes_while_chart_outcomes_still_work() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_readonly",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    let dir = folder(&win);
+    let manifest = dir.join("arcform.yaml");
+
+    // Open `trend` from the spine.
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    // Mark `arcform.yaml` read-only and guarantee permissions are restored on
+    // drop so scratch cleanup always succeeds.
+    struct RestorePerms(PathBuf);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o444))
+        .expect("chmod 0444");
+    let _guard = RestorePerms(manifest);
+
+    let was = hero_source(&win);
+    let before = folder_snapshot(&dir);
+
+    // Step-backed outcome is listed but greyed with the read-only reason, and
+    // Enter does nothing.
+    search_change(&mut win, "clear zeros");
+    let change = win.app.change_section().expect("Change section open");
+    let clear = change.outcome("clear-zeros").expect("clear-zeros listed");
+    let reason = change
+        .outcome_refused(clear)
+        .expect("step outcome must be refused on a read-only Protocol");
+    assert!(
+        reason.contains("read-only"),
+        "expected read-only refusal reason, got {reason:?}"
+    );
+    win.press("enter");
+    win.settle();
+    assert_eq!(
+        hero_source(&win),
+        was,
+        "refused step outcome must not apply on Enter"
+    );
+    assert!(win.app.chart_doc().waiting_steps().is_empty());
+    assert_eq!(folder_snapshot(&dir), before);
+
+    // Chart-only outcome still previews and keeps normally.
+    search_change(&mut win, "hide y grid lines");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("y-grid"))
+            .is_some(),
+        "y-grid outcome must match"
+    );
+    win.press("enter");
+    win.settle();
+    assert!(
+        win.app.has_unsaved_work(),
+        "chart-only outcome must still keep on a read-only Protocol"
+    );
+    assert_eq!(folder_snapshot(&dir), before);
+}
+
+/// On an untrusted Protocol, outcomes that only change the chart still preview
+/// and keep, while outcomes that would add a step are greyed with the existing
+/// trust refusal reason.
+#[test]
+fn untrusted_protocol_greys_step_outcomes_while_chart_outcomes_still_work() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_untrusted",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    let dir = folder(&win);
+
+    // Open `trend` from the spine, then revoke trust for the open Protocol.
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    assert!(
+        brightfield_shell::trust::Store::current()
+            .revoke_protocol(&dir)
+            .expect("revoke trust"),
+        "expected Protocol trust to be revoked"
+    );
+    win.settle();
+
+    let was = hero_source(&win);
+    let before = folder_snapshot(&dir);
+
+    // Step-backed outcome is listed, greyed with the trust refusal reason, and
+    // Enter does nothing.
+    search_change(&mut win, "clear zeros");
+    let change = win.app.change_section().expect("Change section open");
+    let clear = change.outcome("clear-zeros").expect("clear-zeros listed");
+    let reason = change
+        .outcome_refused(clear)
+        .expect("step outcome must be refused on an untrusted Protocol");
+    assert!(
+        reason.contains("Trust this Protocol"),
+        "expected trust refusal reason, got {reason:?}"
+    );
+    win.press("enter");
+    win.settle();
+    assert_eq!(hero_source(&win), was);
+    assert!(win.app.chart_doc().waiting_steps().is_empty());
+    assert_eq!(folder_snapshot(&dir), before);
+
+    // Chart-only outcome still previews and keeps normally.
+    search_change(&mut win, "hide y grid lines");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("y-grid"))
+            .is_some(),
+        "y-grid outcome must match"
+    );
+    win.press("enter");
+    win.settle();
+    assert!(
+        win.app.has_unsaved_work(),
+        "chart-only outcome must still keep on an untrusted Protocol"
+    );
+    assert_eq!(folder_snapshot(&dir), before);
+}
+
+/// The country map's steps draw dashed on the spine until Save, and one Step
+/// back removes the draft and takes those steps back.
+#[test]
+fn country_maps_steps_draw_dashed_on_the_spine_until_save_and_step_back_removes_them() {
+    let mut win = scenes::data_file_of("step_map_dashed", "orders_by_country.csv");
+    win.press("cmd-alt-n");
+    win.settle();
+    let cells = win.app.four_square_cells().expect("four-square");
+    let at = cells
+        .iter()
+        .position(|s| s.starts_with("Fills each country by its rows"))
+        .expect("choropleth cell");
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, at));
+    win.settle();
+
+    let table = win
+        .app
+        .protocol_model()
+        .table_label()
+        .expect("table label")
+        .to_string();
+    let join = format!("{table}_countries");
+    let dir = folder(&win);
+
+    // Before Save, both `countries` and `<table_name>_countries` appear as
+    // dashed pending step rows on the List spine (and pending marks on Thin).
+    assert_eq!(
+        pending_spine_step_rows(&mut win, "countries"),
+        1,
+        "countries must draw dashed on the spine before Save"
+    );
+    assert_eq!(
+        pending_spine_step_rows(&mut win, &join),
+        1,
+        "{join} must draw dashed on the spine before Save"
+    );
+
+    // Switch to Thin width and verify pending dashed marks exist.
+    for _ in 0..3 {
+        if win.app.spine_width() == SpineWidth::Thin {
+            break;
+        }
+        win.press("cmd-shift-b");
+    }
+    assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+    assert!(
+        win.app
+            .thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending && m.tooltip.contains(&join)),
+        "Thin spine must carry a pending mark for {join}"
+    );
+
+    // One Step back removes the draft, clears the dashed rows, and takes the
+    // country map's steps back from `arcform.yaml`.
+    win.press("cmd-alt-z");
+    win.settle();
+    assert!(
+        win.app.draft().is_none(),
+        "Step back did not drop the draft"
+    );
+    assert_eq!(pending_spine_step_rows(&mut win, &join), 0);
+    assert!(
+        !manifest_steps(&dir)
+            .iter()
+            .any(|s| s == &join || s == "countries"),
+        "Step back left country map steps in arcform.yaml"
+    );
+}

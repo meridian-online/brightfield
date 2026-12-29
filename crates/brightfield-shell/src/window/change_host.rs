@@ -3,6 +3,8 @@
 //! clicked, reading what that part could become, and drawing, keeping and
 //! putting back what is asked for.
 
+use std::collections::BTreeSet;
+
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_workbench::PaneKey;
 
@@ -12,6 +14,7 @@ use super::MeridianApp;
 use crate::app::{PartRequest, CHART};
 use crate::change_pane::{Asked, ChangePane};
 use crate::design::Mode;
+use crate::four_square::StepThumbnail;
 use crate::outcomes::{every_outcome, outcomes, Change, Facts, Part};
 
 /// The verb that opens the Change section from the keyboard.
@@ -150,6 +153,40 @@ impl MeridianApp {
         true
     }
 
+    /// Why an outcome that adds a Protocol step is refused on the current
+    /// document (untrusted, restricted, read-only, or standalone chart with no
+    /// Protocol), or `None` when new steps can be added.
+    pub(super) fn step_outcome_refusal(&self) -> Option<String> {
+        if let Some(dir) = self.editable_protocol_dir() {
+            if super::situation::is_writable_protocol_dir(&dir) {
+                return None;
+            }
+            return Some(
+                "This Protocol is open read-only, so its steps cannot be edited here.".to_string(),
+            );
+        }
+        let model = &self.protocol.doc.model;
+        if model.source().is_none() && model.manifest_dir().is_none() {
+            return Some(
+                "Adding a step needs a Protocol. Open a data file or a Protocol first.".to_string(),
+            );
+        }
+        self.edit_step_refusal()
+    }
+
+    /// Step and table names already taken in this Protocol (saved, kept, or
+    /// waiting), so outcomes that add a step pick a fresh name.
+    fn change_taken_step_names(&self) -> BTreeSet<String> {
+        let mut taken = self.taken_step_names();
+        for (_, label, _) in self.protocol.doc.model.tables() {
+            taken.insert(label);
+        }
+        for step in self.charts.doc.waiting_steps() {
+            taken.insert(step.name.clone());
+        }
+        taken
+    }
+
     /// Read `answer` from what the chart is, as it is kept.
     fn with_change_facts<R>(&mut self, answer: impl FnOnce(&Facts<'_>) -> R) -> Option<R> {
         let (table, _) = self.active_layer_profiles();
@@ -157,6 +194,8 @@ impl MeridianApp {
             .active_layer_reads_held_table()
             .then(|| self.cached_column_preferences())
             .flatten();
+        let protocol_table = self.held_label().map(str::to_string);
+        let taken_steps = self.change_taken_step_names();
         let layer = self.charts.shelf.active_layer;
         let doc = &self.charts.doc;
         let (live, composed) = doc.shelf_kept_page()?;
@@ -178,6 +217,8 @@ impl MeridianApp {
             channels: &channels,
             settings: &settings,
             table: &table,
+            protocol_table: protocol_table.as_deref(),
+            taken_steps: &taken_steps,
         }))
     }
 
@@ -186,9 +227,11 @@ impl MeridianApp {
     /// the chart or the part changed, and ask for the pictures in view.
     pub(super) fn sync_change(&mut self, ctx: &egui::Context, mode: Mode) {
         let layer = self.charts.shelf.active_layer;
+        let step_refusal = self.step_outcome_refusal();
         let Some(change) = self.charts.change.as_mut() else {
             return;
         };
+        change.set_step_refusal(step_refusal);
         change.on_layer(layer);
         let asked = change.take_asked();
         for asked in asked {
@@ -282,14 +325,42 @@ impl MeridianApp {
             return;
         }
         let doc = &self.charts.doc;
+        let kept_spec = doc.shelf_kept_page().map(|(live, _)| live.spec().clone());
         let charts = missing
             .into_iter()
             .map(|id| {
-                let spec = change
+                let entry = change
                     .outcome(&id)
+                    .filter(|o| change.outcome_refused(o).is_none())
                     .and_then(|o| o.change())
-                    .and_then(|c| doc.changed_spec(HERO_PLOT, layer, c, change.table()));
-                (id, spec)
+                    .and_then(|c| match c {
+                        Change::WithStep { step, edits } => {
+                            let base = kept_spec.clone()?;
+                            let source_alias = (!base.data.contains_key(&step.on)
+                                && base.data.contains_key(crate::data_file::SOURCE))
+                            .then(|| (crate::data_file::SOURCE.to_string(), step.on.clone()));
+                            Some((
+                                base,
+                                Some(Box::new(StepThumbnail {
+                                    step: step.clone(),
+                                    edits: edits.clone(),
+                                    source_alias,
+                                })),
+                            ))
+                        }
+                        other => doc
+                            .changed_spec(HERO_PLOT, layer, other, change.table())
+                            .map(|spec| (spec, None)),
+                    });
+                let (spec, waiting_step) = match entry {
+                    Some((spec, waiting_step)) => (Some(spec), waiting_step),
+                    None => (None, None),
+                };
+                crate::change_pane::OutcomePictureInput {
+                    id,
+                    spec,
+                    waiting_step,
+                }
             })
             .collect();
         let dir = doc
@@ -325,7 +396,12 @@ impl MeridianApp {
                 self.charts.doc.drop_shelf_preview();
             }
             Asked::Preview(id) => {
-                if let Some(to) = change.outcome(&id).and_then(|o| o.change()).cloned() {
+                if let Some(to) = change
+                    .outcome(&id)
+                    .filter(|o| change.outcome_refused(o).is_none())
+                    .and_then(|o| o.change())
+                    .cloned()
+                {
                     self.preview_change(&id, &to);
                 }
             }
@@ -337,7 +413,12 @@ impl MeridianApp {
                 }
             },
             Asked::Keep(id) => {
-                if let Some(to) = change.outcome(&id).and_then(|o| o.change()).cloned() {
+                if let Some(to) = change
+                    .outcome(&id)
+                    .filter(|o| change.outcome_refused(o).is_none())
+                    .and_then(|o| o.change())
+                    .cloned()
+                {
                     self.keep_change(&id, &id, &to);
                 }
             }

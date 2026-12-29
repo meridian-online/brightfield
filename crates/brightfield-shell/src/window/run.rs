@@ -1060,6 +1060,8 @@ impl MeridianApp {
                 Some(finished) => {
                     let mut pending = self.running.remove(at);
                     follow_stream(&mut pending);
+                    let run_dir = pending.run.dir().to_path_buf();
+                    self.recorded_step_parquets.retain(|e| e.dir != run_dir);
                     self.land_run(ctx, pending, finished);
                 }
                 None => at += 1,

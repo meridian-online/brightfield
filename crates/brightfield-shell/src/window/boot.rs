@@ -2652,6 +2652,11 @@ impl MeridianApp {
         } else {
             self.protocol.doc.open(boot.protocol);
         }
+        // Drop cached preview Parquets belonging to any previous Protocol
+        // folder while keeping snapshots for the folder being reloaded.
+        let arriving_dir = self.held_protocol_dir();
+        self.recorded_step_parquets
+            .retain(|entry| arriving_dir.as_deref() == Some(entry.dir.as_path()));
         if !preserve_chrome {
             self.casual_file_drop = self.opening_surface == OpeningSurface::RawSingleFile
                 && self.protocol.doc.model.source().is_some_and(|source| {

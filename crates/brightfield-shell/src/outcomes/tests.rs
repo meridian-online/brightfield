@@ -1,6 +1,8 @@
 //! Every outcome offered over each kind of chart is drawn, saved, opened again
 //! and taken back, through the document the window drives.
 
+use std::collections::BTreeSet;
+
 use brightfield_engine::ColumnProfile;
 use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_spec::analysis::ComponentPath;
@@ -46,6 +48,19 @@ impl Chart {
         self.doc.live_spec().expect("the chart is live").clone()
     }
 
+    fn current_table(&self) -> Vec<ColumnProfile> {
+        self.doc
+            .presenting_source_name()
+            .and_then(|src| {
+                self.doc
+                    .layer_profiles
+                    .get(&src.to_lowercase())
+                    .and_then(Option::as_ref)
+                    .cloned()
+            })
+            .unwrap_or_else(|| self.table.clone())
+    }
+
     fn with_facts<R>(&self, read: impl FnOnce(&Facts<'_>) -> R) -> R {
         let spec = self.spec();
         let hero = &self.doc.composed.plots[0];
@@ -55,13 +70,22 @@ impl Chart {
         let settings =
             ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
                 .with_mark_layer(plot, 0, &hero.scales);
+        let current_table = self.current_table();
+        let taken: BTreeSet<String> = self
+            .doc
+            .waiting_steps()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
         read(&Facts {
             spec: &spec,
             path: &path,
             layer: 0,
             channels: &channels,
             settings: &settings,
-            table: &self.table,
+            table: &current_table,
+            protocol_table: None,
+            taken_steps: &taken,
         })
     }
 
@@ -136,6 +160,20 @@ fn each_outcome_holds(marks: &str) {
         );
         let after = chart.spec();
         assert_ne!(after, before, "{id} changes the chart");
+        // For an outcome that adds a waiting step, the live spec carries the
+        // step's temporary preview Parquet under `data:`, which Save strips.
+        let mut after_for_compare = after.clone();
+        if let Change::WithStep { step, .. } = &change {
+            after_for_compare.data.shift_remove(&step.step_name);
+            assert!(
+                chart
+                    .doc
+                    .active_waiting_steps()
+                    .iter()
+                    .any(|s| s.name == step.step_name),
+                "{id} did not record its waiting step"
+            );
+        }
         // As values, since a key written over a shared default may stand on
         // another line of the file.
         let blank = |spec: &Spec| {
@@ -144,17 +182,18 @@ fn each_outcome_holds(marks: &str) {
         };
         assert_eq!(
             blank(&pictured),
-            blank(&after),
+            blank(&after_for_compare),
             "{id}'s picture is of what keeping it draws"
         );
         // What is listed next is read from the chart as it now is, so each
         // outcome with nothing to type still changes something.
+        let next_table = chart.current_table();
         for next in chart.every().iter().filter(|o| o.ask().is_none()) {
             let next_change = next.change().expect("it writes");
             assert!(
                 chart
                     .doc
-                    .changed_spec(0, 0, next_change, &chart.table)
+                    .changed_spec(0, 0, next_change, &next_table)
                     .is_some(),
                 "after {id}, {} is offered and changes nothing",
                 next.id
@@ -163,12 +202,16 @@ fn each_outcome_holds(marks: &str) {
         let text = chart.saved();
         assert_eq!(
             blank(&read(&text)),
-            blank(&after),
+            blank(&after_for_compare),
             "{id} opens again as it was drawn\n{text}"
         );
         assert!(chart.doc.undo_shelf_edit().is_some(), "{id} is one move");
         assert_eq!(chart.spec(), before, "one step back takes {id} back");
         assert!(chart.doc.pending_edits().is_empty(), "{id} leaves no edit");
+        assert!(
+            chart.doc.waiting_steps().is_empty(),
+            "{id} leaves no waiting step after undo"
+        );
     }
 }
 
@@ -503,6 +546,7 @@ fn a_format_the_column_type_gives_is_not_offered() {
     let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
         .with_mark_layer(plot, 0, &hero.scales)
         .with_rule_formats(None, Some("$,f"));
+    let empty_taken = BTreeSet::new();
     let ids: Vec<String> = every_outcome(&Facts {
         spec: &spec,
         path: &path,
@@ -510,6 +554,8 @@ fn a_format_the_column_type_gives_is_not_offered() {
         channels: &channels,
         settings: &settings,
         table: &chart.table,
+        protocol_table: None,
+        taken_steps: &empty_taken,
     })
     .into_iter()
     .map(|o| o.id)
