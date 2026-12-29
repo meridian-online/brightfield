@@ -242,28 +242,58 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             .find(|c| !c.is_whitespace())
             == Some(&want)
     };
+    let read_quoted = |from: usize, quote: char| -> (String, usize) {
+        let mut text = String::new();
+        let mut idx = from + 1;
+        while idx < chars.len() {
+            if chars[idx] == quote {
+                if chars.get(idx + 1) == Some(&quote) {
+                    text.push(quote);
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            text.push(chars[idx]);
+            idx += 1;
+        }
+        (text, (idx + 1).min(chars.len()))
+    };
     let mut at = 0;
     let mut typed = false;
     while at < chars.len() {
         match chars[at] {
             quote @ ('"' | '\'') => {
-                let mut text = String::new();
-                at += 1;
-                while at < chars.len() {
-                    if chars[at] == quote {
-                        if chars.get(at + 1) == Some(&quote) {
-                            text.push(quote);
-                            at += 2;
-                            continue;
+                let (text, next) = read_quoted(at, quote);
+                at = next;
+                if quote == '"' {
+                    if next_is(at, '.') {
+                        let mut segments = vec![text];
+                        loop {
+                            let mut probe = at;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'.') {
+                                break;
+                            }
+                            probe += 1;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'"') {
+                                break;
+                            }
+                            let (seg, after_seg) = read_quoted(probe, '"');
+                            segments.push(seg);
+                            at = after_seg;
                         }
-                        break;
+                        if segments.len() >= 2 && !next_is(at, '.') {
+                            out.insert(segments.join("."));
+                        }
+                    } else {
+                        out.insert(text);
                     }
-                    text.push(chars[at]);
-                    at += 1;
-                }
-                at += 1;
-                if quote == '"' && !next_is(at, '.') {
-                    out.insert(text);
                 }
                 typed = false;
             }
@@ -603,6 +633,28 @@ mod tests {
                 "\"revenue\" / \"price\"".to_string()
             )),
             "\"revenue\" / \"price\""
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression(
+                "\"category\".\"margin\"".to_string()
+            )),
+            "category.margin"
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression(
+                "\"category\".\"revenue\" / 1e9".to_string()
+            )),
+            "category.revenue"
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression("t.\"margin\"".to_string())),
+            "margin"
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression(
+                "\"category\".\"margin\" + \"category\".\"cost\"".to_string()
+            )),
+            "\"category\".\"margin\" + \"category\".\"cost\""
         );
     }
 

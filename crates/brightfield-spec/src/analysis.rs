@@ -3403,7 +3403,11 @@ pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     }
     let func = match mark.options.get(value_key)? {
         ValueOrParamRef::Value(SpecValue::Aggregate { func, .. }) => *func,
-        ValueOrParamRef::Value(SpecValue::Transform(c)) => c.as_simple_aggregate()?.0,
+        ValueOrParamRef::Value(SpecValue::Transform(c))
+            if mark_could_summarise(mark, value_key) =>
+        {
+            c.as_simple_aggregate()?.0
+        }
         _ => return None,
     };
     matches!(
@@ -3691,7 +3695,7 @@ fn summarises_without_a_part(mark: &Mark) -> bool {
                 }
                 _ => false,
             };
-            band_ok.then_some(value_key)
+            (band_ok && mark_could_summarise(mark, value_key)).then_some(value_key)
         });
     let groups = mark.options.iter().any(|(key, value)| {
         let ValueOrParamRef::Value(SpecValue::Transform(computed)) = value else {
@@ -7756,6 +7760,127 @@ vconcat:
                 "sales".to_string(),
                 "orders".to_string(),
             ]))
+        );
+    }
+
+    #[test]
+    fn split_bar_aggregate_withholds_highlight_while_unsplit_struct_bar_honours_it() {
+        let first_mark = |spec: &crate::ast::Spec| -> Mark {
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("expected root plot");
+            };
+            plot.items
+                .iter()
+                .find_map(|c| match c {
+                    Component::Mark(m) => Some(m.clone()),
+                    _ => None,
+                })
+                .expect("expected mark")
+        };
+
+        // Split bar with additive aggregate: must withhold highlight with HighlightOnAggregate.
+        let split_sum = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: category
+    y: { sum: amount }
+    fill: region
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(split_sum, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(!mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert!(
+            analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "expected HighlightOnAggregate for split sum bar, got {:?}",
+            analysis.warnings
+        );
+
+        // Split bar with non-additive aggregate: still HighlightOnAggregate, not NonAdditive.
+        let split_avg = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: category
+    y: { avg: amount }
+    fill: region
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(split_avg, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(!mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert!(
+            analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "expected HighlightOnAggregate for split avg bar, got {:?}",
+            analysis.warnings
+        );
+        assert!(
+            !analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnNonAdditiveAggregate { .. })),
+            "split avg bar must not emit HighlightOnNonAdditiveAggregate: {:?}",
+            analysis.warnings
+        );
+
+        // Unsplit bar over a folded struct field with additive aggregate honours highlight.
+        let struct_sum = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: { sql: '"category"."name"', label: "category.name" }
+    y: { sum: { sql: '"category"."amount"', label: "category.amount" } }
+  - { select: toggleX, as: $sel }
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(struct_sum, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert_eq!(analysis.highlight_bindings.len(), 1);
+        assert!(
+            analysis.warnings.is_empty(),
+            "unsplit struct sum bar must not warn on highlight: {:?}",
+            analysis.warnings
+        );
+
+        // Unsplit bar over a folded struct field with non-additive aggregate emits NonAdditive.
+        let struct_avg = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: { sql: '"category"."name"', label: "category.name" }
+    y: { avg: { sql: '"category"."amount"', label: "category.amount" } }
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(struct_avg, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(!mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert!(
+            analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnNonAdditiveAggregate { .. })),
+            "expected HighlightOnNonAdditiveAggregate for unsplit struct avg bar, got {:?}",
+            analysis.warnings
         );
     }
 }

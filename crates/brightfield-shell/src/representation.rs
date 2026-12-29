@@ -427,31 +427,54 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
             break;
         }
     }
-    let rest = if let Some(after_open) = s.strip_prefix('"') {
-        // Parse double-quoted SQL identifier, unescaping `""`.
-        let mut ident = String::new();
-        let mut chars = after_open.char_indices().peekable();
-        let mut end = None;
-        while let Some((idx, c)) = chars.next() {
-            if c == '"' {
-                if let Some(&(_, '"')) = chars.peek() {
-                    chars.next();
-                    ident.push('"');
+    let rest = if s.starts_with('"') {
+        // Parse one double-quoted SQL identifier, or a dotted sequence of
+        // double-quoted identifiers for a struct leaf (`"category"."revenue"`),
+        // unescaping `""` in each segment.
+        let mut cursor = s;
+        let mut segments = Vec::new();
+        loop {
+            let Some(after_open) = cursor.strip_prefix('"') else {
+                return false;
+            };
+            let mut ident = String::new();
+            let mut chars = after_open.char_indices().peekable();
+            let mut end = None;
+            while let Some((idx, c)) = chars.next() {
+                if c == '"' {
+                    if let Some(&(_, '"')) = chars.peek() {
+                        chars.next();
+                        ident.push('"');
+                    } else {
+                        end = Some(idx + 1);
+                        break;
+                    }
                 } else {
-                    end = Some(idx + 1);
-                    break;
+                    ident.push(c);
+                }
+            }
+            let Some(end) = end else {
+                return false;
+            };
+            if ident.is_empty() {
+                return false;
+            }
+            segments.push(ident);
+            cursor = &after_open[end..];
+            let trimmed = cursor.trim_start();
+            if let Some(after_dot) = trimmed.strip_prefix('.') {
+                cursor = after_dot.trim_start();
+                if !cursor.starts_with('"') {
+                    return false;
                 }
             } else {
-                ident.push(c);
+                break;
             }
         }
-        let Some(end) = end else {
-            return false;
-        };
-        if ident != column {
+        if segments.join(".") != column {
             return false;
         }
-        &after_open[end..]
+        cursor
     } else if let Some(after) = s.strip_prefix(column) {
         if after
             .chars()
@@ -1628,6 +1651,31 @@ mod tests {
             1e9
         ));
         assert!(!matches_scale_expression("\"other\" / 1e9", "revenue", 1e9));
+        assert!(matches_scale_expression(
+            "\"category\".\"revenue\" / 1e9",
+            "category.revenue",
+            1e9
+        ));
+        assert!(matches_scale_expression(
+            "(\"category\".\"revenue\" / 1e9)",
+            "category.revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"category\".\"revenue\" / 1e9",
+            "revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"category\".\"revenue\" / 1e6",
+            "category.revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"category\".\"revenue\" * 2",
+            "category.revenue",
+            1e9
+        ));
     }
 
     #[test]

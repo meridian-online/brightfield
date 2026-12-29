@@ -1762,6 +1762,12 @@ fn bin_hover_lines(
     let mut restored_scaled_rep = None;
     let (rep, scaled_bin) = match expression {
         None => (raw_rep, false),
+        Some(expr)
+            if brightfield_spec::transform::parse_struct_sql_path(expr)
+                .is_some_and(|path| path.join(".") == read.source_column) =>
+        {
+            (raw_rep, false)
+        }
         Some(expr) => {
             let active_scale = raw_rep.and_then(|r| r.scale).or(generated_scale);
             let matched = active_scale.filter(|scale| {
@@ -3167,9 +3173,17 @@ fn composed_scale_type(plot: &PlotHandle, axis: PlotAxis) -> ScaleType {
 /// emitted the device transposed puts the switch on the transposed axis
 /// instead of writing `xScale` at a `y` axis's bins.
 pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
-    if plot.x_column.as_deref() == Some(column) {
+    let matches = |channel: Option<&str>| {
+        let Some(actual) = channel else {
+            return false;
+        };
+        actual == column
+            || brightfield_spec::transform::parse_struct_sql_path(actual)
+                .is_some_and(|path| path.join(".") == column)
+    };
+    if matches(plot.x_column.as_deref()) {
         Some(PlotAxis::X)
-    } else if plot.y_column.as_deref() == Some(column) {
+    } else if matches(plot.y_column.as_deref()) {
         Some(PlotAxis::Y)
     } else {
         None
@@ -6774,5 +6788,113 @@ height: 240
         assert_eq!(part(", tip: true", 0.15), Part::Marks, "on a shape");
         assert_eq!(part("", 0.15), Part::Marks);
         assert_eq!(part("", 0.5), Part::Marks);
+    }
+
+    #[test]
+    fn struct_field_histogram_matches_binned_axis_and_preserves_hover_formatting() {
+        let yaml = r#"
+data:
+  t:
+    query: "SELECT struct_pack(margin := i * 1.5) AS category FROM range(10) r(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: '"category"."margin"' } }
+    y: { count: }
+width: 400
+height: 240
+"#;
+        let composed = crate::pipeline::compose_spec_str(yaml, None).expect("spec composes");
+        let plot = &composed.plots[0];
+        assert_eq!(binned_axis(plot, "category.margin"), Some(PlotAxis::X));
+        assert_eq!(binned_axis(plot, "margin"), None);
+
+        let currency = crate::representation::Representation {
+            symbol: Some("$".to_string()),
+            ..crate::representation::Representation::default()
+        };
+        let mut shown = crate::data_grid::Shown::new();
+        shown.insert("category.margin".to_string(), currency);
+
+        let unscaled_read = brightfield_engine::nearest::BinRead {
+            source_column: "category.margin".to_string(),
+            low: 10.0,
+            high: 20.0,
+            step: 10.0,
+            count: 4,
+            group: None,
+        };
+        let tick_formats = brightfield_spec::layout::TickFormats::default();
+        let unscaled_lines = bin_hover_lines(
+            &shown,
+            None,
+            &tick_formats,
+            BinHoverAxis {
+                axis: Channel::X,
+                expression: Some("\"category\".\"margin\""),
+                nonlinear_bin: false,
+                normalised_stack: false,
+                on_time: false,
+            },
+            &unscaled_read,
+        );
+        assert!(
+            unscaled_lines[0].starts_with("category.margin: $"),
+            "unscaled struct bin hover must keep currency representation: {unscaled_lines:?}"
+        );
+
+        let scaled_currency = crate::representation::Representation {
+            symbol: Some("$".to_string()),
+            scale: Some(crate::representation::Scale {
+                divisor: 1e9,
+                unit: "bn",
+            }),
+            ..crate::representation::Representation::default()
+        };
+        shown.insert("category.revenue".to_string(), scaled_currency);
+        let scaled_read = brightfield_engine::nearest::BinRead {
+            source_column: "category.revenue".to_string(),
+            low: 1.0,
+            high: 2.0,
+            step: 1.0,
+            count: 3,
+            group: None,
+        };
+        let scaled_lines = bin_hover_lines(
+            &shown,
+            None,
+            &tick_formats,
+            BinHoverAxis {
+                axis: Channel::X,
+                expression: Some("\"category\".\"revenue\" / 1e9"),
+                nonlinear_bin: false,
+                normalised_stack: false,
+                on_time: false,
+            },
+            &scaled_read,
+        );
+        assert!(
+            scaled_lines[0].starts_with("category.revenue: $") && scaled_lines[0].contains("bn"),
+            "scaled struct bin hover must format scaled currency: {scaled_lines:?}"
+        );
+
+        // Arbitrary compound expressions drop column representation.
+        let compound_lines = bin_hover_lines(
+            &shown,
+            None,
+            &tick_formats,
+            BinHoverAxis {
+                axis: Channel::X,
+                expression: Some("\"category\".\"margin\" * 2"),
+                nonlinear_bin: false,
+                normalised_stack: false,
+                on_time: false,
+            },
+            &unscaled_read,
+        );
+        assert!(
+            !compound_lines[0].contains('$'),
+            "compound struct expression must not reuse raw column representation: {compound_lines:?}"
+        );
     }
 }
