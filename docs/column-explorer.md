@@ -149,8 +149,8 @@ The retired `list`'s brushable sparkline came back as the cards' value rows and 
 ## Rulings and their reasons
 
 - **One rule for data.** The tab describes exactly the rows and table the grid's header band describes, so the two never disagree about a column on the same screen.
-- **The tab follows the canvas, and a reader's pick stays.** A click on the node already on the canvas keeps Columns, because the reader is still looking at that table; a pick of any other node that leaves the canvas where it was shows Inspector, since the Columns tab still describes the canvas's table and the picked node's details are in Inspector.
-- **An ask borrows the Inspector and gives the tab back** once nothing is still asking, so an operation does not leave the reader on a tab they did not choose. A tab the reader picks during the ask is the one they chose, so it stands.
+- **The tab follows the canvas, and a reader's pick stays.** A click on the node already on the canvas keeps Columns, because the reader is still looking at that table; a pick of any other node that leaves the canvas where it was shows Details, since the Columns tab still describes the canvas's table and the picked node's details are in Details.
+- **An ask borrows Details and gives the tab back** once nothing is still asking, so an operation does not leave the reader on a tab they did not choose. A tab the reader picks during the ask is the one they chose, so it stands.
 - **Keeping a step reopens a shut rail**, as every growth of a Protocol does, rather than making Keep a special case.
 - **A row's click also selects its column.** The retired lists were how a column was selected for the shelf, the ribbon and the column menu, so the tab carries that on.
 - **Sort is kept per document, scale per card.** The sort is how a reader arranges a table they come back to, so it is saved with the document; a card's scale is a look at one column, so it goes with the card.
@@ -158,8 +158,8 @@ The retired `list`'s brushable sparkline came back as the cards' value rows and 
 - **Cards over rows no connection keeps stay linear and say why**, rather than drawing a `log` picture of other rows or reading the preview again. Rows the window does hold are read, a model's join included: its grid is a snapshot the session loaded, as a table's is.
 - **Only the generated dashboard composes its hero alone.** Its other tiles were drawn only in the grid's list and charts layouts, so with those gone no surface draws them. A dashboard draft, a saved dashboard and an authored one compose their whole page, since the page is what the reader picked or wrote (`docs/charts-and-dashboards.md`).
 - **A filtered column leaves its own filter out.** A card that described only the rows its own choice keeps would show one bar, with nothing left to choose next or to compare it with.
-- **The tab's filter is a selection, not a step.** It narrows what is on screen and is gone with Clear; `Keep as filter` is the one way it becomes the grid's `where` and a step that can be saved, so a glance at a value never changes the Protocol.
-- **It is one more contributor to the crossfilter selections**, rather than a second filter path, so Keep as filter, Clear selection, the status band and the charts treat it as they treat a brush.
+- **The tab's filter is a selection, not a step.** It narrows what is on screen and is gone with Clear; `Keep as a step` is the one way it becomes the grid's `Filter` and a step that can be saved, so a glance at a value never changes the Protocol.
+- **It is one more contributor to the crossfilter selections**, rather than a second filter path, so `Keep as a step`, Clear selection, the status band and the charts treat it as they treat a brush.
 - **A selection on a chart moves the tab's figures too**, since the grid's rows follow it and the tab describes the grid's rows.
 - **Values are compared as the profile spells them**, against the column itself with no cast, so DuckDB reads the text as the column's type and the condition kept in the `where` reads as a person would write it.
 - **A brush snaps to bins**, since the bins are all the card knows of the values: a range between two edges would promise a precision the picture does not have.

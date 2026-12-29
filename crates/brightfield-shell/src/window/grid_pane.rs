@@ -745,7 +745,7 @@ pub(super) fn draw_canvas_grid_pane(
     }
     let header = pane_header_of(rect, body);
     let room = grid_trailing_room(header, header_drawn_right, switcher);
-    let keep = rows_note_reserve(ui, charts);
+    let keep = rows_note_reserve(ui, charts) + quarantine_header_width(ui, quarantine);
     let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, (mode, keep), requests);
     let (room, quarantine_badge, quarantine_clicked) =
         draw_quarantine_header_control_right(ui, room, quarantine, mode);
@@ -1401,5 +1401,62 @@ impl MeridianApp {
             runner: self.runner.clone(),
             extension_config,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_chart_yields_to_quarantine_badge_when_header_narrows() {
+        let ctx = egui::Context::default();
+        let quarantine = QuarantineHeaderControl::FailedRows {
+            target_node: AssetId::from("asset.airports__failed"),
+            info: crate::spine::QuarantineBadgeInfo {
+                table_name: "airports__failed".to_owned(),
+                failed_rows: 12,
+            },
+        };
+        let buttons = HeaderButtons {
+            new_chart: Some(NewChartHeaderControl {
+                key_label: None,
+                table: "airports".to_owned(),
+            }),
+            step_back: None,
+        };
+        let mut drawn_buttons = HeaderButtonsDrawn::default();
+        let mut drawn_badge = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let q_w = quarantine_header_width(ui, Some(&quarantine));
+            let b_w = pill_width(
+                ui,
+                &buttons
+                    .new_chart
+                    .as_ref()
+                    .expect("new chart present")
+                    .pill(),
+            );
+            assert!(q_w > 0.0 && b_w > 0.0);
+            // Wide enough for either one alone, too narrow for both.
+            let narrow_w = q_w.max(b_w) + 8.0;
+            assert!(narrow_w < q_w + b_w);
+            let room = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(narrow_w, 36.0));
+            let mut requests = Vec::new();
+            let (rest, btns) =
+                draw_header_buttons(ui, room, &buttons, (Mode::Light, q_w), &mut requests);
+            let (_, badge, _) =
+                draw_quarantine_header_control_right(ui, rest, Some(&quarantine), Mode::Light);
+            drawn_buttons = btns;
+            drawn_badge = badge;
+        });
+        assert!(
+            drawn_badge.is_some(),
+            "quarantine badge must stay visible when header narrows"
+        );
+        assert!(
+            drawn_buttons.new_chart.is_none(),
+            "New chart must yield before the quarantine badge"
+        );
     }
 }

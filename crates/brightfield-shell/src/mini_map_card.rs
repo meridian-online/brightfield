@@ -1,15 +1,17 @@
 //! **The auto-chart mini-map card**: a collapsible live preview of the active
-//! table's auto-generated hero chart pinned at the top of the right rail's
-//! `Columns` tab whenever the canvas shows Grid alone.
+//! table's auto-generated hero chart standing in its own rounded raised sheet
+//! above the right rail's `Columns | Details` sheet whenever the canvas shows
+//! Grid alone.
 //!
-//! When expanded, the card draws a 1-line header (`▾ Auto-map · lat × lon`
-//! with an `Expand ↗` action) over a 125-point live preview composed from
-//! `HERO_PLOT` with axes, titles, legends, and dense-region overlays stripped
-//! while keeping bundled geographic country backdrops and active `Coordinator`
-//! selections visible. Clicking the chevron collapses the card to a 26-point
-//! 1-line bar; clicking the preview or `Expand ↗` opens Split view (`⌘\`) with
-//! the full hero chart beside the Grid, auto-hiding the card until the window
-//! returns to Grid alone.
+//! When expanded, the card draws a 34-point header (`▾ latitude × longitude`
+//! with a link-blue `Open map` or `Open chart` action) over a 180-point live
+//! preview composed from `HERO_PLOT` with axes, titles, legends, and
+//! dense-region overlays stripped while keeping bundled geographic country
+//! backdrops and active `Coordinator` selections visible. Clicking the chevron
+//! collapses the card to its 34-point header bar; clicking the preview or
+//! `Open map` / `Open chart` opens Split view (`⌘\`) with the full hero chart
+//! beside the Grid, auto-hiding the card until the window returns to Grid
+//! alone.
 
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::chrome;

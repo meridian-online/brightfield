@@ -1748,3 +1748,79 @@ fn file_just_opened_screen_matches_new_look_invariants() {
         );
     }
 }
+
+#[test]
+fn compact_column_header_hover_paints_tooltip_with_header_operations_active() {
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let csv = data_path("california_housing_sample.csv");
+    let boot = Boot::data_file_in_mode(csv.to_str().expect("utf-8 path"), Mode::Light)
+        .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light);
+    let size = egui::vec2(1440.0, 900.0);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for step in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(step as f64 * 0.1),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    }
+
+    let col = app
+        .chart_doc()
+        .grid_drawn()
+        .expect("grid drew")
+        .band
+        .first()
+        .cloned()
+        .expect("grid band drew at least one column");
+    assert!(
+        !col.hover_text.is_empty(),
+        "compact column band must carry hover tooltip text"
+    );
+    let hover_pos = col.cell.center();
+
+    // Move the pointer onto the column header cell once, then hold still
+    // across subsequent frames while advancing time past egui's tooltip delay
+    // so the tooltip actually paints with header operations (`Sense::click()`)
+    // active.
+    let mut last_shapes = Vec::new();
+    for step in 0..4 {
+        let events = if step == 0 {
+            vec![egui::Event::PointerMoved(hover_pos)]
+        } else {
+            Vec::new()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(1.0 + step as f64 * 0.5),
+            events,
+            ..Default::default()
+        };
+        last_shapes = ctx.run_ui(raw, |ui| app.draw(ui)).shapes;
+    }
+
+    let mut painted = Vec::new();
+    for clipped in &last_shapes {
+        collect_texts(&clipped.shape, &mut painted);
+    }
+    let joined = painted.join("\n");
+    assert!(
+        joined.contains("valid") && joined.contains("distinct"),
+        "hovering compact header cell ({}) must paint its tooltip text; got {joined:?}",
+        col.name
+    );
+}

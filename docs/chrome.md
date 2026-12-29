@@ -57,7 +57,7 @@ These hold even when everything works, and a change that breaks one is wrong wha
 
 ```
   ● ● ●  ≡  brewtrend   Connect · Shape · Model · Publish │ Grid · ranking                            Share   ▶ Run     title band
- ┌ open places ───────┐ ┌ rank › ranking   [Grid] Chart        table · 19,028 rows ┐ ┌ Columns · Inspector ───┐
+ ┌ open places ───────┐ ┌ ranking  19,028 rows         New chart  [Grid] Chart ┐ ┌ Columns · Details ─────┐
  │ ranking · Grid     │ │                                                          │ │ installs_30d   0..41k  │
  │ measures · Chart   │ │            one activity, full attention                  │ │ rating         1..5    │
  ├ spine ─────────────┤ │                                                          │ │                        │
@@ -141,9 +141,8 @@ A band of its own under the title band, for the selected tab, the only band that
   - **The model step's activity is the model view.**
   - **Dashboards and Panels are nodes, not activities.** They sit later in the graph and open from the spine as places of their own.
   - **The switcher belongs to the node.** Switching keeps the node, the selected column and the grid's cursor, so going from a chart to the grid to find a field and back loses neither.
-- **A `<N> failed rows` pill**, **`Step back`**, and **`New chart`** sit right-aligned immediately left of the switcher when they apply. `New chart` and `Step back` use quiet `meridian_egui::button` controls (no raw egui widgets) with their keys on hover; `New chart` yields first when the header narrows so the title, row count, and switcher stay clear.
+- **A `<N> failed rows` pill**, **`Step back`**, and **`New chart`** sit right-aligned immediately left of the switcher when they apply. `New chart` and `Step back` use quiet `meridian_egui::button` controls (no raw egui widgets) with their keys on hover; `New chart` yields first when the header narrows so the title, row count, failed-rows pill, and switcher stay clear.
 - **The header's controls draw no key at rest.** A key is shown in the menus, the palette, the hover on a control, the ribbon's row when it is dropped or open, and the Keys sheet, and beside the window's filled button. The reason is in "The window's two tones and its quiet frame" under the rulings: a key on every control made the frame louder than the content, and an analyst looks for a key in those places.
-- **The header's right end** carries the node's kind and size, such as `table · 19,028 rows`, and is dropped before it would crowd the switcher.
 - **The split, ⌘\ (`split-canvas`),** puts a chart and the rows it reads side by side, each pane with its own header and switcher. A press in a pane gives it focus, the activity keys act on the pane with focus, and ⌘\ again closes the pane without focus. Where it would change nothing, Split is greyed and says what it needs.
 - The panel tiles draw no pane header. The Workflow Graph draws no standard pane header, and instead mounts a bounded quick-chip filter header inside the top band of the Graph canvas (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` / `Show all` / `Clear` lineage strip) whenever the Graph itself is visible (hidden while the Steps sheet or an empty-Protocol placeholder is shown). `/` focuses search when the header is visible, `Escape` unwinds search focus then active filters then the Steps sheet before yielding to outer window handlers, and ultra-narrow viewports suppress clipped inputs or chips rather than registering off-screen hit rects (`docs/protocol-grouping-and-filtering.md`).
 
@@ -172,7 +171,7 @@ The window's foot: a band that is always drawn over an open document.
   - **It is a control.** A click opens the console on the Run log, and its hover says `Open the run log` (`a_click_on_the_run_status_opens_the_console_on_the_run_log`). Over a chart spec opened on its own it reads `Console` and opens or closes the console.
   - **It is drawn only where it can act:** not over the model pane or a Protocol with no sources, where the window draws no console, and not while the command its click runs cannot act.
   - **`Press ? for keys` is drawn only where `?` opens the Keys sheet.** It is not drawn while a text field has the keyboard, since `?` types there, or while an overlay is open (`the_keys_hint_is_not_drawn_while_a_field_or_an_overlay_takes_the_keys`).
-- **When the left end is wider than its room**, the right end keeps its whole width and the widest left-end line gives way first, cut short with an ellipsis (no shorter than a word), then the next widest. A brush's condition is the usual long line, so it is shortened before the selected count and `Keep as filter` after it are pushed out of the band, and no left-end line runs into the right end. The whole line is the cut line's hover text.
+- **When the left end is wider than its room**, the right end keeps its whole width and the widest left-end line gives way first, cut short with an ellipsis (no shorter than a word), then the next widest. A brush's condition is the usual long line, so it is shortened before the selected count and `Keep as a step` after it are pushed out of the band, and no left-end line runs into the right end. The whole line is the cut line's hover text.
 
 ### The palette
 
@@ -232,9 +231,9 @@ He agreed these looked right, and each can be changed without undoing the rest.
 
 ### Made in the build
 
-- **The locator band went.** With the title band and the command row it would have made the open header three rows. Its contents moved: the Protocol's name and place to the title band, the crumbs to the pane header, the counts to the pane header's right end, and the source file's name to a hover on the title band's name.
-- **The right rail's three tabs became one inspector of stacked sections,** most specific first, because the inspector describes the selection and a stack of titled sections says more of it at once than three tabs, one of which had to be guessed. The rail has two tabs again since the Columns tab below joined it: the table's columns are a list of their own, not a section of the selection's details.
-- **The table's columns moved into the right rail as its Columns tab,** beside the Inspector tab. The grid's list and charts layouts, the column list beside the rows on a wide pane, the column list under the spine and the inspector's Fields and Encoding sections drew the same columns five ways; the grid draws rows alone and the Columns tab is the one view of a table's columns.
+- **The locator band went.** With the title band and the command row it would have made the open header three rows. Its contents moved: the Protocol's name and place to the title band, the title and row count to the pane header's leading end, and the source file's name to a hover on the title band's name.
+- **The right rail's three tabs became one inspector of stacked sections,** most specific first, because the Details tab describes the selection and a stack of titled sections says more of it at once than three tabs, one of which had to be guessed. The rail has two tabs again since the Columns tab below joined it: the table's columns are a list of their own, not a section of the selection's details.
+- **The table's columns moved into the right rail as its Columns tab,** beside the Details tab. The grid's list and charts layouts, the column list beside the rows on a wide pane, the column list under the spine and the inspector's Fields and Encoding sections drew the same columns five ways; the grid draws rows alone and the Columns tab is the one view of a table's columns.
 - **The bottom band's tabs became the console's:** Log is Run log, Quality is Problems (it drew only a run header), Rows was retired, and Editor and Versions stayed.
 - **Tests joined as the console's fifth tab,** running `arc test` and listing each test's outcome and risk while opening `tests.yaml` in the Editor tab so tests stay a plain YAML file rather than a separate form.
 - **Run moved to the title band,** and the ledger strip's Run was removed. Two Run controls would be two places to learn one thing.
@@ -286,16 +285,16 @@ Made on Hugh's behalf in the build, each of which can be changed without undoing
 - **The system's reduced-motion setting is read on macOS alone, once a second at most.** The cue asks on every frame it is drawn. No other platform's setting is read, and there the cue moves.
 - **The front door keeps its Datasets cards on one row of the default window.** The gaps round the door's sheet came off the room the row had, so the door's navigator rail opens narrower than a document's and its column keeps a narrower side padding.
 
-Left to later pieces of the same look, and unchanged here: the chart shelf's cell keys, the graph's key grammar in the status band and the Inspector's command list still draw their keys; the button that keeps a filter keeps its name, `Keep as filter`, and neither it nor Save is drawn filled.
+Left to later pieces of the same look, and unchanged here: the chart shelf's cell keys, the graph's key grammar in the status band and the Details tab's command list still draw their keys; Save is not yet drawn filled in the title band.
 
 ### The first screen on a dropped file
 
-A single data file opens onto two surfaces: its rows in the grid, and its columns in the right rail's Columns tab. The spine is thin, the ribbon is collapsed and the console is put away. These are the choices behind that screen, with what each was chosen over.
+A single data file opens onto two surfaces: its rows in the grid, and its columns in the right rail's Columns tab (with the auto-generated map or chart in its own raised sheet above it). The spine is thin, the ribbon is collapsed and the console is put away. These are the choices behind that screen, with what each was chosen over.
 
 Hugh's:
 
-- **The grid and the Columns tab are what a dropped file shows first.** The screen has failed if a 14-column file at 1440 by 900 leaves fewer than four grid columns readable, or opens the Inspector tab, the full spine, the open ribbon or the open console by default.
-- **The generated chart is a collapsible card at the top of the Columns tab.** A card floating over the grid's bottom corner showed every column and the map at once but covered cells until dismissed, and no shipped region floats over content. A thumbnail chip in the pane header covered nothing but was too small to show an outlier, such as one point at the North Pole, which is what the picture is for.
+- **The grid and the Columns tab are what a dropped file shows first.** The screen has failed if a 14-column file at 1440 by 900 leaves fewer than four grid columns readable, or opens the Details tab, the full spine, the open ribbon or the open console by default.
+- **The generated chart is a collapsible card in its own sheet above the Columns tab.** A card floating over the grid's bottom corner showed every column and the map at once but covered cells until dismissed, and no shipped region floats over content. A thumbnail chip in the pane header covered nothing but was too small to show an outlier, such as one point at the North Pole, which is what the picture is for.
 - **The grid's header band is the compact one, 64 points,** stacking each column's shared mark (with an amber dot at rest when values are missing or invalid), bar histogram or category bars, and range or summary row, while FineType labels and valid shares show on hover. A two-line header about 36 points tall showed more rows and columns but took the distributions off the rows they describe. The full 127-point band is kept for when the right rail is shut.
 - **A kept filter or sort shows on the thin spine at once as a pending mark, and Save makes it a step.** Writing the step to the Protocol the moment the filter is kept would give the same feedback, but would take away the one place where the analyst decides what the Protocol records.
 - **Columns are shaded in layers:** text ink by storage type, a faint resting wash by type family, and a stronger wash for a column an operation reads, a filter names or a preview adds. Ink alone left a wide table hard to scan by column; washes alone left a number stored as text looking like its neighbours; and without resting washes the role washes had nothing to stand out from.

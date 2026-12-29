@@ -937,7 +937,7 @@ impl ChartDoc {
         let Some(brush_sql) = self.brush_filter_sql() else {
             if self.selection_active() {
                 return Err(
-                    "Keep as filter applies to crossfilter or intersect selections.".to_owned(),
+                    "Keep as a step applies to crossfilter or intersect selections.".to_owned(),
                 );
             }
             return Ok(false);
@@ -1167,6 +1167,10 @@ enum IdleSegment {
         char_start: usize,
         galley: std::sync::Arc<egui::Galley>,
     },
+    /// Substituted plain-language text (such as `newest first` over `DESC`)
+    /// whose display length differs from the underlying SQL; any click inside
+    /// it lands at a fixed SQL offset (`caret`).
+    Substituted { rect: egui::Rect, caret: usize },
     Chip {
         rect: egui::Rect,
         name_rect: egui::Rect,
@@ -1197,6 +1201,11 @@ fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: us
                     return (char_start + local).min(total_chars);
                 }
             }
+            IdleSegment::Substituted { rect, caret } => {
+                if click_x <= rect.right() {
+                    return (*caret).min(total_chars);
+                }
+            }
             IdleSegment::Chip {
                 rect,
                 name_rect,
@@ -1222,26 +1231,54 @@ fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: us
     total_chars
 }
 
+/// Classify a DuckDB storage type name into the three sort-word families.
+/// Other storage types (such as `BOOLEAN`, `BLOB`, or nested values) return
+/// `None` so the SQL `ASC`/`DESC` stays as written.
+fn sort_storage_family(storage: &str) -> Option<SortStorageFamily> {
+    let base = storage
+        .trim()
+        .split(['(', ' '])
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    match base.as_str() {
+        "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" | "TIMESTAMP_S" | "TIMESTAMP_MS"
+        | "TIMESTAMP_NS" | "DATETIME" => Some(SortStorageFamily::Temporal),
+        "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT1" | "INT2" | "INT4" | "INT8"
+        | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" | "UHUGEINT"
+        | "FLOAT" | "FLOAT4" | "FLOAT8" | "DOUBLE" | "REAL" | "DECIMAL" | "NUMERIC" => {
+            Some(SortStorageFamily::Numeric)
+        }
+        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" => Some(SortStorageFamily::Text),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortStorageFamily {
+    Temporal,
+    Numeric,
+    Text,
+}
+
 /// Render a simple trailing `ASC`/`DESC` sort direction in plain words beside
-/// a resting column mark chip (`newest first`, `high to low`, `A to Z`), while
-/// leaving compound expressions untouched.
-fn plain_sort_direction(
-    tail: &str,
-    kind: Option<meridian_design::semantic::ColumnKind>,
-) -> Option<&'static str> {
-    use meridian_design::semantic::ColumnKind;
+/// a resting column mark chip (`newest first`, `high to low`, `A to Z`) based
+/// on the column's DuckDB storage type, leaving booleans, nested/binary types,
+/// and compound expressions as written.
+fn plain_sort_direction(tail: &str, storage: Option<&str>) -> Option<&'static str> {
+    let family = storage.and_then(sort_storage_family)?;
     let trimmed = tail.trim();
     if trimmed.eq_ignore_ascii_case("desc") {
-        Some(match kind {
-            Some(ColumnKind::DateTime) => " newest first",
-            Some(ColumnKind::Number) => " high to low",
-            _ => " Z to A",
+        Some(match family {
+            SortStorageFamily::Temporal => " newest first",
+            SortStorageFamily::Numeric => " high to low",
+            SortStorageFamily::Text => " Z to A",
         })
     } else if trimmed.eq_ignore_ascii_case("asc") {
-        Some(match kind {
-            Some(ColumnKind::DateTime) => " oldest first",
-            Some(ColumnKind::Number) => " low to high",
-            _ => " A to Z",
+        Some(match family {
+            SortStorageFamily::Temporal => " oldest first",
+            SortStorageFamily::Numeric => " low to high",
+            SortStorageFamily::Text => " A to Z",
         })
     } else {
         None
@@ -1735,13 +1772,17 @@ pub fn foot_band(
                     }
                     if cursor < idle_text.len() && x < field_rect.right() {
                         if let Some(tail) = idle_text.get(cursor..) {
-                            let display_tail =
+                            let substituted =
                                 if field == FootField::OrderBy && idle_col_tokens.len() == 1 {
-                                    plain_sort_direction(tail, idle_col_tokens[0].1.kind)
-                                        .unwrap_or(tail)
+                                    let band_facts = doc.grid_band_facts();
+                                    let storage = band_facts
+                                        .get(&idle_col_tokens[0].1.column)
+                                        .map(|f| f.storage.as_str());
+                                    plain_sort_direction(tail, storage)
                                 } else {
-                                    tail
+                                    None
                                 };
+                            let display_tail = substituted.unwrap_or(tail);
                             let room = (field_rect.right() - x).max(0.0);
                             if room > 0.0 {
                                 let g = text_ink::fit(
@@ -1752,16 +1793,20 @@ pub fn foot_band(
                                     ink,
                                 );
                                 let sz = g.size();
-                                segments.push(IdleSegment::Text {
-                                    x,
-                                    char_start: idle_text[..cursor].chars().count(),
-                                    galley: std::sync::Arc::clone(&g),
-                                });
-                                clip_painter.galley(
-                                    egui::pos2(x, field_rect.center().y - sz.y / 2.0),
-                                    g,
-                                    ink,
-                                );
+                                let pos = egui::pos2(x, field_rect.center().y - sz.y / 2.0);
+                                if substituted.is_some() {
+                                    segments.push(IdleSegment::Substituted {
+                                        rect: egui::Rect::from_min_size(pos, sz),
+                                        caret: idle_text.chars().count(),
+                                    });
+                                } else {
+                                    segments.push(IdleSegment::Text {
+                                        x,
+                                        char_start: idle_text[..cursor].chars().count(),
+                                        galley: std::sync::Arc::clone(&g),
+                                    });
+                                }
+                                clip_painter.galley(pos, g, ink);
                             }
                         }
                     }
@@ -2433,5 +2478,66 @@ mod tests {
             Some("price < 5"),
             "clicking the where label must keep whole-clause selection"
         );
+    }
+
+    #[test]
+    fn plain_sort_direction_uses_storage_type_for_coordinates_and_booleans() {
+        // Numeric latitude (Place colour kind, DOUBLE storage) sorts high to low,
+        // never Z to A.
+        assert_eq!(
+            plain_sort_direction(" DESC", Some("DOUBLE")),
+            Some(" high to low")
+        );
+        assert_eq!(
+            plain_sort_direction(" ASC", Some("DECIMAL(18, 2)")),
+            Some(" low to high")
+        );
+        assert_eq!(
+            plain_sort_direction(" DESC", Some("TIMESTAMP WITH TIME ZONE")),
+            Some(" newest first")
+        );
+        assert_eq!(
+            plain_sort_direction(" ASC", Some("DATE")),
+            Some(" oldest first")
+        );
+        assert_eq!(
+            plain_sort_direction(" DESC", Some("VARCHAR")),
+            Some(" Z to A")
+        );
+        assert_eq!(
+            plain_sort_direction(" ASC", Some("VARCHAR")),
+            Some(" A to Z")
+        );
+        // Booleans and unknown/binary storage leave SQL direction as written.
+        assert_eq!(plain_sort_direction(" DESC", Some("BOOLEAN")), None);
+        assert_eq!(plain_sort_direction(" ASC", Some("BOOLEAN")), None);
+        assert_eq!(plain_sort_direction(" DESC", Some("BLOB")), None);
+        assert_eq!(plain_sort_direction(" DESC", None), None);
+        // Compound expressions are untouched.
+        assert_eq!(
+            plain_sort_direction(" DESC, mag ASC", Some("TIMESTAMP")),
+            None
+        );
+    }
+
+    #[test]
+    fn clicking_substituted_sort_words_lands_at_end_of_sql_keyword() {
+        let total = "time DESC".chars().count();
+        let segments = vec![
+            IdleSegment::Chip {
+                rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(40.0, 16.0)),
+                name_rect: egui::Rect::from_min_max(egui::pos2(12.0, 0.0), egui::pos2(38.0, 16.0)),
+                char_start: 0,
+                char_end: 4,
+            },
+            IdleSegment::Substituted {
+                rect: egui::Rect::from_min_max(egui::pos2(40.0, 0.0), egui::pos2(120.0, 16.0)),
+                caret: total,
+            },
+        ];
+        // Any click inside the substituted " newest first" lands at the end of
+        // "time DESC", never at a mis-scaled character offset inside "DESC".
+        assert_eq!(caret_from_idle_click(55.0, &segments, total), total);
+        assert_eq!(caret_from_idle_click(115.0, &segments, total), total);
     }
 }
