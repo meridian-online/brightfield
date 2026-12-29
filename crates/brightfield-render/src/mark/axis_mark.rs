@@ -94,7 +94,7 @@ impl MarkRenderer for AxisMarkRenderer {
 
 /// Draw an explicit `axisX`, `axisY`, `axisFx`, or `axisFy` mark against a
 /// single panel's `scales`, optionally suppressing the axis title so faceted
-/// plots can draw one grid-wide title across all panels.
+/// plots can draw one grid-wide title across the facet grid.
 pub(crate) fn render_axis_mark_on_panel(
     scene: &mut Scene,
     batch: &RecordBatch,
@@ -139,8 +139,8 @@ pub(crate) fn render_axis_mark_on_panel(
     render_axis_geometry(scene, &ctx);
 }
 
-/// Draw only the axis title (`label:`) of an explicit `axisX` or `axisY` mark
-/// once across the full [`FacetGrid`] outer span.
+/// Draw the axis title (`label:`) of an explicit `axisX` or `axisY` mark once
+/// across the full [`FacetGrid`] outer span, without ticks or tick labels.
 pub(crate) fn render_axis_mark_title_only(
     scene: &mut Scene,
     grid: &FacetGrid,
