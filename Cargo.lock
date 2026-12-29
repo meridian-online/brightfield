@@ -2839,9 +2839,8 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 [[package]]
 name = "dovetail"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/dovetail?rev=8d8acf48189e07451f6fa4f66ab58f92f0e394d8#8d8acf48189e07451f6fa4f66ab58f92f0e394d8"
+source = "git+https://github.com/meridian-online/dovetail?rev=71b89291d4f9209b7002eaa113e7c11f5b96abfd#71b89291d4f9209b7002eaa113e7c11f5b96abfd"
 dependencies = [
- "anyhow",
  "dovetail-core",
  "duckdb",
  "libc",
@@ -2851,7 +2850,7 @@ dependencies = [
 [[package]]
 name = "dovetail-core"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/dovetail?rev=8d8acf48189e07451f6fa4f66ab58f92f0e394d8#8d8acf48189e07451f6fa4f66ab58f92f0e394d8"
+source = "git+https://github.com/meridian-online/dovetail?rev=71b89291d4f9209b7002eaa113e7c11f5b96abfd#71b89291d4f9209b7002eaa113e7c11f5b96abfd"
 dependencies = [
  "duckdb",
  "finetype-core",
@@ -3615,13 +3614,13 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "finetype-checksum"
-version = "0.6.70"
-source = "git+https://github.com/meridian-online/finetype?rev=61ab2abd23024b02275c6aaf88dbd6eaf6733116#61ab2abd23024b02275c6aaf88dbd6eaf6733116"
+version = "0.6.72"
+source = "git+https://github.com/meridian-online/finetype?rev=3aa40ba98370f41257cb46aad4acfdc671aaf5cd#3aa40ba98370f41257cb46aad4acfdc671aaf5cd"
 
 [[package]]
 name = "finetype-core"
-version = "0.6.70"
-source = "git+https://github.com/meridian-online/finetype?rev=61ab2abd23024b02275c6aaf88dbd6eaf6733116#61ab2abd23024b02275c6aaf88dbd6eaf6733116"
+version = "0.6.72"
+source = "git+https://github.com/meridian-online/finetype?rev=3aa40ba98370f41257cb46aad4acfdc671aaf5cd#3aa40ba98370f41257cb46aad4acfdc671aaf5cd"
 dependencies = [
  "chrono",
  "finetype-checksum",
