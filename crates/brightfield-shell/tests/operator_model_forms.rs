@@ -551,6 +551,28 @@ fn model_store_saves_and_loads_a_trained_model_end_to_end() {
         std::thread::sleep(Duration::from_millis(20));
         win.run(Vec::new());
     }
+    let loaded_cols = win
+        .app
+        .spine_pick()
+        .and_then(|p| p.under_cursor())
+        .and_then(|c| c.columns.clone())
+        .expect("loaded_nb columns loaded in spine pick");
+    for expected in [
+        "algorithm",
+        "target",
+        "target_type",
+        "class",
+        "feature",
+        "parameter",
+        "value",
+        "library",
+        "library_version",
+    ] {
+        assert!(
+            loaded_cols.iter().any(|c| c == expected),
+            "spine_pick must describe loaded_nb's real columns, missing {expected} in {loaded_cols:?}"
+        );
+    }
     win.settle();
     win.enter();
     assert!(
@@ -565,6 +587,62 @@ fn model_store_saves_and_loads_a_trained_model_end_to_end() {
         win.app.operation_said()
     );
     win.enter();
+    // Before Save and Run, the kept step's own grid preview and row count must
+    // load cleanly over the snapshotted `loaded_nb` operator table.
+    let kept_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let preview = win.app.chart_doc().grid_preview();
+        let ready = preview.is_some_and(|p| p.page().is_some() && p.refusal().is_none());
+        let counted = win
+            .app
+            .chart_doc()
+            .typed_steps()
+            .iter()
+            .find(|s| s.name == "iris_scored_loaded_nb")
+            .and_then(|s| s.rows)
+            .is_some();
+        if ready && counted {
+            break;
+        }
+        assert!(
+            Instant::now() < kept_deadline,
+            "kept iris_scored_loaded_nb preview or row count did not settle; refusal={:?}, rows={:?}",
+            preview.and_then(|p| p.refusal()),
+            win.app
+                .chart_doc()
+                .typed_steps()
+                .iter()
+                .find(|s| s.name == "iris_scored_loaded_nb")
+                .and_then(|s| s.rows),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    let kept_page = win
+        .app
+        .chart_doc()
+        .grid_preview()
+        .and_then(|p| p.page())
+        .expect("kept preview page");
+    assert!(
+        kept_page.columns.iter().any(|c| c.name == "prediction"),
+        "kept preview must include prediction column: {:?}",
+        kept_page
+            .columns
+            .iter()
+            .map(|c| &c.name)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .typed_steps()
+            .iter()
+            .find(|s| s.name == "iris_scored_loaded_nb")
+            .and_then(|s| s.rows),
+        Some(12),
+        "kept iris_scored_loaded_nb row count must arrive before Run"
+    );
     win.cmd_s();
     win.run_and_wait();
 

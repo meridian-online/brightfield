@@ -472,3 +472,71 @@ fn statistical_tests_means_groups_and_counts_preview_keep_save_and_run() {
         );
     }
 }
+
+#[test]
+fn correcting_kept_step_on_intermediate_step_keeps_intermediate_columns() {
+    let mut win = study_window();
+    win.cursor_on("x1");
+
+    // 1. Keep an intermediate `derive-column` step that adds a new column `x_plus`
+    //    so its schema differs from both the root table and `test-means` output.
+    until_making(&mut win, |win| win.key(egui::Key::Equals));
+    win.settle();
+    win.type_text("x1 + 1");
+    win.key(egui::Key::Tab);
+    win.type_text("x_plus");
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    win.wait_for_preview();
+    win.settle();
+    assert!(
+        win.grid_columns().iter().any(|c| c == "x_plus"),
+        "intermediate derive step must add x_plus, got {:?}",
+        win.grid_columns()
+    );
+
+    // 2. Keep `test-means` on that intermediate step (already in front).
+    let x_plus_col = win
+        .grid_columns()
+        .iter()
+        .position(|c| c == "x_plus")
+        .expect("x_plus column index");
+    win.focus_grid();
+    win.app.chart_doc_mut().grid_cursor = Some(brightfield_shell::data_grid::GridCursor {
+        row: 0,
+        col: x_plus_col,
+    });
+    win.settle();
+    until_making(&mut win, |win| win.palette("t-test"));
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    win.key(egui::Key::Enter);
+    win.wait_for_preview();
+    win.settle();
+    assert!(
+        win.grid_columns().iter().any(|c| c == "p_value"),
+        "kept test-means preview must show p_value, got {:?}",
+        win.grid_columns()
+    );
+
+    // 3. Reopen the kept `test-means` step for correction and verify its
+    //    `with.columns` holds the intermediate step's columns (including
+    //    `x_plus` and `group2`) rather than empty or `p_value`.
+    until_making(&mut win, |win| win.palette("t-test"));
+    win.settle_reads();
+    let making = win
+        .app
+        .making()
+        .expect("reopened test-means on intermediate step");
+    assert!(
+        making.with.columns.iter().any(|c| c == "x_plus")
+            && making.with.columns.iter().any(|c| c == "group2")
+            && !making.with.columns.iter().any(|c| c == "p_value"),
+        "correcting a kept step on an intermediate table must preserve intermediate columns, got {:?}",
+        making.with.columns
+    );
+    assert!(
+        !making.with.facts.is_empty(),
+        "correcting a kept step on an intermediate table must preserve input storage facts"
+    );
+}

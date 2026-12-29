@@ -413,6 +413,11 @@ pub(super) struct OperationHost {
     by_example_answers: u64,
     /// What the canvas held when the derive-by-example form opened.
     by_example_began_over: Option<CanvasHolds>,
+    /// Input table schema remembered when a kept step is recorded from a draft,
+    /// keyed by lowercase kept step name -> `(on_table, columns, facts)`, so
+    /// reopening a kept step over an intermediate unprofiled step still offers
+    /// its input table's columns and storage types instead of its result schema.
+    kept_input_schemas: BTreeMap<String, (String, Vec<String>, Vec<crate::one_step::ColumnFacts>)>,
     /// Upstream tables currently loaded in [`Self::reads`] for the open draft,
     /// so switching or toggling an optional table role (such as `patch-rows`'s
     /// existing table mode, `group-matches`'s optional `nodes` table, or
@@ -486,6 +491,7 @@ impl OperationHost {
             by_example_in_grid: None,
             by_example_answers: 0,
             by_example_began_over: None,
+            kept_input_schemas: BTreeMap::new(),
             reads_tables: Vec::new(),
             pending_patch_keep: None,
             pending_keep: None,
@@ -1030,12 +1036,13 @@ impl MeridianApp {
         // input (such as a trained model or statistical test), populate the
         // form's column selectors and facts from the original `on` table rather
         // than the kept step's output table currently shown in front.
-        let (target_table, input_columns, input_facts) = match corrects
-            .as_ref()
-            .and_then(|step| step.operation.as_ref())
-            .and_then(|request| request.on.as_deref())
-        {
-            Some(on_table) => {
+        let (target_table, input_columns, input_facts) = match corrects.as_ref().and_then(|step| {
+            step.operation
+                .as_ref()
+                .and_then(|request| request.on.as_deref())
+                .map(|on_table| (step.name.as_str(), on_table))
+        }) {
+            Some((kept_name, on_table)) => {
                 if let Some(source) = self
                     .protocol
                     .doc
@@ -1046,6 +1053,32 @@ impl MeridianApp {
                     let cols: Vec<String> =
                         source.columns.iter().map(|c| c.column.clone()).collect();
                     (on_table.to_string(), cols, source.columns.clone())
+                } else if self
+                    .protocol
+                    .doc
+                    .model
+                    .table_label()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(on_table))
+                    && !self.protocol.doc.model.columns().is_empty()
+                {
+                    let facts = self.protocol.doc.model.columns().to_vec();
+                    let cols: Vec<String> = facts.iter().map(|c| c.column.clone()).collect();
+                    (on_table.to_string(), cols, facts)
+                } else if let Some(facts) = self
+                    .peek_column_profile(on_table)
+                    .filter(|facts| !facts.is_empty())
+                {
+                    let cols: Vec<String> = facts.iter().map(|c| c.column.clone()).collect();
+                    (on_table.to_string(), cols, facts.to_vec())
+                } else if let Some((_, cols, facts)) = self
+                    .operation
+                    .kept_input_schemas
+                    .get(&kept_name.to_lowercase())
+                    .filter(|(stored_on, cols, _)| {
+                        stored_on.eq_ignore_ascii_case(on_table) && !cols.is_empty()
+                    })
+                {
+                    (on_table.to_string(), cols.clone(), facts.clone())
                 } else if let Some(cols) = cx
                     .tables
                     .iter()
@@ -1881,6 +1914,8 @@ impl MeridianApp {
             });
         let join_config = self.active_join_draft_commit_config(&answer.name);
         let destination = making.chosen_destination();
+        let kept_name = answer.name.clone();
+        let kept_on = answer.request.on.clone();
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
         if !self.keep_draft_with_extras(
@@ -1896,6 +1931,18 @@ impl MeridianApp {
             },
         ) {
             return false;
+        }
+        if let Some(on_table) = kept_on {
+            if !making.with.columns.is_empty() {
+                self.operation.kept_input_schemas.insert(
+                    kept_name.to_lowercase(),
+                    (
+                        on_table,
+                        making.with.columns.clone(),
+                        making.with.facts.clone(),
+                    ),
+                );
+            }
         }
         self.drop_making(ctx);
         true
@@ -2272,14 +2319,20 @@ impl MeridianApp {
         };
         if want_tables != self.operation.reads_tables {
             if let Some(source) = self.typed_source(making.corrects.as_deref()) {
-                let copies_ready = self.ensure_model_grid_copies(&want_tables);
-                let source = if copies_ready {
-                    self.typed_source(making.corrects.as_deref())
-                        .unwrap_or(source)
-                } else {
-                    source
+                let model_ready = self.ensure_model_grid_copies(&want_tables);
+                let op_status = self.ensure_operator_table_copies_status(&want_tables);
+                let copies_ready = match op_status {
+                    ModelCopiesStatus::Ready => model_ready,
+                    ModelCopiesStatus::Waiting => false,
+                    ModelCopiesStatus::Failed(err) => {
+                        self.say_operation(ctx, err);
+                        model_ready
+                    }
                 };
                 if copies_ready {
+                    let source = self
+                        .typed_source(making.corrects.as_deref())
+                        .unwrap_or(source);
                     let wake = ctx.clone();
                     self.operation.reads = Some(DraftReads::start_behind(
                         source,
@@ -2396,6 +2449,18 @@ impl MeridianApp {
                             ..Default::default()
                         },
                     ) {
+                        if let Some(on_table) = request.on.clone() {
+                            if !making.with.columns.is_empty() {
+                                self.operation.kept_input_schemas.insert(
+                                    name.to_lowercase(),
+                                    (
+                                        on_table,
+                                        making.with.columns.clone(),
+                                        making.with.facts.clone(),
+                                    ),
+                                );
+                            }
+                        }
                         // An operation with a form opens its kept step in it, to refine
                         // it in place: a dedupe's key and order. Not when a Cmd+S waited on
                         // it, which records the step now, as a Cmd+S over the open form
@@ -2685,12 +2750,7 @@ impl MeridianApp {
     /// to is read from its grid copy. The grid's own table is loaded already,
     /// and is read as the loaded table and the steps after it are.
     fn pick_tables(&self, cx: &OperationContext) -> Vec<crate::spine_pick::Listed> {
-        let mut of_model = self.model_file_roots();
-        for (table, copy) in self.current_operator_table_file_roots() {
-            if !of_model.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
-                of_model.push((table, copy));
-            }
-        }
+        let of_model = self.model_file_roots();
         cx.tables
             .iter()
             .map(|(table, columns)| {
@@ -2751,6 +2811,71 @@ impl MeridianApp {
         db_mtime.is_none_or(|db_time| copy_mtime >= db_time)
     }
 
+    /// All operator-produced tables in the open single-file Protocol paired
+    /// with their `.grid/<table>.parquet` snapshot paths.
+    fn operator_table_file_roots(&self) -> Vec<(String, std::path::PathBuf)> {
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            return Vec::new();
+        }
+        let Some(source) = self.protocol.doc.model.source() else {
+            return Vec::new();
+        };
+        self.operator_table_names()
+            .into_iter()
+            .map(|table| {
+                let path = Self::operator_table_snapshot_path(&source.dir, &table);
+                (table, path)
+            })
+            .collect()
+    }
+
+    /// Operator-produced tables reachable transitively through upstream step
+    /// reads starting from `tables` (case-insensitive).
+    fn transitive_operator_tables_for(&self, tables: &[String]) -> Vec<String> {
+        let operator_tables = self.operator_table_names();
+        if operator_tables.is_empty() || tables.is_empty() {
+            return Vec::new();
+        }
+        let steps = self
+            .protocol
+            .doc
+            .model
+            .generated()
+            .map(|g| g.steps.as_slice())
+            .unwrap_or(&[]);
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        for table in tables {
+            if visited.insert(table.to_lowercase()) {
+                queue.push_back(table.clone());
+            }
+        }
+        let mut needed: Vec<String> = Vec::new();
+        while let Some(table) = queue.pop_front() {
+            if let Some(op_name) = operator_tables
+                .iter()
+                .find(|op| op.eq_ignore_ascii_case(&table))
+            {
+                if !needed.iter().any(|n| n.eq_ignore_ascii_case(op_name)) {
+                    needed.push(op_name.clone());
+                }
+            }
+            for step in steps {
+                let produces = crate::generated::step_produced_table(step);
+                if step.name.eq_ignore_ascii_case(&table)
+                    || produces.is_some_and(|p| p.eq_ignore_ascii_case(&table))
+                {
+                    for read in &step.reads {
+                        if visited.insert(read.to_lowercase()) {
+                            queue.push_back(read.clone());
+                        }
+                    }
+                }
+            }
+        }
+        needed
+    }
+
     /// Guarded Parquet snapshots of materialised operator-produced tables in
     /// the open single-file Protocol that are current with the Protocol's
     /// database, handed to [`TypedSource::file_roots`] so previews (such as
@@ -2790,9 +2915,9 @@ impl MeridianApp {
         }
     }
 
-    /// Ensure any operator-produced table in `tables` has a current Parquet
-    /// snapshot in `.grid/` read from the Protocol's DuckDB database. Returns
-    /// an actionable Run message if the operator table has not been
+    /// Ensure any operator-produced table reachable from `tables` has a current
+    /// Parquet snapshot in `.grid/` read from the Protocol's DuckDB database.
+    /// Returns an actionable Run message if an operator table has not been
     /// materialised yet.
     fn ensure_operator_table_copies(&self, tables: &[String]) -> Result<(), String> {
         if self.restricted.is_some() || self.held_untrusted().is_some() {
@@ -2802,12 +2927,7 @@ impl MeridianApp {
             return Ok(());
         };
         let dir = &source.dir;
-        let operator_tables = self.operator_table_names();
-        let needed: Vec<String> = tables
-            .iter()
-            .filter(|t| operator_tables.iter().any(|op| op.eq_ignore_ascii_case(t)))
-            .cloned()
-            .collect();
+        let needed = self.transitive_operator_tables_for(tables);
         if needed.is_empty() {
             return Ok(());
         }
@@ -2844,6 +2964,109 @@ impl MeridianApp {
             })?;
         }
         Ok(())
+    }
+
+    /// Refresh snapshots for operator-produced tables reachable from `tables`
+    /// with the same run-in-progress deferral and [`COPY_AGAIN_AFTER`] retry
+    /// cooldown as [`Self::ensure_model_grid_copies_status`].
+    fn ensure_operator_table_copies_status(&self, tables: &[String]) -> ModelCopiesStatus {
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            return ModelCopiesStatus::Ready;
+        }
+        let Some(source) = self.protocol.doc.model.source() else {
+            return ModelCopiesStatus::Ready;
+        };
+        let needed = self.transitive_operator_tables_for(tables);
+        if needed.is_empty() {
+            return ModelCopiesStatus::Ready;
+        }
+        let dir = &source.dir;
+        let running = self.runs_folder(dir);
+        let db_path = arc::spec::protocol_db_path(dir).ok();
+        let db_mtime = db_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        let mut waiting_for_copy = false;
+        let mut first_error: Option<String> = None;
+        for table in needed {
+            let path = Self::operator_table_snapshot_path(dir, &table);
+            if Self::operator_table_snapshot_is_current(dir, &table, db_mtime) {
+                continue;
+            }
+            if running {
+                self.operation
+                    .copy_due
+                    .set(Some(std::time::Instant::now() + COPY_AGAIN_AFTER));
+                waiting_for_copy = true;
+                continue;
+            }
+            let mut tried = self.operation.copies_tried.borrow_mut();
+            let waiting = tried
+                .get(&path)
+                .map(|(at, err)| (*at + COPY_AGAIN_AFTER, err.clone()))
+                .filter(|(due, _)| *due > std::time::Instant::now());
+            if let Some((due, last_err)) = waiting {
+                self.operation.copy_due.set(Some(due));
+                if let Some(err) = last_err {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                } else {
+                    waiting_for_copy = true;
+                }
+                continue;
+            }
+            let now = std::time::Instant::now();
+            tried.insert(path.clone(), (now, None));
+            drop(tried);
+            let Some(ref db_path) = db_path.as_ref().filter(|p| p.is_file()) else {
+                let err =
+                    format!("Run the Protocol first so {table} is built before previewing it.");
+                self.operation
+                    .copies_tried
+                    .borrow_mut()
+                    .insert(path, (now, Some(err.clone())));
+                self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+                continue;
+            };
+            let gate = brightfield_engine::ProtocolDbGate::for_db(db_path);
+            let _attach = gate.lock_attach();
+            if gate.is_run_active() {
+                self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
+                waiting_for_copy = true;
+                continue;
+            }
+            let Some(_lock) = crate::own_files::try_protocol_database_lock(dir) else {
+                self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
+                waiting_for_copy = true;
+                continue;
+            };
+            let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+            let sql = format!("SELECT * FROM {quoted}");
+            if crate::model_inspector::snapshot(dir, &table, &sql).is_err() {
+                let err =
+                    format!("Run the Protocol first so {table} is built before previewing it.");
+                self.operation
+                    .copies_tried
+                    .borrow_mut()
+                    .insert(path, (now, Some(err.clone())));
+                self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+        if let Some(err) = first_error {
+            ModelCopiesStatus::Failed(err)
+        } else if waiting_for_copy {
+            ModelCopiesStatus::Waiting
+        } else {
+            ModelCopiesStatus::Ready
+        }
     }
 
     /// **The model's tables a preview over the grid's table can read**, each
@@ -2922,61 +3145,41 @@ impl MeridianApp {
         steps: &[crate::generated::GeneratedStep],
         chain: Vec<(String, brightfield_engine::PreviewOp)>,
     ) -> Vec<(String, brightfield_engine::PreviewOp)> {
-        let roots = self.model_file_roots();
+        let model_roots = self.model_file_roots();
+        let op_roots = self.operator_table_file_roots();
+        let mut roots = model_roots.clone();
+        for (table, path) in &op_roots {
+            if !roots.iter().any(|(t, _)| t.eq_ignore_ascii_case(table)) {
+                roots.push((table.clone(), path.clone()));
+            }
+        }
         if roots.is_empty() {
             return chain;
         }
         let chain = crate::generated::with_file_roots(root_table, steps, chain, &[], &roots);
-        let Some(protocol) = self.model_protocol_beside_the_grid() else {
-            return chain;
-        };
-        let running = self.model_database_is_being_run();
-        let mut database: Option<Option<std::time::SystemTime>> = None;
+        let mut needed_model = Vec::new();
+        let mut needed_op = Vec::new();
         for (table, op) in &chain {
             let brightfield_engine::PreviewOp::ReadFile { path, .. } = op else {
                 continue;
             };
-            let ours = roots
+            if model_roots
                 .iter()
-                .any(|(name, copy)| name == table && copy == path);
-            if !ours {
-                continue;
+                .any(|(name, copy)| name == table && copy == path)
+            {
+                needed_model.push(table.clone());
+            } else if op_roots
+                .iter()
+                .any(|(name, copy)| name == table && copy == path)
+            {
+                needed_op.push(table.clone());
             }
-            // Read once for the chain, and not at all for a chain that reads no model table.
-            let database =
-                *database.get_or_insert_with(|| crate::own_files::database_changed(protocol));
-            if crate::own_files::grid_copy_is_current(protocol, table, database) {
-                continue;
-            }
-            // The copy waits for a run under way to end, and a frame is asked for to
-            // look again: until then the preview reads the copy the folder has.
-            if running {
-                self.operation
-                    .copy_due
-                    .set(Some(std::time::Instant::now() + COPY_AGAIN_AFTER));
-                continue;
-            }
-            let mut tried = self.operation.copies_tried.borrow_mut();
-            let waiting = tried
-                .get(path)
-                .map(|(at, _)| *at + COPY_AGAIN_AFTER)
-                .filter(|due| *due > std::time::Instant::now());
-            if let Some(due) = waiting {
-                self.operation.copy_due.set(Some(due));
-                continue;
-            }
-            let now = std::time::Instant::now();
-            tried.insert(path.clone(), (now, None));
-            drop(tried);
-            // A refusal leaves the copy as it was, and the preview says what it finds
-            // until the copy is tried again.
-            if let Err(err) = crate::own_files::grid_copy(protocol, table) {
-                self.operation
-                    .copies_tried
-                    .borrow_mut()
-                    .insert(path.clone(), (now, Some(err)));
-                self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
-            }
+        }
+        if !needed_model.is_empty() {
+            let _ = self.ensure_model_grid_copies_status(&needed_model);
+        }
+        if !needed_op.is_empty() {
+            let _ = self.ensure_operator_table_copies_status(&needed_op);
         }
         chain
     }
@@ -2988,9 +3191,9 @@ impl MeridianApp {
         self.operation.copy_due.set(None);
     }
 
-    /// Ensure the model tables read by `table`'s preview chain have current grid copies before a
-    /// preview-backed read (such as the inspector's column profile) runs against
-    /// [`Self::typed_source`].
+    /// Ensure the model and operator tables read by `table`'s preview chain
+    /// have current grid copies before a preview-backed read (such as the
+    /// inspector's column profile) runs against [`Self::typed_source`].
     pub(super) fn ensure_model_copies_for_table(&self, table: &str) -> ModelCopiesStatus {
         let model = &self.protocol.doc.model;
         let Some(generated) = model.generated() else {
@@ -3005,7 +3208,14 @@ impl MeridianApp {
         let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
             return ModelCopiesStatus::Ready;
         };
-        let roots = self.model_file_roots();
+        let model_roots = self.model_file_roots();
+        let op_roots = self.operator_table_file_roots();
+        let mut roots = model_roots.clone();
+        for (t, path) in &op_roots {
+            if !roots.iter().any(|(name, _)| name.eq_ignore_ascii_case(t)) {
+                roots.push((t.clone(), path.clone()));
+            }
+        }
         if roots.is_empty() {
             return ModelCopiesStatus::Ready;
         }
@@ -3016,22 +3226,43 @@ impl MeridianApp {
             &[],
             &roots,
         );
-        let needed: Vec<String> = with_roots
-            .iter()
-            .filter_map(|(name, op)| {
-                let brightfield_engine::PreviewOp::ReadFile { path, .. } = op else {
-                    return None;
-                };
-                roots
-                    .iter()
-                    .any(|(root_name, copy)| root_name == name && copy == path)
-                    .then(|| name.clone())
-            })
-            .collect();
-        if needed.is_empty() {
-            return ModelCopiesStatus::Ready;
+        let mut needed_model = Vec::new();
+        let mut needed_op = Vec::new();
+        for (name, op) in &with_roots {
+            let brightfield_engine::PreviewOp::ReadFile { path, .. } = op else {
+                continue;
+            };
+            if model_roots
+                .iter()
+                .any(|(root_name, copy)| root_name == name && copy == path)
+            {
+                needed_model.push(name.clone());
+            } else if op_roots
+                .iter()
+                .any(|(root_name, copy)| root_name == name && copy == path)
+            {
+                needed_op.push(name.clone());
+            }
         }
-        self.ensure_model_grid_copies_status(&needed)
+        let model_status = if needed_model.is_empty() {
+            ModelCopiesStatus::Ready
+        } else {
+            self.ensure_model_grid_copies_status(&needed_model)
+        };
+        let op_status = if needed_op.is_empty() {
+            ModelCopiesStatus::Ready
+        } else {
+            self.ensure_operator_table_copies_status(&needed_op)
+        };
+        match (model_status, op_status) {
+            (ModelCopiesStatus::Failed(err), _) | (_, ModelCopiesStatus::Failed(err)) => {
+                ModelCopiesStatus::Failed(err)
+            }
+            (ModelCopiesStatus::Waiting, _) | (_, ModelCopiesStatus::Waiting) => {
+                ModelCopiesStatus::Waiting
+            }
+            (ModelCopiesStatus::Ready, ModelCopiesStatus::Ready) => ModelCopiesStatus::Ready,
+        }
     }
 
     /// Ensure model tables in `tables` beside the grid have current grid
