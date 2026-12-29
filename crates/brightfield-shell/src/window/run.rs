@@ -1099,9 +1099,20 @@ impl MeridianApp {
         // Whichever document is open: the failure is the folder's.
         self.note_run_landed(&dir, finished.record.is_some());
         // Whichever of the model's tables the run was started from, the one in the grid was read
-        // before it landed.
+        // before it landed, as were any moved-to rows whose reread does not replace them below.
         if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
             model.grid_before_run = model.in_grid.is_some();
+        }
+        if self
+            .protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|source| source.dir == dir)
+        {
+            if let Some(moved) = self.moved.as_mut() {
+                moved.before_run = true;
+            }
         }
         if !self.holds_protocol(&dir, &protocol) {
             // Gone to another document: a start that was waiting on this run
