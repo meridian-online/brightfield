@@ -4976,6 +4976,50 @@ impl MeridianApp {
         ) {
             self.operation
                 .record_kept_output_schema(&answer.name, &answer.page);
+            if !making.columns.is_empty() {
+                let facts: Vec<crate::one_step::ColumnFacts> = making
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, col)| {
+                        let storage = making
+                            .column_types
+                            .get(idx)
+                            .and_then(Option::as_deref)?
+                            .trim();
+                        if storage.is_empty() {
+                            return None;
+                        }
+                        Some(crate::one_step::ColumnFacts {
+                            column: col.clone(),
+                            label: None,
+                            leaf: storage.to_string(),
+                            storage: storage.to_string(),
+                            tile: None,
+                            because: String::new(),
+                            paired: None,
+                            coordinate: false,
+                            rows: 0,
+                            nulls: 0,
+                            invalid: 0,
+                            min: None,
+                            max: None,
+                            moments: None,
+                            distinct: 0,
+                            distinct_approximate: false,
+                            top_values: Vec::new(),
+                            temporal: None,
+                            title: None,
+                            icon: None,
+                            representation: crate::representation::Representation::default(),
+                        })
+                    })
+                    .collect();
+                self.operation.kept_input_schemas.insert(
+                    answer.name.to_lowercase(),
+                    (making.table.clone(), making.columns.clone(), facts),
+                );
+            }
             self.drop_by_example_form(ctx);
             self.say_operation(
                 ctx,

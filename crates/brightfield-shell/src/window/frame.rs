@@ -3781,7 +3781,14 @@ impl MeridianApp {
                 return None;
             }
         }
-        if self.protocol.doc.model.is_typed(&table) {
+        if self.protocol.doc.model.is_typed(&table)
+            || self
+                .protocol
+                .doc
+                .model
+                .inspected_step(self.canvas_holds.node())
+                .is_some_and(|step| self.protocol.doc.model.is_typed(step))
+        {
             return None;
         }
         if self.restricted.is_some() || self.held_untrusted().is_some() {
