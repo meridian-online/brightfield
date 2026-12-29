@@ -47,7 +47,7 @@ pub struct SavedDatabase {
 /// (`a_database_that_does_not_allow_writing_is_attached_read_only` in
 /// `tests/databases.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ProtocolDatabaseUse {
+pub(crate) struct ProtocolDatabaseUse {
     database_id: String,
     address: Address,
 }
@@ -215,7 +215,14 @@ impl SavedDatabases {
         let Some(ref path) = self.path else {
             return Ok(());
         };
-        let _lock = lock_databases_file(path)?;
+        let _lock = match lock_databases_file(path) {
+            Ok(lock) => lock,
+            Err(err) => {
+                self.degraded = true;
+                self.revision = self.revision.wrapping_add(1);
+                return Err(err);
+            }
+        };
         match read_index_from_path(path) {
             Ok(fresh) => {
                 if fresh != self.index || self.degraded {
@@ -234,7 +241,8 @@ impl SavedDatabases {
     }
 
     /// Acquire the cross-process lock, reload the latest on-disk index, apply
-    /// `mutate`, and save atomically, rolling back `self.index` if saving fails.
+    /// `mutate`, and save atomically when the index changed, rolling back
+    /// `self.index` if saving fails.
     fn mutate_locked<T>(
         &mut self,
         mutate: impl FnOnce(&mut DatabasesIndex) -> Result<T, String>,
@@ -248,20 +256,25 @@ impl SavedDatabases {
                     return Err(err);
                 }
             };
-            self.revision = self.revision.wrapping_add(1);
+            if self.index != prev {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return Ok(val);
         };
         let _lock = lock_databases_file(path)?;
         let disk_index = read_index_from_path(path)?;
         let prev = self.index.clone();
-        self.index = disk_index;
-        let val = match mutate(&mut self.index) {
-            Ok(v) => v,
-            Err(err) => {
-                self.index = prev;
-                return Err(err);
+        let mut next = disk_index.clone();
+        let val = mutate(&mut next)?;
+        if next == disk_index {
+            if self.index != disk_index || self.degraded {
+                self.index = disk_index;
+                self.degraded = false;
+                self.revision = self.revision.wrapping_add(1);
             }
-        };
+            return Ok(val);
+        }
+        self.index = next;
         if let Err(err) = self.save() {
             self.index = prev;
             return Err(err);
@@ -296,9 +309,14 @@ impl SavedDatabases {
         &self.index.entries
     }
 
-    /// Look up one saved database by its opaque `id`.
+    /// Look up one saved database by its opaque `id` (returns `None` while
+    /// `databases.json` is degraded so stale in-memory entries cannot authorise
+    /// grants).
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&SavedDatabase> {
+        if self.degraded {
+            return None;
+        }
         self.index.entries.iter().find(|d| d.id == id)
     }
 
@@ -635,7 +653,6 @@ impl SavedDatabases {
             }
             return Err(err);
         }
-        self.repoint_failed_dirs.remove(&canon_dir);
 
         Ok(conn_name)
     }
@@ -671,9 +688,51 @@ impl SavedDatabases {
                     },
                 );
             Ok(())
-        })?;
-        self.repoint_failed_dirs.remove(&canon_dir);
-        Ok(())
+        })
+    }
+
+    /// Snapshot the recorded link for `(dir, connection)` (if any) so multi-step
+    /// callers can roll back `databases.json` if a later step fails.
+    pub(crate) fn protocol_use_entry(
+        &self,
+        dir: &Path,
+        connection: &str,
+    ) -> Option<ProtocolDatabaseUse> {
+        self.protocol_uses_for(dir)?.get(connection).cloned()
+    }
+
+    /// Restore prior link entries for `dir` after a failed multi-step update.
+    pub(crate) fn restore_protocol_uses(
+        &mut self,
+        dir: &Path,
+        previous: &BTreeMap<String, Option<ProtocolDatabaseUse>>,
+    ) {
+        if previous.is_empty() {
+            return;
+        }
+        let canon_dir = canonical_protocol_key(dir);
+        let _ = self.mutate_locked(|index| {
+            for (conn_name, prev_use) in previous {
+                match prev_use {
+                    Some(use_rec) => {
+                        index
+                            .protocol_uses
+                            .entry(canon_dir.clone())
+                            .or_default()
+                            .insert(conn_name.clone(), use_rec.clone());
+                    }
+                    None => {
+                        if let Some(conns) = index.protocol_uses.get_mut(&canon_dir) {
+                            conns.remove(conn_name);
+                            if conns.is_empty() {
+                                index.protocol_uses.remove(&canon_dir);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
     }
 
     /// Relocate Protocol database links when a staged or moved Protocol folder
@@ -688,13 +747,18 @@ impl SavedDatabases {
         from_dirs: &[&Path],
         to_dir: &Path,
     ) -> Result<bool, String> {
+        if let Some(ref path) = self.path {
+            if !path.exists() && self.index.protocol_uses.is_empty() {
+                return Ok(false);
+            }
+        }
         let to_key = canonical_protocol_key(to_dir);
         let from_candidates: Vec<PathBuf> = from_dirs
             .iter()
             .flat_map(|&dir| [canonical_protocol_key(dir), dir.to_path_buf()])
             .filter(|cand| *cand != to_key)
             .collect();
-        self.mutate_locked(|index| {
+        let moved_any = self.mutate_locked(|index| {
             let mut keys_to_move: Vec<PathBuf> = Vec::new();
             for candidate in &from_candidates {
                 if index.protocol_uses.contains_key(candidate) && !keys_to_move.contains(candidate)
@@ -717,7 +781,11 @@ impl SavedDatabases {
                 .or_default()
                 .extend(moved);
             Ok(true)
-        })
+        })?;
+        if moved_any {
+            self.repoint_failed_dirs.remove(&to_key);
+        }
+        Ok(moved_any)
     }
 
     /// The saved database behind a Protocol's connection, with a password or
@@ -736,24 +804,32 @@ impl SavedDatabases {
     /// - the connection's address in `arcform.yaml` changed from the address
     ///   it was linked at (or differs from the saved database's current address).
     ///
-    /// If `databases.json` is degraded or moving this Protocol failed to
-    /// persist its links, connections in `manifest` are attached read-only
-    /// (`corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only`,
-    /// `security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules`).
+    /// If `databases.json` is degraded, connections in `manifest` are attached
+    /// read-only
+    /// (`corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only`).
+    /// If moving this Protocol failed to persist its links, unlinked connections
+    /// in `manifest` remain read-only while explicitly re-linked connections are
+    /// evaluated against their saved database
+    /// (`security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules`).
     /// Otherwise a hand-written connection with no saved database behind it is
     /// left to `arcform.yaml`'s own `read_only:` rule.
     #[must_use]
     pub fn read_only_connections_for_run(&self, dir: &Path, manifest: &Manifest) -> Vec<String> {
-        let canon = canonical_protocol_key(dir);
-        if self.degraded || self.repoint_failed_dirs.contains(&canon) {
+        if self.degraded {
             return manifest.connections.keys().cloned().collect();
         }
-        let Some(uses) = self.protocol_uses_for(dir) else {
+        let canon = canonical_protocol_key(dir);
+        let repoint_failed = self.repoint_failed_dirs.contains(&canon);
+        let uses = self.protocol_uses_for(dir);
+        if !repoint_failed && uses.is_none() {
             return Vec::new();
-        };
+        }
         let mut out = Vec::new();
         for (conn_name, conn) in &manifest.connections {
-            let Some(use_rec) = uses.get(conn_name) else {
+            let Some(use_rec) = uses.and_then(|map| map.get(conn_name)) else {
+                if repoint_failed {
+                    out.push(conn_name.clone());
+                }
                 continue;
             };
             let now = Address::of(conn);

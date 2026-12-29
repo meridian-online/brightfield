@@ -560,8 +560,9 @@ pub struct Grant {
     pub connection: String,
     /// Normalised address the password was granted for.
     pub address: Address,
-    /// Additional non-connection readers (steps, hooks, notify, other
-    /// connections) explicitly allowed by name to read this variable.
+    /// Additional non-connection readers (steps, hooks, notify) explicitly
+    /// allowed by name to read this variable. Another connection cannot be
+    /// allowed by name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub allowed_steps: BTreeSet<String>,
 }
@@ -600,6 +601,11 @@ impl Withheld {
                     )
                 }
             }
+            Self::AlsoReadBy { reader } if reader.starts_with("connections.") => format!(
+                "Also read by {reader}. A saved database password cannot be shared with another \
+                 connection; give {reader} its own variable or saved database, or enter a value \
+                 for this run."
+            ),
             Self::AlsoReadBy { reader } => format!(
                 "Also read by {reader}. Allow {reader} to use this password, or choose another credential."
             ),
@@ -675,6 +681,9 @@ pub fn withheld(
         return None;
     };
 
+    if databases.is_degraded() {
+        return Some(Withheld::NoGrant);
+    }
     let Some(conn) = manifest.connections.get(&grant.connection) else {
         return Some(Withheld::NoGrant);
     };

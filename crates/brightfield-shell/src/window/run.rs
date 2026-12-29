@@ -480,10 +480,9 @@ impl MeridianApp {
         self.reference_joins.drain_dir(&dir);
         // Refresh saved databases from disk under lock so another Brightfield
         // process turning off `allow_writing` takes effect immediately; fail
-        // closed if the refreshed index cannot be read.
-        if let Err(err) = self.saved_databases.refresh() {
-            self.saved_databases_load_error = Some(err);
-        }
+        // closed if the refreshed index cannot be read, and clear a transient
+        // load error once the file reads cleanly again.
+        self.refresh_saved_databases();
         // Snapshot `arcform.yaml` bytes once, parse the manifest from those exact
         // bytes, and pass them to `Run` so the worker rejects the run if the file
         // changes while waiting on the cross-process run lock or DuckDB reads.

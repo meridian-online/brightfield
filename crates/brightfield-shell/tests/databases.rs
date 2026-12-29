@@ -3314,13 +3314,111 @@ steps:
         untrusted_yaml
     );
 
-    // 11. Failed repoint marks the moved Protocol read-only for every connection in it.
+    // 11. Failed repoint marks the moved Protocol read-only per unlinked connection: re-linking
+    // one connection leaves a second unlinked connection read-only.
+    let two_conn_proto = root.join("two_conn_moved");
+    write_protocol(
+        &two_conn_proto,
+        &format!(
+            "name: two_conn\nengine: duckdb\ndb: local.duckdb\nconnections:\n  pg_db:\n    type: postgres\n    host: pg.example.com\n    port: 5432\n    database: app\n    read_only: false\n    options:\n      sslmode: require\n  sq_db:\n    type: sqlite\n    path: {}\n    read_only: false\nsteps:\n  - name: s\n    sql: models/s.sql\n",
+            sq_path.display()
+        ),
+        &[("models/s.sql", "SELECT 1;\n")],
+    );
     let mut moved_dbs = SavedDatabases::in_memory();
-    moved_dbs.mark_repoint_failed(&toctou_proto);
-    let toctou_manifest = Manifest::load(&toctou_proto).unwrap();
+    let pg_rw = moved_dbs
+        .add(
+            "PG RW",
+            Connection {
+                r#type: ConnectionType::Postgres,
+                host: Some("pg.example.com".to_string()),
+                port: Some(5432),
+                database: Some("app".to_string()),
+                schema: None,
+                path: None,
+                read_only: None,
+                options: BTreeMap::from([("sslmode".to_string(), "require".to_string())]),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            true,
+        )
+        .unwrap();
+    moved_dbs.mark_repoint_failed(&two_conn_proto);
+    moved_dbs
+        .record_protocol_use(
+            &two_conn_proto,
+            "pg_db",
+            &pg_rw.id,
+            Address::of(&pg_rw.connection),
+        )
+        .unwrap();
+    let two_manifest = Manifest::load(&two_conn_proto).unwrap();
     assert_eq!(
-        moved_dbs.read_only_connections_for_run(&toctou_proto, &toctou_manifest),
-        vec!["shop_db".to_string()],
-        "moved Protocol with failed repoint must force all connections read-only"
+        moved_dbs.read_only_connections_for_run(&two_conn_proto, &two_manifest),
+        vec!["sq_db".to_string()],
+        "re-linking pg_db after a failed repoint must keep unlinked sq_db read-only"
+    );
+
+    // 12. Secondary connection Withheld::AlsoReadBy description does not tell the explorer to
+    // allow the secondary connection by name.
+    let sec_desc = Withheld::AlsoReadBy {
+        reader: "connections.other_db".to_string(),
+    }
+    .description();
+    assert!(
+        !sec_desc.contains("Allow connections.other_db"),
+        "secondary connection description must not suggest Allow: {sec_desc}"
+    );
+
+    // 13. Corrupting `databases.json` after a clean load makes `refresh()` fail closed so
+    // `withheld()` returns `NoGrant` and `resolve_bound_secrets_for_run` reads zero Keychain
+    // items; repairing `databases.json` and calling `open_credentials` clears the transient error.
+    let rt_cfg = root.join("rt_degrade_cfg");
+    let rt_proto = root.join("rt_degrade_proto");
+    let (rt_store, rt_vault, mut rt_dbs, _rt_saved, _) =
+        saved_postgres_in_protocol(&rt_cfg, &rt_proto, "rt-degrade-pw");
+    let rt_db_file = rt_cfg.join(DATABASES_FILE);
+    let rt_good_bytes = std::fs::read(&rt_db_file).unwrap();
+    std::fs::write(&rt_db_file, "{corrupt json").unwrap();
+    assert!(rt_dbs.refresh().is_err());
+    assert!(rt_dbs.is_degraded());
+    let rt_manifest = Manifest::load(&rt_proto).unwrap();
+    let rt_binding = &rt_vault.bindings_for_protocol(&rt_proto).unwrap()["SHOP_DB_PASSWORD"];
+    assert_eq!(
+        withheld(rt_binding, &rt_manifest, "SHOP_DB_PASSWORD", &rt_dbs),
+        Some(Withheld::NoGrant),
+        "runtime refresh failure must withhold already-granted database passwords"
+    );
+    rt_store.reset_get_count();
+    assert!(rt_vault
+        .resolve_bound_secrets_for_run(&rt_proto, &rt_manifest, &rt_dbs)
+        .unwrap()
+        .is_empty());
+    assert_eq!(rt_store.get_count(), 0);
+
+    // Repairing `databases.json` and refreshing via `open_credentials` clears the transient error.
+    let mut rt_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .with_credentials_vault(rt_vault)
+            .with_saved_databases(rt_dbs);
+    rt_app.open_credentials(&ctx);
+    assert!(rt_app.saved_databases().is_degraded());
+    std::fs::write(&rt_db_file, &rt_good_bytes).unwrap();
+    rt_app.open_credentials(&ctx);
+    assert!(
+        !rt_app.saved_databases().is_degraded(),
+        "repairing databases.json and refreshing must clear degraded state"
+    );
+
+    // 14. Calling `repoint_protocol_uses` when no databases.json exists does not create one.
+    let empty_cfg = root.join("noop_repoint_cfg");
+    let mut empty_dbs = SavedDatabases::load(&empty_cfg).unwrap();
+    assert!(!empty_dbs
+        .repoint_protocol_uses(&[&root.join("a")], &root.join("b"))
+        .unwrap());
+    assert!(
+        !empty_cfg.join(DATABASES_FILE).exists(),
+        "no-op repoint_protocol_uses must not create databases.json"
     );
 }

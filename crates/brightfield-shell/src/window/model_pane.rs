@@ -2152,9 +2152,7 @@ impl MeridianApp {
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
         self.cancel_model_run_secrets();
-        if let Err(err) = self.saved_databases.refresh() {
-            self.saved_databases_load_error = Some(err);
-        }
+        self.refresh_saved_databases();
         let loaded_manifest = arc::spec::Manifest::load(&dir).ok();
         let read_only = loaded_manifest
             .as_ref()

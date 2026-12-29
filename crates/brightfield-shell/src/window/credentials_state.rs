@@ -383,12 +383,26 @@ impl MeridianApp {
         })
     }
 
+    /// Refresh `databases.json` from disk under lock, recording any error in
+    /// `saved_databases_load_error` and clearing a transient error once a
+    /// previously loaded store reads cleanly again.
+    pub(super) fn refresh_saved_databases(&mut self) {
+        match self.saved_databases.refresh() {
+            Ok(()) => {
+                if !self.saved_databases.is_degraded() {
+                    self.saved_databases_load_error = None;
+                }
+            }
+            Err(err) => {
+                self.saved_databases_load_error = Some(err);
+            }
+        }
+    }
+
     /// Open the Credentials sheet modal, populating **This Protocol** from the currently held
     /// Protocol (if any) without reading Keychain values.
     pub fn open_credentials(&mut self, ctx: &egui::Context) {
-        if let Err(err) = self.saved_databases.refresh() {
-            self.saved_databases_load_error = Some(err);
-        }
+        self.refresh_saved_databases();
         let editable_dir = self.database_target_protocol_dir();
         let protocol = self.held_protocol_dir().map(|dir| {
             let editable = editable_dir.as_deref() == Some(dir.as_path());
