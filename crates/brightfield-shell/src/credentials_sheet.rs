@@ -360,6 +360,14 @@ pub enum CredentialsAction {
         protocol_dir: PathBuf,
         env_var: String,
     },
+    /// Open the Add database form modal.
+    OpenAddDatabase,
+    /// Open the Edit database form modal for saved database `id`.
+    EditDatabase { id: String },
+    /// Remove saved database `id` from `databases.json`.
+    DeleteDatabase { id: String },
+    /// Toggle `allow_writing` on saved database `id`.
+    SetDatabaseAllowWriting { id: String, allow_writing: bool },
 }
 
 impl fmt::Debug for CredentialsAction {
@@ -429,6 +437,16 @@ impl fmt::Debug for CredentialsAction {
                 .debug_struct("UnbindProtocolVar")
                 .field("protocol_dir", protocol_dir)
                 .field("env_var", env_var)
+                .finish(),
+            Self::OpenAddDatabase => f.write_str("OpenAddDatabase"),
+            Self::EditDatabase { id } => f.debug_struct("EditDatabase").field("id", id).finish(),
+            Self::DeleteDatabase { id } => {
+                f.debug_struct("DeleteDatabase").field("id", id).finish()
+            }
+            Self::SetDatabaseAllowWriting { id, allow_writing } => f
+                .debug_struct("SetDatabaseAllowWriting")
+                .field("id", id)
+                .field("allow_writing", allow_writing)
                 .finish(),
         }
     }
@@ -702,6 +720,25 @@ pub fn body(
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
 ) -> Option<CredentialsAction> {
+    body_with_databases(
+        ui,
+        sheet,
+        vault,
+        &crate::databases::SavedDatabases::in_memory(),
+        None,
+    )
+}
+
+/// Draw the Credentials sheet body with access to `databases` and any startup
+/// `databases_load_error`.
+#[must_use]
+pub fn body_with_databases(
+    ui: &mut egui::Ui,
+    sheet: &mut CredentialsSheet,
+    vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
+) -> Option<CredentialsAction> {
     let t = ui.tokens();
     let sem = semantic(ui.visuals().dark_mode);
     let secondary = chrome::colour(sem.text.secondary);
@@ -790,6 +827,11 @@ pub fn body(
                 ui.separator();
                 ui.add_space(t.section_gap);
             }
+
+            draw_saved_databases_section(ui, databases, databases_load_error, &mut action);
+            ui.add_space(t.section_gap);
+            ui.separator();
+            ui.add_space(t.section_gap);
 
             draw_saved_credentials_section(ui, sheet, vault, &mut action);
             ui.add_space(t.space[2]);
@@ -882,21 +924,33 @@ fn draw_this_protocol_section(
                             });
                         }
                     }
-                    let pick_label = if row.status.is_bound() {
-                        "Change"
-                    } else {
-                        "Bind"
-                    };
-                    let mut pick_btn = Button::new(pick_label).dense();
-                    if degraded {
-                        pick_btn = pick_btn.unavailable(DEGRADED_VAULT_REASON);
-                    }
-                    if button(ui, pick_btn).clicked {
-                        if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
-                            sheet.binding_picker_for = None;
+                    let is_connection_var = row.consumers.iter().any(|c| c.kind == "connection");
+                    if !is_connection_var {
+                        let pick_label = if row.status.is_bound() {
+                            "Change"
                         } else {
-                            sheet.binding_picker_for = Some(row.env_var.clone());
+                            "Bind"
+                        };
+                        let mut pick_btn = Button::new(pick_label).dense();
+                        if degraded {
+                            pick_btn = pick_btn.unavailable(DEGRADED_VAULT_REASON);
                         }
+                        if button(ui, pick_btn).clicked {
+                            if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
+                                sheet.binding_picker_for = None;
+                            } else {
+                                sheet.binding_picker_for = Some(row.env_var.clone());
+                            }
+                        }
+                    } else if button(
+                        ui,
+                        Button::new("Add database\u{2026}")
+                            .weight(Weight::Quiet)
+                            .dense(),
+                    )
+                    .clicked
+                    {
+                        *action = Some(CredentialsAction::OpenAddDatabase);
                     }
                 });
             });
@@ -951,6 +1005,83 @@ fn draw_this_protocol_section(
                 });
             }
             ui.add_space(t.space[2]);
+        });
+    }
+}
+
+fn draw_saved_databases_section(
+    ui: &mut egui::Ui,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
+    action: &mut Option<CredentialsAction>,
+) {
+    let t = ui.tokens();
+    let sem = semantic(ui.visuals().dark_mode);
+    let secondary = chrome::colour(sem.text.secondary);
+    let degraded = databases_load_error.is_some();
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Saved databases").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut add_btn = Button::new("Add database\u{2026}").dense();
+            if degraded {
+                add_btn = add_btn.unavailable("Saved databases could not be loaded.");
+            }
+            if button(ui, add_btn).clicked && !degraded {
+                *action = Some(CredentialsAction::OpenAddDatabase);
+            }
+        });
+    });
+    ui.add_space(t.space[1]);
+
+    if let Some(err) = databases_load_error {
+        Callout::new(CalloutTone::Warning, "Saved databases could not be loaded")
+            .body(err)
+            .show(ui);
+        return;
+    }
+
+    if databases.entries().is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No saved databases yet. Add a database to keep its password in Keychain and \
+                 pin it to its address.",
+            )
+            .small()
+            .color(secondary),
+        );
+        return;
+    }
+
+    for db in databases.entries() {
+        ui.push_id(("saved-db", &db.id), |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(&db.name).strong());
+                    ui.label(
+                        egui::RichText::new(crate::secrets::Address::of(&db.connection).summary())
+                            .small()
+                            .color(secondary),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = t.control_gap;
+                    if button(ui, Button::new("Delete").weight(Weight::Quiet).dense()).clicked {
+                        *action = Some(CredentialsAction::DeleteDatabase { id: db.id.clone() });
+                    }
+                    if button(ui, Button::new("Edit").weight(Weight::Quiet).dense()).clicked {
+                        *action = Some(CredentialsAction::EditDatabase { id: db.id.clone() });
+                    }
+                    let mut allow = db.allow_writing;
+                    if ui.checkbox(&mut allow, "Allow writing").changed() {
+                        *action = Some(CredentialsAction::SetDatabaseAllowWriting {
+                            id: db.id.clone(),
+                            allow_writing: allow,
+                        });
+                    }
+                });
+            });
+            ui.add_space(t.space[1]);
         });
     }
 }

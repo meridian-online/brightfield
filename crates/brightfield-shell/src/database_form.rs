@@ -129,6 +129,10 @@ pub struct DatabaseForm {
     pub billing_project: String,
     pub warehouse: String,
     pub role: String,
+    /// Non-secret connection options preserved across paste, edit, and save
+    /// (such as stricter `sslmode: verify-full`, `ssl_mode: VERIFY_CA`,
+    /// `ssl_ca`, and `connect_timeout`).
+    pub options: BTreeMap<String, String>,
     pub user: String,
     pub password: Zeroizing<String>,
     pub password_revealed: bool,
@@ -178,6 +182,7 @@ impl DatabaseForm {
             billing_project: String::new(),
             warehouse: String::new(),
             role: String::new(),
+            options: BTreeMap::new(),
             user: String::new(),
             password: Zeroizing::new(String::new()),
             password_revealed: false,
@@ -227,9 +232,17 @@ impl DatabaseForm {
             .get("role")
             .cloned()
             .unwrap_or_default();
+        form.options = saved.connection.options.clone();
         form.require_encryption = match saved.connection.r#type {
-            ConnectionType::Postgres => saved.connection.options.contains_key("sslmode"),
-            ConnectionType::Mysql => saved.connection.options.contains_key("ssl_mode"),
+            ConnectionType::Postgres => saved.connection.options.get("sslmode").is_some_and(|v| {
+                !matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "disable" | "allow" | "prefer"
+                )
+            }),
+            ConnectionType::Mysql => saved.connection.options.get("ssl_mode").is_some_and(|v| {
+                !matches!(v.to_ascii_uppercase().as_str(), "DISABLED" | "PREFERRED")
+            }),
             _ => false,
         };
         form.encryption_touched = true;
@@ -246,6 +259,7 @@ impl DatabaseForm {
         if self.kind != kind {
             self.kind = kind;
             self.port = default_port_str(kind).to_string();
+            self.options.clear();
             self.error = None;
             self.clear_test();
         }
@@ -279,12 +293,16 @@ impl DatabaseForm {
         self.database = conn.database.clone().unwrap_or_default();
         self.schema = conn.schema.clone().unwrap_or_default();
         self.path = conn.path.clone().unwrap_or_default();
+        self.options = conn.options.clone();
+        self.encryption_touched = false;
 
         match conn.r#type {
             ConnectionType::Postgres => {
                 if let Some(ssl) = conn.options.get("sslmode") {
-                    self.require_encryption =
-                        !matches!(ssl.as_str(), "disable" | "allow" | "prefer");
+                    self.require_encryption = !matches!(
+                        ssl.to_ascii_lowercase().as_str(),
+                        "disable" | "allow" | "prefer"
+                    );
                     self.encryption_touched = true;
                 } else {
                     self.sync_encryption_default();
@@ -342,7 +360,7 @@ impl DatabaseForm {
             ));
         }
 
-        let mut options = BTreeMap::new();
+        let mut options = self.options.clone();
         let mut creds = BTreeMap::new();
         let mut host = None;
         let mut port = None;
@@ -398,7 +416,9 @@ impl DatabaseForm {
                 }
                 database = Some(proj.to_string());
                 let bp = self.billing_project.trim();
-                if !bp.is_empty() {
+                if bp.is_empty() {
+                    options.remove("billing_project");
+                } else {
                     options.insert("billing_project".to_string(), bp.to_string());
                 }
                 if !self.service_account_json.trim().is_empty() {
@@ -423,11 +443,15 @@ impl DatabaseForm {
                     schema = Some(sc.to_string());
                 }
                 let wh = self.warehouse.trim();
-                if !wh.is_empty() {
+                if wh.is_empty() {
+                    options.remove("warehouse");
+                } else {
                     options.insert("warehouse".to_string(), wh.to_string());
                 }
                 let rl = self.role.trim();
-                if !rl.is_empty() {
+                if rl.is_empty() {
+                    options.remove("role");
+                } else {
                     options.insert("role".to_string(), rl.to_string());
                 }
                 if !self.user.trim().is_empty() {
@@ -650,34 +674,67 @@ impl DatabaseForm {
         let (conn, mut creds) = self.build_connection()?;
 
         let res = if let Some(editing_id) = self.editing_id.as_deref() {
-            let cred_id = if !creds.is_empty() {
-                if let Some(existing_id) = self.existing_credential.as_deref() {
+            if let Some(existing_id) = self.existing_credential.as_deref() {
+                let prev_saved = databases
+                    .get(editing_id)
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown saved database '{editing_id}'."))?;
+                let updated = databases.update(
+                    editing_id,
+                    name,
+                    conn,
+                    Some(existing_id.to_string()),
+                    self.allow_writing,
+                )?;
+                if !creds.is_empty() {
                     let group_slots: BTreeMap<String, Option<Zeroizing<String>>> = creds
                         .iter()
                         .map(|(k, v)| (k.clone(), Some(Zeroizing::new(v.clone()))))
                         .collect();
-                    vault
-                        .update(
-                            existing_id,
-                            CredentialUpdate {
-                                label: Some(name.to_string()),
-                                group_slots,
-                                ..CredentialUpdate::default()
-                            },
-                        )
-                        .map_err(|e| format!("Could not update saved credentials: {e}"))?;
-                    Some(existing_id.to_string())
-                } else {
+                    if let Err(err) = vault.update(
+                        existing_id,
+                        CredentialUpdate {
+                            label: Some(name.to_string()),
+                            group_slots,
+                            ..CredentialUpdate::default()
+                        },
+                    ) {
+                        let _ = databases.update(
+                            editing_id,
+                            prev_saved.name,
+                            prev_saved.connection,
+                            prev_saved.credential,
+                            prev_saved.allow_writing,
+                        );
+                        for val in creds.values_mut() {
+                            val.zeroize();
+                        }
+                        return Err(format!("Could not update saved credentials: {err}"));
+                    }
+                }
+                Ok(updated)
+            } else {
+                let mut newly_created_cred: Option<String> = None;
+                let cred_id = if !creds.is_empty() {
                     let template = template_for_type(self.kind);
                     let entry = vault
                         .add_group(name, template, &creds)
                         .map_err(|e| format!("Could not save credentials to Keychain: {e}"))?;
+                    newly_created_cred = Some(entry.id.clone());
                     Some(entry.id)
+                } else {
+                    None
+                };
+                match databases.update(editing_id, name, conn, cred_id, self.allow_writing) {
+                    Ok(saved) => Ok(saved),
+                    Err(err) => {
+                        if let Some(id) = newly_created_cred {
+                            let _ = vault.delete(&id);
+                        }
+                        Err(err)
+                    }
                 }
-            } else {
-                self.existing_credential.clone()
-            };
-            databases.update(editing_id, name, conn, cred_id, self.allow_writing)
+            }
         } else {
             let mut newly_created_cred: Option<String> = None;
             let cred_id = if !creds.is_empty() {

@@ -27,7 +27,7 @@ use crate::credentials_sheet::{bind_candidates_for_row, ProtocolSecretRow, Proto
 use crate::databases::SavedDatabases;
 use crate::secret_check::CheckEntry;
 use crate::secrets::{
-    unallowed_readers, withheld, CredentialKind, CredentialsVault, GroupTemplate, Withheld,
+    unallowed_readers, withheld, Address, CredentialKind, CredentialsVault, GroupTemplate, Withheld,
 };
 
 /// The sheet's title.
@@ -88,8 +88,12 @@ pub struct SecretRow {
     pub withheld: Option<Withheld>,
     /// Unallowed readers to add to the grant when [`Mode::AllowReaders`] is chosen.
     pub unallowed_readers: Vec<String>,
+    /// Explicit confirmation required before [`Mode::AllowReaders`] marks the row answered.
+    pub allow_confirmed: bool,
     /// Connection name in `arcform.yaml` if this variable belongs to one.
     pub connection_name: Option<String>,
+    /// Current normalised address of `connection_name` in `arcform.yaml`, if present.
+    pub connection_address: Option<Address>,
     /// Saved database ID chosen under [`Mode::UseDatabase`].
     pub picked_database: Option<String>,
 }
@@ -120,6 +124,11 @@ impl SecretRow {
                 .or_else(|| c.where_used.strip_prefix("connections."))
                 .map(str::to_string)
         });
+        let initial_mode = if connection_name.is_some() {
+            Mode::Once
+        } else {
+            Mode::Bind
+        };
         Self {
             env_var: entry.env_var.clone(),
             consumers: entry
@@ -129,14 +138,16 @@ impl SecretRow {
                 .collect(),
             slot: first.map(|c| c.slot.clone()).filter(|s| !s.is_empty()),
             group_hint: first.and_then(|c| c.group_hint.clone()),
-            mode: Mode::Bind,
+            mode: initial_mode,
             picked: None,
             label: entry.env_var.clone(),
             value: Zeroizing::new(String::new()),
             revealed: false,
             withheld: None,
             unallowed_readers: Vec::new(),
+            allow_confirmed: false,
             connection_name,
+            connection_address: None,
             picked_database: None,
         }
     }
@@ -145,10 +156,14 @@ impl SecretRow {
     #[must_use]
     pub fn is_answered(&self) -> bool {
         match self.mode {
-            Mode::Bind => self.picked.is_some(),
-            Mode::SaveNew => !self.value.trim().is_empty() && !self.label.trim().is_empty(),
+            Mode::Bind => self.connection_name.is_none() && self.picked.is_some(),
+            Mode::SaveNew => {
+                self.connection_name.is_none()
+                    && !self.value.trim().is_empty()
+                    && !self.label.trim().is_empty()
+            }
             Mode::Once => !self.value.trim().is_empty(),
-            Mode::AllowReaders => !self.unallowed_readers.is_empty(),
+            Mode::AllowReaders => self.allow_confirmed && !self.unallowed_readers.is_empty(),
             Mode::UseDatabase => self.picked_database.is_some(),
         }
     }
@@ -197,6 +212,7 @@ pub enum SecretsRunAction {
     ContinueAndRun,
     Cancel,
     ManageCredentials,
+    AddDatabase,
 }
 
 /// The sheet's state.
@@ -264,6 +280,9 @@ impl SecretsRunSheet {
         };
         let bindings = vault.bindings_for_protocol(&protocol_dir);
         for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
+            if let Some(conn_name) = row.connection_name.as_deref() {
+                row.connection_address = manifest.connections.get(conn_name).map(Address::of);
+            }
             if let Some(binding) = bindings.and_then(|m| m.get(&row.env_var)) {
                 let reason = withheld(binding, &manifest, &row.env_var, databases);
                 if matches!(reason, Some(Withheld::AlsoReadBy { .. })) {
@@ -272,6 +291,23 @@ impl SecretsRunSheet {
                 row.withheld = reason;
             } else if row.connection_name.is_some() {
                 row.withheld = Some(Withheld::NoGrant);
+            }
+            if row.connection_name.is_some() {
+                let has_matching_db = row.connection_address.as_ref().is_some_and(|addr| {
+                    databases
+                        .entries()
+                        .iter()
+                        .any(|db| db.credential.is_some() && Address::of(&db.connection) == *addr)
+                });
+                row.mode = if matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
+                    && !row.unallowed_readers.is_empty()
+                {
+                    Mode::AllowReaders
+                } else if has_matching_db {
+                    Mode::UseDatabase
+                } else {
+                    Mode::Once
+                };
             }
         }
         sheet
@@ -355,6 +391,9 @@ impl SecretsRunSheet {
         else {
             return false;
         };
+        if group.rows.iter().any(|r| r.connection_name.is_some()) {
+            return false;
+        }
         let Some((id, label, _)) = group_candidates(vault, group)
             .into_iter()
             .find(|(id, _, _)| *id == entry_id)
@@ -409,7 +448,9 @@ pub fn body_with_databases(
         .show(ui, |ui| {
             for (gi, group) in sheet.groups.iter_mut().enumerate() {
                 ui.push_id(("secret-group", gi), |ui| {
-                    if group.hint.is_some() {
+                    let is_connection_group =
+                        group.rows.iter().any(|r| r.connection_name.is_some());
+                    if group.hint.is_some() && !is_connection_group {
                         let sets = group_candidates(vault, group);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
@@ -440,7 +481,11 @@ pub fn body_with_databases(
                         ui.add_space(t.space[1]);
                     }
                     for (ri, row) in group.rows.iter_mut().enumerate() {
-                        ui.push_id(ri, |ui| row_ui(ui, row, vault, databases, secondary));
+                        ui.push_id(ri, |ui| {
+                            if let Some(row_action) = row_ui(ui, row, vault, databases, secondary) {
+                                action = Some(row_action);
+                            }
+                        });
                         ui.add_space(t.space[2]);
                     }
                 });
@@ -490,7 +535,8 @@ fn row_ui(
     vault: &CredentialsVault,
     databases: &SavedDatabases,
     secondary: egui::Color32,
-) {
+) -> Option<SecretsRunAction> {
+    let mut row_action = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(&row.env_var).monospace().strong());
         if !row.consumers.is_empty() {
@@ -508,7 +554,7 @@ fn row_ui(
     }
     let can_allow_readers = matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
         && !row.unallowed_readers.is_empty();
-    let can_use_database = row.connection_name.is_some() && !databases.entries().is_empty();
+    let can_use_database = row.connection_name.is_some();
     let mut modes: Vec<(Mode, String)> = Vec::new();
     if can_allow_readers {
         let label = format!("Allow {}", row.unallowed_readers.join(", "));
@@ -523,6 +569,11 @@ fn row_ui(
     }
     modes.push((Mode::Once, "Use once".to_string()));
 
+    // Ensure a connection row never stays on a hidden mode.
+    if !modes.iter().any(|(m, _)| *m == row.mode) {
+        row.mode = modes[0].0;
+    }
+
     ui.horizontal_wrapped(|ui| {
         for (mode, name) in &modes {
             if ui.selectable_label(row.mode == *mode, name).clicked() && row.mode != *mode {
@@ -534,29 +585,57 @@ fn row_ui(
     });
     match row.mode {
         Mode::AllowReaders => {
-            ui.label(
-                egui::RichText::new(format!(
-                    "Will allow {} to read {} on this Protocol.",
+            ui.checkbox(
+                &mut row.allow_confirmed,
+                format!(
+                    "Allow {} to read {} on this Protocol",
                     row.unallowed_readers.join(", "),
                     row.env_var
-                ))
-                .small()
-                .color(secondary),
+                ),
             );
         }
         Mode::UseDatabase => {
-            for db in databases.entries() {
-                if db.credential.is_none() {
-                    continue;
+            let matching: Vec<_> = databases
+                .entries()
+                .iter()
+                .filter(|db| {
+                    db.credential.is_some()
+                        && row
+                            .connection_address
+                            .as_ref()
+                            .is_none_or(|addr| Address::of(&db.connection) == *addr)
+                })
+                .collect();
+            if matching.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "No saved database matches this address. Add a database for this address \
+                         or enter a value for this run.",
+                    )
+                    .small()
+                    .color(secondary),
+                );
+                if button(
+                    ui,
+                    Button::new("Add database\u{2026}")
+                        .weight(Weight::Quiet)
+                        .dense(),
+                )
+                .clicked
+                {
+                    row_action = Some(SecretsRunAction::AddDatabase);
                 }
-                let picked = row.picked_database.as_deref() == Some(db.id.as_str());
-                let detail = crate::secrets::Address::of(&db.connection).summary();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(picked, &db.name).clicked() {
-                        row.picked_database = Some(db.id.clone());
-                    }
-                    ui.label(egui::RichText::new(detail).small().color(secondary));
-                });
+            } else {
+                for db in matching {
+                    let picked = row.picked_database.as_deref() == Some(db.id.as_str());
+                    let detail = Address::of(&db.connection).summary();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.selectable_label(picked, &db.name).clicked() {
+                            row.picked_database = Some(db.id.clone());
+                        }
+                        ui.label(egui::RichText::new(detail).small().color(secondary));
+                    });
+                }
             }
         }
         Mode::Bind => {
@@ -596,6 +675,7 @@ fn row_ui(
         }
         Mode::Once => value_field(ui, row, "Value for this run only"),
     }
+    row_action
 }
 
 /// A masked value field with its Reveal switch.

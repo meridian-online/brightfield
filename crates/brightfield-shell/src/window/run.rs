@@ -439,6 +439,23 @@ impl MeridianApp {
         self.gate_run(ctx, dir, name, kind)
     }
 
+    /// Connections in `manifest` that Brightfield must attach read-only on Run.
+    ///
+    /// Fails closed when `databases.json` could not be loaded at startup: every
+    /// connection in `manifest` is attached read-only so a saved database whose
+    /// `allow_writing` is off is never attached writable silently.
+    pub(super) fn read_only_connections_for(
+        &self,
+        dir: &Path,
+        manifest: &arc::spec::Manifest,
+    ) -> Vec<String> {
+        if self.saved_databases_load_error.is_some() {
+            return manifest.connections.keys().cloned().collect();
+        }
+        self.saved_databases
+            .read_only_connections_for_run(dir, manifest)
+    }
+
     /// Hand the Protocol `protocol` in `dir` to the runner on a worker the private `poll_run`
     /// lands, once [`asset_gate`] has the downloaded packs its steps read: the end of
     /// [`Self::run_protocol`], [`Self::run_as_it_stands`] and a panel Protocol's Run. A window
@@ -464,11 +481,25 @@ impl MeridianApp {
         let loaded_manifest = arc::spec::Manifest::load(&dir).ok();
         let read_only_connections = loaded_manifest
             .as_ref()
-            .map(|manifest| {
-                self.saved_databases
-                    .read_only_connections_for_run(&dir, manifest)
-            })
+            .map(|manifest| self.read_only_connections_for(&dir, manifest))
             .unwrap_or_default();
+        if let (Some(err), Some(manifest)) = (
+            self.saved_databases_load_error.as_deref(),
+            loaded_manifest.as_ref(),
+        ) {
+            if !manifest.connections.is_empty() {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("saved-databases-load"),
+                        Severity::Warning,
+                        "Saved databases could not be loaded",
+                    )
+                    .body(format!(
+                        "{err} All database connections were attached read-only for this run."
+                    )),
+                );
+            }
+        }
 
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if

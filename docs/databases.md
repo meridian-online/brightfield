@@ -12,11 +12,11 @@ Each [`SavedDatabase`](../crates/brightfield-shell/src/databases.rs) holds an op
 
 ## Add database form and connection strings
 
-`database_form.rs` renders the Add / Edit database form:
+`database_form.rs` renders the Add / Edit database form, opened from **Credentials -> Saved databases -> Add database…** (and from **Secrets for this run -> Add database…** when a connection needs a saved database):
 
 - **Type picker and editions.** Postgres, MySQL, SQLite, and DuckDB are available in both editions. BigQuery and Snowflake require Brightfield Studio and appear greyed out with `"Brightfield Studio"` in the managed App Store edition.
 - **Read-only account advice.** For Postgres and MySQL, the form recommends a read-only database account unless the explorer plans to allow writing.
-- **Pasting a connection string.** `connection_string::parse` (and `parse_fields`) parses `postgres://`, `postgresql://`, `mysql://`, `mysql2://`, `sqlite://`, `duckdb://`, libpq `key=value` strings, and recognises SQL Server (`Server=...;...`) and MongoDB (`mongodb://`, `mongodb+srv://`) syntax. Percent-encoded passwords are decoded directly into the form's `Zeroizing` password field, the paste buffer is cleared immediately, and error messages never echo raw credentials.
+- **Pasting a connection string.** `connection_string::parse` (and `parse_fields`) parses `postgres://`, `postgresql://`, `mysql://`, `mysql2://`, `sqlite://`, `duckdb://`, libpq `key=value` strings, and recognises SQL Server (`Server=...;...`) and MongoDB (`mongodb://`, `mongodb+srv://`) syntax. Percent-encoded passwords are decoded directly into the form's `Zeroizing` password field, the paste buffer is cleared immediately, stricter TLS options (`sslmode: verify-full`, `ssl_mode: VERIFY_CA`, `ssl_ca`, `connect_timeout`) survive paste, save, and edit, and error messages never echo raw credentials.
 - **Test connection.** Starts a read-only `DatabaseSession` (`arc database serve`), asks for `tables`, and reports either how many tables it found (`Connected. Found 12 tables.`) or a single secret-scrubbed failure sentence, closing the session as soon as it answers.
 
 ## Using a saved database in a Protocol
@@ -41,6 +41,6 @@ Each [`SavedDatabase`](../crates/brightfield-shell/src/databases.rs) holds an op
 
 Writing to a saved database requires both sides: `read_only: false` on the connection in `arcform.yaml` and **Allow writing** enabled on the saved database in `databases.json`.
 
-- Before spawning `arc run`, `window/run.rs` asks `SavedDatabases::read_only_connections_for_run` which connections in the manifest have a saved database behind them whose `allow_writing` is off or whose address has changed since it was linked.
+- Before spawning `arc run`, `window/run.rs` and `window/model_pane.rs` ask `MeridianApp::read_only_connections_for` which connections in the manifest have a saved database behind them whose `allow_writing` is off or whose address has changed since it was linked. If `databases.json` could not be loaded at startup, every connection in the manifest is attached read-only and a warning banner names the load error.
 - Brightfield passes `--read-only <name>` to `arc run` for every such connection, whether or not the database has a password. `arc` enforces read-only attachment over every step and operator for that connection.
-- A hand-written connection with no saved database behind it (`behind` returns `None`) is left to `arcform.yaml`'s own `read_only:` rule once the Protocol is trusted.
+- A hand-written connection with no saved database behind it (`behind` returns `None`) is left to `arcform.yaml`'s own `read_only:` rule once the Protocol is trusted (when `databases.json` loaded cleanly or does not exist yet).

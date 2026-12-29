@@ -362,6 +362,13 @@ impl MeridianApp {
                 self.node_preview.stop_waiting();
                 self.open_credentials(ctx);
             }
+            SecretsRunAction::AddDatabase => {
+                if let Some(at) = at {
+                    self.secret_runs.remove(at);
+                }
+                self.node_preview.stop_waiting();
+                self.open_add_database(ctx);
+            }
             SecretsRunAction::ContinueAndRun => {
                 if !sheet.is_complete() {
                     self.overlay = Some(Overlay::SecretsForRun(sheet));
@@ -408,6 +415,13 @@ impl MeridianApp {
         for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
             match row.mode {
                 Mode::Bind => {
+                    if row.connection_name.is_some() {
+                        return Err(
+                            "Database passwords must use a saved database for this address or a \
+                             value for this run."
+                                .to_string(),
+                        );
+                    }
                     let picked = row
                         .picked
                         .as_ref()
@@ -417,6 +431,13 @@ impl MeridianApp {
                         .map_err(|e| e.to_string())?;
                 }
                 Mode::SaveNew => {
+                    if row.connection_name.is_some() {
+                        return Err(
+                            "Database passwords must use a saved database for this address or a \
+                             value for this run."
+                                .to_string(),
+                        );
+                    }
                     let entry = self
                         .credentials_vault
                         .add_single(row.label.trim(), Some(row.env_var.clone()), &row.value)
@@ -436,6 +457,13 @@ impl MeridianApp {
                         .map_err(|e| e.to_string())?;
                 }
                 Mode::AllowReaders => {
+                    if !row.allow_confirmed {
+                        return Err(format!(
+                            "Confirm allowing {} to read {} first.",
+                            row.unallowed_readers.join(", "),
+                            row.env_var
+                        ));
+                    }
                     for reader in &row.unallowed_readers {
                         self.credentials_vault
                             .allow_grant_reader(dir, &row.env_var, reader)
@@ -446,29 +474,40 @@ impl MeridianApp {
                     let db_id = row
                         .picked_database
                         .as_deref()
-                        .ok_or("choose a saved database first")?;
+                        .ok_or("Choose a saved database first.")?;
                     let conn_name = row
                         .connection_name
                         .as_deref()
-                        .ok_or("this secret does not belong to a database connection")?;
+                        .ok_or("This secret does not belong to a database connection.")?;
                     let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
                     let conn = manifest
                         .connections
                         .get(conn_name)
-                        .ok_or_else(|| format!("unknown connection '{conn_name}'"))?;
+                        .ok_or_else(|| format!("Unknown connection '{conn_name}'."))?;
                     let saved = self
                         .saved_databases
                         .get(db_id)
                         .cloned()
-                        .ok_or_else(|| format!("unknown saved database '{db_id}'"))?;
+                        .ok_or_else(|| format!("Unknown saved database '{db_id}'."))?;
+                    let conn_addr = crate::secrets::Address::of(conn);
+                    let saved_addr = crate::secrets::Address::of(&saved.connection);
+                    if conn_addr != saved_addr {
+                        return Err(format!(
+                            "Saved database '{}' is for {}, not {}. Choose a saved database that \
+                             matches this address, or enter a value for this run.",
+                            saved.name,
+                            saved_addr.summary(),
+                            conn_addr.summary()
+                        ));
+                    }
                     let cred_id = saved
                         .credential
                         .as_deref()
-                        .ok_or("that saved database has no saved credentials")?;
+                        .ok_or("That saved database has no saved credentials.")?;
                     let entry = self
                         .credentials_vault
                         .entry(cred_id)
-                        .ok_or("saved credentials for that database could not be found")?;
+                        .ok_or("Saved credentials for that database could not be found.")?;
                     let target_slot = row.slot.as_deref().unwrap_or("password");
                     let vault_slot =
                         crate::databases::credential_slots_for_type(conn.r#type, entry)
@@ -477,22 +516,21 @@ impl MeridianApp {
                             .map(|(_, vs)| vs)
                             .ok_or_else(|| {
                                 format!(
-                                    "saved database '{}' does not hold a '{target_slot}' value",
+                                    "Saved database '{}' does not hold a '{target_slot}' value.",
                                     saved.name
                                 )
                             })?;
-                    let address = crate::secrets::Address::of(conn);
                     let grant = crate::secrets::Grant {
                         database: saved.id.clone(),
                         connection: conn_name.to_string(),
-                        address: address.clone(),
+                        address: conn_addr.clone(),
                         allowed_steps: std::collections::BTreeSet::new(),
                     };
                     self.credentials_vault
                         .bind_protocol_var_with_grant(dir, &row.env_var, cred_id, vault_slot, grant)
                         .map_err(|e| e.to_string())?;
                     self.saved_databases
-                        .record_protocol_use(dir, conn_name, &saved.id, address)?;
+                        .record_protocol_use(dir, conn_name, &saved.id, conn_addr)?;
                 }
                 Mode::Once => {}
             }

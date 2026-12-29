@@ -87,18 +87,21 @@ pub fn parse_fields(text: &str) -> Result<ParsedConnection, String> {
     }
 
     if let Some((scheme, rest)) = trimmed.split_once("://") {
-        return match scheme.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" => parse_postgres_url(rest),
-            "mysql" | "mysql2" => parse_mysql_url(rest),
-            "sqlite" | "sqlite3" => parse_file_url(ConnectionType::Sqlite, rest),
-            "duckdb" => parse_file_url(ConnectionType::Duckdb, rest),
-            "mongodb" => parse_mongodb_url(rest, false),
-            "mongodb+srv" => parse_mongodb_url(rest, true),
-            other => Err(format!(
-                "Unrecognised database scheme '{other}'. Expected postgres://, mysql://, \
-                 sqlite://, duckdb://, mongodb://, or a SQL Server connection string."
-            )),
-        };
+        if is_valid_uri_scheme(scheme) {
+            return match scheme.to_ascii_lowercase().as_str() {
+                "postgres" | "postgresql" => parse_postgres_url(rest),
+                "mysql" | "mysql2" => parse_mysql_url(rest),
+                "sqlite" | "sqlite3" => parse_file_url(ConnectionType::Sqlite, rest),
+                "duckdb" => parse_file_url(ConnectionType::Duckdb, rest),
+                "mongodb" => parse_mongodb_url(rest, false),
+                "mongodb+srv" => parse_mongodb_url(rest, true),
+                _ => Err(
+                    "Unrecognised database scheme. Expected postgres://, mysql://, sqlite://, \
+                     duckdb://, mongodb://, or a SQL Server connection string."
+                        .to_string(),
+                ),
+            };
+        }
     }
 
     if looks_like_sql_server_kv(trimmed) {
@@ -752,6 +755,15 @@ fn normalise_bool(raw: &str) -> String {
         "false" | "no" | "0" | "optional" => "false".to_string(),
         other => other.to_string(),
     }
+}
+
+fn is_valid_uri_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 fn non_empty(s: String) -> Option<String> {

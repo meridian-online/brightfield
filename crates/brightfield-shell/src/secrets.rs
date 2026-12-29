@@ -585,11 +585,21 @@ impl Withheld {
     #[must_use]
     pub fn description(&self) -> String {
         match self {
-            Self::AddressChanged { saved, now } => format!(
-                "This database address changed from {} to {}. Choose a saved database or enter a value for this run.",
-                saved.summary(),
-                now.summary()
-            ),
+            Self::AddressChanged { saved, now } => {
+                let saved_summary = saved.summary();
+                let now_summary = now.summary();
+                if saved_summary != now_summary {
+                    format!(
+                        "This database address changed from {saved_summary} to {now_summary}. \
+                         Choose a saved database or enter a value for this run."
+                    )
+                } else {
+                    let detail = describe_option_diff(saved, now);
+                    format!(
+                        "{detail} Choose a saved database or enter a value for this run."
+                    )
+                }
+            }
             Self::AlsoReadBy { reader } => format!(
                 "Also read by {reader}. Allow {reader} to use this password, or choose another credential."
             ),
@@ -599,6 +609,33 @@ impl Withheld {
             }
         }
     }
+}
+
+fn describe_option_diff(saved: &Address, now: &Address) -> String {
+    let mut all_keys: BTreeSet<&str> = saved.0.keys().map(String::as_str).collect();
+    all_keys.extend(now.0.keys().map(String::as_str));
+    for key in all_keys {
+        let old = saved.0.get(key).map(String::as_str);
+        let new = now.0.get(key).map(String::as_str);
+        if old == new {
+            continue;
+        }
+        let label = match key {
+            "option.sslmode" | "option.ssl_mode" | "option.encrypt" | "option.tls" => {
+                "encryption setting"
+            }
+            "option.trust_server_certificate" => "certificate verification setting",
+            "option.ssl_ca" => "CA certificate setting",
+            other => other.strip_prefix("option.").unwrap_or(other),
+        };
+        return match (old, new) {
+            (Some(a), Some(b)) => format!("This database's {label} changed from {a} to {b}."),
+            (Some(a), None) => format!("This database's {label} ({a}) was removed."),
+            (None, Some(b)) => format!("This database's {label} was set to {b}."),
+            (None, None) => continue,
+        };
+    }
+    "This database's connection settings changed.".to_string()
 }
 
 /// Check whether `binding` for `env_var` in `manifest` must be withheld rather

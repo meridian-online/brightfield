@@ -8,16 +8,18 @@ use std::time::{Duration, Instant};
 
 use arc::spec::{Connection, ConnectionType, DatabaseErrorCode, LocalHistory, Manifest};
 use brightfield_shell::connection_string::{self, ParsedKind};
-use brightfield_shell::database_form::{self, DatabaseForm, TestStatus};
+use brightfield_shell::credentials_sheet::CredentialsAction;
+use brightfield_shell::database_form::{self, DatabaseForm, DatabaseFormAction, TestStatus};
 use brightfield_shell::databases::{SavedDatabase, SavedDatabases, DATABASES_FILE};
 use brightfield_shell::design::Mode;
 use brightfield_shell::edition::Edition;
 use brightfield_shell::run::{run_args, Run};
 use brightfield_shell::secret_check::{is_bound, open_status};
 use brightfield_shell::secrets::{
-    withheld, CredentialsVault, GroupTemplate, MemorySecretStore, SecretStore, Withheld,
+    withheld, Address, CredentialsVault, GroupTemplate, MemorySecretStore, SecretStore, Withheld,
     CREDENTIALS_FILE,
 };
+use brightfield_shell::secrets_run_sheet::{Mode as SupplyMode, SecretsRunAction};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use serde_json::json;
@@ -1076,7 +1078,7 @@ fn a_failed_save_puts_the_old_list_back() {
     form.user = "u".to_string();
     form.password = zeroize::Zeroizing::new("must-rollback-pw".to_string());
     assert!(form.save_into(&mut dbs, &mut vault).is_err());
-    assert_eq!(dbs.entries(), &[first]);
+    assert_eq!(dbs.entries(), &[first.clone()]);
     assert!(
         vault.entries().is_empty(),
         "orphan credential must be cleaned up when databases.json save fails"
@@ -1084,5 +1086,537 @@ fn a_failed_save_puts_the_old_list_back() {
     assert!(
         store.is_empty(),
         "orphan Keychain items must be deleted when databases.json save fails"
+    );
+
+    // 5. Editing a database WITH an existing credential and one WITHOUT a credential when
+    // `databases.json` save fails leaves both the saved entry and Keychain values unchanged.
+    std::fs::remove_dir(&db_file).unwrap();
+    let mut pg_form = DatabaseForm::new(Edition::Full);
+    pg_form.name = "Saved PG".to_string();
+    pg_form.host = "old.example.com".to_string();
+    pg_form.database = "app".to_string();
+    pg_form.user = "old_user".to_string();
+    pg_form.password = zeroize::Zeroizing::new("old-pw-keep".to_string());
+    let saved_pg = pg_form.save_into(&mut dbs, &mut vault).expect("save pg");
+    let pg_cred_id = saved_pg.credential.clone().expect("pg cred");
+
+    // Break `databases.json` again.
+    std::fs::remove_file(&db_file).unwrap();
+    std::fs::create_dir(&db_file).unwrap();
+
+    // Edit PG host + password -> must fail and keep old host AND old Keychain password.
+    let mut edit_pg = DatabaseForm::editing(&saved_pg, Edition::Full);
+    edit_pg.host = "new.example.com".to_string();
+    edit_pg.password = zeroize::Zeroizing::new("new-pw-must-not-stick".to_string());
+    assert!(edit_pg.save_into(&mut dbs, &mut vault).is_err());
+    assert_eq!(
+        dbs.get(&saved_pg.id).unwrap().connection.host.as_deref(),
+        Some("old.example.com")
+    );
+    assert_eq!(
+        vault
+            .read_secret_value(&pg_cred_id, Some("password"))
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "old-pw-keep"
+    );
+
+    // Edit a passwordless DB to add credentials -> must fail and not orphan Keychain items.
+    let cred_count_before = vault.entries().len();
+    let mut edit_first = DatabaseForm::editing(&first, Edition::Full);
+    edit_first.set_kind(ConnectionType::Postgres);
+    edit_first.host = "orphan-test.example.com".to_string();
+    edit_first.user = "u".to_string();
+    edit_first.password = zeroize::Zeroizing::new("orphan-pw".to_string());
+    assert!(edit_first.save_into(&mut dbs, &mut vault).is_err());
+    assert_eq!(
+        dbs.get(&first.id).unwrap().connection.r#type,
+        ConnectionType::Sqlite
+    );
+    assert_eq!(vault.entries().len(), cred_count_before);
+}
+
+#[test]
+fn connection_strings_preserve_stricter_tls_and_handle_scheme_in_password() {
+    let mut dbs = SavedDatabases::in_memory();
+    let mut vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+
+    // 1. Postgres verify-full + connect_timeout survive paste, save, and edit.
+    let mut pg_form = DatabaseForm::new(Edition::Full);
+    pg_form.name = "Strict PG".to_string();
+    pg_form
+        .paste_connection_string(
+            "postgres://u:pw@strict.example.com:5432/app?sslmode=verify-full&connect_timeout=15",
+        )
+        .expect("paste strict postgres");
+    let saved_pg = pg_form
+        .save_into(&mut dbs, &mut vault)
+        .expect("save strict pg");
+    assert_eq!(
+        saved_pg
+            .connection
+            .options
+            .get("sslmode")
+            .map(String::as_str),
+        Some("verify-full")
+    );
+    assert_eq!(
+        saved_pg
+            .connection
+            .options
+            .get("connect_timeout")
+            .map(String::as_str),
+        Some("15")
+    );
+    let edited_pg = DatabaseForm::editing(&saved_pg, Edition::Full)
+        .save_into(&mut dbs, &mut vault)
+        .expect("re-save edited strict pg");
+    assert_eq!(
+        edited_pg
+            .connection
+            .options
+            .get("sslmode")
+            .map(String::as_str),
+        Some("verify-full")
+    );
+
+    // 2. MySQL VERIFY_CA + ssl-ca survive paste, save, and edit.
+    let mut my_form = DatabaseForm::new(Edition::Full);
+    my_form.name = "Strict MySQL".to_string();
+    my_form
+        .paste_connection_string(
+            "mysql://u:pw@mysql.example.com:3306/app?ssl-mode=VERIFY_CA&ssl-ca=/etc/ssl/ca.pem",
+        )
+        .expect("paste strict mysql");
+    let saved_my = my_form
+        .save_into(&mut dbs, &mut vault)
+        .expect("save strict mysql");
+    assert_eq!(
+        saved_my
+            .connection
+            .options
+            .get("ssl_mode")
+            .map(String::as_str),
+        Some("VERIFY_CA")
+    );
+    assert_eq!(
+        saved_my
+            .connection
+            .options
+            .get("ssl_ca")
+            .map(String::as_str),
+        Some("/etc/ssl/ca.pem")
+    );
+
+    // 3. Pasting a local sslmode=disable string followed by a remote string with no SSL option
+    // restores Require encryption = true for the remote host.
+    let mut paste_seq = DatabaseForm::new(Edition::Full);
+    paste_seq
+        .paste_connection_string("postgres://u:pw@localhost:5432/dev?sslmode=disable")
+        .expect("paste local disabled");
+    assert!(!paste_seq.require_encryption);
+    paste_seq
+        .paste_connection_string("postgres://u:pw@remote.example.com:5432/prod")
+        .expect("paste remote without sslmode");
+    assert!(paste_seq.require_encryption);
+    let (remote_conn, _) = paste_seq.build_connection().expect("build remote");
+    assert_eq!(
+        remote_conn.options.get("sslmode").map(String::as_str),
+        Some("require")
+    );
+
+    // 4. Key=value strings containing `://` inside a password parse cleanly and never leak into errors.
+    let libpq = connection_string::parse_fields("host=db.example.com password=ab://cd dbname=app")
+        .expect("parse libpq with :// in password");
+    assert_eq!(
+        libpq.credentials.get("password").map(String::as_str),
+        Some("ab://cd")
+    );
+    let mssql = connection_string::parse_fields(
+        "Server=sql.example.com,1433;Database=app;User Id=u;Password=ab://cd;",
+    )
+    .expect("parse sql server with :// in password");
+    assert_eq!(
+        mssql.credentials.get("password").map(String::as_str),
+        Some("ab://cd")
+    );
+    let bad = connection_string::parse("not_a_real_scheme password=secret://leak")
+        .expect_err("invalid string must fail");
+    assert!(!bad.contains("secret://leak"), "password leaked: {bad}");
+}
+
+#[test]
+fn secrets_for_run_connection_rows_use_database_or_allow_readers_and_refuse_mismatch() {
+    let root = scratch_dir("sheet-db-flows");
+    let proto = root.join("proto");
+    let secret = "pw-for-db-b";
+    let (store, vault, dbs, saved_a, _) = saved_postgres_in_protocol(&root, &proto, "pw-for-db-a");
+
+    // Add a second saved database for `new.example.com` via the window's Add database overlay
+    // opened from the Credentials sheet.
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .with_credentials_vault(vault)
+        .with_saved_databases(dbs);
+    app.open_credentials(&ctx);
+    app.perform_credentials_action(&ctx, CredentialsAction::OpenAddDatabase);
+    assert_eq!(app.open_overlay(), Some("add-database"));
+    {
+        let form = app.database_form_mut().expect("add-database form open");
+        form.name = "New Shop DB".to_string();
+        form.paste_connection_string(&format!(
+            "postgres://reader:{}@new.example.com:5432/shop?sslmode=require",
+            url_encode(secret)
+        ))
+        .expect("paste new db");
+    }
+    app.answer_database_form(&ctx, DatabaseFormAction::Save);
+    assert_eq!(app.open_overlay(), None);
+    let saved_b_id = app
+        .saved_databases()
+        .entries()
+        .iter()
+        .find(|d| d.name == "New Shop DB")
+        .expect("New Shop DB saved")
+        .id
+        .clone();
+
+    // Verify Credentials sheet refuses plain BindProtocolVar on a connection variable.
+    app.open_credentials(&ctx);
+    let plain_cred_id = saved_a.credential.clone().expect("cred id");
+    app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::BindProtocolVar {
+            protocol_dir: proto.clone(),
+            env_var: "SHOP_DB_PASSWORD".to_string(),
+            entry_id: plain_cred_id,
+            slot: Some("password".to_string()),
+        },
+    );
+    assert!(
+        app.credentials_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("saved database")),
+        "plain bind of a connection variable must be refused with an explanation"
+    );
+    // Close the Credentials overlay before triggering Run so the modal slot is free for
+    // Secrets for this run (draw once so ModalLayer registers the modal, then send Escape).
+    let step_frame = |ctx: &egui::Context, app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    step_frame(&ctx, &mut app, Vec::new());
+    step_frame(
+        &ctx,
+        &mut app,
+        vec![crate::support::harness::press(
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        )],
+    );
+    assert_eq!(app.open_overlay(), None);
+
+    // Check Withheld::AddressChanged description names the encryption setting when only sslmode changed.
+    let saved_addr = Address::of(&saved_a.connection);
+    let mut lowered_conn = saved_a.connection.clone();
+    lowered_conn
+        .options
+        .insert("sslmode".to_string(), "prefer".to_string());
+    let lowered_addr = Address::of(&lowered_conn);
+    let desc = Withheld::AddressChanged {
+        saved: saved_addr,
+        now: lowered_addr,
+    }
+    .description();
+    assert!(
+        desc.contains("encryption setting") && desc.contains("require") && desc.contains("prefer"),
+        "description should name encryption diff: {desc}"
+    );
+
+    // Change the Protocol's host to `new.example.com` and open Secrets for this run via Run.
+    let yaml = std::fs::read_to_string(proto.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        proto.join("arcform.yaml"),
+        yaml.replace("host: db.example.com", "host: new.example.com"),
+    )
+    .unwrap();
+    brightfield_shell::trust::Store::current()
+        .trust(&proto)
+        .expect("trust fixture");
+    app.open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            proto.clone(),
+        ));
+    for _ in 0..12 {
+        step_frame(&ctx, &mut app, Vec::new());
+    }
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        step_frame(&ctx, &mut app, Vec::new());
+        if app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Connection rows must start in UseDatabase (not Bind) and refuse group one-click bind.
+    assert!(!app.bind_secrets_run_group("postgres", saved_a.credential.as_deref().unwrap()));
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet open");
+        let pw_row = sheet.row_mut("SHOP_DB_PASSWORD").expect("pw row");
+        assert_eq!(pw_row.mode, SupplyMode::UseDatabase);
+        // Attempt to bind the mismatched saved database (`saved_a`, for `db.example.com`).
+        pw_row.picked_database = Some(saved_a.id.clone());
+        if let Some(user_row) = sheet.row_mut("SHOP_DB_USER") {
+            user_row.mode = SupplyMode::UseDatabase;
+            user_row.picked_database = Some(saved_a.id.clone());
+        }
+    }
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(
+        app.secrets_run_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("db.example.com") && e.contains("new.example.com")),
+        "mismatched saved database must keep the sheet open with both addresses named"
+    );
+
+    // Now pick the matching saved database (`saved_b_id`, for `new.example.com`).
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet still open");
+        for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
+            row.mode = SupplyMode::UseDatabase;
+            row.picked_database = Some(saved_b_id.clone());
+        }
+    }
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(
+        app.secrets_run_sheet().is_none(),
+        "matching saved database must close sheet and record the grant"
+    );
+    let manifest_now = Manifest::load(&proto).unwrap();
+    let resolved = app
+        .credentials_vault()
+        .resolve_bound_secrets_for_run(&proto, &manifest_now, app.saved_databases())
+        .unwrap();
+    assert_eq!(
+        resolved.get("SHOP_DB_PASSWORD").map(String::as_str),
+        Some(secret)
+    );
+
+    // Now add an extra command step `dump` reading SHOP_DB_PASSWORD and test Mode::AllowReaders.
+    let yaml_now = std::fs::read_to_string(proto.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        proto.join("arcform.yaml"),
+        yaml_now.replace(
+            "steps:\n",
+            "steps:\n  - name: dump\n    command: echo hi\n    secrets: [SHOP_DB_PASSWORD]\n",
+        ),
+    )
+    .unwrap();
+    // Wait for any previous run to settle before triggering Run again.
+    let settle_deadline = Instant::now() + Duration::from_secs(30);
+    while app.run_in_progress() && Instant::now() < settle_deadline {
+        step_frame(&ctx, &mut app, Vec::new());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        step_frame(&ctx, &mut app, Vec::new());
+        if app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet asks for dump");
+        let pw_row = sheet.row_mut("SHOP_DB_PASSWORD").expect("pw row");
+        assert_eq!(pw_row.mode, SupplyMode::AllowReaders);
+        assert!(
+            !pw_row.is_answered(),
+            "AllowReaders must require explicit confirmation"
+        );
+        pw_row.allow_confirmed = true;
+    }
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(app.secrets_run_sheet().is_none());
+    let manifest_dump = Manifest::load(&proto).unwrap();
+    let resolved_after_allow = app
+        .credentials_vault()
+        .resolve_bound_secrets_for_run(&proto, &manifest_dump, app.saved_databases())
+        .unwrap();
+    assert_eq!(
+        resolved_after_allow
+            .get("SHOP_DB_PASSWORD")
+            .map(String::as_str),
+        Some(secret)
+    );
+    drop(store);
+}
+
+#[test]
+fn corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only() {
+    let root = scratch_dir("corrupt-and-model-ro");
+    let sqlite_path = root.join("shop.sqlite");
+    make_sqlite_db(&sqlite_path);
+    let before_bytes = sha256_bytes(&sqlite_path);
+
+    let proto = root.join("proto");
+    write_protocol(
+        &proto,
+        &format!(
+            "name: ro_fail_closed\nengine: duckdb\ndb: local.duckdb\nconnections:\n  shop_db:\n    type: sqlite\n    path: {}\n    read_only: false\nsteps:\n  - name: try_write\n    sql: models/try_write.sql\n",
+            sqlite_path.display()
+        ),
+        &[(
+            "models/try_write.sql",
+            "CREATE TABLE shop_db.made AS SELECT 1 AS id;\n",
+        )],
+    );
+
+    // 1. Corrupt databases.json fails closed: loading returns Err, and a window constructed with
+    // `with_saved_databases_load_error` attaches every connection read-only on Run.
+    let bad_cfg = root.join("bad_cfg");
+    std::fs::create_dir_all(&bad_cfg).unwrap();
+    std::fs::write(bad_cfg.join(DATABASES_FILE), "{not valid json").unwrap();
+    let load_err = SavedDatabases::load(&bad_cfg).expect_err("corrupt databases.json fails closed");
+
+    brightfield_shell::trust::Store::current()
+        .trust(&proto)
+        .expect("trust fixture");
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .with_saved_databases(SavedDatabases::in_memory())
+        .with_saved_databases_load_error(Some(load_err));
+    app.open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            proto.clone(),
+        ));
+    let step_frame = |ctx: &egui::Context, app: &mut MeridianApp| {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 800.0),
+        ));
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    for _ in 0..12 {
+        step_frame(&ctx, &mut app);
+    }
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.run_in_progress() && Instant::now() < deadline {
+        step_frame(&ctx, &mut app);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        sha256_bytes(&sqlite_path),
+        before_bytes,
+        "corrupt databases.json must attach connections read-only and leave the SQLite file unchanged"
+    );
+
+    // 2. ModelPane::run_whole_with_read_only enforces `--read-only` on a linked SQLite file.
+    let model_dir = root.join("model_proto");
+    std::fs::create_dir_all(&model_dir).unwrap();
+    let csv_path = root.join("sample.csv");
+    std::fs::write(&csv_path, "id,name\n1,a\n2,b\n").unwrap();
+    let owned =
+        brightfield_shell::own_files::create_in(&model_dir, &csv_path).expect("create own_files");
+    // Append a writable SQLite connection + write step to the own-files Protocol.
+    let yaml_path = owned.dir.join("arcform.yaml");
+    let mut yaml = std::fs::read_to_string(&yaml_path).unwrap();
+    yaml.push_str(&format!(
+        "\nconnections:\n  shop_db:\n    type: sqlite\n    path: {}\n    read_only: false\n",
+        sqlite_path.display()
+    ));
+    yaml = yaml.replace(
+        "steps:\n",
+        "steps:\n  - name: try_write\n    sql: models/try_write.sql\n",
+    );
+    std::fs::create_dir_all(owned.dir.join("models")).unwrap();
+    std::fs::write(
+        owned.dir.join("models/try_write.sql"),
+        "CREATE TABLE shop_db.from_model AS SELECT 1 AS x;\n",
+    )
+    .unwrap();
+    std::fs::write(&yaml_path, yaml).unwrap();
+    std::fs::write(
+        owned.dir.join("model.ossie.yaml"),
+        "version: 0.2.0.dev0\nname: sample\ndatasets:\n- name: sample\n  source: sample.csv\n  fields:\n  - name: id\n    expression:\n      sql: id\n  - name: name\n    expression:\n      sql: name\n",
+    )
+    .unwrap();
+
+    let mut pane =
+        brightfield_shell::model_pane::ModelPane::open(owned, runner()).expect("open model pane");
+    let finished = pane
+        .run_whole_with_read_only(vec!["shop_db".to_string()])
+        .expect("run_whole_with_read_only starts");
+    assert!(
+        !finished.succeeded,
+        "write must be refused under --read-only"
+    );
+    assert_eq!(
+        sha256_bytes(&sqlite_path),
+        before_bytes,
+        "ModelPane run_whole_with_read_only must leave SQLite file unchanged"
+    );
+}
+
+#[test]
+fn use_in_preserves_four_space_indentation() {
+    let root = scratch_dir("four-space-indent");
+    let proto = root.join("proto");
+    write_protocol(
+        &proto,
+        "name: four_space\nengine: duckdb\ndb: local.duckdb\nconnections:\n    first_db:\n        type: sqlite\n        path: first.sqlite\nsteps:\n  - name: pull\n    sql: models/pull.sql\n",
+        &[("models/pull.sql", "SELECT 1 AS x;\n")],
+    );
+
+    let mut vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let mut dbs = SavedDatabases::in_memory();
+    let saved = dbs
+        .add(
+            "Second DB",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some("second.sqlite".to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+
+    let conn_name = dbs
+        .use_in(&saved.id, &proto, &mut vault, &history_in(&root))
+        .expect("use_in must succeed on 4-space indented connections block");
+    assert_eq!(conn_name, "second_db");
+
+    let manifest = Manifest::load(&proto).expect("edited manifest loads");
+    assert!(manifest.connections.contains_key("first_db"));
+    assert!(manifest.connections.contains_key("second_db"));
+    assert_eq!(
+        manifest.connections["first_db"].path.as_deref(),
+        Some("first.sqlite")
+    );
+    assert_eq!(
+        manifest.connections["second_db"].path.as_deref(),
+        Some("second.sqlite")
     );
 }

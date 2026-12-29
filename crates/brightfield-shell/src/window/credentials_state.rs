@@ -57,12 +57,20 @@ pub(super) fn draw_credentials_overlay(
     ctx: &egui::Context,
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
 ) -> (Option<CredentialsAction>, bool) {
     let chrome = ModalChrome::new()
         .title(crate::credentials_sheet::TITLE)
         .esc_hint("close");
     let shown = ModalLayer::show(ctx, "bf-overlay-credentials", &chrome, |ui| {
-        crate::credentials_sheet::body(ui, sheet, vault)
+        crate::credentials_sheet::body_with_databases(
+            ui,
+            sheet,
+            vault,
+            databases,
+            databases_load_error,
+        )
     });
     (shown.inner, shown.dismissed)
 }
@@ -199,6 +207,95 @@ impl MeridianApp {
     /// Mutably borrow this window's [`crate::databases::SavedDatabases`].
     pub fn saved_databases_mut(&mut self) -> &mut crate::databases::SavedDatabases {
         &mut self.saved_databases
+    }
+
+    /// Open the **Add database** form modal.
+    pub fn open_add_database(&mut self, ctx: &egui::Context) {
+        let form = crate::database_form::DatabaseForm::new(crate::edition::current());
+        self.overlay = Some(Overlay::AddDatabase(Box::new(form)));
+        ctx.request_repaint();
+    }
+
+    /// Open the **Edit database** form modal for saved database `id`, if present.
+    pub fn open_edit_database(&mut self, ctx: &egui::Context, id: &str) {
+        if let Some(saved) = self.saved_databases.get(id) {
+            let form =
+                crate::database_form::DatabaseForm::editing(saved, crate::edition::current());
+            self.overlay = Some(Overlay::AddDatabase(Box::new(form)));
+            ctx.request_repaint();
+        }
+    }
+
+    /// Borrow the open Add / Edit database form, when it is active.
+    #[must_use]
+    pub fn database_form(&self) -> Option<&crate::database_form::DatabaseForm> {
+        match &self.overlay {
+            Some(Overlay::AddDatabase(form)) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// Mutably borrow the open Add / Edit database form, when it is active.
+    pub fn database_form_mut(&mut self) -> Option<&mut crate::database_form::DatabaseForm> {
+        match &mut self.overlay {
+            Some(Overlay::AddDatabase(form)) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// Handle an action raised by the Add / Edit database form modal.
+    pub fn answer_database_form(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::database_form::DatabaseFormAction,
+    ) {
+        let Some(Overlay::AddDatabase(mut form)) = self.overlay.take() else {
+            return;
+        };
+        ctx.request_repaint();
+        match action {
+            crate::database_form::DatabaseFormAction::Cancel => {
+                // Dropping `form` closes any in-flight Test connection session.
+            }
+            crate::database_form::DatabaseFormAction::TestConnection => {
+                if let Some(runner) = self.runner.clone() {
+                    let wake = ctx.clone();
+                    form.begin_test_connection(&runner, &self.credentials_vault, move || {
+                        wake.request_repaint();
+                    });
+                } else {
+                    form.test_status = crate::database_form::TestStatus::Failed(
+                        "Brightfield cannot test database connections in this window.".to_string(),
+                    );
+                }
+                self.overlay = Some(Overlay::AddDatabase(form));
+            }
+            crate::database_form::DatabaseFormAction::Save => {
+                if let Some(err) = self.saved_databases_load_error.clone() {
+                    form.error = Some(err);
+                    self.overlay = Some(Overlay::AddDatabase(form));
+                    return;
+                }
+                if let Some(err) = self.credentials_load_error.clone() {
+                    form.error = Some(err);
+                    self.overlay = Some(Overlay::AddDatabase(form));
+                    return;
+                }
+                match form.save_into(&mut self.saved_databases, &mut self.credentials_vault) {
+                    Ok(saved) => {
+                        self.invalidate_open_secrets();
+                        self.toasts.push(meridian_egui::Toast::new(
+                            meridian_egui::Severity::Info,
+                            format!("Saved {}", saved.name),
+                        ));
+                    }
+                    Err(err) => {
+                        form.error = Some(err);
+                        self.overlay = Some(Overlay::AddDatabase(form));
+                    }
+                }
+            }
+        }
     }
 
     /// Open the Credentials sheet modal, populating **This Protocol** from the currently held
@@ -487,14 +584,31 @@ impl MeridianApp {
                 entry_id,
                 slot,
             } => {
-                match self.credentials_vault.bind_protocol_var(
-                    &protocol_dir,
-                    env_var,
-                    entry_id,
-                    slot,
-                ) {
-                    Ok(()) => self.refresh_credentials_protocol_context(),
-                    Err(err) => self.set_credentials_error(err.to_string()),
+                let is_connection_var = arc::spec::Manifest::load(&protocol_dir)
+                    .ok()
+                    .and_then(|m| arc::spec::required_secrets(&m).ok())
+                    .is_some_and(|declared| {
+                        declared.iter().any(|d| {
+                            d.env_var == env_var
+                                && d.consumers.iter().any(|c| c.kind == "connection")
+                        })
+                    });
+                if is_connection_var || self.saved_databases.owns_credential(&entry_id) {
+                    self.set_credentials_error(
+                        "Database passwords must be linked through a saved database so they stay \
+                         pinned to its address."
+                            .to_string(),
+                    );
+                } else {
+                    match self.credentials_vault.bind_protocol_var(
+                        &protocol_dir,
+                        env_var,
+                        entry_id,
+                        slot,
+                    ) {
+                        Ok(()) => self.refresh_credentials_protocol_context(),
+                        Err(err) => self.set_credentials_error(err.to_string()),
+                    }
                 }
             }
             CredentialsAction::UnbindProtocolVar {
@@ -507,6 +621,30 @@ impl MeridianApp {
                 {
                     Ok(_) => self.refresh_credentials_protocol_context(),
                     Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::OpenAddDatabase => {
+                self.open_add_database(ctx);
+            }
+            CredentialsAction::EditDatabase { id } => {
+                self.open_edit_database(ctx, &id);
+            }
+            CredentialsAction::DeleteDatabase { id } => {
+                if let Some(err) = self.saved_databases_load_error.clone() {
+                    self.set_credentials_error(err);
+                } else if let Err(err) = self.saved_databases.remove(&id) {
+                    self.set_credentials_error(err);
+                } else {
+                    self.invalidate_open_secrets();
+                    self.refresh_credentials_protocol_context();
+                }
+            }
+            CredentialsAction::SetDatabaseAllowWriting { id, allow_writing } => {
+                if let Some(err) = self.saved_databases_load_error.clone() {
+                    self.set_credentials_error(err);
+                } else if let Err(err) = self.saved_databases.set_allow_writing(&id, allow_writing)
+                {
+                    self.set_credentials_error(err);
                 }
             }
         }

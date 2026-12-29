@@ -976,7 +976,8 @@ fn connection_insert_edits(
             }])
         }
         Some(serde_yaml::Value::Mapping(_)) => {
-            let block = format_connection_block(conn, 4)?;
+            let child_indent = connections_child_indent(original_yaml).unwrap_or(2);
+            let block = format_connection_block(conn, child_indent + 2)?;
             Ok(vec![
                 SpecEdit::Add {
                     path: connections_path,
@@ -991,6 +992,35 @@ fn connection_insert_edits(
         }
         Some(_) => Err("The connections section in arcform.yaml is not a mapping.".to_string()),
     }
+}
+
+/// Detect the indentation (in spaces) of the first existing entry under the
+/// top-level `connections:` block in `yaml`, so newly spliced connection fields
+/// indent two spaces deeper than sibling connection keys even in 4-space files.
+fn connections_child_indent(yaml: &str) -> Option<usize> {
+    let mut lines = yaml.lines();
+    let mut base_indent = None;
+    for line in &mut lines {
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        if indent == 0 && (trimmed == "connections:" || trimmed.starts_with("connections: ")) {
+            base_indent = Some(indent);
+            break;
+        }
+    }
+    let base = base_indent?;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent <= base {
+            return None;
+        }
+        return Some(indent);
+    }
+    None
 }
 
 fn validate_db_name(raw: &str) -> Result<String, String> {
