@@ -128,7 +128,7 @@ pub fn resolve_pin(pins: &ExtensionPins, name: &str) -> Option<String> {
 /// is a fact about the linked library (`docs/managed-duckdb.md`). Whether
 /// non-built-in extensions may be loaded or installed is gated on
 /// `edition.allows(Capability::ExtensionInstall)` in
-/// [`check_edition_allows_requests`] and
+/// `check_edition_allows_requests` and
 /// [`ExtensionEnsureCoordinator::ensure_extensions`].
 #[must_use]
 pub fn preview_mode(_edition: Edition) -> Extensions {

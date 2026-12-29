@@ -96,7 +96,7 @@ fn make_geometry_from_coordinates_and_wkt_previews_keeps_saves_and_runs() {
 
     // A kept, unrun make-geometry step previews its shape cells as WKT while
     // keeping `GEOMETRY` storage and neutral cell ink (not `VARCHAR` text ink).
-    win.settle();
+    win.wait_for_preview();
     let page = win
         .app
         .chart_doc()
