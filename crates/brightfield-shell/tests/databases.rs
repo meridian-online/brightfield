@@ -1484,7 +1484,7 @@ fn corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only() {
     );
 
     // 1. Corrupt databases.json fails closed: loading returns Err, and a window constructed with
-    // `with_saved_databases_load_error` attaches every connection read-only on Run.
+    // `with_saved_databases_load_error` attaches manifest connections read-only on Run.
     let bad_cfg = root.join("bad_cfg");
     std::fs::create_dir_all(&bad_cfg).unwrap();
     std::fs::write(bad_cfg.join(DATABASES_FILE), "{not valid json").unwrap();

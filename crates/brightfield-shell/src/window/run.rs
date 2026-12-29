@@ -441,9 +441,11 @@ impl MeridianApp {
 
     /// Connections in `manifest` that Brightfield must attach read-only on Run.
     ///
-    /// Fails closed when `databases.json` could not be loaded at startup: every
-    /// connection in `manifest` is attached read-only so a saved database whose
-    /// `allow_writing` is off is never attached writable silently.
+    /// Fails closed when `databases.json` could not be loaded at startup:
+    /// `manifest`'s connections are attached read-only so a saved database
+    /// whose `allow_writing` is off is not attached writable silently
+    /// (`corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only`
+    /// in `tests/databases.rs`).
     pub(super) fn read_only_connections_for(
         &self,
         dir: &Path,
