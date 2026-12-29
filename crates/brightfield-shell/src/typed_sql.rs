@@ -172,8 +172,8 @@ use brightfield_engine::{
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
 use crate::extensions_ensure::{
-    collect_preview_extensions, preview_mode, run_inside_gate_with_ensure, vetted_policy,
-    EnsureContext, EnsureError, PreviewExtensionConfig,
+    check_edition_allows_requests, collect_preview_extensions, preview_mode,
+    run_inside_gate_with_ensure, vetted_policy, EnsureContext, EnsureError, PreviewExtensionConfig,
 };
 use crate::generated::{
     declared_extensions_for_chain, sql_step_name_for, GeneratedStep, StepEffect,
@@ -820,6 +820,7 @@ pub(crate) fn on_warm<T>(
         return Err(PreviewRefusal::Superseded);
     }
     let ctx = ask.source.ensure_context();
+    check_edition_allows_requests(ctx.edition, ask.required_extensions)?;
     let preview_exts = PreviewExtensions {
         requests: ask.required_extensions,
         vetted: vetted_policy(),

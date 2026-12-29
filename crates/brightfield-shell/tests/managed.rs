@@ -21,6 +21,7 @@ mod edition;
 mod first_launch_onboarding;
 mod grant_on_open;
 mod grants;
+mod grid_cell;
 mod managed_csv_typing;
 mod managed_duckdb_link;
 mod protocol_archive;

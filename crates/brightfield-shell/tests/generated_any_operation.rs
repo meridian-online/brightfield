@@ -584,3 +584,409 @@ COMMIT;
     assert_eq!(step.on, "orders");
     assert_eq!(step.reads, ["orders", "incoming"]);
 }
+
+#[test]
+fn earth_and_reverse_map_steps_reopen_and_preview() {
+    use_own_preview_gate_on_this_thread();
+    let dir = TempDir::new("map-earth-reopen");
+    let data = dir.path().join("places.csv");
+    std::fs::write(
+        &data,
+        "id,label,lon,lat\n1,Sydney,151.2093,-33.8688\n2,Melbourne,144.9631,-37.8136\n",
+    )
+    .expect("places writes");
+    let opened = data_file::open(&data.to_string_lossy()).expect("places opens");
+    opened
+        .protocol
+        .save_to(dir.path())
+        .expect("the Protocol saves");
+
+    let runner = runner();
+    // Build a point column, then measure distance on earth (emits SET geometry_always_xy = true;)
+    // and reverse-geocode against the same points table (emits SET geometry_always_xy = true; + guard).
+    record(
+        dir.path(),
+        "pts",
+        "make-geometry",
+        "places",
+        &[],
+        &[
+            ("x", "lon"),
+            ("y", "lat"),
+            ("crs", "EPSG:4326"),
+            ("into", "geom"),
+        ],
+    );
+    record(
+        dir.path(),
+        "pts_two",
+        "make-geometry",
+        "pts",
+        &[],
+        &[
+            ("x", "lon"),
+            ("y", "lat"),
+            ("crs", "EPSG:4326"),
+            ("into", "geom2"),
+        ],
+    );
+    record(
+        dir.path(),
+        "earth_dist",
+        "measure-geometry",
+        "pts_two",
+        &[],
+        &[
+            ("geometry", "geom"),
+            ("measure", "distance"),
+            ("surface", "earth"),
+            ("other_geometry", "geom2"),
+            ("into", "dist_m"),
+        ],
+    );
+    let reverse_req = StepRequest {
+        long_name: "geocode-address".to_string(),
+        on: Some("pts".to_string()),
+        reads: vec![("addresses".to_string(), "pts_two".to_string())],
+        args: pairs(&[
+            ("mode", "reverse"),
+            ("geometry", "geom"),
+            ("address_columns", "label"),
+            ("address_geometry", "geom"),
+            ("max_distance", "1000"),
+        ]),
+    };
+    operation::record_step(&runner, dir.path(), "rev_geo", &reverse_req)
+        .expect("arc records reverse geocode-address");
+
+    // Folder reopens as a generated Protocol with both earth-axis steps recognised.
+    let protocol = read(dir.path());
+    assert!(
+        protocol.steps.iter().any(|s| s.name == "earth_dist"),
+        "{:?}",
+        protocol.steps
+    );
+    assert!(
+        protocol.steps.iter().any(|s| s.name == "rev_geo"),
+        "{:?}",
+        protocol.steps
+    );
+
+    // Both steps preview cleanly on a locked preview connection with spatial pre-loaded.
+    if brightfield_engine::Extensions::linked() == brightfield_engine::Extensions::Installable {
+        let conn = duckdb::Connection::open_in_memory().expect("open scratch duckdb");
+        conn.execute_batch("INSTALL spatial;")
+            .expect("install spatial extension");
+    }
+    let spatial = [brightfield_engine::PreviewExtensionRequest {
+        name: "spatial".to_string(),
+        pin_sha256: None,
+    }];
+    let vetted = brightfield_engine::VettedPolicy::default();
+    let exts = brightfield_engine::PreviewExtensions {
+        requests: &spatial,
+        vetted: &vetted,
+        mode: brightfield_engine::Extensions::linked(),
+    };
+    let stop = brightfield_engine::PreviewStop::default();
+    let bounds = brightfield_engine::PreviewBounds::new(&stop);
+
+    for step in ["earth_dist", "rev_geo"] {
+        let chain =
+            preview_chain(&protocol, step).unwrap_or_else(|| panic!("{step} has a preview chain"));
+        let batches = brightfield_engine::preview_first_page_stoppable(
+            &protocol.data,
+            FileReader::Csv,
+            &protocol.root_table,
+            &chain,
+            10,
+            bounds,
+            exts,
+        )
+        .unwrap_or_else(|e| panic!("{step} previews: {e}"));
+        assert_eq!(
+            batches.iter().map(RecordBatch::num_rows).sum::<usize>(),
+            2,
+            "{step} row count"
+        );
+    }
+
+    // Tampering a model to carry an unrelated SET line is still refused on reopen.
+    let earth_path = model_path(dir.path(), "earth_dist");
+    let orig = std::fs::read_to_string(&earth_path).expect("earth_dist model reads");
+    std::fs::write(
+        &earth_path,
+        orig.replace("SET geometry_always_xy = true;", "SET threads = 1;"),
+    )
+    .expect("tampered model writes");
+    assert!(
+        generated_protocol_in(&manifest_text(dir.path()), dir.path()).is_err(),
+        "SET threads = 1 must be refused on reopen"
+    );
+}
+
+#[test]
+fn all_ten_map_operations_and_variants_reopen_and_preview_with_wkt_geometry_cells() {
+    use_own_preview_gate_on_this_thread();
+    let dir = TempDir::new("all-ten-map-ops");
+    let data = dir.path().join("base.csv");
+    std::fs::write(
+        &data,
+        "id,label,postcode,lon,lat,box_wkt,from_p,to_p,cost\n\
+         1,10 George Street Sydney 2000,2000,151.2093,-33.8688,\"POLYGON ((0 0, 4 0, 4 4, 0 4, 0 0))\",A,B,1\n\
+         2,20 Pitt Street Sydney 2000,2000,144.9631,-37.8136,\"POLYGON ((2 0, 6 0, 6 4, 2 4, 2 0))\",B,C,2\n",
+    )
+    .expect("base writes");
+    let opened = data_file::open(&data.to_string_lossy()).expect("base opens");
+    opened
+        .protocol
+        .save_to(dir.path())
+        .expect("the Protocol saves");
+
+    let runner = runner();
+    let record_with =
+        |name: &str, long: &str, on: &str, reads: &[(&str, &str)], args: &[(&str, &str)]| {
+            let req = StepRequest {
+                long_name: long.to_string(),
+                on: Some(on.to_string()),
+                reads: reads
+                    .iter()
+                    .map(|(r, t)| ((*r).to_string(), (*t).to_string()))
+                    .collect(),
+                args: pairs(args),
+            };
+            operation::record_step(&runner, dir.path(), name, &req)
+                .unwrap_or_else(|e| panic!("arc records {name} ({long}): {e}"));
+        };
+
+    // 1. make-geometry (coordinates + WKT)
+    record_with(
+        "s_make_pt",
+        "make-geometry",
+        "base",
+        &[],
+        &[
+            ("x", "lon"),
+            ("y", "lat"),
+            ("crs", "EPSG:4326"),
+            ("into", "pt"),
+        ],
+    );
+    record_with(
+        "s_make_box",
+        "make-geometry",
+        "s_make_pt",
+        &[],
+        &[("format", "wkt"), ("column", "box_wkt"), ("into", "poly")],
+    );
+    // 2. measure-geometry (plane + earth)
+    record_with(
+        "s_measure_plane",
+        "measure-geometry",
+        "s_make_box",
+        &[],
+        &[("geometry", "poly")],
+    );
+    record_with(
+        "s_measure_earth",
+        "measure-geometry",
+        "s_make_box",
+        &[],
+        &[
+            ("geometry", "pt"),
+            ("measure", "distance"),
+            ("surface", "earth"),
+            ("other_geometry", "pt"),
+        ],
+    );
+    // 3. buffer-geometry
+    record_with(
+        "s_buffer",
+        "buffer-geometry",
+        "s_make_box",
+        &[],
+        &[("geometry", "poly"), ("distance", "1")],
+    );
+    // 4. transform-geometry
+    record_with(
+        "s_transform",
+        "transform-geometry",
+        "s_make_box",
+        &[],
+        &[("geometry", "poly"), ("change", "centroid")],
+    );
+    // 5. overlay-geometry
+    record_with(
+        "s_overlay",
+        "overlay-geometry",
+        "s_make_box",
+        &[("other", "s_buffer")],
+        &[("geometry", "poly")],
+    );
+    // 6. test-geometry-relation (plane + earth within_distance)
+    record_with(
+        "s_rel_plane",
+        "test-geometry-relation",
+        "s_make_box",
+        &[],
+        &[("geometry", "poly"), ("other_geometry", "poly")],
+    );
+    record_with(
+        "s_rel_earth",
+        "test-geometry-relation",
+        "s_make_box",
+        &[],
+        &[
+            ("geometry", "pt"),
+            ("other_geometry", "pt"),
+            ("relation", "within_distance"),
+            ("distance", "100"),
+            ("surface", "earth"),
+        ],
+    );
+    // 7. geocode-address (forward + reverse)
+    record_with(
+        "s_geo_fwd",
+        "geocode-address",
+        "s_make_pt",
+        &[("addresses", "s_make_box")],
+        &[
+            ("address", "label"),
+            ("address_columns", "label"),
+            ("address_geometry", "pt"),
+        ],
+    );
+    record_with(
+        "s_geo_rev",
+        "geocode-address",
+        "s_make_pt",
+        &[("addresses", "s_make_box")],
+        &[
+            ("mode", "reverse"),
+            ("geometry", "pt"),
+            ("address_columns", "label"),
+            ("address_geometry", "pt"),
+            ("max_distance", "1000"),
+        ],
+    );
+    // 8. grid-cell
+    record_with(
+        "s_grid",
+        "grid-cell",
+        "s_make_pt",
+        &[],
+        &[("geometry", "pt"), ("resolution", "7")],
+    );
+    // 9. route-network
+    record_with(
+        "s_route",
+        "route-network",
+        "base",
+        &[],
+        &[
+            ("from_column", "from_p"),
+            ("to_column", "to_p"),
+            ("cost_column", "cost"),
+            ("start", "'A'"),
+            ("end", "'C'"),
+        ],
+    );
+    // 10. join-spatial (plane + earth within_distance)
+    record_with(
+        "s_join_plane",
+        "join-spatial",
+        "s_make_box",
+        &[("other", "s_buffer")],
+        &[("geometry", "poly")],
+    );
+    record_with(
+        "s_join_earth",
+        "join-spatial",
+        "s_make_pt",
+        &[("other", "s_make_box")],
+        &[
+            ("geometry", "pt"),
+            ("relation", "within_distance"),
+            ("distance", "100"),
+            ("surface", "earth"),
+        ],
+    );
+
+    let protocol = read(dir.path());
+    if brightfield_engine::Extensions::linked() == brightfield_engine::Extensions::Installable {
+        let conn = duckdb::Connection::open_in_memory().expect("open scratch duckdb");
+        conn.execute_batch(
+            "INSTALL spatial; INSTALL h3 FROM community; INSTALL onager FROM community;",
+        )
+        .expect("install spatial, h3, and onager extensions");
+    }
+    let vetted = brightfield_engine::VettedPolicy {
+        entries: vec![
+            ("h3".into(), brightfield_engine::VettedSource::Community),
+            ("onager".into(), brightfield_engine::VettedSource::Community),
+        ],
+        ..Default::default()
+    };
+    let stop = brightfield_engine::PreviewStop::default();
+    let bounds = brightfield_engine::PreviewBounds::new(&stop);
+
+    let steps = [
+        ("s_make_pt", &["spatial"][..]),
+        ("s_make_box", &["spatial"][..]),
+        ("s_measure_plane", &["spatial"][..]),
+        ("s_measure_earth", &["spatial"][..]),
+        ("s_buffer", &["spatial"][..]),
+        ("s_transform", &["spatial"][..]),
+        ("s_overlay", &["spatial"][..]),
+        ("s_rel_plane", &["spatial"][..]),
+        ("s_rel_earth", &["spatial"][..]),
+        ("s_geo_fwd", &["spatial"][..]),
+        ("s_geo_rev", &["spatial"][..]),
+        ("s_grid", &["h3", "spatial"][..]),
+        ("s_route", &["onager"][..]),
+        ("s_join_plane", &["spatial"][..]),
+        ("s_join_earth", &["spatial"][..]),
+    ];
+    for (step, ext_names) in steps {
+        let chain =
+            preview_chain(&protocol, step).unwrap_or_else(|| panic!("{step} has a preview chain"));
+        let reqs: Vec<brightfield_engine::PreviewExtensionRequest> = ext_names
+            .iter()
+            .map(|n| brightfield_engine::PreviewExtensionRequest {
+                name: (*n).to_string(),
+                pin_sha256: None,
+            })
+            .collect();
+        let exts = brightfield_engine::PreviewExtensions {
+            requests: &reqs,
+            vetted: &vetted,
+            mode: brightfield_engine::Extensions::linked(),
+        };
+        let batches = brightfield_engine::preview_first_page_stoppable(
+            &protocol.data,
+            FileReader::Csv,
+            &protocol.root_table,
+            &chain,
+            10,
+            bounds,
+            exts,
+        )
+        .unwrap_or_else(|e| panic!("{step} previews: {e}"));
+        assert!(
+            batches.iter().map(RecordBatch::num_rows).sum::<usize>() > 0,
+            "{step} returned no rows"
+        );
+        if step == "s_make_pt" {
+            let page = brightfield_shell::data_grid::page_of(
+                &batches,
+                &brightfield_shell::data_grid::Shown::new(),
+            );
+            let pt_col = page
+                .columns
+                .iter()
+                .position(|c| c.name == "pt")
+                .expect("pt column");
+            assert_eq!(page.rows[0][pt_col].full(), "POINT (151.2093 -33.8688)");
+        }
+    }
+}

@@ -372,7 +372,17 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "embed-text"
             | "train-text-classifier"
             | "classify-text"
-            | "search-text" => Stage::Model,
+            | "search-text"
+            | "make-geometry"
+            | "measure-geometry"
+            | "buffer-geometry"
+            | "transform-geometry"
+            | "overlay-geometry"
+            | "test-geometry-relation"
+            | "geocode-address"
+            | "grid-cell"
+            | "route-network"
+            | "join-spatial" => Stage::Model,
             "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
             | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Stage::Publish,
             _ => Stage::Shape,
@@ -592,6 +602,7 @@ fn every_place_names_an_operation_by_its_title() {
     win.cursor_on("house_age");
 
     // Inspector Operation section headings for every operation with a form of its own.
+    let mut needs_shapes = Vec::new();
     for ui in operation_ui::built().filter(|ui| ui.form.is_some()) {
         let title = expected_title(ui.long_name);
         let start = ui.starts.first().copied().unwrap_or(Start::Cell);
@@ -626,9 +637,25 @@ fn every_place_names_an_operation_by_its_title() {
             win.settle_reads();
             win.settle();
         }
-        // `join-tables` opens the docked Join Profile workbench instead of an
-        // Inspector Operation section, leaving the right rail on `Columns`.
-        if ui.long_name == "join-tables" {
+        // An operation that requires map shapes refuses on a table with no
+        // shape column; assert the refusal opens with its title, then verify
+        // its form heading over a table holding two shape columns below.
+        if ui.long_name != "join-tables"
+            && win.making().is_none()
+            && win.said().is_some_and(|s| {
+                s.contains("map shapes") || s.contains("two columns of map shapes")
+            })
+        {
+            let refused = win.said().expect("shape refusal");
+            assert!(
+                refused.starts_with(&title),
+                "shape refusal for {} should start with {title:?}, got {refused:?}",
+                ui.long_name
+            );
+            needs_shapes.push(ui);
+        } else if ui.long_name == "join-tables" {
+            // `join-tables` opens the docked Join Profile workbench instead of an
+            // Inspector Operation section, leaving the right rail on `Columns`.
             assert!(
                 win.texts.iter().any(|t| t.starts_with("Join Profile:")),
                 "join-tables should open the docked Join Profile workbench: {:?}",
@@ -647,5 +674,204 @@ fn every_place_names_an_operation_by_its_title() {
         win.show_grid_of(&table);
         win.focus_grid();
         win.cursor_on("house_age");
+    }
+
+    if !needs_shapes.is_empty() {
+        let mut shape_win = OpWindow::on_inline_csv_prepared(
+            "places.csv",
+            "id,lon,lat,lon2,lat2\n1,151.2,-33.8,151.3,-33.9\n2,144.9,-37.8,145.0,-37.9\n",
+            |dir| {
+                let runner = runner();
+                let opened =
+                    brightfield_shell::data_file::open(&dir.join("places.csv").to_string_lossy())
+                        .expect("places opens");
+                opened.protocol.save_to(dir).expect("the Protocol saves");
+                let first = operation::StepRequest {
+                    long_name: "make-geometry".to_string(),
+                    on: Some("places".to_string()),
+                    reads: Vec::new(),
+                    args: vec![
+                        ("x".to_string(), "lon".to_string()),
+                        ("y".to_string(), "lat".to_string()),
+                        ("crs".to_string(), "EPSG:4326".to_string()),
+                        ("into".to_string(), "geom_a".to_string()),
+                    ],
+                };
+                operation::record_step(&runner, dir, "one_shape", &first)
+                    .expect("one_shape records");
+                let second = operation::StepRequest {
+                    long_name: "make-geometry".to_string(),
+                    on: Some("one_shape".to_string()),
+                    reads: Vec::new(),
+                    args: vec![
+                        ("x".to_string(), "lon2".to_string()),
+                        ("y".to_string(), "lat2".to_string()),
+                        ("crs".to_string(), "EPSG:4326".to_string()),
+                        ("into".to_string(), "geom_b".to_string()),
+                    ],
+                };
+                operation::record_step(&runner, dir, "two_shapes", &second)
+                    .expect("two_shapes records");
+            },
+        );
+        shape_win.run_to_end();
+        shape_win.show_grid_of("two_shapes");
+        shape_win.focus_grid();
+        shape_win.app.chart_doc_mut().grid_cursor =
+            Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 5 });
+        shape_win.settle();
+        for ui in needs_shapes {
+            let title = expected_title(ui.long_name);
+            let start = ui.starts.first().copied().unwrap_or(Start::Cell);
+            start_when_described(&mut shape_win, ui, start, Some("geom_a"));
+            if shape_win.app.spine_pick().is_some() {
+                for _ in 0..200 {
+                    shape_win.run(Vec::new());
+                    if shape_win
+                        .app
+                        .spine_pick()
+                        .and_then(|pick| pick.under_cursor())
+                        .is_some_and(|c| c.columns.is_some())
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                shape_win.key(egui::Key::Enter);
+                shape_win.settle();
+            }
+            assert!(
+                shape_win.texts.iter().any(|t| t == &title),
+                "Operation section heading for {} over shape table should draw {title:?}: {:?}",
+                ui.long_name,
+                shape_win.texts
+            );
+            shape_win.key(egui::Key::Escape);
+            shape_win.settle();
+            shape_win.show_grid_of("two_shapes");
+            shape_win.focus_grid();
+            shape_win.app.chart_doc_mut().grid_cursor =
+                Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 5 });
+            shape_win.settle();
+        }
+    }
+}
+
+#[test]
+fn ctrl_shift_chords_do_not_trigger_global_or_ctrl_commands() {
+    let mut win = OpWindow::on_copy_of("with_nulls.csv");
+    win.cursor_on("house_age");
+
+    // `press("ctrl-shift-g")` must not fall through to `ctrl-g` (`generate-rows`),
+    // while `press("ctrl-g")` still opens `generate-rows`.
+    win.press("ctrl-shift-g");
+    assert_ne!(
+        win.making().map(|d| d.long_name),
+        Some("generate-rows"),
+        "ctrl-shift-g must not start generate-rows"
+    );
+    assert!(
+        !win.answered.contains(&"generate-rows"),
+        "ctrl-shift-g must not answer generate-rows: {:?}",
+        win.answered
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    for _ in 0..600 {
+        win.press("ctrl-g");
+        if win.making().is_some() {
+            break;
+        }
+        let pending = win
+            .app
+            .operation_said()
+            .is_some_and(|said| said.starts_with("Reading arc's description"));
+        assert!(pending, "ctrl-g failed: {:?}", win.said());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    assert_eq!(
+        win.making().map(|d| d.long_name),
+        Some("generate-rows"),
+        "ctrl-g must still start generate-rows"
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+
+    // Off the Mac, Control-Shift sets both `ctrl` and `command` beside `shift`
+    // (with `mac_cmd` false). None of the ten map chords may trigger a Global
+    // command (`open`, `toggle-console`, `new-protocol`, etc.).
+    let non_mac_ctrl_shift = egui::Modifiers {
+        alt: false,
+        ctrl: true,
+        shift: true,
+        mac_cmd: false,
+        command: true,
+    };
+    let map_chords = [
+        ("make-geometry", egui::Key::G),
+        ("measure-geometry", egui::Key::A),
+        ("buffer-geometry", egui::Key::F),
+        ("transform-geometry", egui::Key::T),
+        ("overlay-geometry", egui::Key::O),
+        ("test-geometry-relation", egui::Key::I),
+        ("geocode-address", egui::Key::K),
+        ("grid-cell", egui::Key::N),
+        ("route-network", egui::Key::W),
+        ("join-spatial", egui::Key::J),
+    ];
+    for (op, key) in map_chords {
+        win.focus_grid();
+        win.run(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: non_mac_ctrl_shift,
+        }]);
+        let answered = win.answered.clone();
+        win.settle();
+        for forbidden in [
+            "open",
+            "toggle-console",
+            "new-protocol",
+            "close-place",
+            "generate-rows",
+        ] {
+            assert!(
+                !answered.contains(&forbidden),
+                "{op}'s ctrl-shift chord triggered {forbidden}: {answered:?}"
+            );
+        }
+        if operation_ui::spec(op).is_some() {
+            assert!(
+                answered.contains(&op),
+                "{op}'s ctrl-shift chord should answer {op}: {answered:?}"
+            );
+        }
+        win.key(egui::Key::Escape);
+        win.settle();
+    }
+
+    // Plain Cmd-O, Cmd-J, and Cmd-N keep working without Shift.
+    for (verb, key) in [
+        ("open", egui::Key::O),
+        ("toggle-console", egui::Key::J),
+        ("new-protocol", egui::Key::N),
+    ] {
+        let mut check_win = OpWindow::on_copy_of("with_nulls.csv");
+        check_win.cursor_on("house_age");
+        check_win.run(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        assert!(
+            check_win.answered.contains(&verb),
+            "plain cmd-{key:?} should answer {verb}: {:?}",
+            check_win.answered
+        );
     }
 }

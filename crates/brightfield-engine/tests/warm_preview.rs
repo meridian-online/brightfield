@@ -2576,3 +2576,131 @@ fn step_preview_handles_comments_colon_equals_keyword_options_escape_strings_and
         .expect("backtick-quoted accented table and escape-string reader preview cleanly");
     assert_eq!(scalar_i64(&shown.page.batches, "total"), 30);
 }
+
+#[test]
+fn protocol_preview_handles_geometry_always_xy_with_and_without_spatial() {
+    let earth_sql = "\
+LOAD spatial;
+SET geometry_always_xy = true;
+CREATE OR REPLACE TABLE earth_dist AS
+SELECT round(ST_Distance_Spheroid(ST_Point(151.2093, -33.8688), ST_Point(144.9631, -37.8136)))::BIGINT AS dist_m;
+SELECT dist_m FROM earth_dist;";
+    let cursor = earth_sql.rfind("SELECT").expect("final SELECT");
+
+    // Without `spatial` requested (the step pane's default), opening succeeds
+    // without a raw DuckDB unknown-setting error, schema introspection works,
+    // and previewing returns the calm Run-the-Protocol refusal for `LOAD spatial`.
+    let mut without_spatial = WarmPreview::open_from_protocol_db(ProtocolPreviewOpen {
+        db_path: None,
+        tables: &[],
+        later_in_place_tables: &BTreeSet::new(),
+        protocol_dir: None,
+        granted_paths: &[],
+        params: &BTreeMap::new(),
+        step_sql: earth_sql,
+        upstream: &[],
+        file_limit: PREVIEW_FILE_LIMIT_BYTES,
+        stop: &PreviewStop::default(),
+        extensions: PreviewExtensions::none(),
+        db_gate: &ProtocolDbGate::new(),
+        snapshot_revision: 1,
+    })
+    .expect("opens cleanly without spatial loaded");
+    assert!(!without_spatial.has_geometry_always_xy());
+    let why = engine(preview_at(&mut without_spatial, earth_sql, cursor).expect_err("refused"));
+    assert!(
+        why.starts_with("A preview does not run `LOAD spatial`")
+            && why.ends_with("Run the Protocol to see this step's rows."),
+        "unexpected refusal without spatial: {why}"
+    );
+
+    // Without `spatial` loaded, a bare `SET geometry_always_xy = true` is also
+    // refused by `already_so`.
+    let set_only_sql = "SET geometry_always_xy = true; CREATE OR REPLACE TABLE t AS SELECT 1 AS x;";
+    let mut set_only_warm = WarmPreview::open_from_protocol_db(ProtocolPreviewOpen {
+        db_path: None,
+        tables: &[],
+        later_in_place_tables: &BTreeSet::new(),
+        protocol_dir: None,
+        granted_paths: &[],
+        params: &BTreeMap::new(),
+        step_sql: set_only_sql,
+        upstream: &[],
+        file_limit: PREVIEW_FILE_LIMIT_BYTES,
+        stop: &PreviewStop::default(),
+        extensions: PreviewExtensions::none(),
+        db_gate: &ProtocolDbGate::new(),
+        snapshot_revision: 1,
+    })
+    .expect("opens without spatial");
+    let why_set = engine(
+        preview_at(
+            &mut set_only_warm,
+            set_only_sql,
+            set_only_sql.find("CREATE").expect("create"),
+        )
+        .expect_err("SET geometry_always_xy refused when not applied"),
+    );
+    assert!(
+        why_set.starts_with("A preview does not run `SET geometry_always_xy`")
+            && why_set.ends_with("Run the Protocol to see this step's rows."),
+        "unexpected refusal for SET without spatial: {why_set}"
+    );
+
+    // With `spatial` requested, `SET geometry_always_xy = true;` is applied
+    // pre-lock, passed over by `already_so`, and the earth step previews.
+    if brightfield_engine::Extensions::linked() == brightfield_engine::Extensions::Installable {
+        let conn = duckdb::Connection::open_in_memory().expect("open scratch duckdb");
+        conn.execute_batch("INSTALL spatial;")
+            .expect("install spatial extension");
+    }
+    let spatial_req = [brightfield_engine::PreviewExtensionRequest {
+        name: "spatial".to_owned(),
+        pin_sha256: None,
+    }];
+    let spatial_exts = PreviewExtensions {
+        requests: &spatial_req,
+        mode: brightfield_engine::Extensions::linked(),
+        ..PreviewExtensions::none()
+    };
+    let mut with_spatial = WarmPreview::open_from_protocol_db(ProtocolPreviewOpen {
+        db_path: None,
+        tables: &[],
+        later_in_place_tables: &BTreeSet::new(),
+        protocol_dir: None,
+        granted_paths: &[],
+        params: &BTreeMap::new(),
+        step_sql: earth_sql,
+        upstream: &[],
+        file_limit: PREVIEW_FILE_LIMIT_BYTES,
+        stop: &PreviewStop::default(),
+        extensions: spatial_exts,
+        db_gate: &ProtocolDbGate::new(),
+        snapshot_revision: 1,
+    })
+    .expect("opens with spatial loaded");
+    assert!(with_spatial.has_geometry_always_xy());
+    let shown = preview_at(&mut with_spatial, earth_sql, cursor)
+        .expect("earth step previews when spatial is loaded");
+    let dist_m = scalar_i64(&shown.page.batches, "dist_m");
+    assert!(
+        (700_000..=730_000).contains(&dist_m),
+        "expected ~713 km in metres, got {dist_m}"
+    );
+
+    // Setting `geometry_always_xy = false` or any other `SET` remains refused
+    // even when `geometry_always_xy` was enabled pre-lock.
+    for bad in [
+        "SET geometry_always_xy = false; CREATE OR REPLACE TABLE t AS SELECT 1 AS x;",
+        "SET threads = 1; CREATE OR REPLACE TABLE t AS SELECT 1 AS x;",
+    ] {
+        let why_bad = engine(
+            preview_at(&mut with_spatial, bad, bad.find("CREATE").expect("create")).expect_err(bad),
+        );
+        assert!(
+            why_bad.starts_with("A preview does not run `SET ")
+                && why_bad.ends_with("Run the Protocol to see this step's rows."),
+            "{bad}: {why_bad}"
+        );
+    }
+}
