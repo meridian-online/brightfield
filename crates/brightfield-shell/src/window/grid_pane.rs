@@ -533,9 +533,9 @@ pub(super) fn draw_header_buttons(
             ),
             room.max,
         );
-        let (rest, record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
-        if record.is_some() {
-            room.max.x = rest.max.x;
+        let (record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
+        if let Some(ref rec) = record {
+            room.max.x = (rec.rect.left() - spacing::SPACE_3).max(room.min.x);
         }
         if clicked {
             requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
@@ -553,23 +553,23 @@ pub(super) fn draw_header_buttons(
             egui::pos2((room.min.x + badge + note).min(room.max.x), room.top()),
             room.max,
         );
-        let (rest, record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
-        let (rest, record, clicked) = if record.is_some() {
-            (rest, record, clicked)
+        let (record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
+        let (record, clicked) = if record.is_some() {
+            (record, clicked)
         } else {
             let badge_only = egui::Rect::from_min_max(
                 egui::pos2((room.min.x + badge).min(room.max.x), room.top()),
                 room.max,
             );
-            let (r, rec, clk) = draw_header_pill_right(ui, badge_only, &pill, mode);
+            let (rec, clk) = draw_header_pill_right(ui, badge_only, &pill, mode);
             if rec.is_some() {
-                (r, rec, clk)
+                (rec, clk)
             } else {
                 draw_header_pill_right(ui, room, &pill, mode)
             }
         };
-        if record.is_some() {
-            room.max.x = rest.max.x;
+        if let Some(ref rec) = record {
+            room.max.x = (rec.rect.left() - spacing::SPACE_3).max(room.min.x);
         }
         if clicked {
             requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
@@ -591,17 +591,17 @@ fn draw_header_pill_right(
     room: egui::Rect,
     pill: &HeaderPill,
     _mode: Mode,
-) -> (egui::Rect, Option<HeaderButtonDrawn>, bool) {
+) -> (Option<HeaderButtonDrawn>, bool) {
     let pill_w = pill_width(ui, pill);
     if pill_w > room.width() || room.height() <= 0.0 {
-        return (room, None, false);
+        return (None, false);
     }
     let slot = egui::Rect::from_min_max(
         egui::pos2((room.right() - pill_w).max(room.left()), room.top()),
         room.max,
     );
     if !ui.clip_rect().contains_rect(slot) {
-        return (room, None, false);
+        return (None, false);
     }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -617,19 +617,12 @@ fn draw_header_pill_right(
     );
     let rect = result.response.rect;
     let _ = result.response.on_hover_text(pill.tooltip.clone());
-    let rest = egui::Rect::from_min_max(
-        room.min,
-        egui::pos2(
-            (rect.left() - spacing::SPACE_3).max(room.left()),
-            room.bottom(),
-        ),
-    );
     let drawn = HeaderButtonDrawn {
         label: pill.label.to_string(),
         tooltip: pill.tooltip.clone(),
         rect,
     };
-    (rest, Some(drawn), result.clicked)
+    (Some(drawn), result.clicked)
 }
 
 /// Outcomes reported by [`draw_canvas_grid_pane`] alongside the laid-out panes.
@@ -1509,6 +1502,63 @@ mod tests {
         assert!(
             drawn_buttons.new_chart.is_none(),
             "New chart must yield before the quarantine badge"
+        );
+    }
+
+    #[test]
+    fn header_controls_keep_space_3_gap_at_exact_tight_width() {
+        let ctx = egui::Context::default();
+        let quarantine = QuarantineHeaderControl::FailedRows {
+            target_node: AssetId::from("asset.airports__failed"),
+            info: crate::spine::QuarantineBadgeInfo {
+                table_name: "airports__failed".to_owned(),
+                failed_rows: 12,
+            },
+        };
+        let buttons = HeaderButtons {
+            new_chart: Some(NewChartHeaderControl {
+                key_label: None,
+                table: "airports".to_owned(),
+            }),
+            step_back: Some(StepBackHeaderControl {
+                key_label: None,
+                top_summary: "filter".to_owned(),
+            }),
+        };
+        let mut badge_rect = None;
+        let mut step_rect = None;
+        let mut chart_rect = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let q_w = quarantine_header_width(ui, Some(&quarantine));
+            let s_w = pill_width(ui, &buttons.step_back.as_ref().expect("step back").pill())
+                + spacing::SPACE_3;
+            let c_w = pill_width(ui, &buttons.new_chart.as_ref().expect("new chart").pill());
+            // Exact combined width so avail.left() meets the left edge of each pill.
+            let tight_w = q_w + s_w + c_w;
+            let room = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(tight_w, 36.0));
+            let mut requests = Vec::new();
+            let reserves = HeaderReserves {
+                rows_note: 0.0,
+                quarantine: q_w,
+            };
+            let (rest, btns) =
+                draw_header_buttons(ui, room, &buttons, (Mode::Light, reserves), &mut requests);
+            let (_, badge, _) =
+                draw_quarantine_header_control_right(ui, rest, Some(&quarantine), Mode::Light);
+            badge_rect = badge.map(|b| b.rect);
+            step_rect = btns.step_back.map(|b| b.rect);
+            chart_rect = btns.new_chart.map(|b| b.rect);
+        });
+        let badge = badge_rect.expect("quarantine badge drawn at exact combined width");
+        let step = step_rect.expect("Step back drawn at exact combined width");
+        let chart = chart_rect.expect("New chart drawn at exact combined width");
+        assert!(
+            badge.right() + spacing::SPACE_3 <= step.left() + 0.5,
+            "quarantine badge {badge:?} touches Step back {step:?} without SPACE_3 gap"
+        );
+        assert!(
+            step.right() + spacing::SPACE_3 <= chart.left() + 0.5,
+            "Step back {step:?} touches New chart {chart:?} without SPACE_3 gap"
         );
     }
 }

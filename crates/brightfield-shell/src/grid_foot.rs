@@ -2560,53 +2560,91 @@ mod tests {
         let mut marks = ColumnMarkIndex::new();
         marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
 
-        let ctx = egui::Context::default();
-        let band_rect =
-            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
-        let mut doc = ChartDoc::empty();
-        doc.apply_grid_view(RowsView {
-            condition: None,
-            order: Some("-price DESC".to_owned()),
-        });
-        let mut state = FootState::default();
-        let out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(band_rect),
-                ..Default::default()
-            },
-            |ui| {
-                let _ = foot_band(
-                    ui,
-                    band_rect,
-                    &mut doc,
-                    &mut state,
-                    FootBandInput {
-                        counts: (10, 1),
-                        fixed: None,
-                        mode: Mode::Light,
-                        column_marks: &marks,
-                    },
-                );
-            },
-        );
-        let mut texts = Vec::new();
-        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
-                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
-                _ => {}
+        let price_facts = crate::one_step::ColumnFacts {
+            column: "price".to_owned(),
+            label: None,
+            leaf: "DOUBLE".to_owned(),
+            storage: "DOUBLE".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 10,
+            nulls: 0,
+            invalid: 0,
+            min: Some("1".to_owned()),
+            max: Some("100".to_owned()),
+            moments: None,
+            distinct: 10,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+
+        let render_texts = |order: &str| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let band_rect =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
+            let mut doc = ChartDoc::empty();
+            doc.set_column_facts(std::slice::from_ref(&price_facts));
+            doc.apply_grid_view(RowsView {
+                condition: None,
+                order: Some(order.to_owned()),
+            });
+            let mut state = FootState::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(band_rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = foot_band(
+                        ui,
+                        band_rect,
+                        &mut doc,
+                        &mut state,
+                        FootBandInput {
+                            counts: (10, 1),
+                            fixed: None,
+                            mode: Mode::Light,
+                            column_marks: &marks,
+                        },
+                    );
+                },
+            );
+            let mut texts = Vec::new();
+            fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+                    _ => {}
+                }
             }
-        }
-        for c in &out.shapes {
-            collect(&c.shape, &mut texts);
-        }
+            for c in &out.shapes {
+                collect(&c.shape, &mut texts);
+            }
+            texts
+        };
+
+        // Positive control: bare numeric column with populated facts renders plain words.
+        let bare_texts = render_texts("price DESC");
         assert!(
-            texts.iter().any(|t| t.contains("DESC")),
-            "negated sort expression must keep SQL direction verbatim: {texts:?}"
+            bare_texts.iter().any(|t| t.contains("high to low")),
+            "bare `price DESC` with DOUBLE facts must substitute `high to low`: {bare_texts:?}"
+        );
+
+        // Negated expression over the same DOUBLE facts keeps SQL `DESC` verbatim.
+        let negated_texts = render_texts("-price DESC");
+        assert!(
+            negated_texts.iter().any(|t| t.contains("DESC")),
+            "negated sort expression must keep SQL direction verbatim: {negated_texts:?}"
         );
         assert!(
-            !texts.iter().any(|t| t.contains("high to low")),
-            "negated sort expression must not substitute plain high to low: {texts:?}"
+            !negated_texts.iter().any(|t| t.contains("high to low")),
+            "negated sort expression must not substitute plain high to low: {negated_texts:?}"
         );
     }
 }
