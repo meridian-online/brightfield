@@ -1391,8 +1391,11 @@ impl MeridianApp {
 
     /// Why `step`'s SQL buffer cannot be edited here, or `None` when it may be
     /// edited and saved. Shared by [`Self::step_writable`], `StepPane`, and the
-    /// Inspector's Condition field so the field never accepts typing the buffer
-    /// drops.
+    /// Inspector's Condition field so a read-only step's condition is drawn as
+    /// text with its reason rather than a live field
+    /// (`a_model_named_filter_in_a_multi_file_protocol_is_text_while_an_ordinary_filter_stays_editable`
+    /// and `a_filter_inside_a_block_is_text_with_its_reason` in
+    /// `tests/filter_condition_edit.rs`).
     pub(super) fn step_sql_refusal(&self, step: &str) -> Option<String> {
         if !self.step_sql_writable() {
             return Some(self.edit_step_refusal().unwrap_or_else(|| {
