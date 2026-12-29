@@ -1481,6 +1481,54 @@ impl MeridianApp {
             let Some(stash) = self.charts.draft_stash.as_mut() else {
                 return;
             };
+            let stashed_waiting: Vec<crate::app::WaitingChartStep> =
+                self.charts.doc.with_stashed(stash, |doc| {
+                    doc.active_waiting_steps().into_iter().cloned().collect()
+                });
+            if !stashed_waiting.is_empty() {
+                let Some(runner) = self.runner.clone() else {
+                    let _ = self.say_chart_saved(Err(crate::app::ChartSaveError::Write {
+                        path: chart_file.clone(),
+                        error: std::io::Error::other(
+                            "Brightfield cannot save steps in this window.",
+                        ),
+                    }));
+                    return;
+                };
+                let mut recorded_waiting = Vec::new();
+                for step in stashed_waiting {
+                    if let Err(why) = crate::operation::record_step(
+                        &runner,
+                        &source.dir,
+                        &step.name,
+                        &step.request,
+                    ) {
+                        if !recorded_waiting.is_empty() {
+                            if let Some(stash) = self.charts.draft_stash.as_mut() {
+                                let recorded_steps = self.charts.doc.with_stashed(stash, |doc| {
+                                    doc.mark_waiting_steps_recorded(&recorded_waiting)
+                                });
+                                self.remember_recorded_step_parquets(&source.dir, recorded_steps);
+                            }
+                        }
+                        let _ = self.say_chart_saved(Err(crate::app::ChartSaveError::Write {
+                            path: chart_file.clone(),
+                            error: std::io::Error::other(why),
+                        }));
+                        return;
+                    }
+                    recorded_waiting.push(step.name);
+                }
+                if let Some(stash) = self.charts.draft_stash.as_mut() {
+                    let recorded_steps = self.charts.doc.with_stashed(stash, |doc| {
+                        doc.mark_waiting_steps_recorded(&recorded_waiting)
+                    });
+                    self.remember_recorded_step_parquets(&source.dir, recorded_steps);
+                }
+            }
+            let Some(stash) = self.charts.draft_stash.as_mut() else {
+                return;
+            };
             let history = self.history.as_ref();
             self.charts
                 .doc

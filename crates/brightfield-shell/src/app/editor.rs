@@ -989,8 +989,11 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        let names = conjunctive_selection_names(live.spec());
-        let condition = self.grid_condition();
+        let spec = live.spec();
+        let names = conjunctive_selection_names(spec);
+        let condition = self
+            .grid_condition()
+            .filter(|c| self.grid_condition_applies_to_spec(spec, c, &[]));
         for name in names {
             let contributor = ComponentPath(GRID_CONTRIBUTOR.to_string());
             // What the session holds is the record of what was published, so
@@ -1028,7 +1031,21 @@ impl ChartDoc {
         &self,
         spec: &brightfield_spec::ast::Spec,
     ) -> Vec<(String, ComponentPath, brightfield_engine::SqlPredicate)> {
-        let Some(condition) = self.grid_condition() else {
+        self.grid_clauses_for_with_dropped(spec, &[])
+    }
+
+    /// [`Self::grid_clauses_for`], also skipping the grid clause when it
+    /// mentions a column in `extra_dropped` (used while previewing an
+    /// `unpivot-table` waiting step before it joins `waiting_steps`).
+    pub(super) fn grid_clauses_for_with_dropped(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+        extra_dropped: &[String],
+    ) -> Vec<(String, ComponentPath, brightfield_engine::SqlPredicate)> {
+        let Some(condition) = self
+            .grid_condition()
+            .filter(|c| self.grid_condition_applies_to_spec(spec, c, extra_dropped))
+        else {
             return Vec::new();
         };
         conjunctive_selection_names(spec)
@@ -1041,6 +1058,71 @@ impl ChartDoc {
                 )
             })
             .collect()
+    }
+
+    /// Whether the grid's `WHERE` expression `condition` can be evaluated
+    /// against filtered marks in `spec` without referencing a column dropped
+    /// by an unpivoted table (`unpivot_under_grid_filter_skips_dropped_column_clause`).
+    fn grid_condition_applies_to_spec(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+        condition: &str,
+        extra_dropped: &[String],
+    ) -> bool {
+        let mut dropped: Vec<String> = extra_dropped.to_vec();
+        let grid_cols: Vec<&str> = self
+            .grid_condition_held
+            .as_deref()
+            .and_then(|t| self.layer_profiles.get(&t.to_lowercase()))
+            .and_then(Option::as_ref)
+            .map(|cols| cols.iter().map(|c| c.name.as_str()).collect())
+            .unwrap_or_default();
+        for mark in brightfield_sql::emit::collect_marks(spec) {
+            let Some(brightfield_spec::ast::MarkData::From {
+                source,
+                filter_by: Some(_),
+                ..
+            }) = &mark.data
+            else {
+                continue;
+            };
+            // Check waiting or currently-previewed `unpivot-table` steps for
+            // their dropped measure columns.
+            let step_match = self
+                .waiting_steps
+                .iter()
+                .chain(
+                    self.shelf_preview
+                        .as_ref()
+                        .and_then(|p| p.waiting_step.as_ref()),
+                )
+                .find(|s| s.name.eq_ignore_ascii_case(source));
+            if let Some(step) = step_match {
+                if step.request.long_name == "unpivot-table" {
+                    if let Some(raw) = step
+                        .request
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "columns")
+                        .map(|(_, v)| v.as_str())
+                    {
+                        if let Ok(cols) = serde_json::from_str::<Vec<String>>(raw) {
+                            dropped.extend(cols);
+                        }
+                    }
+                }
+            }
+            if !grid_cols.is_empty() {
+                if let Some(Some(mark_cols)) = self.layer_profiles.get(&source.to_lowercase()) {
+                    for gcol in &grid_cols {
+                        if !mark_cols.iter().any(|c| c.name.eq_ignore_ascii_case(gcol)) {
+                            dropped.push((*gcol).to_string());
+                        }
+                    }
+                }
+            }
+        }
+        !condition_mentions_any_column(condition, &dropped)
     }
 
     /// The condition the grid shows, trimmed; nothing when it is blank.
@@ -1235,4 +1317,69 @@ impl ChartDoc {
         }
         self.table_drawn = drawn;
     }
+}
+
+/// Whether SQL `WHERE` text `condition` names any identifier in `dropped`
+/// (case-insensitive), skipping single-quoted string literals and handling
+/// double-quoted identifiers.
+fn condition_mentions_any_column(condition: &str, dropped: &[String]) -> bool {
+    if dropped.is_empty() {
+        return false;
+    }
+    let bytes = condition.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            // Skip single-quoted string literals (`'...'` with `''` escapes).
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\'' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            // Double-quoted SQL identifier (`"..."` with `""` escapes).
+            b'"' => {
+                i += 1;
+                let mut ident = String::new();
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                            ident.push('"');
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    ident.push(bytes[i] as char);
+                    i += 1;
+                }
+                if dropped.iter().any(|c| c.eq_ignore_ascii_case(&ident)) {
+                    return true;
+                }
+            }
+            // Unquoted identifier.
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let ident = &condition[start..i];
+                if dropped.iter().any(|c| c.eq_ignore_ascii_case(ident)) {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
 }

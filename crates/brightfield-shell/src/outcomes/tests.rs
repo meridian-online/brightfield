@@ -897,3 +897,324 @@ height: 300
         "first five names alphabetically must be kept and zeta folded into Other"
     );
 }
+
+/// Unpivoting clears a generated `yLabel` naming the old y column while
+/// keeping an analyst-typed custom `yLabel`.
+#[test]
+fn unpivot_columns_clears_generated_y_label_and_keeps_custom() {
+    let generated_text = format!(
+        "data:\n  sales: \"{ROWS}\"\nplot:\n  - mark: lineY\n    data: {{ from: sales }}\n    x: sold\n    y: price\nyLabel: price\nwidth: 480\nheight: 300\n"
+    );
+    let mut live = LiveDashboard::load_str(&generated_text, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("sales")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "unpivot-columns")
+    .expect("unpivot-columns offered");
+    let change = outcome.change().expect("writes").clone();
+    assert!(doc.keep_change(0, 0, &outcome.id, &outcome.label, &change, &table));
+    let after = doc.live_spec().expect("live");
+    let after_plot = brightfield_spec::edit::plot_at_path(after, &path.0).expect("plot");
+    assert!(
+        !after_plot.attributes.contains_key("yLabel"),
+        "generated yLabel matching old y column must be cleared"
+    );
+
+    // Custom yLabel must be preserved.
+    let custom_text = format!(
+        "data:\n  sales: \"{ROWS}\"\nplot:\n  - mark: lineY\n    data: {{ from: sales }}\n    x: sold\n    y: price\nyLabel: \"Custom Metric\"\nwidth: 480\nheight: 300\n"
+    );
+    let mut live2 = LiveDashboard::load_str(&custom_text, None).expect("loads");
+    let composed2 = live2.present().expect("draws");
+    let mut doc2 = ChartDoc::headless(composed2);
+    doc2.attach_live(live2);
+    let spec2 = doc2.live_spec().expect("live").clone();
+    let hero2 = &doc2.composed.plots[0];
+    let path2 = ComponentPath(hero2.path.clone());
+    let plot2 = brightfield_spec::edit::plot_at_path(&spec2, &path2.0).expect("plot");
+    let channels2 = ShelfChannels::of_plot(plot2).expect("channels");
+    let settings2 =
+        ChannelSettings::of_plot_drawn(&spec2, plot2, &path2.0, &channels2, &hero2.scales)
+            .with_mark_layer(plot2, 0, &hero2.scales);
+    let outcome2 = every_outcome(&Facts {
+        spec: &spec2,
+        path: &path2,
+        layer: 0,
+        channels: &channels2,
+        settings: &settings2,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "unpivot-columns")
+    .expect("unpivot-columns offered");
+    let change2 = outcome2.change().expect("writes").clone();
+    assert!(doc2.keep_change(0, 0, &outcome2.id, &outcome2.label, &change2, &table));
+    let after2 = doc2.live_spec().expect("live");
+    let after_plot2 = brightfield_spec::edit::plot_at_path(after2, &path2.0).expect("plot");
+    assert_eq!(
+        after_plot2.attributes.get("yLabel"),
+        Some(&brightfield_spec::ast::SpecValue::String(
+            "Custom Metric".to_string()
+        )),
+        "custom yLabel must stay untouched"
+    );
+}
+
+/// Clicking the legend on a stacked bar with 3 bands and 8 colours offers
+/// `top-five-colours` and groups the colour column rather than the band axis.
+#[test]
+fn legend_top_five_groups_colour_column_on_stacked_bars() {
+    let stacked = "\
+data:
+  stacked: \"SELECT 'b' || (i % 3) AS band, 'c' || (i % 8) AS hue, (i % 5) + 1 AS val FROM range(48) r(i)\"
+plot:
+  - mark: barY
+    data: { from: stacked }
+    x: band
+    y: { sum: val }
+    fill: hue
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(stacked, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("stacked")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let legend_outcomes = outcomes(
+        &Facts {
+            spec: &spec,
+            path: &path,
+            layer: 0,
+            channels: &channels,
+            settings: &settings,
+            table: &table,
+            protocol_table: None,
+            taken_steps: &empty,
+            protocol_tables: None,
+        },
+        Part::Legend,
+    );
+    let top = legend_outcomes
+        .into_iter()
+        .find(|o| o.id == "top-five-colours")
+        .expect("legend must offer top-five-colours");
+    let change = top.change().expect("writes").clone();
+    assert!(doc.keep_change(0, 0, &top.id, &top.label, &change, &table));
+    let after = doc.live_spec().expect("live");
+    let after_plot = brightfield_spec::edit::plot_at_path(after, &path.0).expect("plot");
+    let mark = after_plot
+        .items
+        .iter()
+        .find_map(|item| match item {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .expect("bar mark");
+    assert_eq!(
+        mark.options.get("x"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            brightfield_spec::ast::SpecValue::String("band".to_string())
+        )),
+        "band axis must remain unchanged"
+    );
+    assert_eq!(
+        mark.options.get("fill"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            brightfield_spec::ast::SpecValue::String("hue_top_5".to_string())
+        )),
+        "fill channel must move to hue_top_5"
+    );
+}
+
+/// "Leave zeros out" uses `IS DISTINCT FROM 0`, dropping zero rows while
+/// keeping NULL (empty) rows intact.
+#[test]
+fn leave_zeros_out_keeps_null_rows() {
+    let with_null = "\
+data:
+  daily: \"SELECT day, sales FROM (VALUES ('2026-01-01', 10), ('2026-01-02', 0), ('2026-01-03', NULL)) t(day, sales)\"
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(with_null, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("daily")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "leave-zeros-out")
+    .expect("leave-zeros-out offered");
+    let Some(Change::WithStep { step, .. }) = outcome.change() else {
+        panic!("expected Change::WithStep");
+    };
+    let built = step.operation_model().expect("model");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("daily_no_zeros.parquet");
+    let profiles = brightfield_engine::preview_chart_step_to_parquet(
+        &spec,
+        None,
+        None,
+        &step.step_name,
+        &built.model,
+        &out,
+    )
+    .expect("preview");
+    let sales = profiles
+        .iter()
+        .find(|p| p.name == "sales")
+        .expect("sales profile");
+    assert_eq!(sales.non_null, 1, "must keep the single non-zero row (10)");
+    assert_eq!(sales.nulls, 1, "NULL row must stay intact");
+}
+
+/// Top five with `y: { count: col }` ranks by `count("col")` (non-null count)
+/// rather than `count(*)`, so a category whose rows all hold NULL in `col` is
+/// folded into `Other`.
+#[test]
+fn top_five_count_column_ranks_by_non_null_values() {
+    let sparse = "\
+data:
+  sparse: \"SELECT cat, val FROM (VALUES \
+    ('empty_big', NULL), ('empty_big', NULL), ('empty_big', NULL), ('empty_big', NULL), \
+    ('a', 1), ('a', 2), ('b', 1), ('b', 2), ('c', 1), ('d', 1), ('e', 1)\
+  ) t(cat, val)\"
+plot:
+  - mark: barY
+    data: { from: sparse }
+    x: cat
+    y: { count: val }
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(sparse, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("sparse")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "top-five-other")
+    .expect("top-five-other offered");
+    let Some(Change::WithStep { step, .. }) = outcome.change() else {
+        panic!("expected Change::WithStep");
+    };
+    let built = step.operation_model().expect("model");
+    assert!(
+        built.model.contains("count(\"val\")"),
+        "expected count(\"val\") in SQL:\n{}",
+        built.model
+    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("sparse_top_five.parquet");
+    let profiles = brightfield_engine::preview_chart_step_to_parquet(
+        &spec,
+        None,
+        None,
+        &step.step_name,
+        &built.model,
+        &out,
+    )
+    .expect("preview");
+    let top_profile = profiles
+        .iter()
+        .find(|p| p.name == "cat_top_5")
+        .expect("cat_top_5 profile");
+    let mut vals: Vec<&str> = top_profile
+        .top_values
+        .iter()
+        .map(|v| v.value.as_str())
+        .collect();
+    vals.sort_unstable();
+    assert_eq!(
+        vals,
+        vec!["Other", "a", "b", "c", "d", "e"],
+        "empty_big (0 non-null values) must be folded into Other"
+    );
+}

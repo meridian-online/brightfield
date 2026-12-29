@@ -370,7 +370,7 @@ pub(super) struct ShelfPreview {
     kept_drags: crate::interval_drag::IntervalDrags,
     /// Waiting Protocol step materialised for this preview, kept when the
     /// preview is kept and discarded when the preview is dropped.
-    waiting_step: Option<super::WaitingChartStep>,
+    pub(super) waiting_step: Option<super::WaitingChartStep>,
 }
 
 /// One column kept from the shelf's list, or one step back to a saved version,
@@ -654,6 +654,25 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// Columns removed from the table by a previewed [`WaitingStepJob`] (the
+/// wide measure columns of an `unpivot-table` operation).
+fn dropped_columns_of_job(job: &WaitingStepJob) -> Vec<String> {
+    if job.step.long_name != "unpivot-table" {
+        return Vec::new();
+    }
+    job.step
+        .args
+        .iter()
+        .find(|(k, _)| k == "columns")
+        .and_then(|(_, v)| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Preview inputs bundled for [`ChartDoc::install_shelf_preview_with_step`]
@@ -1264,6 +1283,7 @@ impl ChartDoc {
             let Some(live) = self.live.as_ref() else {
                 return false;
             };
+            let dropped = dropped_columns_of_job(&job);
             let load = PageLoad {
                 dir: live.base_dir().map(std::path::Path::to_path_buf),
                 viewport: live.viewport(),
@@ -1272,7 +1292,7 @@ impl ChartDoc {
                 pictures: live.pictures().clone(),
                 placements: self.opening_placements_for(&spec),
                 named_chart_paths: live.named_chart_paths().to_vec(),
-                clauses: self.grid_clauses_for(&spec),
+                clauses: self.grid_clauses_for_with_dropped(&spec, &dropped),
                 spec,
                 waiting_step: Some(job),
             };
@@ -1423,7 +1443,11 @@ impl ChartDoc {
         let named_chart_paths = live.named_chart_paths().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
-        let clauses = self.grid_clauses_for(&spec);
+        let dropped = waiting_step
+            .as_ref()
+            .map(dropped_columns_of_job)
+            .unwrap_or_default();
+        let clauses = self.grid_clauses_for_with_dropped(&spec, &dropped);
         let (send, answer) = std::sync::mpsc::channel();
         let asked = self.shelf_worker.ask(PageRequest {
             load: PageLoad {

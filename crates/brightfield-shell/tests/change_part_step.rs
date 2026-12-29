@@ -1148,3 +1148,69 @@ height: 300
         "run_in_full must refuse while a waiting chart step is unrecorded"
     );
 }
+
+/// Picking "One line for each column" while a grid filter names one of the
+/// unpivoted measure columns (`north > 12`) skips the incompatible grid clause
+/// so the unpivoted chart still draws cleanly with no fault, while a grid
+/// filter on a kept column (`day`) still applies.
+#[test]
+fn unpivot_under_grid_filter_skips_dropped_column_clause() {
+    let mut win = saved_protocol_with_csv("step_unpivot_grid_filter", "wide", WIDE_CSV, &[]);
+    win.press("cmd-alt-n");
+    win.settle();
+    let cells = win.app.four_square_specs().expect("four-square specs");
+    let cell = cells
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|t| !t.contains("vconcat:")))
+        .expect("a chart suggestion cell");
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, cell));
+    win.settle();
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "north",
+        &profiles,
+    );
+    win.settle();
+
+    // Apply a grid filter on `north` (a measure column that unpivot drops).
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("north > 12".to_string()),
+            order: None,
+        });
+    win.settle();
+
+    // Preview and keep "One line for each column": must succeed with no fault.
+    search_change(&mut win, "one line for each column");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("unpivot-columns"))
+            .is_some(),
+        "unpivot-columns must be offered"
+    );
+    win.press("enter");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("wide_unpivoted"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "unpivoted chart must draw cleanly without failing on dropped column grid filter: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+}

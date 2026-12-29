@@ -597,7 +597,7 @@ pub fn outcomes(facts: &Facts<'_>, part: Part) -> Vec<Outcome> {
             order(facts, &mut out);
             on_its_side(facts, &mut out);
             unpivot_columns(facts, &mut out);
-            top_five_other(facts, &mut out);
+            top_five_other(facts, TopFiveTarget::Band, &mut out);
             zero_outcomes(facts, &mut out);
             colour_by(facts, &mut out);
             looks(facts, &mut out);
@@ -918,6 +918,24 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     if plot.attributes.contains_key("yDomain") {
         edits.push(shelf_edit::unset_key(facts.spec, facts.path, "yDomain"));
     }
+    // Remove a generated `yLabel` or `yTickFormat` belonging to the old `y`
+    // column while keeping custom titles or formats the analyst set
+    // (`unpivot_columns_clears_generated_y_label_and_keeps_custom`).
+    if let Some(SpecValue::String(label)) = plot.attributes.get("yLabel") {
+        let generated_unit = label.starts_with(&format!("{y_col} (")) && label.ends_with(')');
+        if label == y_col || generated_unit {
+            edits.push(shelf_edit::unset_key(facts.spec, facts.path, "yLabel"));
+        }
+    }
+    if let Some(SpecValue::String(fmt)) = plot.attributes.get("yTickFormat") {
+        let rule_fmt = facts
+            .row(ShelfChannel::Y, crate::shelf::FORMAT_ROW)
+            .and_then(|r| r.format.as_ref())
+            .and_then(|f| f.rule.as_deref());
+        if rule_fmt == Some(fmt.as_str()) {
+            edits.push(shelf_edit::unset_key(facts.spec, facts.path, "yTickFormat"));
+        }
+    }
     if plot.attributes.contains_key("colorScale") {
         edits.push(shelf_edit::unset_key(facts.spec, facts.path, "colorScale"));
     }
@@ -967,8 +985,17 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
 }
 
 /// Keep the top five categories by the chart's measure and group the rest as
+/// Which channel [`top_five_other`] groups into top five plus `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TopFiveTarget {
+    /// The chart's band category axis (or colour when the chart has no band axis).
+    Band,
+    /// The chart's legend / colour category column.
+    Colour,
+}
+
 /// `Other` (`derive-column`).
-fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
+fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>) {
     if facts.plot().is_none_or(has_projection) {
         return;
     }
@@ -999,7 +1026,7 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
                     AggregateFunc::Min => format!("min({q})"),
                     AggregateFunc::Max => format!("max({q})"),
                     AggregateFunc::Sum => format!("sum({q})"),
-                    _ => "count(*)".to_string(),
+                    AggregateFunc::Count => format!("count({q})"),
                 }
             }
             Some(ValueOrParamRef::Value(SpecValue::String(c)))
@@ -1011,8 +1038,10 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         }
     };
 
-    let target: Option<(&str, String, String)> =
-        if let Some((value_key, band_key)) = primary.kind.band_aggregate_axes() {
+    let band_target = primary
+        .kind
+        .band_aggregate_axes()
+        .and_then(|(value_key, band_key)| {
             let channel = if band_key == "x" {
                 ShelfChannel::X
             } else {
@@ -1025,11 +1054,15 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
                     let rank = rank_from_option(primary.options.get(value_key));
                     (band_key, p.name.clone(), rank)
                 })
-        } else if let Some(p) = facts.profile(ShelfChannel::Colour).filter(|p| {
+        });
+    let colour_target = facts
+        .profile(ShelfChannel::Colour)
+        .filter(|p| {
             p.distinct > 5
                 && !p.name.ends_with("_top_5")
                 && shelf_edit::holds_no_numbers(&p.name, facts.table)
-        }) {
+        })
+        .map(|p| {
             let colour_key = ["stroke", "fill"]
                 .into_iter()
                 .find(|k| {
@@ -1040,10 +1073,26 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
                 })
                 .unwrap_or("fill");
             let rank = rank_from_option(primary.options.get("y"));
-            Some((colour_key, p.name.clone(), rank))
-        } else {
-            None
-        };
+            (colour_key, p.name.clone(), rank)
+        });
+
+    let (target, separate_colour) = match mode {
+        TopFiveTarget::Band => (band_target.or(colour_target), false),
+        TopFiveTarget::Colour => {
+            let Some(colour) = colour_target else {
+                return;
+            };
+            let same_as_band = band_target
+                .as_ref()
+                .is_some_and(|(_, band_col, _)| band_col == &colour.1);
+            if same_as_band {
+                (band_target, false)
+            } else {
+                let distinct_from_band = primary.kind.band_aggregate_axes().is_some();
+                (Some(colour), distinct_from_band)
+            }
+        }
+    };
     let Some((cat_channel, cat_col, rank_expr)) = target else {
         return;
     };
@@ -1087,6 +1136,11 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             }
         }
     }
+    let (id, label) = if separate_colour {
+        ("top-five-colours", "Top five colours and the rest as Other")
+    } else {
+        ("top-five-other", "Top five and the rest as Other")
+    };
     let step = PendingOperation {
         long_name: "derive-column".to_string(),
         on,
@@ -1099,9 +1153,9 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         spine_summary: "top five and Other".to_string(),
     };
     out.push(Outcome::writes(
-        "top-five-other",
-        "Top five and the rest as Other",
-        "top 5 five other lump group rest fewer categories",
+        id,
+        label,
+        "top 5 five other lump group rest fewer categories colour legend",
         Change::WithStep { step, edits },
     ));
 }
@@ -1230,7 +1284,8 @@ fn zero_outcomes(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         ));
     }
 
-    // 2. Leave zeros out -> filter rows where column != 0.
+    // 2. Leave zeros out -> filter rows where column is distinct from 0, so
+    //    empty (NULL) rows stay intact (`leave_zeros_out_keeps_null_rows`).
     let filter_step_name = facts.free_step_name(&format!("{on}_no_zeros"), &on);
     let filter_edits: Vec<ChartEdit> = marks
         .iter()
@@ -1246,7 +1301,7 @@ fn zero_outcomes(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         step_name: filter_step_name,
         args: vec![(
             "where".to_string(),
-            serde_json::Value::String(format!("{q_col} != 0")),
+            serde_json::Value::String(format!("{q_col} IS DISTINCT FROM 0")),
         )],
         note: "Adds a step: filter out zero rows".to_string(),
         spine_summary: "leave zeros out".to_string(),
@@ -1857,7 +1912,7 @@ fn axis(facts: &Facts<'_>, channel: ShelfChannel, out: &mut Vec<Outcome>) {
     if band == Some(a) {
         order(facts, out);
         on_its_side(facts, out);
-        top_five_other(facts, out);
+        top_five_other(facts, TopFiveTarget::Band, out);
     }
     if channel == ShelfChannel::Y {
         unpivot_columns(facts, out);
@@ -1989,7 +2044,7 @@ fn legend(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         ));
     }
     colour_by(facts, out);
-    top_five_other(facts, out);
+    top_five_other(facts, TopFiveTarget::Colour, out);
 }
 
 fn title(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
