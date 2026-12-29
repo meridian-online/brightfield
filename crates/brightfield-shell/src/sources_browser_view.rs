@@ -20,8 +20,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use brightfield_keys::{keymap_bindings, registry, BindingContext};
-use meridian_design::semantic;
-use meridian_egui::{key_chip, list_row, ListRow, MeridianUi as _, RowHeight};
+use meridian_design::{control, semantic};
+use meridian_egui::{
+    button, key_chip, list_row, Button, ListRow, MeridianUi as _, RowHeight, Weight,
+};
 
 use crate::design::{to_color32, Mode};
 use crate::sources_browser::{
@@ -202,6 +204,14 @@ pub enum Shown {
 pub struct Drawn {
     /// The sheet's own rectangle.
     pub sheet: Option<egui::Rect>,
+    /// Each column header drawn (`"Places"`, `"Files"`, `"Preview"`), paired with its label rect.
+    pub column_headers: Vec<(&'static str, egui::Rect)>,
+    /// The clickable file-sort button in the `Files` column header, when drawn.
+    pub sort_rect: Option<egui::Rect>,
+    /// The clickable `Filter files` button in the header while the filter bar is closed.
+    pub filter_rect: Option<egui::Rect>,
+    /// The clickable `Clear` button in the active filter bar.
+    pub filter_clear_rect: Option<egui::Rect>,
     /// Each place's row.
     pub places: Vec<egui::Rect>,
     /// Each row of the list.
@@ -323,21 +333,50 @@ pub fn show_body(ui: &mut egui::Ui, sheet: &mut Sheet, mode: Mode) -> Effect {
     let sem = semantic(dark);
     let t = ui.tokens();
     let gap = t.section_gap;
+    let filter_open = sheet.browser.glob().is_some();
+    let mut open_filter_clicked = false;
     ui.horizontal(|ui| {
-        ui.label(
+        let row_width = ui.available_width();
+        let title = ui.label(
             egui::RichText::new("Add sources")
                 .strong()
                 .color(to_color32(sem.text.primary)),
         );
         ui.add_space(t.control_gap);
-        ui.label(
-            egui::RichText::new(where_shown(&sheet.browser))
-                .font(crate::protocol::mono_font())
-                .color(to_color32(sem.text.muted)),
-        )
-        .on_hover_text(sheet.browser.dir().display().to_string());
+        let reserve_right = if filter_open { 0.0 } else { 112.0 };
+        let crumb_max = (row_width - title.rect.width() - t.control_gap - reserve_right).max(40.0);
+        ui.scope(|ui| {
+            ui.set_max_width(crumb_max);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(where_shown(&sheet.browser))
+                        .font(crate::protocol::mono_font())
+                        .color(to_color32(sem.text.muted)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(sheet.browser.dir().display().to_string());
+        });
+        if !filter_open {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let btn = button(ui, Button::new("Filter files").weight(Weight::Quiet));
+                sheet.drawn.filter_rect = Some(btn.response.rect);
+                let clicked = btn.clicked;
+                btn.response
+                    .on_hover_text("Filter files by name or pattern (/)");
+                if clicked {
+                    open_filter_clicked = true;
+                }
+            });
+        }
     });
+    if open_filter_clicked {
+        let _ = sheet.browser.key(TYPE_GLOB, &fs);
+        sheet.glob_text.clear();
+        sheet.glob_typing = true;
+    }
     if sheet.browser.glob().is_some() {
+        ui.add_space(t.space[2]);
         glob_field(ui, sheet, glob_id, &fs);
     }
     ui.add_space(gap);
@@ -501,23 +540,21 @@ fn glob_keys(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Effect {
     Effect::None
 }
 
-/// The glob's field under the header: `/` and the text typed, which lists what it matches as it
-/// changes, and how many files that is. A click on the field gives it the keys.
+/// The filter bar under the header: `Filter files` and the text typed, which lists what it
+/// matches as it changes, and how many files that is. A click on the field gives it the keys.
 fn glob_field(ui: &mut egui::Ui, sheet: &mut Sheet, glob_id: egui::Id, fs: &dyn Listing) {
     let sem = semantic(ui.visuals().dark_mode);
     let mut changed = false;
+    let mut cleared = false;
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("/")
-                .font(crate::protocol::mono_font())
-                .color(to_color32(sem.text.secondary)),
-        );
+        ui.label(egui::RichText::new("Filter files").color(to_color32(sem.text.secondary)));
+        let field_w = (ui.available_width() * 0.55).clamp(160.0, 420.0);
         let field = ui.add(
             egui::TextEdit::singleline(&mut sheet.glob_text)
                 .id(glob_id)
                 .font(crate::protocol::mono_font())
-                .hint_text("a name, *.csv, or **/*.parquet for every folder below")
-                .desired_width(ui.available_width() * 0.6),
+                .hint_text("Name or pattern, e.g. *.csv or **/*.parquet")
+                .desired_width(field_w),
         );
         if field.clicked() {
             sheet.glob_typing = true;
@@ -528,7 +565,7 @@ fn glob_field(ui: &mut egui::Ui, sheet: &mut Sheet, glob_id: egui::Id, fs: &dyn 
         changed = field.changed();
         if sheet.browser.glob_stopped() {
             ui.label(
-                egui::RichText::new("stopped looking; type a narrower glob")
+                egui::RichText::new("Stopped searching; type a narrower filter.")
                     .small()
                     .color(to_color32(sem.text.muted)),
             );
@@ -547,8 +584,20 @@ fn glob_field(ui: &mut egui::Ui, sheet: &mut Sheet, glob_id: egui::Id, fs: &dyn 
                     .color(to_color32(sem.text.muted)),
             );
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let clear = button(ui, Button::new("Clear").weight(Weight::Quiet));
+            sheet.drawn.filter_clear_rect = Some(clear.response.rect);
+            if clear.clicked {
+                cleared = true;
+            }
+        });
     });
-    if changed {
+    if cleared {
+        sheet.glob_typing = false;
+        sheet.glob_text.clear();
+        sheet.browser.focus = Pane::List;
+        let _ = sheet.browser.key(GO_UP, fs);
+    } else if changed {
         let text = sheet.glob_text.clone();
         sheet.browser.set_glob(&text, fs);
     }
@@ -582,55 +631,134 @@ fn columns(
     let gap = ui.tokens().section_gap;
     let mut effect = None;
     if sheet.browser.full {
-        ui.allocate_ui(body, |ui| {
-            ui.set_min_size(body);
-            if let Some(e) = preview(ui, sheet, wake, fs) {
-                effect = Some(e);
-            }
-        });
+        if let Some(e) = column(ui, body, |ui| {
+            column_header(ui, &mut sheet.drawn, "Preview", |_| {});
+            preview(ui, sheet, wake, fs)
+        }) {
+            effect = Some(e);
+        }
         return effect;
     }
-    // The columns sit edge to edge but for the gaps, so their widths add up to the body's.
+    // The columns sit side by side directly on the modal surface, separated by quiet vertical
+    // dividers rather than nested bordered boxes.
     ui.spacing_mut().item_spacing.x = 0.0;
     let places_w = (body.x * 0.18).max(120.0);
     let list_w = (body.x * 0.32).max(180.0);
     let preview_w = (body.x - places_w - list_w - 2.0 * gap).max(120.0);
-    column(ui, egui::vec2(places_w, body.y), |ui| places(ui, sheet, fs));
-    ui.add_space(gap);
-    if let Some(e) = column(ui, egui::vec2(list_w, body.y), |ui| list(ui, sheet, fs)) {
-        effect = Some(e);
+    if let Some(e) = column(ui, egui::vec2(places_w, body.y), |ui| {
+        column_header(ui, &mut sheet.drawn, "Places", |_| {});
+        places(ui, sheet, fs)
+    }) {
+        if e != Effect::None {
+            effect = Some(e);
+        }
     }
-    ui.add_space(gap);
+    column_divider(ui, gap, body.y);
+    if let Some(e) = column(ui, egui::vec2(list_w, body.y), |ui| {
+        let mut toggle_sort = false;
+        let mut sort_rect = None;
+        let sort_label = match sheet.browser.order() {
+            Order::Name => "Sort: Name",
+            Order::Newest => "Sort: Newest",
+        };
+        let sort_hover = match sheet.browser.order() {
+            Order::Name => "Sorted by name; click or press s for newest first",
+            Order::Newest => "Sorted newest first; click or press s for name order",
+        };
+        column_header(ui, &mut sheet.drawn, "Files", |ui| {
+            let btn = button(ui, Button::new(sort_label).weight(Weight::Quiet));
+            sort_rect = Some(btn.response.rect);
+            let clicked = btn.clicked;
+            btn.response.on_hover_text(sort_hover);
+            if clicked {
+                toggle_sort = true;
+            }
+        });
+        sheet.drawn.sort_rect = sort_rect;
+        if toggle_sort {
+            let _ = sheet.browser.key(SORT, fs);
+        }
+        list(ui, sheet, fs)
+    }) {
+        if e != Effect::None {
+            effect = Some(e);
+        }
+    }
+    column_divider(ui, gap, body.y);
     if let Some(e) = column(ui, egui::vec2(preview_w, body.y), |ui| {
+        column_header(ui, &mut sheet.drawn, "Preview", |_| {});
         preview(ui, sheet, wake, fs)
     }) {
-        effect = Some(e);
+        if e != Effect::None {
+            effect = Some(e);
+        }
     }
     effect
 }
 
-/// One column of `size`, on the sunken surface with its hairline, its rows from the top.
+/// One borderless column of `size` sitting directly on the modal surface, clipped to its rect.
 fn column<R>(ui: &mut egui::Ui, size: egui::Vec2, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = ui.tokens();
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    child.spacing_mut().item_spacing.x = t.space[1];
+    body(&mut child)
+}
+
+/// A subtle 1 px vertical divider centred inside `gap` between two columns.
+fn column_divider(ui: &mut egui::Ui, gap: f32, height: f32) {
+    let sem = semantic(ui.visuals().dark_mode);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(gap, height), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let x = rect.center().x.round();
+        let rule = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(1.0, height));
+        ui.painter().rect_filled(
+            rule,
+            meridian_design::radius::NONE,
+            to_color32(sem.borders.divider_overlay),
+        );
+    }
+}
+
+/// A uniform-height column header row (`Places`, `Files`, `Preview`) with optional right-aligned
+/// controls and a subtle hairline rule beneath it.
+fn column_header(
+    ui: &mut egui::Ui,
+    drawn: &mut Drawn,
+    title: &'static str,
+    trailing: impl FnOnce(&mut egui::Ui),
+) {
     let sem = semantic(ui.visuals().dark_mode);
     let t = ui.tokens();
-    let hairline = 1.0;
-    // The frame adds its margin and its hairline outside what it holds, on each side.
-    let outside = 2.0 * (t.space[2] + hairline);
-    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-        egui::Frame::new()
-            .fill(to_color32(sem.surfaces.raised))
-            .stroke(egui::Stroke::new(hairline, to_color32(sem.borders.subtle)))
-            .inner_margin(egui::Margin::same(t.space[2] as i8))
-            .show(ui, |ui| {
-                let inner = size - egui::Vec2::splat(outside);
-                ui.set_min_size(inner);
-                ui.set_max_size(inner);
-                ui.spacing_mut().item_spacing.x = t.space[1];
-                body(ui)
-            })
-            .inner
-    })
-    .inner
+    let header_size = egui::vec2(ui.available_width(), control::CHROME_MD);
+    ui.allocate_ui_with_layout(
+        header_size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let label = ui.label(
+                egui::RichText::new(title)
+                    .strong()
+                    .color(to_color32(sem.text.secondary)),
+            );
+            drawn.column_headers.push((title, label.rect));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), trailing);
+        },
+    );
+    let (rule_rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    if ui.is_rect_visible(rule_rect) {
+        ui.painter().rect_filled(
+            rule_rect,
+            meridian_design::radius::NONE,
+            to_color32(sem.borders.divider_overlay),
+        );
+    }
+    ui.add_space(t.space[2]);
 }
 
 /// The places column. A click on a place goes there, as `l` on it does.
@@ -638,39 +766,45 @@ fn places(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effe
     let sem = semantic(ui.visuals().dark_mode);
     let mut chosen = None;
     let focused = sheet.browser.focus == Pane::Places;
-    for (at, place) in sheet.browser.places.iter().enumerate() {
-        let row = list_row(
-            ui,
-            ListRow::new(RowHeight::Grid).selected(focused && at == sheet.browser.place),
-            |ui, _| {
-                let ink = if !place.is_grant_entry() && sheet.browser.dir().starts_with(&place.path)
-                {
-                    sem.text.primary
-                } else {
-                    sem.text.secondary
-                };
-                ui.label(egui::RichText::new(&place.label).color(to_color32(ink)));
-            },
-        );
-        sheet.drawn.places.push(row.response.rect);
-        if row.clicked() {
-            chosen = Some(at);
-        }
-    }
+    egui::ScrollArea::vertical()
+        .id_salt("bf-sources-browser-places")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (at, place) in sheet.browser.places.iter().enumerate() {
+                let row = list_row(
+                    ui,
+                    ListRow::new(RowHeight::Grid).selected(focused && at == sheet.browser.place),
+                    |ui, _| {
+                        let ink = if !place.is_grant_entry()
+                            && sheet.browser.dir().starts_with(&place.path)
+                        {
+                            sem.text.primary
+                        } else {
+                            sem.text.secondary
+                        };
+                        ui.label(egui::RichText::new(&place.label).color(to_color32(ink)));
+                    },
+                );
+                sheet.drawn.places.push(row.response.rect);
+                if row.clicked() {
+                    chosen = Some(at);
+                }
+            }
+        });
     let at = chosen?;
     sheet.browser.focus = Pane::Places;
     sheet.browser.place = at;
     Some(sheet.browser.key(GO_IN_OR_ADD, fs))
 }
 
-/// The list column: the folder's entries or the glob's matches, the cursor's row marked, the
+/// The list column: the folder's entries or the filter's matches, the cursor's row marked, the
 /// marked files ticked. A click moves the cursor to the row; a double-click is `Enter` on it.
 fn list(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect> {
     let sem = semantic(ui.visuals().dark_mode);
     let entries: Vec<Entry> = sheet.browser.entries().to_vec();
     if entries.is_empty() {
         let said = if sheet.browser.active_glob().is_some() {
-            "No data files below this folder match the glob."
+            "No data files below this folder match this filter."
         } else if sheet.browser.active_find().is_some() {
             "Nothing in this folder has that in its name."
         } else {
@@ -1241,7 +1375,7 @@ fn foot_keys(sheet: &Sheet) -> Vec<(&'static str, &'static str)> {
             (MOVE_UP, "above"),
             (MARK_OR_ACCEPT, "tick or untick"),
             (ADD, "add selected"),
-            (TYPE_GLOB, "find"),
+            (TYPE_GLOB, "filter files"),
             (
                 SORT,
                 match sheet.browser.order() {
@@ -1260,7 +1394,7 @@ fn foot_keys(sheet: &Sheet) -> Vec<(&'static str, &'static str)> {
                 (GO_IN_OR_ADD, "open or add"),
                 (ADD, "add"),
                 (MARK_OR_ACCEPT, "mark"),
-                (TYPE_GLOB, "find"),
+                (TYPE_GLOB, "filter files"),
                 (
                     SORT,
                     match sheet.browser.order() {
@@ -1336,12 +1470,12 @@ fn foot(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
                 1 => "Add 1 file".to_string(),
                 n => format!("Add {n} files"),
             };
-            let confirm = ui.button(label);
-            sheet.drawn.confirm_rect = Some(confirm.rect);
-            if confirm.clicked() {
+            let confirm = button(ui, Button::new(&label).weight(Weight::Primary));
+            sheet.drawn.confirm_rect = Some(confirm.response.rect);
+            if confirm.clicked {
                 button_effect = Some(sheet.browser.confirm_picked_folder(fs));
             }
-            if ui.button("Cancel").clicked() {
+            if button(ui, Button::new("Cancel")).clicked {
                 button_effect = Some(Effect::Close);
             }
             ui.add_space(t.control_gap);
