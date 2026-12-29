@@ -295,7 +295,8 @@ fn composed_count_words(composed: &Composed) -> Option<String> {
     composed_count_words_with_selected(composed, None)
 }
 
-/// [`composed_count_words`] with an optional animated selected count.
+/// The count clause read off a composed chart alone, using `displayed_selected`
+/// when a rolling selected-count transition is active.
 fn composed_count_words_with_selected(
     composed: &Composed,
     displayed_selected: Option<u64>,
