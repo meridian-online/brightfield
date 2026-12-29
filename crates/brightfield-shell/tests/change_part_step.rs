@@ -1107,8 +1107,8 @@ height: 300
     );
 }
 
-/// `run_in_full` refuses when only a waiting chart step is held (just like
-/// other unrecorded Protocol work), rather than running without it.
+/// `run_in_full` refuses when a waiting chart step is held (just like other
+/// unrecorded Protocol work), rather than running without it.
 #[test]
 fn run_in_full_refuses_when_waiting_chart_step_is_held() {
     let saved_line = "\
