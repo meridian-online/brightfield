@@ -161,7 +161,10 @@ fn change_row(win: &Window, id: &str) -> egui::Pos2 {
 
 /// Open the Change section via the `change-chart` verb and search for `query`.
 fn search_change(win: &mut Window, query: &str) {
-    while win.app.change_section().is_some() {
+    for _ in 0..3 {
+        if win.app.change_section().is_none() {
+            break;
+        }
         win.press("escape");
         win.settle();
     }
@@ -1024,12 +1027,16 @@ height: 300
     search_change(&mut win, "hide y grid lines");
     win.press("enter");
     win.settle();
+    win.press("escape");
+    win.settle();
     let after_tweak = win.app.chart_doc().live_spec().expect("live").clone();
     assert_eq!(hero_source(&win).as_deref(), Some("daily"));
 
     // 2. Keep a step-backed outcome (`clear zeros`).
     search_change(&mut win, "clear zeros");
     win.press("enter");
+    win.settle();
+    win.press("escape");
     win.settle();
     assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
     assert_eq!(pending_spine_step_rows(&mut win, "clear zeros"), 1);
@@ -1082,4 +1089,62 @@ height: 300
         "second Step back must undo the earlier y-grid tweak"
     );
     assert!(win.app.chart_doc().exploratory_moves().is_empty());
+
+    // 6. Shelf undo (`u`) after recording a waiting step also removes the
+    //    demoted `ChartTweak` move so `exploratory_moves()` stays empty.
+    search_change(&mut win, "leave zeros out");
+    win.press("enter");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+    let _ = win.app.record_pending().expect("record_pending succeeds");
+    win.settle();
+    assert!(win.app.chart_doc_mut().undo_shelf_edit().is_some());
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+    assert!(
+        win.app.chart_doc().exploratory_moves().is_empty(),
+        "shelf undo after record_pending must clear the demoted ChartTweak move"
+    );
+}
+
+/// `run_in_full` refuses when only a waiting chart step is held (just like
+/// other unrecorded Protocol work), rather than running without it.
+#[test]
+fn run_in_full_refuses_when_waiting_chart_step_is_held() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_run_in_full_refuses",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    search_change(&mut win, "clear zeros");
+    win.press("enter");
+    win.settle();
+    assert!(win.app.chart_doc().has_pending_protocol_work());
+
+    let ctx = win.ctx.clone();
+    assert!(
+        !win.app.run_in_full(&ctx),
+        "run_in_full must refuse while a waiting chart step is unrecorded"
+    );
 }

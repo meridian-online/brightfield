@@ -800,7 +800,7 @@ impl MeridianApp {
             ),
             DiskReportState::Ready { report_stem } => {
                 if !confined
-                    && (!self.charts.doc.pending_in_order().is_empty()
+                    && (self.charts.doc.has_pending_protocol_work()
                         || !self.charts.doc.typed_steps().is_empty()
                         || self.protocol.doc.model.has_stale_edits())
                 {

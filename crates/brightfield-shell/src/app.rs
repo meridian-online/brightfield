@@ -1895,6 +1895,13 @@ impl ChartDoc {
             .collect()
     }
 
+    /// Whether this document holds unrecorded Protocol work: grid views, kept
+    /// steps, step removals (`pending_in_order`), or active waiting chart steps.
+    #[must_use]
+    pub fn has_pending_protocol_work(&self) -> bool {
+        !self.pending_in_order().is_empty() || !self.active_waiting_steps().is_empty()
+    }
+
     /// Whether the waiting step `name` is currently read by the kept chart.
     #[must_use]
     pub fn is_waiting_step_used(&self, name: &str) -> bool {

@@ -745,3 +745,155 @@ fn chart_local_query_source_offers_no_step_outcomes() {
             .collect::<Vec<_>>()
     );
 }
+
+/// On a two-plot page sharing a crossfilter selection, outcomes that invent or
+/// drop columns (`unpivot-columns`, `top-five-other`, `clear-zeros`) are
+/// skipped so brushing cannot publish columns missing from the sibling plot,
+/// while `leave-zeros-out` (same schema) stays available.
+#[test]
+fn linked_crossfilter_plot_skips_schema_changing_step_outcomes() {
+    let linked = "\
+params:
+  sel: { select: crossfilter }
+data:
+  sales: \"SELECT 'g' || (i % 8) AS region, CASE WHEN i % 4 = 0 THEN 0.0 ELSE i + 1.0 END AS price, i + 10.0 AS quantity FROM range(24) r(i)\"
+hconcat:
+  - plot:
+      - mark: barY
+        data: { from: sales, filterBy: $sel }
+        x: region
+        y: { sum: price }
+      - select: toggleX
+        as: $sel
+    width: 300
+    height: 240
+  - plot:
+      - mark: dot
+        data: { from: sales, filterBy: $sel }
+        x: price
+        y: quantity
+    width: 300
+    height: 240
+";
+    let mut live = LiveDashboard::load_str(linked, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("sales")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let ids: Vec<String> = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .map(|o| o.id)
+    .collect();
+    for forbidden in ["unpivot-columns", "top-five-other", "clear-zeros"] {
+        assert!(
+            !ids.contains(&forbidden.to_string()),
+            "{forbidden} must be skipped on a linked crossfilter page: {ids:?}"
+        );
+    }
+    assert!(
+        ids.contains(&"leave-zeros-out".to_string()),
+        "leave-zeros-out keeps the table schema and should still be offered: {ids:?}"
+    );
+}
+
+/// Top five and Other breaks equal-rank ties deterministically by category name
+/// ascending, so the same six tied categories always keep the first five names.
+#[test]
+fn top_five_breaks_ties_deterministically_by_category_name() {
+    let tied = "\
+data:
+  tied: \"SELECT cat, 10 AS amount FROM (VALUES ('zeta'), ('alpha'), ('delta'), ('beta'), ('epsilon'), ('gamma')) t(cat)\"
+plot:
+  - mark: barY
+    data: { from: tied }
+    x: cat
+    y: { sum: amount }
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(tied, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc.layer_table_profiles("tied").expect("profiled").to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "top-five-other")
+    .expect("top-five-other offered");
+    let Some(Change::WithStep { step, .. }) = outcome.change() else {
+        panic!("expected Change::WithStep");
+    };
+    let built = step.operation_model().expect("model");
+    assert!(
+        built
+            .model
+            .contains("ORDER BY sum(\"amount\") DESC, \"cat\" ASC LIMIT 5"),
+        "expected deterministic tie-breaker in SQL:\n{}",
+        built.model
+    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("tied_top_five.parquet");
+    let profiles = brightfield_engine::preview_chart_step_to_parquet(
+        &spec,
+        None,
+        None,
+        &step.step_name,
+        &built.model,
+        &out,
+    )
+    .expect("preview");
+    let top_profile = profiles
+        .iter()
+        .find(|p| p.name == "cat_top_5")
+        .expect("cat_top_5 profile");
+    let mut vals: Vec<&str> = top_profile
+        .top_values
+        .iter()
+        .map(|v| v.value.as_str())
+        .collect();
+    vals.sort_unstable();
+    assert_eq!(
+        vals,
+        vec!["Other", "alpha", "beta", "delta", "epsilon", "gamma"],
+        "first five names alphabetically must be kept and zeta folded into Other"
+    );
+}

@@ -3108,6 +3108,12 @@ impl ChartDoc {
                             )
                         }) {
                             self.exploratory_moves.remove(pos);
+                        } else if let Some(pos) = self
+                            .exploratory_moves
+                            .iter()
+                            .rposition(|m| matches!(m, super::ExploratoryMove::ChartTweak { .. }))
+                        {
+                            self.exploratory_moves.remove(pos);
                         }
                     }
                 } else if sync_moves {

@@ -154,9 +154,15 @@ impl MeridianApp {
     }
 
     /// Why an outcome that adds a Protocol step is refused on the current
-    /// document (untrusted, restricted, read-only, or standalone chart with no
-    /// Protocol), or `None` when new steps can be added.
+    /// document (panel tile, untrusted, restricted, read-only, or standalone
+    /// chart with no Protocol), or `None` when new steps can be added.
     pub(super) fn step_outcome_refusal(&self) -> Option<String> {
+        if self.open_tile_path().is_some() {
+            return Some(
+                "Panel tiles save to their own panel file, so adding a step is not available here."
+                    .to_string(),
+            );
+        }
         if let Some(dir) = self.editable_protocol_dir() {
             if super::situation::is_writable_protocol_dir(&dir) {
                 return None;

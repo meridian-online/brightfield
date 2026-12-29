@@ -639,6 +639,163 @@ fn quote_sql(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+/// Whether `plot` shares a selection (`as:` or `filterBy:`) with any mark,
+/// interactor, legend, or input outside `plot`'s active layer (`layer_ordinals`).
+///
+/// Step-backed outcomes that introduce new column names or drop source columns
+/// (`unpivot-columns`, `top-five-other`, `clear-zeros`) are skipped on such
+/// linked plots so crossfilter clauses do not reference columns absent from a
+/// sibling plot's table (`linked_crossfilter_plot_skips_schema_changing_step_outcomes`).
+fn shares_crossfilter_with_other_marks(
+    spec: &Spec,
+    plot: &PlotNode,
+    layer_ordinals: &[usize],
+) -> bool {
+    fn opt_param<'a>(
+        opts: &'a indexmap::IndexMap<String, ValueOrParamRef<SpecValue>>,
+        key: &str,
+    ) -> Option<&'a str> {
+        match opts.get(key) {
+            Some(ValueOrParamRef::Param(p)) => Some(p.0.as_str()),
+            Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                s.strip_prefix('$').or(Some(s.as_str()))
+            }
+            _ => None,
+        }
+    }
+    let mut plot_sels: BTreeSet<&str> = BTreeSet::new();
+    let mut mark_idx = 0_usize;
+    for item in &plot.items {
+        match item {
+            Component::Mark(m) => {
+                if layer_ordinals.contains(&mark_idx) {
+                    if let Some(MarkData::From {
+                        filter_by: Some(p), ..
+                    }) = &m.data
+                    {
+                        plot_sels.insert(p.0.as_str());
+                    }
+                }
+                mark_idx += 1;
+            }
+            Component::Interactor(i) => {
+                if let Some(name) = opt_param(&i.options, "as") {
+                    plot_sels.insert(name);
+                }
+            }
+            Component::Legend(l) => {
+                if let Some(name) = opt_param(&l.options, "as") {
+                    plot_sels.insert(name);
+                }
+            }
+            Component::Input(inp) => {
+                if let Some(p) = &inp.as_param {
+                    plot_sels.insert(p.0.as_str());
+                }
+                if let Some(p) = &inp.filter_by {
+                    plot_sels.insert(p.0.as_str());
+                }
+            }
+            _ => {}
+        }
+    }
+    if plot_sels.is_empty() {
+        return false;
+    }
+
+    fn walk(
+        comp: &Component,
+        target: *const PlotNode,
+        layer_ordinals: &[usize],
+        sels: &BTreeSet<&str>,
+    ) -> bool {
+        match comp {
+            Component::Plot(node) => {
+                let is_target = std::ptr::eq(node, target);
+                let mut mark_idx = 0_usize;
+                for item in &node.items {
+                    match item {
+                        Component::Mark(m) => {
+                            let outside = !is_target || !layer_ordinals.contains(&mark_idx);
+                            if outside {
+                                if let Some(MarkData::From {
+                                    filter_by: Some(p), ..
+                                }) = &m.data
+                                {
+                                    if sels.contains(p.0.as_str()) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            mark_idx += 1;
+                        }
+                        Component::Interactor(i) => {
+                            if !is_target
+                                && opt_param(&i.options, "as").is_some_and(|n| sels.contains(n))
+                            {
+                                return true;
+                            }
+                        }
+                        Component::Legend(l) => {
+                            if !is_target
+                                && opt_param(&l.options, "as").is_some_and(|n| sels.contains(n))
+                            {
+                                return true;
+                            }
+                        }
+                        Component::Input(inp) => {
+                            if !is_target
+                                && (inp
+                                    .as_param
+                                    .as_ref()
+                                    .is_some_and(|p| sels.contains(p.0.as_str()))
+                                    || inp
+                                        .filter_by
+                                        .as_ref()
+                                        .is_some_and(|p| sels.contains(p.0.as_str())))
+                            {
+                                return true;
+                            }
+                        }
+                        other => {
+                            if walk(other, target, layer_ordinals, sels) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            Component::HConcat(c) | Component::VConcat(c) => c
+                .items
+                .iter()
+                .any(|child| walk(child, target, layer_ordinals, sels)),
+            Component::Mark(m) => matches!(
+                &m.data,
+                Some(MarkData::From { filter_by: Some(p), .. }) if sels.contains(p.0.as_str())
+            ),
+            Component::Interactor(i) => {
+                opt_param(&i.options, "as").is_some_and(|n| sels.contains(n))
+            }
+            Component::Legend(l) => opt_param(&l.options, "as").is_some_and(|n| sels.contains(n)),
+            Component::Input(inp) => {
+                inp.as_param
+                    .as_ref()
+                    .is_some_and(|p| sels.contains(p.0.as_str()))
+                    || inp
+                        .filter_by
+                        .as_ref()
+                        .is_some_and(|p| sels.contains(p.0.as_str()))
+            }
+            Component::HSpace(_) | Component::VSpace(_) => false,
+        }
+    }
+
+    spec.root
+        .as_ref()
+        .is_some_and(|root| walk(root, std::ptr::from_ref(plot), layer_ordinals, &plot_sels))
+}
+
 /// Whether `plot` is drawn with a map projection.
 fn has_projection(plot: &PlotNode) -> bool {
     plot.attributes.contains_key("projectionType") || plot.attributes.contains_key("projection")
@@ -654,6 +811,10 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     };
     let marks = facts.marks();
     if marks.is_empty() {
+        return;
+    }
+    let layer_ordinals: Vec<usize> = marks.iter().map(|(ord, _)| *ord).collect();
+    if shares_crossfilter_with_other_marks(facts.spec, plot, &layer_ordinals) {
         return;
     }
     let Some(x_col) = facts.channels.x.column() else {
@@ -814,7 +975,14 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let Some((_, on)) = facts.single_source() else {
         return;
     };
+    let Some(plot) = facts.plot() else {
+        return;
+    };
     let marks = facts.marks();
+    let layer_ordinals: Vec<usize> = marks.iter().map(|(ord, _)| *ord).collect();
+    if shares_crossfilter_with_other_marks(facts.spec, plot, &layer_ordinals) {
+        return;
+    }
     let Some((_, primary)) = marks.first() else {
         return;
     };
@@ -885,7 +1053,7 @@ fn top_five_other(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let q_on = quote_sql(&on);
     let expr = format!(
         "CASE WHEN {q_cat} IS NULL THEN NULL \
-         WHEN {q_cat} IN (SELECT {q_cat} FROM {q_on} WHERE {q_cat} IS NOT NULL GROUP BY 1 ORDER BY {rank_expr} DESC LIMIT 5) \
+         WHEN {q_cat} IN (SELECT {q_cat} FROM {q_on} WHERE {q_cat} IS NOT NULL GROUP BY 1 ORDER BY {rank_expr} DESC, {q_cat} ASC LIMIT 5) \
          THEN CAST({q_cat} AS VARCHAR) ELSE 'Other' END"
     );
     let mut edits = Vec::new();
@@ -993,64 +1161,74 @@ fn zero_outcomes(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let Some((_, val_key, val_col)) = zero_value_channel(facts) else {
         return;
     };
+    let Some(plot) = facts.plot() else {
+        return;
+    };
     let marks = facts.marks();
+    let layer_ordinals: Vec<usize> = marks.iter().map(|(ord, _)| *ord).collect();
+    let linked_elsewhere = shares_crossfilter_with_other_marks(facts.spec, plot, &layer_ordinals);
     let q_col = quote_sql(&val_col);
 
-    // 1. Clear zeros -> NULL (keeps rows, leaves a gap in a line).
-    let clear_step_name = facts.free_step_name(&format!("{on}_clear_zeros"), &on);
-    let clear_col = facts.free_column_name(&format!("{val_col}_without_zeros"), &[]);
-    let mut clear_edits = Vec::new();
-    for (mark_ordinal, mark) in &marks {
-        clear_edits.push(ChartEdit::SetMarkSource {
-            plot: facts.path.clone(),
-            mark_ordinal: *mark_ordinal,
-            source: clear_step_name.clone(),
-        });
-        match mark.options.get(val_key) {
-            Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })) => {
-                clear_edits.push(ChartEdit::SetMarkOption {
-                    plot: facts.path.clone(),
-                    mark_ordinal: *mark_ordinal,
-                    key: val_key.to_string(),
-                    value: SpecValue::Aggregate {
-                        func: *func,
-                        column: Some(clear_col.clone()),
-                    },
-                });
-            }
-            _ => {
-                clear_edits.push(ChartEdit::SetChannel {
-                    plot: facts.path.clone(),
-                    mark_ordinal: *mark_ordinal,
-                    channel: val_key.to_string(),
-                    column: clear_col.clone(),
-                });
+    // 1. Clear zeros -> NULL (keeps rows, leaves a gap in a line). Skipped when
+    //    the plot shares a crossfilter selection with sibling marks because
+    //    binding `<col>_without_zeros` would publish clauses absent from their
+    //    table.
+    if !linked_elsewhere {
+        let clear_step_name = facts.free_step_name(&format!("{on}_clear_zeros"), &on);
+        let clear_col = facts.free_column_name(&format!("{val_col}_without_zeros"), &[]);
+        let mut clear_edits = Vec::new();
+        for (mark_ordinal, mark) in &marks {
+            clear_edits.push(ChartEdit::SetMarkSource {
+                plot: facts.path.clone(),
+                mark_ordinal: *mark_ordinal,
+                source: clear_step_name.clone(),
+            });
+            match mark.options.get(val_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })) => {
+                    clear_edits.push(ChartEdit::SetMarkOption {
+                        plot: facts.path.clone(),
+                        mark_ordinal: *mark_ordinal,
+                        key: val_key.to_string(),
+                        value: SpecValue::Aggregate {
+                            func: *func,
+                            column: Some(clear_col.clone()),
+                        },
+                    });
+                }
+                _ => {
+                    clear_edits.push(ChartEdit::SetChannel {
+                        plot: facts.path.clone(),
+                        mark_ordinal: *mark_ordinal,
+                        channel: val_key.to_string(),
+                        column: clear_col.clone(),
+                    });
+                }
             }
         }
+        let clear_step = PendingOperation {
+            long_name: "derive-column".to_string(),
+            on: on.clone(),
+            step_name: clear_step_name,
+            args: vec![
+                ("column".to_string(), serde_json::Value::String(clear_col)),
+                (
+                    "expression".to_string(),
+                    serde_json::Value::String(format!("NULLIF({q_col}, 0)")),
+                ),
+            ],
+            note: "Adds a step: clear zeros to empty values".to_string(),
+            spine_summary: "clear zeros".to_string(),
+        };
+        out.push(Outcome::writes(
+            "clear-zeros",
+            "Clear zeros",
+            "zero 0 null missing gap break closed days empty blank",
+            Change::WithStep {
+                step: clear_step,
+                edits: clear_edits,
+            },
+        ));
     }
-    let clear_step = PendingOperation {
-        long_name: "derive-column".to_string(),
-        on: on.clone(),
-        step_name: clear_step_name,
-        args: vec![
-            ("column".to_string(), serde_json::Value::String(clear_col)),
-            (
-                "expression".to_string(),
-                serde_json::Value::String(format!("NULLIF({q_col}, 0)")),
-            ),
-        ],
-        note: "Adds a step: clear zeros to empty values".to_string(),
-        spine_summary: "clear zeros".to_string(),
-    };
-    out.push(Outcome::writes(
-        "clear-zeros",
-        "Clear zeros",
-        "zero 0 null missing gap break closed days empty blank",
-        Change::WithStep {
-            step: clear_step,
-            edits: clear_edits,
-        },
-    ));
 
     // 2. Leave zeros out -> filter rows where column != 0.
     let filter_step_name = facts.free_step_name(&format!("{on}_no_zeros"), &on);

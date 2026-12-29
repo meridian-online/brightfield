@@ -655,8 +655,7 @@ impl MeridianApp {
         }
         // Work no file holds yet refuses Run in full; the edit is left open
         // rather than written by a press that then runs nothing.
-        if self.protocol.doc.model.source().is_some()
-            && !self.charts.doc.pending_in_order().is_empty()
+        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_pending_protocol_work()
         {
             return self.run_as_it_stands(ctx);
         }
@@ -730,7 +729,7 @@ impl MeridianApp {
                 .run_after_it(&source.dir, preview_run::DeferredRun::AsItStands);
             return true;
         }
-        if !self.charts.doc.pending_in_order().is_empty() {
+        if self.charts.doc.has_pending_protocol_work() {
             self.toasts
                 .push(Toast::new(Severity::Warning, RUN_IN_FULL_REFUSED));
             self.note_run_not_started();
