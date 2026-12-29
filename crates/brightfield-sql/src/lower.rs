@@ -341,7 +341,7 @@ fn lower_mark_without_table(
                 if matches!(
                     mark.options.get(pos_key),
                     Some(ValueOrParamRef::Value(
-                        SpecValue::Integer(_) | SpecValue::Float(_) | SpecValue::String(_)
+                        SpecValue::Integer(_) | SpecValue::Float(_)
                     ))
                 ) {
                     columns.push("1 AS __bf_rule".to_string());
@@ -5876,5 +5876,43 @@ mod tests {
                 brightfield_spec::ast::SpecValue::Bin { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn dataless_rule_with_string_column_position_fails_closed() {
+        let col_spec = brightfield_spec::parse::parse_spec(
+            "plot:\n  - { mark: ruleX, x: date }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let err = crate::emit::emit_query(&col_spec, 0, None, None)
+            .expect_err("dataless ruleX with column name must fail closed");
+        assert!(
+            matches!(err, crate::error::EmitError::UnsupportedMark { .. }),
+            "expected UnsupportedMark, got {err:?}"
+        );
+
+        let num_spec = brightfield_spec::parse::parse_spec(
+            "plot:\n  - { mark: ruleY, y: 0 }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        assert!(
+            crate::emit::emit_query(&num_spec, 0, None, None).is_ok(),
+            "dataless numeric ruleY must still emit"
+        );
+
+        let param_spec = brightfield_spec::parse::parse_spec(
+            "params:\n  point: { value: 3 }\nplot:\n  - { mark: ruleX, x: $point }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        assert!(
+            crate::emit::emit_query(&param_spec, 0, None, None).is_ok(),
+            "dataless $param ruleX must still emit"
+        );
     }
 }

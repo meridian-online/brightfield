@@ -205,9 +205,9 @@ pub(super) fn placed_dots(
         }
     } else if let Some(lit) = channel_map.literal(Channel::X) {
         let scale = scales.get(Channel::X)?;
-        let snapped = if axis == DotAxis::X {
+        let snapped = if axis == DotAxis::Y {
             interval.map_or(Some(lit), |iv| {
-                snap_interval(lit, false, iv).map(|(lo, _)| lo)
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
             })?
         } else {
             lit
@@ -236,9 +236,9 @@ pub(super) fn placed_dots(
         }
     } else if let Some(lit) = channel_map.literal(Channel::Y) {
         let scale = scales.get(Channel::Y)?;
-        let snapped = if axis == DotAxis::Y {
+        let snapped = if axis == DotAxis::X {
             interval.map_or(Some(lit), |iv| {
-                snap_interval(lit, false, iv).map(|(lo, _)| lo)
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
             })?
         } else {
             lit
@@ -296,12 +296,12 @@ pub(super) fn placed_dots(
                 let mut yf = y_nums.as_ref().and_then(|v| v[row]);
                 let ys_key = y_keys.as_ref().and_then(|v| v[row].as_deref());
                 if axis == DotAxis::X {
-                    if let (Some(iv), Some(v)) = (interval, xf) {
-                        xf = snap_interval(v, *x_time, iv).map(|(lo, _)| lo);
+                    if let (Some(iv), Some(v)) = (interval, yf) {
+                        yf = snap_interval(v, *y_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
                     }
                 } else if axis == DotAxis::Y {
-                    if let (Some(iv), Some(v)) = (interval, yf) {
-                        yf = snap_interval(v, *y_time, iv).map(|(lo, _)| lo);
+                    if let (Some(iv), Some(v)) = (interval, xf) {
+                        xf = snap_interval(v, *x_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
                     }
                 }
                 let Some(pos) = dot_position(projection, xs, ys, xf, xs_key, yf, ys_key) else {
@@ -318,9 +318,10 @@ pub(super) fn placed_dots(
                         is_time,
                     } => {
                         let mut xf = nums.as_ref().and_then(|v| v[row]);
-                        if axis == DotAxis::X {
+                        if axis == DotAxis::Y {
                             if let (Some(iv), Some(v)) = (interval, xf) {
-                                xf = snap_interval(v, *is_time, iv).map(|(lo, _)| lo);
+                                xf = snap_interval(v, *is_time, iv)
+                                    .map(|(lo, hi)| f64::midpoint(lo, hi));
                             }
                         }
                         let Some(p) = resolve_position(
@@ -342,9 +343,10 @@ pub(super) fn placed_dots(
                         is_time,
                     } => {
                         let mut yf = nums.as_ref().and_then(|v| v[row]);
-                        if axis == DotAxis::Y {
+                        if axis == DotAxis::X {
                             if let (Some(iv), Some(v)) = (interval, yf) {
-                                yf = snap_interval(v, *is_time, iv).map(|(lo, _)| lo);
+                                yf = snap_interval(v, *is_time, iv)
+                                    .map(|(lo, hi)| f64::midpoint(lo, hi));
                             }
                         }
                         let Some(p) = resolve_position(
@@ -752,8 +754,8 @@ impl MarkRenderer for DotRenderer {
         Self::augment_fill_ramp(self.scheme, self.colour_scale, scales, batch, channel_map);
         augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         match self.axis {
-            DotAxis::X => widen_interval_axis(scales, batch, channel_map, Channel::X, x_range),
-            DotAxis::Y => widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range),
+            DotAxis::X => widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range),
+            DotAxis::Y => widen_interval_axis(scales, batch, channel_map, Channel::X, x_range),
             DotAxis::Xy => {}
         }
         fit_to_frame(scales, channel_map, x_range, y_range);
@@ -1432,24 +1434,27 @@ mod tests {
 
     #[test]
     fn dot_x_and_dot_y_default_to_middle_and_snap_interval_and_rotate_column() {
+        use arrow::array::Date32Array;
         use brightfield_spec::layout::{
-            Interval, MarkStyle, NumberOrColumn, Symbol, SymbolOrColumn,
+            Interval, MarkStyle, NumberOrColumn, Symbol, SymbolOrColumn, TimeIntervalUnit,
         };
 
         let batch = RecordBatch::try_from_iter([
-            ("v", Arc::new(Float64Array::from(vec![1.5, 3.8])) as _),
+            ("x", Arc::new(Float64Array::from(vec![1.5, 3.8])) as _),
+            ("y", Arc::new(Float64Array::from(vec![1.5, 3.8])) as _),
             ("deg", Arc::new(Float64Array::from(vec![15.0, 60.0])) as _),
         ])
         .unwrap();
-        let mut cm = ChannelMap::new();
-        cm.insert(Channel::X, "v".into());
-        cm.set_style(MarkStyle {
+        // `dotX` without `y` leaves `x` untouched and defaults `y` to frame middle (50).
+        let mut cm_default = ChannelMap::new();
+        cm_default.insert(Channel::X, "x".into());
+        cm_default.set_style(MarkStyle {
             interval: Some(Interval::Number(2.0)),
             symbol: Some(SymbolOrColumn::Constant(Symbol::Triangle)),
             rotate: Some(NumberOrColumn::Column("deg".into())),
             ..MarkStyle::default()
         });
-        let mut scales = infer_scales(&batch, &cm, (0.0, 100.0), (100.0, 0.0));
+        let mut scales = infer_scales(&batch, &cm_default, (0.0, 100.0), (100.0, 0.0));
         scales.insert(
             Channel::X,
             Scale::Linear {
@@ -1459,24 +1464,114 @@ mod tests {
                 range_end: 100.0,
             },
         );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
         scales.set_plot_frame((0.0, 100.0, 20.0, 80.0));
 
-        let dots = super::placed_dots(super::DotAxis::X, false, &batch, &cm, &scales)
+        let dots = super::placed_dots(super::DotAxis::X, false, &batch, &cm_default, &scales)
             .expect("dotX placed");
         assert_eq!(dots.len(), 2);
-        // 1.5 snaps to 0.0 (px 0), 3.8 snaps to 2.0 (px 20); y defaults to frame middle (50).
-        assert!((dots[0].x - 0.0).abs() < 1e-6);
-        assert!((dots[1].x - 20.0).abs() < 1e-6);
+        assert!((dots[0].x - 15.0).abs() < 1e-6);
+        assert!((dots[1].x - 38.0).abs() < 1e-6);
         assert!((dots[0].y - 50.0).abs() < 1e-6);
         assert_eq!((dots[0].rotate_deg, dots[1].rotate_deg), (15.0, 60.0));
 
+        // `dotX` with `y` bound snaps `y` to the interval midpoint (1.5 -> 1.0, 3.8 -> 3.0)
+        // and leaves `x` alone.
+        let mut cm_x = cm_default.clone();
+        cm_x.insert(Channel::Y, "y".into());
+        let dots_x = super::placed_dots(super::DotAxis::X, false, &batch, &cm_x, &scales)
+            .expect("dotX placed");
+        assert!((dots_x[0].x - 15.0).abs() < 1e-6);
+        assert!((dots_x[1].x - 38.0).abs() < 1e-6);
+        assert!((dots_x[0].y - 90.0).abs() < 1e-6);
+        assert!((dots_x[1].y - 70.0).abs() < 1e-6);
+
+        // Literal `dotX` with `x: 3.7, y: 1.5, interval: 2` draws at `x = 3.7, y = 1.0`.
+        let mut cm_lit = ChannelMap::new();
+        cm_lit.insert_literal(Channel::X, 3.7);
+        cm_lit.insert_literal(Channel::Y, 1.5);
+        cm_lit.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let dots_lit = super::placed_dots(super::DotAxis::X, false, &batch, &cm_lit, &scales)
+            .expect("literal dotX placed");
+        assert!((dots_lit[0].x - 37.0).abs() < 1e-6);
+        assert!((dots_lit[0].y - 90.0).abs() < 1e-6);
+
+        // Temporal `y` on `dotX` with `interval: day` snaps `ts` to day midpoint without dropping dots.
+        let day0 = 19_723; // 2024-01-01
+        let day1 = 19_724; // 2024-01-02
+        let us_per_day = 86_400_i64 * 1_000_000;
+        let t_batch = RecordBatch::try_from_iter([
+            ("amount", Arc::new(Float64Array::from(vec![3.0, 7.0])) as _),
+            ("ts", Arc::new(Date32Array::from(vec![day0, day1])) as _),
+        ])
+        .unwrap();
+        let mut cm_t = ChannelMap::new();
+        cm_t.insert(Channel::X, "amount".into());
+        cm_t.insert(Channel::Y, "ts".into());
+        cm_t.set_style(MarkStyle {
+            interval: Some(Interval::Time {
+                unit: TimeIntervalUnit::Day,
+                count: 1,
+            }),
+            ..MarkStyle::default()
+        });
+        let mut scales_t = ScaleSet::new();
+        scales_t.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales_t.insert(
+            Channel::Y,
+            Scale::Time {
+                domain_min_us: day0 as i64 * us_per_day,
+                domain_max_us: (day1 + 1) as i64 * us_per_day,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        let dots_t = super::placed_dots(super::DotAxis::X, false, &t_batch, &cm_t, &scales_t)
+            .expect("temporal dotX placed");
+        assert_eq!(dots_t.len(), 2);
+        assert!((dots_t[0].x - 30.0).abs() < 1e-6);
+        assert!((dots_t[1].x - 70.0).abs() < 1e-6);
+        // Noon on day 0 is 1/4 of the 2-day span (y = 75); noon on day 1 is 3/4 (y = 25).
+        assert!((dots_t[0].y - 75.0).abs() < 1e-6);
+        assert!((dots_t[1].y - 25.0).abs() < 1e-6);
+
+        // `dotY` leaves `y` untouched and snaps `x` to the interval midpoint (1.5 -> 1.0, 3.8 -> 3.0).
         let mut cm_y = ChannelMap::new();
-        cm_y.insert(Channel::Y, "v".into());
+        cm_y.insert(Channel::X, "x".into());
+        cm_y.insert(Channel::Y, "y".into());
         cm_y.set_style(MarkStyle {
             interval: Some(Interval::Number(2.0)),
             ..MarkStyle::default()
         });
-        let mut scales_y = infer_scales(&batch, &cm_y, (0.0, 100.0), (100.0, 0.0));
+        let mut scales_y = infer_scales(&batch, &cm_y, (10.0, 90.0), (100.0, 0.0));
+        scales_y.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
         scales_y.insert(
             Channel::Y,
             Scale::Linear {
@@ -1489,48 +1584,72 @@ mod tests {
         scales_y.set_plot_frame((10.0, 90.0, 0.0, 100.0));
         let dots_y = super::placed_dots(super::DotAxis::Y, false, &batch, &cm_y, &scales_y)
             .expect("dotY placed");
-        assert!((dots_y[0].x - 50.0).abs() < 1e-6);
-        assert!((dots_y[0].y - 100.0).abs() < 1e-6);
-        assert!((dots_y[1].y - 80.0).abs() < 1e-6);
+        assert!((dots_y[0].x - 10.0).abs() < 1e-6);
+        assert!((dots_y[1].x - 30.0).abs() < 1e-6);
+        assert!((dots_y[0].y - 85.0).abs() < 1e-6);
+        assert!((dots_y[1].y - 62.0).abs() < 1e-6);
     }
 
     #[test]
     fn dot_x_and_dot_y_interval_widen_axis_domain_and_leave_xy_untouched() {
         use brightfield_spec::layout::{Interval, MarkStyle};
 
-        let batch = RecordBatch::try_from_iter([(
-            "v",
-            Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
-        )])
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+        ])
         .expect("batch");
-        let mut cm_x = ChannelMap::new();
-        cm_x.insert(Channel::X, "v".into());
-        cm_x.set_style(MarkStyle {
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
+        cm.set_style(MarkStyle {
             interval: Some(Interval::Number(2.0)),
             ..MarkStyle::default()
         });
-        let mut scales_x = infer_scales(&batch, &cm_x, (10.0, 110.0), (80.0, 20.0));
+        let mut scales_x = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
         scales_x.set_plot_frame((10.0, 110.0, 20.0, 80.0));
         super::DotRenderer {
             axis: super::DotAxis::X,
             ..super::DotRenderer::default()
         }
-        .augment_scales(&mut scales_x, &batch, &cm_x, (10.0, 110.0), (80.0, 20.0));
-        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(0.0));
-        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(4.0));
-        let dots_x = super::placed_dots(super::DotAxis::X, false, &batch, &cm_x, &scales_x)
+        .augment_scales(&mut scales_x, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_max(), Some(4.0));
+        let dots_x = super::placed_dots(super::DotAxis::X, false, &batch, &cm, &scales_x)
             .expect("dotX placed");
-        assert!(dots_x.iter().all(|d| (10.0..=110.0).contains(&d.x)));
+        assert!(dots_x.iter().all(|d| (20.0..=80.0).contains(&d.y)));
 
-        let mut scales_xy = infer_scales(&batch, &cm_x, (10.0, 110.0), (80.0, 20.0));
+        let mut scales_y = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_y.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::DotRenderer {
+            axis: super::DotAxis::Y,
+            ..super::DotRenderer::default()
+        }
+        .augment_scales(&mut scales_y, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_max(), Some(3.8));
+
+        let mut scales_xy = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
         super::DotRenderer::default().augment_scales(
             &mut scales_xy,
             &batch,
-            &cm_x,
+            &cm,
             (10.0, 110.0),
             (80.0, 20.0),
         );
         assert_eq!(scales_xy.get(Channel::X).unwrap().domain_min(), Some(1.5));
         assert_eq!(scales_xy.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_max(), Some(3.8));
     }
 }

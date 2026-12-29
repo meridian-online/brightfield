@@ -729,13 +729,20 @@ mod tests {
 
     #[test]
     fn widen_interval_axis_preserves_navigated_axis_domain() {
-        let batch = RecordBatch::try_from_iter([(
-            "x",
-            Arc::new(Float64Array::from(vec![1.5, 9.5])) as ArrayRef,
-        )])
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 9.5])) as ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![1.5, 9.5])) as ArrayRef,
+            ),
+        ])
         .expect("batch");
         let mut cm = ChannelMap::new();
         cm.insert(Channel::X, "x".to_string());
+        cm.insert(Channel::Y, "y".to_string());
         cm.set_style(MarkStyle {
             interval: Some(Interval::Number(5.0)),
             ..MarkStyle::default()
@@ -750,7 +757,16 @@ mod tests {
                 range_end: 200.0,
             },
         );
-        scales.set_navigated_axes(true, false);
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 2.0,
+                domain_max: 8.0,
+                range_start: 200.0,
+                range_end: 0.0,
+            },
+        );
+        scales.set_navigated_axes(true, true);
         widen_interval_axis(&mut scales, &batch, &cm, Channel::X, (0.0, 200.0));
         assert_eq!(scales.get(Channel::X).unwrap().domain_min(), Some(2.0));
         assert_eq!(scales.get(Channel::X).unwrap().domain_max(), Some(8.0));
@@ -760,24 +776,24 @@ mod tests {
             axis: DotAxis::X,
             ..DotRenderer::default()
         };
-        dot_x.augment_scales(&mut scales, &batch, &cm, (0.0, 200.0), (0.0, 200.0));
-        assert_eq!(scales.get(Channel::X).unwrap().domain_min(), Some(2.0));
-        assert_eq!(scales.get(Channel::X).unwrap().domain_max(), Some(8.0));
+        dot_x.augment_scales(&mut scales, &batch, &cm, (0.0, 200.0), (200.0, 0.0));
+        assert_eq!(scales.get(Channel::Y).unwrap().domain_min(), Some(2.0));
+        assert_eq!(scales.get(Channel::Y).unwrap().domain_max(), Some(8.0));
 
         let mut unnavigated = ScaleSet::new();
         unnavigated.insert(
-            Channel::X,
+            Channel::Y,
             Scale::Linear {
                 domain_min: 2.0,
                 domain_max: 8.0,
-                range_start: 0.0,
-                range_end: 200.0,
+                range_start: 200.0,
+                range_end: 0.0,
             },
         );
-        widen_interval_axis(&mut unnavigated, &batch, &cm, Channel::X, (0.0, 200.0));
-        assert_eq!(unnavigated.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        widen_interval_axis(&mut unnavigated, &batch, &cm, Channel::Y, (200.0, 0.0));
+        assert_eq!(unnavigated.get(Channel::Y).unwrap().domain_min(), Some(0.0));
         assert_eq!(
-            unnavigated.get(Channel::X).unwrap().domain_max(),
+            unnavigated.get(Channel::Y).unwrap().domain_max(),
             Some(10.0)
         );
     }

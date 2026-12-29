@@ -352,7 +352,8 @@ pub fn plan_bar_x_labels(
             if rows.is_empty() {
                 return Vec::new();
             }
-            held_cm = super::hold_opacity_ranges(channel_map, batch);
+            let base = super::hold_opacity_ranges(channel_map, batch);
+            held_cm = base.with_rows(&rows).unwrap_or(base);
             filtered_batch = kept;
             remapped_highlight = highlight.map(|held| {
                 let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();

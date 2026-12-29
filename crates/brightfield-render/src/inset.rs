@@ -79,7 +79,8 @@ pub fn resolve_insets_for_marks(
                 if rows.is_empty() {
                     Insets::default()
                 } else {
-                    renderer.reach(&batch, channels)
+                    let remapped = channels.with_rows(&rows);
+                    renderer.reach(&batch, remapped.as_ref().unwrap_or(channels))
                 }
             }
         };

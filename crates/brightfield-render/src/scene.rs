@@ -141,6 +141,8 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
             // Hold the opacity column's range over every row before dropping
             // filtered-out rows, so scales still cover every row.
             let channel_map = crate::mark::hold_opacity_ranges(entry.channel_map, entry.batch);
+            let remapped = channel_map.with_rows(&rows);
+            let channel_map = remapped.as_ref().unwrap_or(&channel_map);
             let highlight = entry.highlight.map(|held| {
                 let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
                 HighlightState {
@@ -148,7 +150,7 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
                     otherwise: held.otherwise.clone(),
                 }
             });
-            draw(&batch, &channel_map, highlight.as_ref());
+            draw(&batch, channel_map, highlight.as_ref());
         }
     }
 }
@@ -6015,5 +6017,179 @@ yDomain: [0, 100]
     fn colour_categories_apply_includes_text_x_and_text_y() {
         assert!(colour_categories_apply(&[MarkKind::TextX]));
         assert!(colour_categories_apply(&[MarkKind::TextY]));
+    }
+
+    #[test]
+    fn multi_element_literal_texts_remap_across_row_filtering_and_facet_splits() {
+        use crate::facet::{FacetGrid, FacetValues, MeasuredFacets};
+        use brightfield_spec::{parse_spec, Format};
+
+        let glyph_ids = |scene: &Scene| -> Vec<u32> {
+            scene
+                .encoding()
+                .resources
+                .glyphs
+                .iter()
+                .map(|g| g.id)
+                .collect()
+        };
+        let render_single = |label: &str, x: f64| {
+            let batch = RecordBatch::try_from_iter([(
+                "__bf_rule_value",
+                Arc::new(Float64Array::from(vec![x])) as ArrayRef,
+            )])
+            .expect("batch");
+            let mut cm = ChannelMap::new();
+            cm.insert(Channel::X, "__bf_rule_value".into());
+            cm.set_literal_texts(vec![Some(label.to_string())]);
+            let renderer = crate::mark::TextAxisRenderer {
+                axis: crate::mark::TextAxis::X,
+            };
+            let mut scales = ScaleSet::new();
+            scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+            scales.insert(
+                Channel::X,
+                Scale::Linear {
+                    domain_min: 0.0,
+                    domain_max: 40.0,
+                    range_start: 0.0,
+                    range_end: 200.0,
+                },
+            );
+            let mut scene = Scene::new();
+            let entry = ChartData {
+                batch: &batch,
+                channel_map: &cm,
+                renderer: &renderer,
+                layout: ChartLayout::new(200.0, 140.0),
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            };
+            render_entry(&mut scene, &entry, &scales);
+            scene
+        };
+
+        // 1. `{ mark: textX, data: [10, 20, 30], text: ['a', 'b', 'c'], select: last }`
+        // must draw `'c'` (not `'a'`) at x = 30.
+        let select_spec = parse_spec(
+            "plot:\n  - mark: textX\n    data: [10, 20, 30]\n    text: ['a', 'b', 'c']\n    select: last\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let select_marks = brightfield_sql::collect_marks(&select_spec);
+        let select_plots = brightfield_sql::plot_of_each_mark(&select_spec);
+        let select_cm =
+            ChannelMap::from_mark_in_spec(select_marks[0], select_plots[0], &select_spec.params);
+        let select_batch = RecordBatch::try_from_iter([(
+            "__bf_rule_value",
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])) as ArrayRef,
+        )])
+        .expect("batch");
+        let renderer = crate::mark::TextAxisRenderer {
+            axis: crate::mark::TextAxis::X,
+        };
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 40.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        let mut selected_scene = Scene::new();
+        let entry = ChartData {
+            batch: &select_batch,
+            channel_map: &select_cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(200.0, 140.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        render_entry(&mut selected_scene, &entry, &scales);
+
+        let expected_c = render_single("c", 30.0);
+        let wrong_a = render_single("a", 30.0);
+        assert_eq!(glyph_ids(&selected_scene), glyph_ids(&expected_c));
+        assert_ne!(glyph_ids(&selected_scene), glyph_ids(&wrong_a));
+        let sel_tx = selected_scene.encoding().resources.glyph_runs[0].transform;
+        let exp_tx = expected_c.encoding().resources.glyph_runs[0].transform;
+        assert_eq!(sel_tx, exp_tx, "expected 'c' drawn at x = 30");
+
+        // 2. A split faceted plot with multi-element `text: [...]` must pair each
+        // panel's rows with their original labels rather than indexing from 0 in
+        // every panel.
+        let facet_spec = parse_spec(
+            "data:\n  t: [{ x: 1, f: p }]\nplot:\n  - mark: textX\n    data: { from: t }\n    x: x\n    fx: f\n    text: ['a', 'b', 'c', 'd']\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let facet_marks = brightfield_sql::collect_marks(&facet_spec);
+        let facet_plots = brightfield_sql::plot_of_each_mark(&facet_spec);
+        let facet_cm =
+            ChannelMap::from_mark_in_spec(facet_marks[0], facet_plots[0], &facet_spec.params);
+        let facet_batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 35.0])) as ArrayRef,
+            ),
+            (
+                "f",
+                Arc::new(StringArray::from(vec!["p", "q", "p", "q"])) as ArrayRef,
+            ),
+        ])
+        .expect("batch");
+        let layout = ChartLayout::new(320.0, 200.0);
+        let values = FacetValues::of(
+            [(&facet_batch, facet_cm.facets())],
+            &MeasuredFacets::default(),
+        )
+        .expect("faceted");
+        let grid = FacetGrid::new(values, layout);
+        let panel = grid.panel_layout(0, 0);
+        let facet_entry = ChartData {
+            batch: &facet_batch,
+            channel_map: &facet_cm,
+            renderer: &renderer,
+            layout: panel,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let options = PlotOptions {
+            draw_inline_legend: false,
+            titles: &ResolvedTitles::default(),
+            domains: &UnsampledDomains::default(),
+            pins: &PinnedDomains::default(),
+            tick_counts: TickCounts::default(),
+            tick_formats: &TickFormats::default(),
+            grid: GridLines::default(),
+            axis_ends: AxisEnds::default(),
+            axis_reverse: AxisReverse::default(),
+            colour_override: &ColourOverride::default(),
+            colour_reverse: false,
+            ink: ChartInk::default(),
+            strip_chrome: true,
+            facets: Some(&grid),
+        };
+        let drawn_scene = draw_plot(&[&facet_entry], &options).scene;
+        let expected_ids: Vec<u32> = ["a", "c", "b", "d"]
+            .into_iter()
+            .flat_map(|lbl| glyph_ids(&render_single(lbl, 10.0)))
+            .collect();
+        let actual_ids = glyph_ids(&drawn_scene);
+        assert_eq!(
+            actual_ids, expected_ids,
+            "panel p gets (a, c) and panel q gets (b, d)"
+        );
     }
 }

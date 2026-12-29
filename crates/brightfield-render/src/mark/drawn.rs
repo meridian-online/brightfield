@@ -52,18 +52,23 @@ pub fn elements(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Element> {
-    let (filtered_storage, remap): (Option<RecordBatch>, Option<Vec<usize>>) =
-        match super::filter_rows_for_mark(batch, channel_map) {
-            super::MarkFilterRows::Unfiltered => (None, None),
-            super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
-            super::MarkFilterRows::Filtered { batch, rows } => {
-                if rows.is_empty() {
-                    return Vec::new();
-                }
-                (Some(batch), Some(rows))
+    let (filtered_storage, remapped_cm, remap): (
+        Option<RecordBatch>,
+        Option<ChannelMap>,
+        Option<Vec<usize>>,
+    ) = match super::filter_rows_for_mark(batch, channel_map) {
+        super::MarkFilterRows::Unfiltered => (None, None, None),
+        super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
+        super::MarkFilterRows::Filtered { batch, rows } => {
+            if rows.is_empty() {
+                return Vec::new();
             }
-        };
+            let remapped_cm = channel_map.with_rows(&rows);
+            (Some(batch), remapped_cm, Some(rows))
+        }
+    };
     let batch = filtered_storage.as_ref().unwrap_or(batch);
+    let channel_map = remapped_cm.as_ref().unwrap_or(channel_map);
     let net = |net| net_shapes(net, batch, channel_map, scales);
     let found = match kind {
         MarkKind::Dot => dots(DotAxis::Xy, false, batch, channel_map, scales),
@@ -1354,10 +1359,11 @@ mod tests {
 
     #[test]
     fn row_points_for_text_x_defaults_y_to_middle_and_snaps_interval() {
-        use brightfield_spec::layout::{FrameAnchor, Interval, MarkStyle};
+        use brightfield_spec::layout::{Interval, MarkStyle};
 
         let batch = RecordBatch::try_from_iter_with_nullable([
             ("x", numbers(&[Some(15.0), Some(35.0)]), false),
+            ("y", numbers(&[Some(15.0), Some(35.0)]), false),
             ("label", words(&["A", "B"]), false),
         ])
         .expect("batch");
@@ -1370,6 +1376,15 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 120.0,
+                range_end: 20.0,
             },
         );
 
@@ -1386,18 +1401,30 @@ mod tests {
             p0.y
         );
 
-        // `textX` with `frameAnchor: top` and `interval: 10` snaps 15 -> 10 (20 px) and 35 -> 30 (60 px).
+        // `textX` with `y` bound and `interval: 10` leaves `x` alone and snaps
+        // `y` to the interval midpoint (12 -> 15, 38 -> 35).
+        let batch_iv = RecordBatch::try_from_iter_with_nullable([
+            ("x", numbers(&[Some(12.0), Some(38.0)]), false),
+            ("y", numbers(&[Some(12.0), Some(38.0)]), false),
+            ("label", words(&["A", "B"]), false),
+        ])
+        .expect("batch");
         let mut iv_map = ChannelMap::new();
         iv_map.insert(Channel::X, "x".to_string());
+        iv_map.insert(Channel::Y, "y".to_string());
         iv_map.insert(Channel::Text, "label".to_string());
-        iv_map.set_frame_anchor(FrameAnchor::Top);
         iv_map.set_style(MarkStyle {
             interval: Some(Interval::Number(10.0)),
             ..MarkStyle::default()
         });
-        let iv_points = row_points_for(MarkKind::TextX, &batch, &iv_map, &scales);
-        assert!((iv_points[0].expect("p0").x - 20.0).abs() < 1e-6);
-        assert!((iv_points[1].expect("p1").x - 60.0).abs() < 1e-6);
+        let iv_points = row_points_for(MarkKind::TextX, &batch_iv, &iv_map, &scales);
+        assert!((iv_points[0].expect("p0").x - 24.0).abs() < 1e-6);
+        assert!((iv_points[1].expect("p1").x - 76.0).abs() < 1e-6);
+        let half_em = f64::from(super::super::text::TEXT_MARK_SIZE) / 2.0;
+        let expected_y0 = 120.0 - 15.0 - half_em;
+        let expected_y1 = 120.0 - 35.0 - half_em;
+        assert!((iv_points[0].expect("p0").y - expected_y0).abs() < 1e-6);
+        assert!((iv_points[1].expect("p1").y - expected_y1).abs() < 1e-6);
     }
 
     #[test]
@@ -1405,8 +1432,8 @@ mod tests {
         use brightfield_spec::layout::{Interval, MarkStyle};
 
         let batch = RecordBatch::try_from_iter_with_nullable([
-            ("x", numbers(&[Some(15.0), Some(35.0)]), false),
-            ("y", numbers(&[Some(50.0), Some(50.0)]), false),
+            ("x", numbers(&[Some(12.0), Some(38.0)]), false),
+            ("y", numbers(&[Some(12.0), Some(38.0)]), false),
         ])
         .expect("batch");
         let mut scales = ScaleSet::new();
@@ -1434,19 +1461,22 @@ mod tests {
         let mut dot_x = ChannelMap::new();
         dot_x.insert(Channel::X, "x".to_string());
         let plain_x = row_points_for(MarkKind::DotX, &batch, &dot_x, &scales);
-        assert!((plain_x[0].expect("p0").x - 30.0).abs() < 1e-6);
+        assert!((plain_x[0].expect("p0").x - 24.0).abs() < 1e-6);
         assert!((plain_x[0].expect("p0").y - 70.0).abs() < 1e-6);
 
-        // `dotX` with `interval: 10` snaps 15 -> 10 (20 px) and 35 -> 30 (60 px).
+        // `dotX` with `y` bound and `interval: 10` leaves `x` alone and snaps
+        // `y` to the interval midpoint (12 -> 15 => 105 px, 38 -> 35 => 85 px).
         let mut dot_x_iv = dot_x;
+        dot_x_iv.insert(Channel::Y, "y".to_string());
         dot_x_iv.set_style(MarkStyle {
             interval: Some(Interval::Number(10.0)),
             ..MarkStyle::default()
         });
         let snapped = row_points_for(MarkKind::DotX, &batch, &dot_x_iv, &scales);
-        assert!((snapped[0].expect("p0").x - 20.0).abs() < 1e-6);
-        assert!((snapped[1].expect("p1").x - 60.0).abs() < 1e-6);
-        assert!((snapped[0].expect("p0").y - 70.0).abs() < 1e-6);
+        assert!((snapped[0].expect("p0").x - 24.0).abs() < 1e-6);
+        assert!((snapped[1].expect("p1").x - 76.0).abs() < 1e-6);
+        assert!((snapped[0].expect("p0").y - 105.0).abs() < 1e-6);
+        assert!((snapped[1].expect("p1").y - 85.0).abs() < 1e-6);
 
         // Ordinary two-axis `dot` without `interval` ignores `dx` in `row_points_for`.
         let mut scatter = ChannelMap::new();
@@ -1457,6 +1487,6 @@ mod tests {
             ..MarkStyle::default()
         });
         let scatter_pts = row_points_for(MarkKind::Dot, &batch, &scatter, &scales);
-        assert!((scatter_pts[0].expect("p0").x - 30.0).abs() < 1e-6);
+        assert!((scatter_pts[0].expect("p0").x - 24.0).abs() < 1e-6);
     }
 }

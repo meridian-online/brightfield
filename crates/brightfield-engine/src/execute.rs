@@ -449,6 +449,7 @@ impl Session {
         // not its rows' values. Rows with no place are not drawn, so they are
         // no part of a total.
         let stacked_marks = brightfield_sql::emit::collect_marks(&self.spec);
+        let mark_plots = brightfield_sql::emit::plot_of_each_mark(&self.spec);
         let stacked = stacked_marks.get(index).and_then(|mark| {
             let rect = brightfield_spec::analysis::stacked_rect(mark, params);
             let stack = brightfield_spec::analysis::stacked_area(mark, params).or(rect.clone())?;
@@ -479,7 +480,7 @@ impl Session {
             } else {
                 None
             };
-            let offset = match mark.options.get("offset") {
+            let explicit_offset = match mark.options.get("offset") {
                 Some(brightfield_spec::ast::ValueOrParamRef::Value(v)) => Some(v),
                 Some(brightfield_spec::ast::ValueOrParamRef::Param(p)) => {
                     params.and_then(|held| held.get(&p.0))
@@ -487,8 +488,23 @@ impl Session {
                 None => None,
             }
             .and_then(brightfield_spec::layout::read_stack_offset);
+            let effective_offset = explicit_offset.or_else(|| {
+                if matches!(
+                    mark.kind,
+                    brightfield_spec::vocab::MarkKind::Rect
+                        | brightfield_spec::vocab::MarkKind::RectX
+                        | brightfield_spec::vocab::MarkKind::RectY
+                ) {
+                    let plot = mark_plots.get(index).copied().flatten()?;
+                    (brightfield_spec::layout::resolve_plot_stack_offset(plot)
+                        == brightfield_spec::layout::StackOffset::Normalize)
+                        .then_some(brightfield_spec::layout::MarkStackOffset::Normalize)
+                } else {
+                    None
+                }
+            });
             let shifted_offset = matches!(
-                offset,
+                effective_offset,
                 Some(
                     brightfield_spec::layout::MarkStackOffset::Normalize
                         | brightfield_spec::layout::MarkStackOffset::Center
@@ -2712,6 +2728,67 @@ plot:
         assert_eq!(
             facts.y_domain, None,
             "offset: normalize must not report raw summed y_domain"
+        );
+
+        // 3. A sampled unbinned `rectY` under plot-level `stackOffset: normalize`
+        // inherits normalization (so `y_domain` is None), while explicit
+        // mark-level `offset: null` overrides the plot and restores raw sums.
+        let rect_norm_yaml = "
+data:
+  t:
+    query: \"SELECT (range // 2) AS k, (range // 2) + 1 AS k2, (range % 2)::VARCHAR AS s, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x1: k
+    x2: k2
+    y: v
+    fill: s
+stackOffset: normalize
+";
+        let (rn_spec, rn_analysis) = parse_and_analyse(rect_norm_yaml);
+        let mut rn_session = Engine::new()
+            .load_spec(rn_spec, rn_analysis, None)
+            .expect("loads")
+            .session;
+        rn_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        let rn_facts = rn_session
+            .unsampled_mark_facts(0)
+            .expect("sampled rectY has facts")
+            .expect("facts succeed");
+        assert_eq!(
+            rn_facts.y_domain, None,
+            "rectY inheriting plot stackOffset: normalize must not report raw summed y_domain"
+        );
+
+        let rect_null_yaml = "
+data:
+  t:
+    query: \"SELECT (range // 2) AS k, (range // 2) + 1 AS k2, (range % 2)::VARCHAR AS s, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x1: k
+    x2: k2
+    y: v
+    fill: s
+    offset: null
+stackOffset: normalize
+";
+        let (r0_spec, r0_analysis) = parse_and_analyse(rect_null_yaml);
+        let mut r0_session = Engine::new()
+            .load_spec(r0_spec, r0_analysis, None)
+            .expect("loads")
+            .session;
+        r0_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        let r0_facts = r0_session
+            .unsampled_mark_facts(0)
+            .expect("sampled rectY with offset: null has facts")
+            .expect("facts succeed");
+        assert_eq!(
+            r0_facts.y_domain,
+            Some((1000.0, 1000.0)),
+            "explicit mark-level offset: null must override plot stackOffset and restore summed y_domain"
         );
     }
 }

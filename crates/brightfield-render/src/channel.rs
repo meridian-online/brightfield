@@ -1334,6 +1334,22 @@ impl ChannelMap {
         self.literal_texts.as_deref()
     }
 
+    /// Return a copy of this map with multi-element inline `text:` literals
+    /// compacted to `kept_rows`, or `None` when no remapping is needed (no
+    /// `literal_texts`, or a single-element array that repeats on every row).
+    #[must_use]
+    pub fn with_rows(&self, kept_rows: &[usize]) -> Option<Self> {
+        let texts = self.literal_texts.as_ref().filter(|t| t.len() > 1)?;
+        let mut copy = self.clone();
+        copy.literal_texts = Some(
+            kept_rows
+                .iter()
+                .map(|&row| texts.get(row).cloned().flatten())
+                .collect(),
+        );
+        Some(copy)
+    }
+
     /// Set the owning plot's explicit `symbolDomain` category order.
     pub fn set_symbol_domain(&mut self, domain: Vec<String>) {
         self.symbol_domain = Some(domain);

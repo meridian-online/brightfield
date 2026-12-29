@@ -275,10 +275,11 @@ impl Layer {
                             otherwise: held.otherwise.clone(),
                         }
                     });
+                    let panel_cm = channel_map.with_rows(&panel.rows);
                     let mut scene = Scene::new();
                     let part = ChartData {
                         batch: &panel.batch,
-                        channel_map: &channel_map,
+                        channel_map: panel_cm.as_ref().unwrap_or(&channel_map),
                         highlight: highlight.as_ref(),
                         ..*entry
                     };

@@ -240,9 +240,9 @@ pub(super) fn placed_labels_for(
         )
     } else if let Some(lit) = channel_map.literal(Channel::X) {
         let scale = scales.get(Channel::X)?;
-        let snapped = if axis == TextAxis::X {
+        let snapped = if axis == TextAxis::Y {
             interval.map_or(Some(lit), |iv| {
-                snap_interval(lit, false, iv).map(|(lo, _)| lo)
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
             })?
         } else {
             lit
@@ -286,9 +286,9 @@ pub(super) fn placed_labels_for(
         }
     } else if let Some(lit) = channel_map.literal(Channel::Y) {
         let scale = scales.get(Channel::Y)?;
-        let snapped = if axis == TextAxis::Y {
+        let snapped = if axis == TextAxis::X {
             interval.map_or(Some(lit), |iv| {
-                snap_interval(lit, false, iv).map(|(lo, _)| lo)
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
             })?
         } else {
             lit
@@ -336,9 +336,9 @@ pub(super) fn placed_labels_for(
                 is_time,
             } => {
                 let mut xf = nums.as_ref().and_then(|v| v[row]);
-                if axis == TextAxis::X {
+                if axis == TextAxis::Y {
                     if let (Some(iv), Some(v)) = (interval, xf) {
-                        xf = snap_interval(v, *is_time, iv).map(|(lo, _)| lo);
+                        xf = snap_interval(v, *is_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
                     }
                 }
                 match resolve_position(scale, xf, keys.as_ref().and_then(|v| v[row].as_deref())) {
@@ -356,9 +356,9 @@ pub(super) fn placed_labels_for(
                 is_time,
             } => {
                 let mut yf = nums.as_ref().and_then(|v| v[row]);
-                if axis == TextAxis::Y {
+                if axis == TextAxis::X {
                     if let (Some(iv), Some(v)) = (interval, yf) {
-                        yf = snap_interval(v, *is_time, iv).map(|(lo, _)| lo);
+                        yf = snap_interval(v, *is_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
                     }
                 }
                 match resolve_position(scale, yf, keys.as_ref().and_then(|v| v[row].as_deref())) {
@@ -449,10 +449,10 @@ impl MarkRenderer for TextAxisRenderer {
     ) {
         match self.axis {
             TextAxis::X => {
-                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::X, x_range);
+                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range);
             }
             TextAxis::Y => {
-                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range);
+                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::X, x_range);
             }
             TextAxis::Xy => {}
         }
@@ -1193,11 +1193,16 @@ mod tests {
                 "x",
                 Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
             ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
             ("label", Arc::new(StringArray::from(vec!["a", "b"]))),
         ])
         .expect("batch");
         let mut cm = ChannelMap::new();
         cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
         cm.insert(Channel::Text, "label".into());
         cm.set_style(MarkStyle {
             interval: Some(Interval::Number(2.0)),
@@ -1209,11 +1214,37 @@ mod tests {
             axis: super::TextAxis::X,
         }
         .augment_scales(&mut scales_x, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
-        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(0.0));
-        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_max(), Some(4.0));
         let placed = super::placed_labels_for(super::TextAxis::X, &batch, &cm, &scales_x)
             .expect("textX placed");
-        assert!(placed.iter().all(|item| (10.0..=110.0).contains(&item.x)));
+        assert!(placed
+            .iter()
+            .all(|item| (20.0..=80.0).contains(&item.pivot_y)));
+        // y = 1.5 snaps to midpoint 1.0 (1/4 up [0, 4] -> 65 px); y = 3.8 snaps to 3.0 (3/4 up -> 35 px).
+        assert!((placed[0].x - 10.0).abs() < 1e-6);
+        assert!((placed[1].x - 110.0).abs() < 1e-6);
+        assert!((placed[0].pivot_y - 65.0).abs() < 1e-6);
+        assert!((placed[1].pivot_y - 35.0).abs() < 1e-6);
+
+        let mut scales_y = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_y.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::TextAxisRenderer {
+            axis: super::TextAxis::Y,
+        }
+        .augment_scales(&mut scales_y, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_max(), Some(3.8));
+        let placed_y = super::placed_labels_for(super::TextAxis::Y, &batch, &cm, &scales_y)
+            .expect("textY placed");
+        assert!((placed_y[0].x - 35.0).abs() < 1e-6);
+        assert!((placed_y[1].x - 85.0).abs() < 1e-6);
+        assert!((placed_y[0].pivot_y - 80.0).abs() < 1e-6);
+        assert!((placed_y[1].pivot_y - 20.0).abs() < 1e-6);
 
         let mut scales_xy = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
         super::TextAxisRenderer {
@@ -1222,5 +1253,7 @@ mod tests {
         .augment_scales(&mut scales_xy, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
         assert_eq!(scales_xy.get(Channel::X).unwrap().domain_min(), Some(1.5));
         assert_eq!(scales_xy.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_max(), Some(3.8));
     }
 }
