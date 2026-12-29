@@ -447,12 +447,14 @@ impl CredentialEntry {
 /// Normalised connection address that a database password [`Grant`] is pinned
 /// to.
 ///
-/// Captures every setting on [`arc::spec::Connection`] that can redirect a
+/// Captures the settings on [`arc::spec::Connection`] that can redirect a
 /// password or weaken transport security: database type, lowercased host,
 /// port (with the type's default port filled in), database, file path, and
-/// every option except `role`, `warehouse`, and `connect_timeout`. Leaves out
-/// `schema`, `role`, `warehouse`, `connect_timeout`, `read_only`, and the
-/// credential variable names.
+/// options other than `role`, `warehouse`, and `connect_timeout`
+/// (`a_changed_address_gets_no_password`,
+/// `renaming_the_same_address_in_another_case_still_holds` in
+/// `tests/databases.rs`). Leaves out `schema`, `role`, `warehouse`,
+/// `connect_timeout`, `read_only`, and the credential variable names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub struct Address(pub BTreeMap<String, String>);
 
@@ -604,7 +606,10 @@ impl Withheld {
 ///
 /// Called by both [`CredentialsVault::resolve_bound_secrets_for_run`] and
 /// [`crate::secret_check::is_bound`] so the Run button, open banner, Secrets
-/// for this run sheet, and Run itself always agree.
+/// for this run sheet, and Run itself agree
+/// (`a_changed_address_gets_no_password`,
+/// `anything_else_that_names_the_variable_gets_no_password` in
+/// `tests/databases.rs`).
 #[must_use]
 pub fn withheld(
     binding: &SecretBinding,
@@ -689,7 +694,7 @@ pub fn withheld(
     None
 }
 
-/// Every non-granted reader of `env_var` in `manifest` not yet listed in
+/// The non-granted readers of `env_var` in `manifest` not yet listed in
 /// `binding.grant.allowed_steps`.
 #[must_use]
 pub fn unallowed_readers(

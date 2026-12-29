@@ -1,8 +1,9 @@
 //! Parsing pasted database connection strings into `arc` [`Connection`] settings
 //! and a separate map of credentials for the Keychain.
 //!
-//! Secret values (passwords, tokens) are never placed on the returned
-//! [`Connection`] and never echoed in error messages.
+//! Secret values (passwords, tokens) are separated into the returned credential
+//! map rather than placed on [`Connection`] (`connection_strings_fill_the_form`
+//! in `tests/databases.rs`).
 
 use std::collections::BTreeMap;
 

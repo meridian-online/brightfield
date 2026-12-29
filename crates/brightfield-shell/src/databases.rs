@@ -2,9 +2,10 @@
 //! beside `credentials.json`, and the link from each Protocol's `connections:`
 //! entry back to its saved database.
 //!
-//! A [`SavedDatabase`] holds only non-secret settings, a reference to a
-//! Keychain credential entry in [`CredentialsVault`], and `allow_writing`
-//! (off by default). Passwords never enter `databases.json` or `arcform.yaml`.
+//! A [`SavedDatabase`] holds non-secret settings, a reference to a Keychain
+//! credential entry in [`CredentialsVault`], and `allow_writing` (off by
+//! default); passwords stay out of `databases.json` and `arcform.yaml`
+//! (`the_password_is_in_the_keychain_and_in_no_file` in `tests/databases.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -40,9 +41,11 @@ pub struct SavedDatabase {
 /// Which saved database backs one `connections.<name>` entry in a Protocol, and
 /// the address that connection held when the explorer linked it.
 ///
-/// Stored in `databases.json` rather than only on a password's [`Grant`], so a
-/// saved database with no password (such as a SQLite or DuckDB file) still gets
-/// `--read-only` when `allow_writing` is off or when its address has changed.
+/// Stored in `databases.json` beside any password's [`Grant`], so a saved
+/// database with no password (such as a SQLite or DuckDB file) still gets
+/// `--read-only` when `allow_writing` is off or when its address has changed
+/// (`a_database_that_does_not_allow_writing_is_attached_read_only` in
+/// `tests/databases.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ProtocolDatabaseUse {
     database_id: String,
