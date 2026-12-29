@@ -73,6 +73,10 @@ pub(super) struct VersionShown {
     pub(super) kept: (LiveDashboard, Composed),
     /// Slider drag handles belonging to `kept`, restored on `return_to_now`.
     pub(super) kept_drags: crate::interval_drag::IntervalDrags,
+    /// Temporary snapshot directory holding run-table Parquets for the
+    /// previewed version, dropped when the cursor leaves or returns to now and
+    /// transferred to `ChartDoc::kept_step_dirs` on `step_back_to_cursor`.
+    pub(super) snapshot_dir: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 /// Why [`ChartDoc::save_chart_at`] did not write the chart. Each variant's
@@ -141,6 +145,16 @@ impl std::fmt::Display for ChartSaveError {
 
 impl std::error::Error for ChartSaveError {}
 
+/// Context passed to [`version_spec`] for resolving named charts and
+/// snapshotting missing Protocol tables.
+struct VersionSpecContext<'a> {
+    file: Option<&'a std::path::Path>,
+    drawn: Option<&'a crate::dashboard_file::DrawnOver>,
+    step_rows: &'a [(String, std::path::PathBuf)],
+    fallback_proto_dir: Option<&'a std::path::Path>,
+    confined: bool,
+}
+
 /// Parsed version spec together with any resolved named-chart paths and
 /// temporary snapshot directory holding run-table Parquets for that version.
 struct ResolvedVersionSpec {
@@ -167,15 +181,16 @@ struct ResolvedVersionSpec {
 ///
 /// The text names charts and cannot be read as a dashboard, or does not parse
 /// as a chart spec.
-fn version_spec(
-    text: &str,
-    file: Option<&std::path::Path>,
-    drawn: Option<&crate::dashboard_file::DrawnOver>,
-    step_rows: &[(String, std::path::PathBuf)],
-    confined: bool,
-) -> Result<ResolvedVersionSpec, String> {
+fn version_spec(text: &str, ctx: VersionSpecContext<'_>) -> Result<ResolvedVersionSpec, String> {
     use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
-    let proto_dir = drawn.and_then(|d| d.charts_dir.parent()).or_else(|| {
+    let VersionSpecContext {
+        file,
+        drawn,
+        step_rows,
+        fallback_proto_dir,
+        confined,
+    } = ctx;
+    let chart_proto_dir = drawn.and_then(|d| d.charts_dir.parent()).or_else(|| {
         file.and_then(std::path::Path::parent)
             .filter(|folder| {
                 folder
@@ -187,7 +202,7 @@ fn version_spec(
     let resolved = match drawn {
         Some(drawn) => Some(drawn.bind(text)?),
         None => {
-            let charts = proto_dir.map(|protocol| protocol.join(CHARTS_DIR));
+            let charts = chart_proto_dir.map(|protocol| protocol.join(CHARTS_DIR));
             match charts {
                 Some(charts) if !crate::dashboard_file::chart_names(text).is_empty() => {
                     Some(crate::dashboard_file::resolve(text, &charts)?)
@@ -204,13 +219,14 @@ fn version_spec(
         .map(|parsed| parsed.spec)
         .map_err(|e| e.to_string())?;
     let mut snapshot_dir: Option<std::sync::Arc<tempfile::TempDir>> = None;
+    let run_proto_dir = chart_proto_dir.or(fallback_proto_dir);
     // A saved version may reference a Protocol table that neither its own
     // `data:` block nor `drawn_over.rows` carries (for example, a pre-step
-    // version after a chart moved onto a step table, or a step version on a
-    // data file's own dashboard where `drawn_over` is `None`). Snapshot into a
-    // fresh temp folder (leaving untrusted and read-only Protocol folders
-    // untouched and avoiding stale files on disk), honouring `confined`
-    // (`version_spec_confines_untrusted_db_and_reads_readonly_protocol_dir`),
+    // version after a chart moved onto a step table, or a step version on an
+    // unsaved generated dashboard where `spec_path` is a scratch file).
+    // Snapshot into a fresh temp folder (leaving untrusted and read-only
+    // Protocol folders untouched and avoiding stale files on disk), honouring
+    // `confined` (`version_spec_confines_untrusted_db_and_reads_readonly_protocol_dir`),
     // then fall back to `step_rows` without altering the stored YAML text.
     let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(source)
         .into_iter()
@@ -228,7 +244,8 @@ fn version_spec(
                 })
                 .collect()
         };
-        let bound_tables: Vec<(String, std::path::PathBuf)> = if let Some(proto_dir) = proto_dir {
+        let bound_tables: Vec<(String, std::path::PathBuf)> = if let Some(proto_dir) = run_proto_dir
+        {
             match tempfile::Builder::new()
                 .prefix("brightfield-version-rows-")
                 .tempdir()
@@ -836,10 +853,13 @@ impl ChartDoc {
             snapshot_dir,
         } = match version_spec(
             text,
-            self.spec_path.as_deref(),
-            self.drawn_over.as_ref(),
-            &self.kept_step_rows,
-            self.protocol_confined,
+            VersionSpecContext {
+                file: self.spec_path.as_deref(),
+                drawn: self.drawn_over.as_ref(),
+                step_rows: &self.kept_step_rows,
+                fallback_proto_dir: self.versions.source_dir(),
+                confined: self.protocol_confined,
+            },
         ) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -849,13 +869,12 @@ impl ChartDoc {
         };
         match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
-                if let Some(dir) = snapshot_dir {
-                    self.kept_step_dirs.push(dir);
-                }
                 let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
-                // moved, not the version drawn before this one.
+                // moved, not the version drawn before this one. Dropping
+                // `previous` after `replace_live` also releases any temporary
+                // snapshot folder owned by the replaced preview.
                 let (kept, kept_drags) = match self.version_shown.take() {
                     Some(previous) => (previous.kept, previous.kept_drags),
                     None => match shown_live {
@@ -869,6 +888,7 @@ impl ChartDoc {
                     kind,
                     kept,
                     kept_drags,
+                    snapshot_dir,
                 });
                 // A refusal named the version drawn before this one.
                 self.interaction_fault = None;
@@ -900,6 +920,9 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
+        if let Some(dir) = shown.snapshot_dir {
+            self.kept_step_dirs.push(dir);
+        }
         self.put_back(shown.kept, shown.kept_drags);
         true
     }
@@ -937,6 +960,9 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
+        if let Some(dir) = shown.snapshot_dir {
+            self.kept_step_dirs.push(dir);
+        }
         let before = shown.kept.0.spec().clone();
         let before_named_chart_paths = shown.kept.0.named_chart_paths().to_vec();
         let words = format!(
@@ -972,7 +998,7 @@ impl ChartDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::version_spec;
+    use super::{version_spec, VersionSpecContext};
 
     /// A dashboard's version may name saved charts, as its file may: its text
     /// reads as a chart once each name is replaced by the chart it names in the
@@ -996,8 +1022,17 @@ mod tests {
             brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
             "the parser reads a chart's name on its own"
         );
-        let resolved = version_spec(text, Some(&file), None, &[], false)
-            .expect("the version reads as a chart");
+        let resolved = version_spec(
+            text,
+            VersionSpecContext {
+                file: Some(&file),
+                drawn: None,
+                step_rows: &[],
+                fallback_proto_dir: None,
+                confined: false,
+            },
+        )
+        .expect("the version reads as a chart");
         let (spec, named) = (resolved.spec, resolved.named_chart_paths);
         assert!(
             spec.data.contains_key("t"),
@@ -1009,7 +1044,17 @@ mod tests {
         // charts are read from: its text is read as it is.
         let copy = dir.path().join("dashboards").join("tables").join("d.yaml");
         assert!(
-            version_spec(text, Some(&copy), None, &[], false).is_err(),
+            version_spec(
+                text,
+                VersionSpecContext {
+                    file: Some(&copy),
+                    drawn: None,
+                    step_rows: &[],
+                    fallback_proto_dir: None,
+                    confined: false,
+                },
+            )
+            .is_err(),
             "a table copy's version was resolved against a folder it is not in"
         );
     }
@@ -1029,8 +1074,17 @@ mod tests {
         };
         let file = dir.path().join("charts").join("a.yaml");
         let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
-        let resolved =
-            version_spec(text, Some(&file), Some(&drawn), &[], false).expect("the version reads");
+        let resolved = version_spec(
+            text,
+            VersionSpecContext {
+                file: Some(&file),
+                drawn: Some(&drawn),
+                step_rows: &[],
+                fallback_proto_dir: None,
+                confined: false,
+            },
+        )
+        .expect("the version reads");
         let (spec, named) = (resolved.spec, resolved.named_chart_paths);
         assert!(spec.data.contains_key("prices"), "the table has no rows");
         assert!(named.is_empty());
@@ -1248,8 +1302,17 @@ vconcat:
         // 1. Confined read of `evil_view` must not bind the external-file view
         //    and must not create `.grid/` inside `proto`.
         let evil_yaml = "plot:\n  - mark: dot\n    data: { from: evil_view }\n    x: x\n    y: y\n";
-        let evil_resolved =
-            version_spec(evil_yaml, Some(&chart_file), None, &[], true).expect("parses");
+        let evil_resolved = version_spec(
+            evil_yaml,
+            VersionSpecContext {
+                file: Some(&chart_file),
+                drawn: None,
+                step_rows: &[],
+                fallback_proto_dir: None,
+                confined: true,
+            },
+        )
+        .expect("parses");
         assert!(
             !evil_resolved.spec.data.contains_key("evil_view"),
             "confined version_spec must refuse external-file view in untrusted DB"
@@ -1259,7 +1322,27 @@ vconcat:
             "version_spec must not create .grid inside Protocol dir"
         );
 
-        // 2. On a read-only Protocol directory, `version_spec` still binds
+        // 2. Fallback Protocol dir resolves run tables even when `file` is a
+        //    scratch spec outside `dashboards/` and `charts/`.
+        let scratch_file = outside.path().join("generated_scratch.yaml");
+        let safe_yaml = "plot:\n  - mark: dot\n    data: { from: safe_tbl }\n    x: x\n    y: y\n";
+        let fallback_resolved = version_spec(
+            safe_yaml,
+            VersionSpecContext {
+                file: Some(&scratch_file),
+                drawn: None,
+                step_rows: &[],
+                fallback_proto_dir: Some(proto.path()),
+                confined: false,
+            },
+        )
+        .expect("parses with fallback_proto_dir");
+        assert!(
+            fallback_resolved.spec.data.contains_key("safe_tbl"),
+            "fallback_proto_dir must bind run tables for scratch generated specs"
+        );
+
+        // 3. On a read-only Protocol directory, `version_spec` still binds
         //    `safe_tbl` using a temporary snapshot directory.
         #[cfg(unix)]
         {
@@ -1267,9 +1350,16 @@ vconcat:
             let orig = std::fs::metadata(proto.path()).expect("meta").permissions();
             std::fs::set_permissions(proto.path(), std::fs::Permissions::from_mode(0o555))
                 .expect("chmod 555");
-            let safe_yaml =
-                "plot:\n  - mark: dot\n    data: { from: safe_tbl }\n    x: x\n    y: y\n";
-            let res = version_spec(safe_yaml, Some(&chart_file), None, &[], false);
+            let res = version_spec(
+                safe_yaml,
+                VersionSpecContext {
+                    file: Some(&chart_file),
+                    drawn: None,
+                    step_rows: &[],
+                    fallback_proto_dir: None,
+                    confined: false,
+                },
+            );
             std::fs::set_permissions(proto.path(), orig).expect("restore perms");
             let safe_resolved = res.expect("parses on read-only dir");
             assert!(

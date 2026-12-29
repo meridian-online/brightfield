@@ -1061,8 +1061,10 @@ impl ChartDoc {
     }
 
     /// Whether the grid's `WHERE` expression `condition` can be evaluated
-    /// against filtered marks in `spec` without referencing a column dropped
-    /// by an unpivoted table (`unpivot_under_grid_filter_skips_dropped_column_clause`).
+    /// against filtered marks in `spec` without referencing a column absent
+    /// from any filtered mark's source schema or dropped by an unpivoted
+    /// ancestor (`unpivot_under_grid_filter_skips_dropped_column_clause`,
+    /// `chained_and_saved_unpivot_skip_dropped_column_grid_filters`).
     fn grid_condition_applies_to_spec(
         &self,
         spec: &brightfield_spec::ast::Spec,
@@ -1070,6 +1072,7 @@ impl ChartDoc {
         extra_dropped: &[String],
     ) -> bool {
         let mut dropped: Vec<String> = extra_dropped.to_vec();
+        let mut filtered_schemas: Vec<Vec<String>> = Vec::new();
         let grid_cols: Vec<&str> = self
             .grid_condition_held
             .as_deref()
@@ -1077,6 +1080,17 @@ impl ChartDoc {
             .and_then(Option::as_ref)
             .map(|cols| cols.iter().map(|c| c.name.as_str()).collect())
             .unwrap_or_default();
+        let step_for = |name: &str| {
+            self.waiting_steps
+                .iter()
+                .chain(
+                    self.shelf_preview
+                        .as_ref()
+                        .and_then(|p| p.waiting_step.as_ref()),
+                )
+                .find(|s| s.name.eq_ignore_ascii_case(name))
+        };
+        let max_hops = self.waiting_steps.len() + usize::from(self.shelf_preview.is_some());
         for mark in brightfield_sql::emit::collect_marks(spec) {
             let Some(brightfield_spec::ast::MarkData::From {
                 source,
@@ -1086,18 +1100,13 @@ impl ChartDoc {
             else {
                 continue;
             };
-            // Check waiting or currently-previewed `unpivot-table` steps for
-            // their dropped measure columns.
-            let step_match = self
-                .waiting_steps
-                .iter()
-                .chain(
-                    self.shelf_preview
-                        .as_ref()
-                        .and_then(|p| p.waiting_step.as_ref()),
-                )
-                .find(|s| s.name.eq_ignore_ascii_case(source));
-            if let Some(step) = step_match {
+            // Walk waiting and currently-previewed ancestors to collect
+            // dropped measure columns from any upstream `unpivot-table` step.
+            let mut cur = source.as_str();
+            for _ in 0..=max_hops {
+                let Some(step) = step_for(cur) else {
+                    break;
+                };
                 if step.request.long_name == "unpivot-table" {
                     if let Some(raw) = step
                         .request
@@ -1111,18 +1120,34 @@ impl ChartDoc {
                         }
                     }
                 }
+                cur = step.parent_table.as_str();
             }
-            if !grid_cols.is_empty() {
-                if let Some(Some(mark_cols)) = self.layer_profiles.get(&source.to_lowercase()) {
-                    for gcol in &grid_cols {
-                        if !mark_cols.iter().any(|c| c.name.eq_ignore_ascii_case(gcol)) {
-                            dropped.push((*gcol).to_string());
+            // Collect known column names for this filtered mark's source so
+            // unrecorded grid filters on columns absent from a saved or
+            // chained unpivoted table are skipped too.
+            let known_cols: Option<Vec<String>> = step_for(source)
+                .map(|s| s.profiles.iter().map(|c| c.name.to_lowercase()).collect())
+                .or_else(|| {
+                    self.layer_profiles
+                        .get(&source.to_lowercase())
+                        .and_then(Option::as_ref)
+                        .map(|cols| cols.iter().map(|c| c.name.to_lowercase()).collect())
+                });
+            if let Some(cols) = known_cols {
+                if !cols.is_empty() {
+                    if !grid_cols.is_empty() {
+                        for gcol in &grid_cols {
+                            let lower = gcol.to_lowercase();
+                            if !cols.contains(&lower) {
+                                dropped.push((*gcol).to_string());
+                            }
                         }
                     }
+                    filtered_schemas.push(cols);
                 }
             }
         }
-        if dropped.is_empty() {
+        if dropped.is_empty() && filtered_schemas.is_empty() {
             return true;
         }
         let Some(live) = self.live.as_ref() else {
@@ -1133,14 +1158,24 @@ impl ChartDoc {
         // accurately and SQL function names (such as `year(day)`) are not
         // mistaken for a dropped column of the same name
         // (`unpivot_under_grid_filter_skips_dropped_column_clause`). An
-        // unparseable condition is skipped against a table with dropped columns.
+        // unparseable condition is skipped when columns were dropped.
         let Ok(referenced) = live.session().condition_columns(condition) else {
-            return false;
+            return dropped.is_empty();
         };
         let dropped_lower: Vec<String> = dropped.iter().map(|c| c.to_lowercase()).collect();
-        !referenced
-            .iter()
-            .any(|col| dropped_lower.contains(&col.to_lowercase()))
+        for col in &referenced {
+            let lower = col.to_lowercase();
+            if dropped_lower.contains(&lower) {
+                return false;
+            }
+            if filtered_schemas
+                .iter()
+                .any(|schema| !schema.contains(&lower))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// The condition the grid shows, trimmed; nothing when it is blank.

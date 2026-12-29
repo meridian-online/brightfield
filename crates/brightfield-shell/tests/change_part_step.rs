@@ -2494,3 +2494,272 @@ height: 300
         win.app.chart_doc().composed.mark_faults
     );
 }
+
+/// Chaining a second step-backed outcome (`leave-zeros-out`) onto a waiting
+/// `unpivot-table` step under an unrecorded grid filter on a melted column
+/// (`north > 12`), and applying `north > 12` after saving an unpivoted chart,
+/// both skip the dropped-column filter without faulting the chart, while a
+/// filter on retained `day` still applies.
+#[test]
+fn chained_and_saved_unpivot_skip_dropped_column_grid_filters() {
+    let wide_with_zero = "\
+day,north,south,east
+2026-01-01,0,20,15
+2026-01-02,14,18,19
+2026-01-03,22,24,17
+";
+    let saved_linked = "\
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: lineY
+    data: { from: wide, filterBy: $sel }
+    x: day
+    y: north
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_chained_saved_unpivot_filter",
+        "wide",
+        wide_with_zero,
+        &[("charts/trend.yaml", saved_linked)],
+    );
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    // 1. Apply an unrecorded grid filter on a column that unpivot melts (`north`).
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("north > 12".to_string()),
+            order: None,
+        });
+    win.settle();
+
+    // 2. Keep `unpivot-columns`, then chain `leave-zeros-out` onto the waiting
+    //    unpivoted step under the unrecorded `north > 12` filter.
+    search_change(&mut win, "one line for each column");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("unpivot-columns"))
+            .is_some(),
+        "unpivot-columns must be offered"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("wide_unpivoted"));
+    assert!(win.app.chart_doc().chart_fault().is_none());
+    assert!(win.app.chart_doc().composed.mark_faults.is_empty());
+
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_some(),
+        "leave-zeros-out must be offered on waiting unpivoted step"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(
+        hero_source(&win).as_deref(),
+        Some("wide_unpivoted_no_zeros")
+    );
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "chaining leave-zeros-out onto waiting unpivot under north > 12 must not fault: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc().composed.mark_faults.is_empty(),
+        "chained unpivot marks must draw cleanly under dropped-column grid filter: {:?}",
+        win.app.chart_doc().composed.mark_faults
+    );
+
+    // 3. Save (clearing `waiting_steps`), then apply a fresh unrecorded
+    //    `north > 12` grid filter against the saved unpivoted chart.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    assert!(win.app.chart_doc().waiting_steps().is_empty());
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("north > 12".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "applying unrecorded north > 12 after Save must not fault saved unpivoted chart: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc().composed.mark_faults.is_empty(),
+        "saved unpivoted chart marks must stay fault-free under north > 12: {:?}",
+        win.app.chart_doc().composed.mark_faults
+    );
+}
+
+/// Running a waiting step on a generated dashboard without saving
+/// `dashboards/<table>.yaml`, closing without saving, reopening the Protocol
+/// (so `spec_path` is a scratch file and `drawn_over` is `None`), and stepping
+/// back to the unsaved version in Versions still binds the ran step table via
+/// `Versions::source_dir`.
+#[test]
+fn unsaved_generated_dashboard_reopened_after_run_steps_back_to_closed_version_in_versions() {
+    let history_root =
+        scenes::scratch().join(format!("step-unsaved-gen-ver-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+    let mut win = saved_protocol_with_csv("step_unsaved_gen_ver", "daily", CLOSED_DAYS_CSV, &[]);
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    win.settle();
+    let dir = folder(&win);
+    let dash_file = dir.join("dashboards/daily.yaml");
+    // Remove the dashboard written by fixture setup and reopen so the window
+    // holds a generated dashboard whose `spec_path` is a scratch file.
+    if dash_file.is_file() {
+        std::fs::remove_file(&dash_file).expect("remove initial dashboard");
+        let manifest = dir.join("arcform.yaml");
+        win.open_path(&manifest);
+        win.settle();
+    }
+    assert!(
+        !dash_file.exists(),
+        "test starts with no dashboards/daily.yaml on disk"
+    );
+
+    win.press("cmd-alt-c");
+    win.settle();
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "sales",
+        &profiles,
+    );
+    win.settle();
+
+    // 1. Keep `leave-zeros-out`, Run without saving `dashboards/daily.yaml`.
+    search_change(&mut win, "leave zeros out");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "run_protocol must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_in_progress() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(!win.app.run_in_progress(), "run did not finish in time");
+    win.settle();
+    assert!(
+        !dash_file.exists(),
+        "dashboards/daily.yaml should remain unsaved after Run"
+    );
+
+    // 2. Close without saving (records the unsaved chart version in Versions),
+    //    then reopen the Protocol cleanly from disk.
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Home);
+    win.settle();
+    win.app.answer_close_question(
+        &ctx,
+        brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+    );
+    win.settle();
+
+    let manifest = dir.join("arcform.yaml");
+    let boot = brightfield_shell::window::Boot::open(
+        manifest.to_str().expect("utf-8"),
+        brightfield_protocol::layout::Flow::default(),
+        None,
+    )
+    .expect("reopen Protocol");
+    let mut win2 = Window::open_with_runner(
+        boot,
+        Some(brightfield_shell::run::Runner::at(env!(
+            "CARGO_BIN_EXE_brightfield-shell"
+        ))),
+    );
+    win2.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    win2.settle();
+    win2.press("cmd-alt-c");
+    win2.settle();
+
+    // 3. Step back to the closed-unsaved version (reading `daily_no_zeros`)
+    //    even though `dashboards/daily.yaml` does not exist and `spec_path` is
+    //    a scratch file.
+    let store = HistoryStore::At(history_root);
+    win2.app.chart_doc_mut().versions_mut().sync(
+        Some(brightfield_shell::versions::Source {
+            store,
+            file: dash_file,
+            older: None,
+            dir,
+        }),
+        true,
+        &|_| String::new(),
+        &[],
+        None,
+        Vec::new,
+    );
+    assert!(
+        win2.app.chart_doc_mut().move_version_cursor(true),
+        "moving cursor to closed-unsaved step version must succeed: {:?}",
+        win2.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win2.app.chart_doc_mut().step_back_to_cursor(),
+        "stepping back to closed-unsaved step version must succeed: {:?}",
+        win2.app.chart_doc().chart_fault()
+    );
+    win2.settle();
+    assert_eq!(hero_source(&win2).as_deref(), Some("daily_no_zeros"));
+    assert!(
+        win2.app.chart_doc().chart_fault().is_none(),
+        "stepped-back unsaved generated dashboard version must have no chart fault: {:?}",
+        win2.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win2.app.chart_doc().composed.mark_faults.is_empty(),
+        "stepped-back unsaved generated dashboard version must have no mark faults: {:?}",
+        win2.app.chart_doc().composed.mark_faults
+    );
+}
