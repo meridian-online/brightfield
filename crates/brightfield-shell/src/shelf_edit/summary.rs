@@ -223,7 +223,7 @@ fn summarise(
 
 /// Like [`write`], preserving an existing struct channel's `(path, label)` when
 /// summarising or unsummarising it so a custom `label:` (such as `'Margin'`)
-/// survives the rewrite and a struct path is never degraded to a flat name.
+/// survives the rewrite and the struct path stays intact.
 fn write_preserving_label(
     plot: &ComponentPath,
     mark_ordinal: usize,
