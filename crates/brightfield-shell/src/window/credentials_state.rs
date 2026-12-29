@@ -425,8 +425,9 @@ impl MeridianApp {
         if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
             sheet.error = None;
         }
-        // Toggling Allow writing touches only `databases.json` and stays available even when
-        // `credentials.json` could not be loaded (matching `draw_saved_databases_section`).
+        // Toggling Allow writing updates `databases.json` without touching the vault, so it stays
+        // available when `credentials.json` failed to load (matching `draw_saved_databases_section`,
+        // `renamed_connection_withholds_as_no_grant_and_command_secret_cannot_bind_db_credential`).
         if let CredentialsAction::SetDatabaseAllowWriting { id, allow_writing } = action {
             if let Some(err) = self.saved_databases_load_error.clone() {
                 self.set_credentials_error(err);
