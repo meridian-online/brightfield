@@ -714,38 +714,15 @@ impl MeridianApp {
         if !self.has_unsaved_work() {
             return true;
         }
-        let has_tests_yaml = self.editor_unsaved_is_tests();
-        let has_versioned_work = self.charts.doc.has_unsaved_work()
-            || self.model_draft_unsaved()
-            || self.has_evictable_editor_work();
         match self.keep_unsaved() {
             Ok(()) => {
-                let (title, body) = if has_tests_yaml && !has_versioned_work {
-                    (
-                        "Unsaved edits to tests.yaml were not saved",
-                        "Save tests.yaml in the Editor before closing to keep changes to it; \
-                         Versions lists chart, panel and Protocol files.",
-                    )
-                } else if has_tests_yaml {
-                    (
-                        KEPT_WHILE_CLOSING_TITLE,
-                        "You can recover chart and Protocol edits later from Versions, where they \
-                         are listed as closed unsaved. Unsaved edits to tests.yaml are not shown \
-                         in Versions.",
-                    )
-                } else {
-                    (
-                        KEPT_WHILE_CLOSING_TITLE,
-                        "You can recover it later from Versions, where it is listed as closed unsaved.",
-                    )
-                };
                 self.notifications.raise(
                     Notification::new(
                         NotificationId::new(KEPT_WHILE_CLOSING_BANNER),
                         Severity::Info,
-                        title,
+                        KEPT_WHILE_CLOSING_TITLE,
                     )
-                    .body(body),
+                    .body("You can recover it later from Versions, where it is listed as closed unsaved."),
                 );
                 true
             }
@@ -1145,7 +1122,7 @@ impl MeridianApp {
         let kept = self.keep_unsaved_inner(true, !tests_unsaved);
         if tests_unsaved {
             kept?;
-            return Err("Unsaved edits to tests.yaml are not kept in Versions.".to_string());
+            return Err(crate::overlays::TESTS_YAML_NOT_KEPT.to_string());
         }
         kept
     }

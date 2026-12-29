@@ -1232,6 +1232,11 @@ pub struct CloseQuestion {
     pub before: AskedBefore,
 }
 
+/// Reason recorded on [`CloseQuestion::not_kept`] when `tests.yaml` is unsaved
+/// (since Versions lists chart, panel, and manifest files rather than `tests.yaml`).
+pub(crate) const TESTS_YAML_NOT_KEPT: &str =
+    "Unsaved edits to tests.yaml are not kept in Versions.";
+
 impl CloseQuestion {
     /// The title row of the card: [`CLOSE_QUESTION_TITLE`] before leaving, and the rename's or
     /// the move's own before those.
@@ -1380,6 +1385,12 @@ impl CloseQuestion {
         match &self.not_kept {
             Some(why) if self.only_tests_yaml_edit() => format!(
                 "{} Choose {} again to discard them.",
+                crate::app::ended_as_a_sentence(why),
+                self.answer_label(CloseAnswer::CloseWithoutSaving)
+            ),
+            Some(why) if why == TESTS_YAML_NOT_KEPT && self.has_tests_yaml_edit() => format!(
+                "Chart and Protocol edits were kept in Versions. {} Choose {} again to discard \
+                 tests.yaml edits.",
                 crate::app::ended_as_a_sentence(why),
                 self.answer_label(CloseAnswer::CloseWithoutSaving)
             ),

@@ -427,17 +427,29 @@ fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
         }
     }
     if let Some(sources) = crate::own_files::source_files(dir) {
+        let working_db = arc::spec::protocol_db_path(dir).ok();
+        let working_db_canon = working_db.as_deref().and_then(|p| p.canonicalize().ok());
         for src in sources {
-            let rel = src
-                .strip_prefix(dir)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| {
-                    src.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                });
-            if src.is_file() && !is_generated_or_db_path(&rel) {
-                set.insert(src);
+            let resolved = if src.is_absolute() {
+                src
+            } else {
+                dir.join(&src)
+            };
+            if !resolved.is_file() {
+                continue;
+            }
+            let in_generated_subdir = resolved.strip_prefix(dir).ok().is_some_and(|rel| {
+                let first = rel
+                    .components()
+                    .next()
+                    .and_then(|c| c.as_os_str().to_str())
+                    .unwrap_or("");
+                matches!(first, "build" | ".arc")
+            });
+            let is_working_db = working_db.as_deref() == Some(resolved.as_path())
+                || (working_db_canon.is_some() && resolved.canonicalize().ok() == working_db_canon);
+            if !in_generated_subdir && !is_working_db {
+                set.insert(resolved);
             }
         }
     }
@@ -787,32 +799,46 @@ fn manifest_names_an_operator(dir: &Path) -> bool {
         .is_some_and(|hooks| hooks.values().any(|hook| hook.get("op").is_some()))
 }
 
-/// Format a refusal sentence when `arc run --preflight-assets --json` reports
-/// any missing, corrupt, or unknown-pin asset packs, so `arc test` (which has
-/// no `--no-download-assets` flag) never downloads packs unseen.
+/// Format a refusal sentence when `arc assets list --protocol <dir> --json`
+/// reports any pack used by `dir` as missing, corrupt, unknown-pin, or lacking
+/// its pinned revision, or if asset inspection itself fails (fail-closed), so
+/// `arc test` (which has no `--no-download-assets` flag and runs every step
+/// from scratch without `build/`) never downloads packs unseen.
 fn missing_packs_refusal(program: &Path, dir: &Path) -> Option<String> {
+    use crate::assets::{AssetsListJob, OperatorPackStatus, ProtocolPinState};
+
     if !manifest_names_an_operator(dir) || arc::spec::Manifest::load(dir).is_err() {
         return None;
     }
     let runner = Runner::at(program);
-    let report = crate::assets::PreflightJob::begin(&runner, dir, || {})
-        .wait()
-        .ok()?;
-    let mut names: Vec<String> = report
-        .confirm_required
-        .iter()
-        .chain(&report.auto_download)
-        .chain(&report.corrupt)
-        .map(|pack| {
-            if pack.name.is_empty() {
-                pack.pack_id.clone()
+    let summary = match AssetsListJob::begin(&runner, Some(dir), || {}).wait() {
+        Ok(summary) => summary,
+        Err(why) => {
+            return Some(format!(
+                "Could not verify downloaded asset packs before running tests: {why}"
+            ));
+        }
+    };
+    let mut names: Vec<String> = Vec::new();
+    for pack in &summary.operator_packs {
+        let Some(pin) = pack.protocol_pin_status.as_ref() else {
+            continue;
+        };
+        if !pin.used {
+            continue;
+        }
+        let unavailable = matches!(
+            pack.status,
+            OperatorPackStatus::NotDownloaded | OperatorPackStatus::Corrupt
+        ) || matches!(pin.state, ProtocolPinState::PinnedUnknown)
+            || (pin.pinned_rev.is_some() && !pin.pinned_installed);
+        if unavailable {
+            names.push(if pack.name.is_empty() {
+                pack.id.clone()
             } else {
                 pack.name.clone()
-            }
-        })
-        .collect();
-    for pin in &report.unknown_pins {
-        names.push(pin.pack_id.clone());
+            });
+        }
     }
     if names.is_empty() {
         return None;
@@ -1472,6 +1498,75 @@ mod tests {
         state.sync_dir(Some(tmp.path()));
         assert_eq!(state.counts(), (0, 0, 1));
         assert_eq!(state.rows()[0].outcome, TestOutcome::NotRun);
+    }
+
+    #[test]
+    fn relative_and_database_source_files_invalidate_cached_test_results() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("proto");
+        let external_db = root.path().join("warehouse.duckdb");
+        std::fs::create_dir_all(dir.join("inputs")).expect("inputs");
+        std::fs::write(dir.join("inputs/rel.csv"), "id\n1\n").expect("rel csv");
+        std::fs::write(&external_db, b"v1-db-bytes").expect("external db");
+        std::fs::write(
+            dir.join(arc::spec::MANIFEST_FILENAME),
+            "name: p\nengine: duckdb\nsteps: []\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            dir.join(".sources.json"),
+            format!(
+                r#"{{"dir":".","tables":[{{"name":"rel","file":"inputs/rel.csv","part":null,"schema":null,"reader":"csv"}},{{"name":"ext","file":{},"part":"t","schema":"main","reader":"duckdb_table"}}],"skipped":[]}}"#,
+                serde_json::to_string(&external_db).expect("json path")
+            ),
+        )
+        .expect("sources.json");
+        assert_eq!(
+            crate::own_files::source_files(&dir).map(|v| v.len()),
+            Some(2),
+            "test fixture .sources.json must parse both source files"
+        );
+        std::fs::write(
+            dir.join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n",
+        )
+        .expect("tests");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(&dir));
+        let mark_passed = |state: &mut ProtocolTestsState| {
+            let tested_fingerprints = fingerprints_of(state);
+            let tested_protocol_fingerprint = state.protocol_fingerprint;
+            state.apply_finished(TestsRunFinished {
+                dir: dir.clone(),
+                only: None,
+                results: vec![TestCaseResult {
+                    name: "a".to_string(),
+                    risk: "risk a".to_string(),
+                    outcome: TestOutcome::Passed,
+                    seconds: Some(0.1),
+                }],
+                tested_fingerprints,
+                tested_protocol_fingerprint,
+                error: None,
+                log: String::new(),
+                succeeded: true,
+            });
+        };
+
+        // Editing the relative source file referenced in .sources.json invalidates the pass.
+        mark_passed(&mut state);
+        assert_eq!(state.counts(), (1, 0, 0));
+        std::fs::write(dir.join("inputs/rel.csv"), "id\n1\n2\n").expect("rewrite rel csv");
+        state.sync_dir(Some(&dir));
+        assert_eq!(state.counts(), (0, 0, 1));
+
+        // Editing an external .duckdb analyst source file also invalidates the pass.
+        mark_passed(&mut state);
+        assert_eq!(state.counts(), (1, 0, 0));
+        std::fs::write(&external_db, b"v2-db-bytes-changed").expect("rewrite external db");
+        state.sync_dir(Some(&dir));
+        assert_eq!(state.counts(), (0, 0, 1));
     }
 
     #[test]

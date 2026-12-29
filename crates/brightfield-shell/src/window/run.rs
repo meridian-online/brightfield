@@ -894,16 +894,17 @@ impl MeridianApp {
         !self.running.is_empty() || self.asset_run_outstanding() || self.secret_work_pending()
     }
 
-    /// Whether a close waits: a run this window started has yet to land, or a held run's check
-    /// of its downloaded packs has yet to answer, or a worker is still making a Protocol or
-    /// running one through arc for an open, or a node preview run is still in flight, whether or
-    /// not the window still wants what it runs. Ending the process under such a worker would leave
-    /// a Protocol half made in the Protocols folder, a run or preview record half written, or a
-    /// sample's scratch folder uncleaned. A download of packs does not hold a close: the close
-    /// stops it, and `arc` clears what it left half downloaded.
+    /// Whether a close waits: a run or test run this window started has yet to land, or a held
+    /// run's check of its downloaded packs has yet to answer, or a worker is still making a
+    /// Protocol or running one through arc for an open, or a node preview run is still in flight,
+    /// whether or not the window still wants what it runs. Ending the process under such a worker
+    /// would leave a Protocol half made in the Protocols folder, a run or preview record half
+    /// written, or a test or sample scratch folder uncleaned. A download of packs does not hold a
+    /// close: the close stops it, and `arc` clears what it left half downloaded.
     #[must_use]
     pub fn work_outstanding(&self) -> bool {
         !self.running.is_empty()
+            || !self.running_tests.is_empty()
             || self.asset_preflight_outstanding()
             || self.open_writing()
             || self.node_preview_running()
