@@ -661,6 +661,9 @@ pub(super) fn widen_interval_axis(
     ch: Channel,
     range: (f64, f64),
 ) {
+    if scales.axis_navigated(ch) {
+        return;
+    }
     let Some(iv) = channel_map.style().interval.as_ref() else {
         return;
     };
@@ -714,9 +717,70 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use brightfield_spec::layout::MarkStackOffset;
+    use std::sync::Arc;
 
-    use super::{compute_stacks, StackBucketKey, StackItem};
+    use arrow::array::{ArrayRef, Float64Array};
+    use arrow::record_batch::RecordBatch;
+    use brightfield_spec::layout::{Interval, MarkStackOffset, MarkStyle};
+
+    use super::{compute_stacks, widen_interval_axis, StackBucketKey, StackItem};
+    use crate::channel::{Channel, ChannelMap};
+    use crate::scale::{Scale, ScaleSet};
+
+    #[test]
+    fn widen_interval_axis_preserves_navigated_axis_domain() {
+        let batch = RecordBatch::try_from_iter([(
+            "x",
+            Arc::new(Float64Array::from(vec![1.5, 9.5])) as ArrayRef,
+        )])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".to_string());
+        cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(5.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 2.0,
+                domain_max: 8.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales.set_navigated_axes(true, false);
+        widen_interval_axis(&mut scales, &batch, &cm, Channel::X, (0.0, 200.0));
+        assert_eq!(scales.get(Channel::X).unwrap().domain_min(), Some(2.0));
+        assert_eq!(scales.get(Channel::X).unwrap().domain_max(), Some(8.0));
+
+        use crate::mark::{DotAxis, DotRenderer, MarkRenderer};
+        let dot_x = DotRenderer {
+            axis: DotAxis::X,
+            ..DotRenderer::default()
+        };
+        dot_x.augment_scales(&mut scales, &batch, &cm, (0.0, 200.0), (0.0, 200.0));
+        assert_eq!(scales.get(Channel::X).unwrap().domain_min(), Some(2.0));
+        assert_eq!(scales.get(Channel::X).unwrap().domain_max(), Some(8.0));
+
+        let mut unnavigated = ScaleSet::new();
+        unnavigated.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 2.0,
+                domain_max: 8.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        widen_interval_axis(&mut unnavigated, &batch, &cm, Channel::X, (0.0, 200.0));
+        assert_eq!(unnavigated.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(
+            unnavigated.get(Channel::X).unwrap().domain_max(),
+            Some(10.0)
+        );
+    }
 
     #[test]
     fn exact_bucket_keys_do_not_collide_under_xor_rotate_collision() {

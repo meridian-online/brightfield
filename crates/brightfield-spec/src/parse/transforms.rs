@@ -644,6 +644,7 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
     }) || parent.iter().any(|(key, value)| {
         matches!((key.as_str(), value.as_str()), (Some(key), Some(name))
             if key != "fill"
+                && key != "symbol"
                 && FIELD_CHANNELS.contains(&key)
                 && !PLACING_CHANNELS.contains(&key)
                 && dollar_ident(name).is_none()
@@ -749,17 +750,6 @@ pub(super) fn consumed_option_shape_is_readable(
             return false;
         }
         if let Some(reads) = crate::layout::paint_option_reads(key, &written) {
-            if matches!(mark_name, "errorbarX" | "errorbarY") && key == "ci" {
-                return match written {
-                    SpecValue::Integer(n) => (n as f64) > 0.0 && (n as f64) < 1.0,
-                    SpecValue::Float(f) => f.is_finite() && f > 0.0 && f < 1.0,
-                    SpecValue::String(text) => text
-                        .trim()
-                        .parse::<f64>()
-                        .is_ok_and(|f| f.is_finite() && f > 0.0 && f < 1.0),
-                    _ => false,
-                };
-            }
             return reads;
         }
     }

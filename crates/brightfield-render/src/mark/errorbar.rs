@@ -101,12 +101,15 @@ pub(crate) fn normal_quantile(p: f64) -> f64 {
     }
 }
 
-/// Effective confidence level in `(0, 1)`, defaulting to `0.95`.
+/// Effective confidence level in `[0, 1)`, defaulting to `0.95`.
+///
+/// `ci: 0` yields `normal_quantile(0.5) == 0.0`, producing a zero-width
+/// interval `[avg, avg]`.
 fn errorbar_ci(channel_map: &ChannelMap) -> f64 {
     channel_map
         .style()
         .ci
-        .filter(|c| c.is_finite() && *c > 0.0 && *c < 1.0)
+        .filter(|c| c.is_finite() && (0.0..1.0).contains(c))
         .unwrap_or(0.95)
 }
 
@@ -373,5 +376,39 @@ mod tests {
         // Row 0 emits its shaft plus two end ticks (3 paths); row 1 has
         // zero SE so vello drops its zero-length shaft and keeps both end ticks (2 paths).
         assert_eq!(count_scene_paths(&scene), 5);
+    }
+
+    #[test]
+    fn errorbar_ci_zero_produces_zero_width_interval_not_95_percent() {
+        let batch = RecordBatch::try_from_iter([
+            ("cat", Arc::new(StringArray::from(vec!["a"])) as ArrayRef),
+            (
+                ERRORBAR_AVG_COL,
+                Arc::new(Float64Array::from(vec![Some(10.0)])),
+            ),
+            (
+                ERRORBAR_SE_COL,
+                Arc::new(Float64Array::from(vec![Some(2.0)])),
+            ),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, ERRORBAR_AVG_COL.to_string());
+        cm.insert(Channel::Y, "cat".to_string());
+        cm.set_style(MarkStyle {
+            ci: Some(0.0),
+            ..MarkStyle::default()
+        });
+        let mut scales = infer_scales(&batch, &cm, (40.0, 440.0), (300.0, 20.0));
+        let renderer = ErrorbarRenderer {
+            axis: ErrorbarAxis::X,
+        };
+        renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 440.0), (300.0, 20.0));
+        let x_scale = scales.get(Channel::X).expect("x scale");
+        assert!((x_scale.domain_min().unwrap() - 10.0).abs() < 1e-12);
+        assert!((x_scale.domain_max().unwrap() - 10.0).abs() < 1e-12);
+        let segs = errorbar_segments(ErrorbarAxis::X, &batch, &cm, &scales).expect("segs");
+        assert_eq!(segs.len(), 1);
+        assert!((segs[0].line.p0.x - segs[0].line.p1.x).abs() < 1e-12);
     }
 }

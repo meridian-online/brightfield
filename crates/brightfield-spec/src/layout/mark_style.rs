@@ -312,7 +312,8 @@ impl MarkStyle {
         Self {
             fill_opacity: either("fillOpacity"),
             stroke_opacity: either("strokeOpacity"),
-            stroke_width: either("strokeWidth"),
+            stroke_width: either("strokeWidth")
+                .filter(|read| !matches!(read, NumberOrColumn::Number(n) if *n < 0.0)),
             line_cap: word("strokeLinecap").and_then(|word| line_cap(&word)),
             line_join: word("strokeLinejoin").and_then(|word| line_join(&word)),
             miter_limit: plain("strokeMiterlimit").filter(|limit| *limit >= 1.0),
@@ -778,5 +779,18 @@ mod tests {
 
         assert_eq!(style("  ci: 0\n").ci, Some(0.0));
         assert_eq!(style("  ci: -0.1\n").ci, None);
+    }
+
+    #[test]
+    fn negative_stroke_width_is_ignored_while_zero_is_kept() {
+        assert_eq!(style("  strokeWidth: -1\n").stroke_width, None);
+        assert_eq!(
+            style("  strokeWidth: 0\n").stroke_width,
+            Some(NumberOrColumn::Number(0.0))
+        );
+        assert_eq!(
+            style("  strokeWidth: 2.5\n").stroke_width,
+            Some(NumberOrColumn::Number(2.5))
+        );
     }
 }

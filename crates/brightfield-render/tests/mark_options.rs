@@ -1428,3 +1428,93 @@ plot:\n  - mark: regressionY\n    data: {{ from: pts }}\n    x: x\n    y: y\n   
     assert_eq!(rows_z, 2);
     assert_eq!(draws_z, 4, "two groups draw two lines and two bands");
 }
+
+#[test]
+fn errorbar_x_ci_zero_literal_and_param_produce_zero_width_intervals() {
+    use brightfield_engine::{concat_batches, Engine};
+    use brightfield_spec::analysis::analyse_spec;
+    use brightfield_sql::{collect_marks, plot_of_each_mark};
+
+    for (ci_expr, param_val) in [("0", "0.95"), ("$ci", "0.0")] {
+        let yaml = format!(
+            "params:\n  ci: {param_val}\n\
+data:\n  t:\n    - {{ grp: a, val: 10 }}\n    - {{ grp: a, val: 14 }}\n    - {{ grp: a, val: 18 }}\n\
+plot:\n  - mark: errorbarX\n    data: {{ from: t }}\n    x: val\n    y: grp\n    ci: {ci_expr}\n"
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parses");
+        assert!(
+            parsed.warnings.is_empty(),
+            "ci={ci_expr} param={param_val}: {:?}",
+            parsed.warnings
+        );
+        let analysis = analyse_spec(&parsed.spec).expect("analyses");
+        let mut session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, None)
+            .expect("loads")
+            .session;
+        let batch = concat_batches(session.execute_all().remove(0).expect("exec")).expect("batch");
+        let marks = collect_marks(&parsed.spec);
+        let plots = plot_of_each_mark(&parsed.spec);
+        let cm = ChannelMap::from_mark_in_spec(marks[0], plots[0], &parsed.spec.params);
+        let registry = brightfield_render::mark::default_renderers();
+        let renderer = brightfield_render::mark::find_renderer(&registry, MarkKind::ErrorbarX)
+            .expect("errorbarX renderer");
+        let mut scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        renderer.augment_scales(&mut scales, &batch, &cm, X_RANGE, Y_RANGE);
+        let x_scale = scales.get(Channel::X).expect("x scale");
+        assert!(
+            (x_scale.domain_min().unwrap() - 14.0).abs() < 1e-12
+                && (x_scale.domain_max().unwrap() - 14.0).abs() < 1e-12,
+            "ci={ci_expr} param={param_val} must yield [14, 14], got [{:?}, {:?}]",
+            x_scale.domain_min(),
+            x_scale.domain_max()
+        );
+    }
+}
+
+#[test]
+fn errorbar_x_filter_by_recomputes_avg_and_se() {
+    use brightfield_engine::{concat_batches, Engine};
+    use brightfield_spec::analysis::{analyse_spec, ComponentPath};
+    use brightfield_sql::ir::Predicate;
+
+    let yaml = "params:\n  sel: { select: single }\n\
+data:\n  t:\n    - { grp: a, val: 10 }\n    - { grp: a, val: 20 }\n    - { grp: a, val: 30 }\n    - { grp: a, val: 40 }\n\
+plot:\n  - mark: errorbarX\n    data: { from: t, filterBy: $sel }\n    x: val\n    y: grp\n";
+    let parsed = parse_spec(yaml, Format::Yaml).expect("parses");
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    let analysis = analyse_spec(&parsed.spec).expect("analyses");
+    let mut session = Engine::new()
+        .load_spec(parsed.spec.clone(), analysis, None)
+        .expect("loads")
+        .session;
+    let initial = concat_batches(session.execute_all().remove(0).expect("exec")).expect("batch");
+    let avg_of = |b: &RecordBatch| {
+        b.column_by_name("__avg__")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0)
+    };
+    let se_of = |b: &RecordBatch| {
+        b.column_by_name("__se__")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0)
+    };
+    assert!((avg_of(&initial) - 25.0).abs() < 1e-12);
+
+    let results = session.propagate_selection(
+        "sel",
+        ComponentPath("root/input[slider]".to_string()),
+        Predicate::Expr("\"val\" >= 20".to_string()),
+    );
+    assert_eq!(results.len(), 1);
+    let filtered = concat_batches(results[0].1.as_ref().expect("filtered").clone()).expect("batch");
+    assert!((avg_of(&filtered) - 30.0).abs() < 1e-12);
+    // stddev_samp([20, 30, 40]) / sqrt(3) = 10 / sqrt(3).
+    assert!((se_of(&filtered) - (10.0 / 3.0_f64.sqrt())).abs() < 1e-12);
+}

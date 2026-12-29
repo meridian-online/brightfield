@@ -146,11 +146,13 @@ fn t_critical(ci: f64, n: f64) -> f64 {
 ///   - `syy` — regr_syy(y, x)  (sum (y - mean_y)^2)
 ///
 /// The fitted line is sampled at 32 evenly-spaced x values across the
-/// x-axis domain. A confidence band is drawn as a filled path between
-/// upper and lower bounds at each sample point.
+/// x-axis domain by default, or at pixel steps driven by `precision` when set.
+/// A confidence band is drawn as a filled path between upper and lower bounds
+/// at each sample point unless `ci` is `0` or `n < 3`.
 pub struct RegressionRenderer {
-    /// Confidence level (e.g. 0.95). The renderer uses the normal-approximation
-    /// `z_{1-alpha/2}` for `n >= 30`, defaulting to 1.96 for 95%.
+    /// Default confidence level (e.g. 0.95) used when the mark does not set
+    /// `ci`. Uses exact two-tailed Student-t quantiles for all `df >= 1`,
+    /// suppressing the band when `ci` is `0`.
     pub ci: f64,
 }
 

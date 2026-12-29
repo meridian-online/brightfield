@@ -5771,5 +5771,11 @@ mod tests {
             panic!("mark");
         };
         assert!(!brightfield_spec::transform::splitting_channels(rect_mark).contains(&"symbol"));
+        assert!(matches!(
+            rect_mark.options.get("x"),
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                brightfield_spec::ast::SpecValue::Bin { .. }
+            ))
+        ));
     }
 }
