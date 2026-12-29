@@ -415,9 +415,16 @@ pub(super) struct OperationHost {
     by_example_began_over: Option<CanvasHolds>,
     /// Input table schema remembered when a kept step is recorded from a draft,
     /// keyed by lowercase kept step name -> `(on_table, columns, facts)`, so
-    /// reopening a kept step over an intermediate unprofiled step still offers
-    /// its input table's columns and storage types instead of its result schema.
+    /// reopening a kept step over an unprofiled table offers its input table's
+    /// columns and storage types instead of its result schema. Cleared on
+    /// document swaps, pruned on Save/removal, and invalidated when its
+    /// `on_table` is replaced in place.
     kept_input_schemas: BTreeMap<String, (String, Vec<String>, Vec<crate::one_step::ColumnFacts>)>,
+    /// Output table schema remembered from a kept step's answered preview page,
+    /// keyed by lowercase kept step name -> `(columns, facts)`, updated on
+    /// every in-place replacement so downstream corrections see updated
+    /// upstream columns.
+    kept_output_schemas: BTreeMap<String, (Vec<String>, Vec<crate::one_step::ColumnFacts>)>,
     /// Upstream tables currently loaded in [`Self::reads`] for the open draft,
     /// so switching or toggling an optional table role (such as `patch-rows`'s
     /// existing table mode, `group-matches`'s optional `nodes` table, or
@@ -492,6 +499,7 @@ impl OperationHost {
             by_example_answers: 0,
             by_example_began_over: None,
             kept_input_schemas: BTreeMap::new(),
+            kept_output_schemas: BTreeMap::new(),
             reads_tables: Vec::new(),
             pending_patch_keep: None,
             pending_keep: None,
@@ -504,6 +512,78 @@ impl OperationHost {
             pending_operator_edit: None,
             extra_slots: Vec::new(),
         }
+    }
+
+    /// Clear cached kept-step input and output schemas on document swaps.
+    pub(super) fn clear_kept_schemas(&mut self) {
+        self.kept_input_schemas.clear();
+        self.kept_output_schemas.clear();
+    }
+
+    /// Prune cached kept-step schemas to steps still kept in `live_steps`.
+    pub(super) fn prune_kept_schemas(&mut self, live_steps: &[crate::typed_sql::TypedStep]) {
+        let live: BTreeSet<String> = live_steps.iter().map(|s| s.name.to_lowercase()).collect();
+        self.kept_input_schemas
+            .retain(|name, _| live.contains(name));
+        self.kept_output_schemas
+            .retain(|name, _| live.contains(name));
+    }
+
+    /// Invalidate cached downstream input schemas and the old output schema
+    /// when a kept step `changed_step` is replaced in place.
+    pub(super) fn invalidate_kept_schemas_for(&mut self, changed_step: &str) {
+        self.kept_input_schemas
+            .retain(|_, (on_table, _, _)| !on_table.eq_ignore_ascii_case(changed_step));
+        self.kept_output_schemas
+            .remove(&changed_step.to_lowercase());
+    }
+
+    /// Record the output columns and storage-only facts of kept step `name`
+    /// from its answered preview `page`.
+    pub(super) fn record_kept_output_schema(
+        &mut self,
+        name: &str,
+        page: &crate::data_grid::GridPage,
+    ) {
+        if page.columns.is_empty() {
+            return;
+        }
+        let cols: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+        let facts: Vec<crate::one_step::ColumnFacts> = page
+            .columns
+            .iter()
+            .filter_map(|col| {
+                let storage = col.storage.as_deref()?.trim();
+                if storage.is_empty() {
+                    return None;
+                }
+                Some(crate::one_step::ColumnFacts {
+                    column: col.name.clone(),
+                    label: None,
+                    leaf: storage.to_string(),
+                    storage: storage.to_string(),
+                    tile: None,
+                    because: String::new(),
+                    paired: None,
+                    coordinate: false,
+                    rows: 0,
+                    nulls: 0,
+                    invalid: 0,
+                    min: None,
+                    max: None,
+                    moments: None,
+                    distinct: 0,
+                    distinct_approximate: false,
+                    top_values: Vec::new(),
+                    temporal: None,
+                    title: None,
+                    icon: None,
+                    representation: crate::representation::Representation::default(),
+                })
+            })
+            .collect();
+        self.kept_output_schemas
+            .insert(name.to_lowercase(), (cols, facts));
     }
 
     /// Whether the spine is picking a table for the operation, which holds the keys while it is.
@@ -1070,6 +1150,13 @@ impl MeridianApp {
                 {
                     let cols: Vec<String> = facts.iter().map(|c| c.column.clone()).collect();
                     (on_table.to_string(), cols, facts.to_vec())
+                } else if let Some((cols, facts)) = self
+                    .operation
+                    .kept_output_schemas
+                    .get(&on_table.to_lowercase())
+                    .filter(|(cols, _)| !cols.is_empty())
+                {
+                    (on_table.to_string(), cols.clone(), facts.clone())
                 } else if let Some((_, cols, facts)) = self
                     .operation
                     .kept_input_schemas
@@ -1916,6 +2003,7 @@ impl MeridianApp {
         let destination = making.chosen_destination();
         let kept_name = answer.name.clone();
         let kept_on = answer.request.on.clone();
+        let kept_page = answer.page;
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
         if !self.keep_draft_with_extras(
@@ -1932,6 +2020,8 @@ impl MeridianApp {
         ) {
             return false;
         }
+        self.operation
+            .record_kept_output_schema(&kept_name, &kept_page);
         if let Some(on_table) = kept_on {
             if !making.with.columns.is_empty() {
                 self.operation.kept_input_schemas.insert(
@@ -2438,7 +2528,8 @@ impl MeridianApp {
                     // A refusal to keep is on a banner; the action asked for no value, so
                     // there is no draft to leave open.
                     let done = kept_at_once_words(&making.draft, &answer.name);
-                    let (name, request) = (answer.name.clone(), answer.request.clone());
+                    let (name, request, kept_page) =
+                        (answer.name.clone(), answer.request.clone(), answer.page);
                     if self.keep_draft_with_extras(
                         ctx,
                         answer.name,
@@ -2449,6 +2540,7 @@ impl MeridianApp {
                             ..Default::default()
                         },
                     ) {
+                        self.operation.record_kept_output_schema(&name, &kept_page);
                         if let Some(on_table) = request.on.clone() {
                             if !making.with.columns.is_empty() {
                                 self.operation.kept_input_schemas.insert(

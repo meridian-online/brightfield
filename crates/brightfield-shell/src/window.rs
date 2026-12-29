@@ -2520,6 +2520,7 @@ impl MeridianApp {
         self.cte_measure.reset();
         self.sink_output_dir_cache = None;
         self.model_summary_cache.clear();
+        self.operation.clear_kept_schemas();
         self.last_revealed_path = None;
         self.last_copied_uri = None;
         self.versions_hold = false;

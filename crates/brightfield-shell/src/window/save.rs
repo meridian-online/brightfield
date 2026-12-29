@@ -890,6 +890,8 @@ impl MeridianApp {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
+                    self.operation
+                        .prune_kept_schemas(self.charts.doc.typed_steps());
                     let is_join_step = step.join_config.is_none()
                         && (step
                             .operation

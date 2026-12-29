@@ -603,6 +603,9 @@ impl MeridianApp {
                 destination: None,
             });
         }
+        self.operation.invalidate_kept_schemas_for(&name);
+        self.operation
+            .record_kept_output_schema(&name, &answer.page);
         self.bring_kept_to_front(ctx, &name);
     }
 
@@ -719,6 +722,7 @@ impl MeridianApp {
                 .doc
                 .replace_draft(&name, request, model, extensions, patch, join_config);
             self.charts.doc.set_kept_destination(&name, destination);
+            self.operation.invalidate_kept_schemas_for(&name);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -884,6 +888,8 @@ impl MeridianApp {
     /// one step takes the rails a Protocol of several opens with, as a Save
     /// that adds a step does.
     pub(super) fn lay_out_typed_steps(&mut self) {
+        self.operation
+            .prune_kept_schemas(self.charts.doc.typed_steps());
         let was_one_step = self.ledger_opens_collapsed();
         self.step_sql_read = None;
         let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
