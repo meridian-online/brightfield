@@ -75,9 +75,9 @@ impl BarSumPass {
         // distinct spans are not collapsed together.
         if is_stacked_rect {
             let span_keys = match mark.kind {
-                MarkKind::RectY => ["x1", "x2"],
+                MarkKind::Rect | MarkKind::RectY => ["x1", "x2"],
                 MarkKind::RectX => ["y1", "y2"],
-                _ => unreachable!("stacked_rect only matches RectX and RectY"),
+                _ => unreachable!("stacked_rect only matches Rect, RectX, and RectY"),
             };
             for span_key in span_keys {
                 let aggregated = matches!(

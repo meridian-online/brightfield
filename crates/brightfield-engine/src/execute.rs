@@ -2790,5 +2790,35 @@ stackOffset: normalize
             Some((1000.0, 1000.0)),
             "explicit mark-level offset: null must override plot stackOffset and restore summed y_domain"
         );
+
+        // 4. Bare `rect` with `x1`/`x2` + `y` + `fill` stacks under sampling:
+        // each sampled span keeps both series whole and reports the 1000.0 sum.
+        let bare_rect_yaml = "
+data:
+  t:
+    query: \"SELECT (range // 2) AS lo, (range // 2) + 1 AS hi, (range % 2)::VARCHAR AS s, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: rect
+    data: { from: t }
+    x1: lo
+    x2: hi
+    y: v
+    fill: s
+";
+        let (bare_spec, bare_analysis) = parse_and_analyse(bare_rect_yaml);
+        let mut bare_session = Engine::new()
+            .load_spec(bare_spec, bare_analysis, None)
+            .expect("loads")
+            .session;
+        bare_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+        let bare_facts = bare_session
+            .unsampled_mark_facts(0)
+            .expect("sampled bare rect has facts")
+            .expect("facts succeed");
+        assert_eq!(
+            bare_facts.y_domain,
+            Some((1000.0, 1000.0)),
+            "bare rect should report summed stack totals"
+        );
     }
 }

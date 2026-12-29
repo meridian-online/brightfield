@@ -3560,13 +3560,13 @@ pub fn stacked_area(
     })
 }
 
-/// The columns of an unbinned `rectY` or `rectX` that stacks its rows across
-/// series (`z`, `fill`, or `stroke`), or `None` for any other mark.
+/// The columns of an unbinned `rect`, `rectY`, or `rectX` that stacks its rows
+/// at render time, or `None` for any other mark.
 ///
 /// Matches the renderer's unbinned rect stacking rules: explicit value bounds
-/// (`y1`/`y2` on `rectY`, `x1`/`x2` on `rectX`), binned band channels,
-/// `z: null`, and an `interval` paired with explicit span bounds (`x1`/`x2` on
-/// `rectY`, `y1`/`y2` on `rectX`) decline stacking
+/// (`y1`/`y2` on `rect`/`rectY`, `x1`/`x2` on `rectX`), binned band channels,
+/// `z: null`, and an `interval` consuming the value axis decline stacking; a
+/// series column, active `offset`, `order`, or `reverse` activates it
 /// (`stacked_area_rect_and_bar_interval_classification`).
 #[must_use]
 pub fn stacked_rect(
@@ -3576,6 +3576,9 @@ pub fn stacked_rect(
     let (value_key, band_key, lo_key, hi_key) = match mark.kind {
         MarkKind::RectY => ("y", "x", "x1", "x2"),
         MarkKind::RectX => ("x", "y", "y1", "y2"),
+        MarkKind::Rect if mark.options.contains_key("x1") && mark.options.contains_key("x2") => {
+            ("y", "x", "x1", "x2")
+        }
         _ => return None,
     };
     if writes_an_end(mark, value_key) {
@@ -3593,10 +3596,26 @@ pub fn stacked_rect(
     }
     let has_interval = option_value(mark, "interval", params)
         .is_some_and(|v| crate::layout::paint_option_reads("interval", v) == Some(true));
-    if has_interval && mark.options.contains_key(lo_key) && mark.options.contains_key(hi_key) {
+    if has_interval
+        && (mark.kind == MarkKind::Rect
+            || (mark.options.contains_key(lo_key) && mark.options.contains_key(hi_key)))
+    {
         return None;
     }
-    if !splits_into_series(mark, params) {
+    if matches!(Series::read(option_value(mark, "z", params)), Series::One) {
+        return None;
+    }
+    let has_active_offset = option_value(mark, "offset", params)
+        .and_then(crate::layout::read_stack_offset)
+        .is_some_and(|offset| !matches!(offset, crate::layout::MarkStackOffset::None));
+    let has_order = option_value(mark, "order", params)
+        .and_then(crate::layout::read_stack_order)
+        .is_some();
+    let has_reverse = matches!(
+        option_value(mark, "reverse", params),
+        Some(SpecValue::Bool(true))
+    );
+    if !(splits_into_series(mark, params) || has_active_offset || has_order || has_reverse) {
         return None;
     }
     let value = row_column(mark, value_key)?;
@@ -7850,7 +7869,43 @@ vconcat:
         );
         assert_eq!(stacked_area(&bounded_area, None), None);
 
-        // Unbinned `rectY` and `rectX` stack across series unless excluded.
+        // Unbinned `rect`, `rectY`, and `rectX` stack across series or explicit
+        // stack controls (`order`, `reverse`, active `offset`) unless excluded.
+        let bare_rect = first_mark(
+            "plot:\n  - { mark: rect, data: { from: t }, x1: lo, x2: hi, y: v, fill: s }\n",
+        );
+        assert_eq!(
+            stacked_rect(&bare_rect, None),
+            Some(StackedRows {
+                band: "lo".to_string(),
+                value: "v".to_string(),
+                value_key: "y",
+            })
+        );
+        let bounded_bare_rect = first_mark(
+            "plot:\n  - { mark: rect, data: { from: t }, x1: lo, x2: hi, y1: a, y2: b, fill: s }\n",
+        );
+        assert_eq!(stacked_rect(&bounded_bare_rect, None), None);
+
+        let ordered_rect =
+            first_mark("plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, order: sum }\n");
+        assert_eq!(
+            stacked_rect(&ordered_rect, None),
+            Some(StackedRows {
+                band: "k".to_string(),
+                value: "v".to_string(),
+                value_key: "y",
+            })
+        );
+        let reversed_rect = first_mark(
+            "plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, reverse: true }\n",
+        );
+        assert!(stacked_rect(&reversed_rect, None).is_some());
+        let z_null_ordered = first_mark(
+            "plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, order: sum, z: null }\n",
+        );
+        assert_eq!(stacked_rect(&z_null_ordered, None), None);
+
         let rect_xy =
             first_mark("plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, fill: s }\n");
         let expected_rect = Some(StackedRows {

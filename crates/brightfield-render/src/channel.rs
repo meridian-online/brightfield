@@ -1871,6 +1871,20 @@ impl ChannelMap {
             None
         } else {
             match mark.kind {
+                MarkKind::Rect
+                    if cm.has(Channel::Y)
+                        && !(mark.options.contains_key("y1")
+                            || mark.options.contains_key("y2"))
+                        && cm.style.interval.is_none()
+                        && mark.options.contains_key("x1")
+                        && mark.options.contains_key("x2") =>
+                {
+                    Some(BarStack {
+                        band: Channel::X,
+                        value: Channel::Y,
+                        whole: false,
+                    })
+                }
                 MarkKind::RectY
                     if cm.has(Channel::Y)
                         && !(mark.options.contains_key("y1")

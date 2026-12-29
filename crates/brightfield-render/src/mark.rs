@@ -460,8 +460,10 @@ pub trait MarkRenderer {
     }
 
     /// Like [`Self::zero_baseline_channel`], but aware of the mark's bindings
-    /// (for example `areaY` and `rectY` skip the zero baseline when both `y1`
-    /// and `y2` are given explicitly).
+    /// (for example `areaY` skips the zero baseline when either `y1` or `y2` is
+    /// given, `rectY` skips it when both `y1` and `y2` are given or when
+    /// `interval` spans the value axis, and `barY` skips it when `interval` is
+    /// given; symmetrically on `x` for `areaX`, `rectX`, and `barX`).
     fn zero_baseline_channel_for_map(&self, _channel_map: &ChannelMap) -> Option<Channel> {
         self.zero_baseline_channel()
     }
