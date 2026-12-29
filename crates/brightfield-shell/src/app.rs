@@ -397,6 +397,7 @@ pub(crate) struct ChartStash {
     /// their undo, so the chart put back reads Edited as it draws.
     pending_edits: Vec<ChartEdit>,
     waiting_steps: Vec<WaitingChartStep>,
+    recorded_step_parents: Vec<(String, String)>,
     waiting_steps_dir: Option<std::sync::Arc<tempfile::TempDir>>,
     kept_step_dirs: Vec<std::sync::Arc<tempfile::TempDir>>,
     stepped_back: Option<SteppedBack>,
@@ -946,6 +947,10 @@ pub struct ChartDoc {
     /// Waiting Protocol steps added by chart outcomes on this chart, held in
     /// chronological order until Save records them or Step back removes them.
     waiting_steps: Vec<WaitingChartStep>,
+    /// `(step_name, parent_table)` pairs moved out of [`Self::waiting_steps`]
+    /// when Run records them before the chart itself is saved, so an unsaved
+    /// draft reading the recorded step still counts as reading its table.
+    recorded_step_parents: Vec<(String, String)>,
     /// Temporary folder outside the Protocol folder holding preview Parquet
     /// files for [`Self::waiting_steps`] and in-flight step previews.
     waiting_steps_dir: Option<std::sync::Arc<tempfile::TempDir>>,
@@ -1173,6 +1178,7 @@ impl ChartDoc {
             shelf_refusal: None,
             pending_edits: Vec::new(),
             waiting_steps: Vec::new(),
+            recorded_step_parents: Vec::new(),
             waiting_steps_dir: None,
             kept_step_dirs: Vec::new(),
             versions: crate::versions::Versions::default(),
@@ -1301,6 +1307,7 @@ impl ChartDoc {
             shelf_refusal: None,
             pending_edits: Vec::new(),
             waiting_steps: Vec::new(),
+            recorded_step_parents: Vec::new(),
             waiting_steps_dir: None,
             kept_step_dirs: Vec::new(),
             versions: crate::versions::Versions::default(),
@@ -1373,6 +1380,7 @@ impl ChartDoc {
         // a column previewed on it.
         self.pending_edits.clear();
         self.waiting_steps.clear();
+        self.recorded_step_parents.clear();
         self.waiting_steps_dir = None;
         self.kept_step_dirs.clear();
         self.versions.list_protocol(false);
@@ -1380,7 +1388,9 @@ impl ChartDoc {
         self.versions.clear_cursor();
         self.version_shown = None;
         self.stepped_back = None;
-        self.shelf_preview = None;
+        if let Some(preview) = self.shelf_preview.take() {
+            self.discard_preview_parquet(preview.waiting_step.as_ref());
+        }
         self.forget_shelf_load();
         self.shelf_keep_landed = false;
         self.shelf_undo = ShelfUndo::default();
@@ -1561,6 +1571,7 @@ impl ChartDoc {
             explorer_filter: std::mem::take(&mut self.explorer_filter),
             pending_edits: std::mem::take(&mut self.pending_edits),
             waiting_steps: std::mem::take(&mut self.waiting_steps),
+            recorded_step_parents: std::mem::take(&mut self.recorded_step_parents),
             waiting_steps_dir: self.waiting_steps_dir.take(),
             kept_step_dirs: std::mem::take(&mut self.kept_step_dirs),
             stepped_back: self.stepped_back.take(),
@@ -1615,6 +1626,7 @@ impl ChartDoc {
         self.explorer_filter = stash.explorer_filter;
         self.pending_edits = stash.pending_edits;
         self.waiting_steps = stash.waiting_steps;
+        self.recorded_step_parents = stash.recorded_step_parents;
         self.waiting_steps_dir = stash.waiting_steps_dir;
         self.kept_step_dirs = stash.kept_step_dirs;
         self.stepped_back = stash.stepped_back;
@@ -1673,6 +1685,10 @@ impl ChartDoc {
         swap(&mut self.protocol_tables, &mut stash.protocol_tables);
         swap(&mut self.pending_edits, &mut stash.pending_edits);
         swap(&mut self.waiting_steps, &mut stash.waiting_steps);
+        swap(
+            &mut self.recorded_step_parents,
+            &mut stash.recorded_step_parents,
+        );
         swap(&mut self.waiting_steps_dir, &mut stash.waiting_steps_dir);
         swap(&mut self.kept_step_dirs, &mut stash.kept_step_dirs);
         swap(&mut self.stepped_back, &mut stash.stepped_back);
@@ -1925,33 +1941,70 @@ impl ChartDoc {
     }
 
     /// The root Protocol table that `table_name` descends from through waiting
-    /// steps, or `table_name` itself if it is not a waiting step.
+    /// or freshly recorded chart steps, or `table_name` itself if it is none of
+    /// them.
     #[must_use]
     pub fn waiting_step_root_table(&self, table_name: &str) -> String {
         let mut cur = table_name.to_string();
-        for _ in 0..=self.waiting_steps.len() {
-            let Some(step) = self
+        let max_hops = self.waiting_steps.len() + self.recorded_step_parents.len();
+        for _ in 0..=max_hops {
+            if let Some(step) = self
                 .waiting_steps
                 .iter()
                 .find(|s| s.name.eq_ignore_ascii_case(&cur))
-            else {
-                break;
-            };
-            cur = step.parent_table.clone();
+            {
+                cur = step.parent_table.clone();
+                continue;
+            }
+            if let Some((_, parent)) = self
+                .recorded_step_parents
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&cur))
+            {
+                cur = parent.clone();
+                continue;
+            }
+            break;
         }
         cur
     }
 
-    /// Whether `source` is a waiting step whose ancestor chain leads back to
-    /// `table_label`.
+    /// Whether `source` is a waiting or freshly recorded chart step whose
+    /// ancestor chain leads back to `table_label`.
     #[must_use]
     pub fn waiting_step_reads_table(&self, source: &str, table_label: &str) -> bool {
-        self.waiting_steps
+        let known = self
+            .waiting_steps
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(source))
+            || self
+                .recorded_step_parents
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(source));
+        known
             && self
                 .waiting_step_root_table(source)
                 .eq_ignore_ascii_case(table_label)
+    }
+
+    /// Delete the temporary Parquet file written for an unkept preview step
+    /// unless a waiting step or `drawn_over` layer still refers to it.
+    pub(super) fn discard_preview_parquet(&self, step: Option<&WaitingChartStep>) {
+        let Some(step) = step else {
+            return;
+        };
+        let path = &step.preview_parquet;
+        let referenced = self
+            .waiting_steps
+            .iter()
+            .any(|s| s.preview_parquet == *path)
+            || self
+                .drawn_over
+                .as_ref()
+                .is_some_and(|d| d.rows.iter().any(|(_, p)| p == path));
+        if !referenced {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Waiting steps formatted as [`brightfield_protocol::PendingStep`] entries
@@ -1973,8 +2026,10 @@ impl ChartDoc {
     /// the next Run.
     pub(crate) fn mark_waiting_steps_recorded(&mut self, names: &[String]) -> RecordedWaitingSteps {
         let mut kept_parquets = Vec::new();
+        let mut recorded_parents = Vec::new();
         self.waiting_steps.retain(|step| {
             if names.iter().any(|n| n.eq_ignore_ascii_case(&step.name)) {
+                recorded_parents.push((step.name.clone(), step.parent_table.clone()));
                 kept_parquets.push(RecordedWaitingParquet {
                     step_name: step.name.clone(),
                     parquet: step.preview_parquet.clone(),
@@ -1985,6 +2040,11 @@ impl ChartDoc {
                 true
             }
         });
+        for (name, parent) in recorded_parents {
+            self.recorded_step_parents
+                .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
+            self.recorded_step_parents.push((name, parent));
+        }
         if !kept_parquets.is_empty() {
             // Keep an undoable chart move in lockstep with `shelf_undo` until
             // the chart file itself is saved (for example when Run records the

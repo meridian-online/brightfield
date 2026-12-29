@@ -1640,3 +1640,181 @@ height: 300
         win.app.chart_doc().chart_fault()
     );
 }
+
+/// Renaming an own-files Protocol after saving a step-backed dashboard and
+/// before running repoints the cached preview Parquet snapshots so the
+/// reopened Protocol still draws the saved dashboard cleanly.
+#[test]
+fn renaming_protocol_before_run_keeps_saved_step_dashboard_drawing() {
+    let dir = scenes::scratch().join(format!("step_rename_src-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let stem = format!("step_rename_before_run_{}", std::process::id());
+    let csv_path = dir.join(format!("{stem}.csv"));
+    std::fs::write(&csv_path, CLOSED_DAYS_CSV).expect("write csv");
+
+    let mut win = Window::open_with_runner(
+        brightfield_shell::window::Boot::empty(),
+        Some(brightfield_shell::run::Runner::at(env!(
+            "CARGO_BIN_EXE_brightfield-shell"
+        ))),
+    );
+    win.open_path(&csv_path);
+    assert!(
+        win.app.own_protocol().is_some(),
+        "opening CSV via open_path should create an own-files Protocol: {}",
+        win.said()
+    );
+    let new_name = format!("step_renamed_before_run_{}", std::process::id());
+    if let Some(parent) = folder(&win).parent() {
+        let _ = std::fs::remove_dir_all(parent.join(&new_name));
+    }
+
+    win.press("cmd-alt-c");
+    win.settle();
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "sales",
+        &profiles,
+    );
+    win.settle();
+
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_some(),
+        "leave-zeros-out must be offered"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    let expected_step = format!("{stem}_no_zeros");
+    assert_eq!(hero_source(&win).as_deref(), Some(expected_step.as_str()));
+
+    let ctx = win.ctx.clone();
+    win.app.rename_protocol(&ctx, &new_name);
+    win.settle();
+
+    assert_eq!(
+        folder(&win).file_name().and_then(|n| n.to_str()),
+        Some(new_name.as_str()),
+        "Protocol should have reopened at the renamed folder: {}",
+        win.said()
+    );
+    assert_eq!(
+        hero_source(&win).as_deref(),
+        Some(expected_step.as_str()),
+        "reopened Protocol after rename must still draw the saved step dashboard"
+    );
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "renamed Protocol must draw cleanly before Run: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+}
+
+/// An unsaved draft reading a waiting step that Run recorded stays open (not
+/// evicted to Versions) when switching back to its table's Grid.
+#[test]
+fn unsaved_step_draft_stays_open_on_table_grid_after_run() {
+    let mut win =
+        saved_protocol_with_csv("step_draft_grid_after_run", "daily", CLOSED_DAYS_CSV, &[]);
+    // Open a new draft chart over `daily` and pick a single-plot suggestion.
+    win.press("cmd-alt-n");
+    win.settle();
+    let cells = win.app.four_square_specs().expect("four-square specs");
+    let cell = cells
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|t| !t.contains("vconcat:")))
+        .expect("a chart suggestion cell");
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, cell));
+    win.settle();
+    assert!(win.app.draft().is_some(), "draft should be open");
+
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("source")
+        .profiles
+        .clone();
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::X,
+        "day",
+        &profiles,
+    );
+    let _ = win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        brightfield_workbench::channel::ShelfChannel::Y,
+        "sales",
+        &profiles,
+    );
+    win.settle();
+
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_some(),
+        "leave-zeros-out must be offered on draft"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+    assert!(win.app.draft().is_some());
+
+    // Run records the waiting step while leaving the draft chart unsaved.
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "run_protocol must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_in_progress() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(!win.app.run_in_progress(), "run did not finish in time");
+    win.settle();
+    assert!(
+        manifest_steps(&folder(&win))
+            .iter()
+            .any(|s| s == "daily_no_zeros"),
+        "Run should have recorded daily_no_zeros"
+    );
+    assert!(
+        win.app.draft().is_some(),
+        "draft chart should remain open after Run"
+    );
+
+    // Switching to `daily`'s Grid must keep the draft open instead of evicting
+    // it to Versions.
+    win.press("cmd-alt-g");
+    win.settle();
+    assert!(
+        win.app.draft().is_some(),
+        "switching to table Grid after Run must keep the unsaved step draft open"
+    );
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_no_zeros"));
+}

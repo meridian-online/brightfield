@@ -744,6 +744,53 @@ fn chart_local_query_source_offers_no_step_outcomes() {
             .map(|o| &o.id)
             .collect::<Vec<_>>()
     );
+
+    // Bare-string `opened: "SELECT ..."` parses as `DataSourceKind::Shorthand`
+    // (the form Brightfield writes when a file has derived or cast columns)
+    // and must also refuse step-backed outcomes.
+    let shorthand_text = format!(
+        "data:\n  opened: \"{ROWS}\"\nplot:\n  - mark: lineY\n    data: {{ from: opened }}\n    x: sold\n    y: price\nwidth: 480\nheight: 300\n"
+    );
+    let mut live2 = LiveDashboard::load_str(&shorthand_text, None).expect("loads");
+    let composed2 = live2.present().expect("draws");
+    let mut doc2 = ChartDoc::headless(composed2);
+    doc2.attach_live(live2);
+    let table2 = doc2
+        .layer_table_profiles("opened")
+        .expect("profiled")
+        .to_vec();
+    let spec2 = doc2.live_spec().expect("live").clone();
+    let hero2 = &doc2.composed.plots[0];
+    let path2 = ComponentPath(hero2.path.clone());
+    let plot2 = brightfield_spec::edit::plot_at_path(&spec2, &path2.0).expect("plot");
+    let channels2 = ShelfChannels::of_plot(plot2).expect("channels");
+    let settings2 =
+        ChannelSettings::of_plot_drawn(&spec2, plot2, &path2.0, &channels2, &hero2.scales)
+            .with_mark_layer(plot2, 0, &hero2.scales);
+    let offered2 = every_outcome(&Facts {
+        spec: &spec2,
+        path: &path2,
+        layer: 0,
+        channels: &channels2,
+        settings: &settings2,
+        table: &table2,
+        protocol_table: Some("sales"),
+        taken_steps: &protocol_tables,
+        protocol_tables: Some(&protocol_tables),
+    });
+    assert!(
+        offered2.iter().any(|o| !o.adds_step()),
+        "chart-only outcomes must still be offered for shorthand opened"
+    );
+    assert!(
+        offered2.iter().all(|o| !o.adds_step()),
+        "shorthand opened query must not offer step outcomes: {:?}",
+        offered2
+            .iter()
+            .filter(|o| o.adds_step())
+            .map(|o| &o.id)
+            .collect::<Vec<_>>()
+    );
 }
 
 /// On a two-plot page sharing a crossfilter selection, outcomes that invent or

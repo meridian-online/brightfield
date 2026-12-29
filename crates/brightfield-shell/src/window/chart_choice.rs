@@ -654,7 +654,7 @@ impl MeridianApp {
         self.open_chart(built.composed);
         self.charts.doc.attach_live(built.live);
         for entry in &self.recorded_step_parquets {
-            if entry.dir == dir {
+            if super::node_move::same_protocol_dir(&entry.dir, &dir) {
                 self.charts
                     .doc
                     .layer_profiles
@@ -732,7 +732,7 @@ impl MeridianApp {
                         }
                     }
                     if let Some(cached) = self.recorded_step_parquets.iter().find(|entry| {
-                        entry.dir == dir
+                        super::node_move::same_protocol_dir(&entry.dir, dir)
                             && entry.step_name.eq_ignore_ascii_case(name)
                             && entry.parquet.is_file()
                     }) {

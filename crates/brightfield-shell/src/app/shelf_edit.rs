@@ -321,8 +321,14 @@ impl ShelfWorker {
                 let page =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_page(load)))
                         .unwrap_or_else(|_| Err("Could not load chart data".to_string()));
-                // A request replaced since has dropped its receiver.
-                let _ = send.send(page);
+                // A request replaced since has dropped its receiver; remove
+                // any preview Parquet it wrote once DuckDB releases it.
+                if let Err(std::sync::mpsc::SendError(Ok((live, _, Some(waiting))))) =
+                    send.send(page)
+                {
+                    drop(live);
+                    let _ = std::fs::remove_file(&waiting.preview_parquet);
+                }
                 continue;
             }
             busy.store(false, Ordering::Release);
@@ -1349,10 +1355,16 @@ impl ChartDoc {
                 // The page before this one is the kept page when no preview
                 // was up, and the previous preview's — dropped — when one was.
                 let (kept, kept_drags) = match self.shelf_preview.take() {
-                    Some(previous) => (previous.kept, previous.kept_drags),
+                    Some(previous) => {
+                        self.discard_preview_parquet(previous.waiting_step.as_ref());
+                        (previous.kept, previous.kept_drags)
+                    }
                     None => match shown_live {
                         Some(live) => ((live, shown_composed), shown_drags),
-                        None => return false,
+                        None => {
+                            self.discard_preview_parquet(waiting_step.as_ref());
+                            return false;
+                        }
                     },
                 };
                 self.shelf_preview = Some(ShelfPreview {
@@ -1592,7 +1604,9 @@ impl ChartDoc {
                 // superseded when the kept page lands; on failure restore the
                 // kept page rather than leaving a stale preview on screen.
                 if page.is_ok() {
-                    self.shelf_preview = None;
+                    if let Some(previous) = self.shelf_preview.take() {
+                        self.discard_preview_parquet(previous.waiting_step.as_ref());
+                    }
                 } else {
                     self.drop_shelf_preview();
                 }
@@ -2100,7 +2114,9 @@ impl ChartDoc {
             })
         {
             self.cancel_shelf_load();
-            self.shelf_preview = None;
+            if let Some(previous) = self.shelf_preview.take() {
+                self.discard_preview_parquet(previous.waiting_step.as_ref());
+            }
             let keep = AxisRowKeep {
                 plot,
                 spec,
@@ -3243,6 +3259,7 @@ impl ChartDoc {
             return false;
         };
         self.put_back(preview.kept, preview.kept_drags);
+        self.discard_preview_parquet(preview.waiting_step.as_ref());
         true
     }
 

@@ -484,7 +484,10 @@ impl Facts<'_> {
         if let Some(known) = self.protocol_tables {
             if matches!(
                 self.spec.data.get(source).map(|d| &d.kind),
-                Some(brightfield_spec::ast::DataSourceKind::Query(_))
+                Some(
+                    brightfield_spec::ast::DataSourceKind::Query(_)
+                        | brightfield_spec::ast::DataSourceKind::Shorthand(_)
+                )
             ) {
                 return None;
             }

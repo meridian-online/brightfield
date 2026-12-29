@@ -1204,12 +1204,7 @@ impl MeridianApp {
         opened.protocol.model_grid = source.model_grid;
         opened.protocol.through_arc = source.through_arc;
         let chart = opened.protocol.chart_file();
-        let step_parquets: Vec<(String, std::path::PathBuf)> = self
-            .recorded_step_parquets
-            .iter()
-            .filter(|e| e.dir == source.dir && e.parquet.is_file())
-            .map(|e| (e.step_name.clone(), e.parquet.clone()))
-            .collect();
+        let step_parquets = self.step_parquets_for(&source.dir);
         let unread = if source.through_arc {
             None
         } else {
@@ -1281,9 +1276,9 @@ impl MeridianApp {
 
     /// Keep retained preview Parquet handles and column profiles on the open
     /// chart document for freshly recorded waiting steps in `dir`.
-    fn attach_recorded_step_parquets(&mut self, dir: &std::path::Path) {
+    pub(super) fn attach_recorded_step_parquets(&mut self, dir: &std::path::Path) {
         for entry in &self.recorded_step_parquets {
-            if entry.dir == dir {
+            if same_protocol_dir(&entry.dir, dir) {
                 self.charts
                     .doc
                     .layer_profiles
@@ -1293,6 +1288,41 @@ impl MeridianApp {
                 }
             }
         }
+    }
+
+    /// Repoint cached recorded step snapshots from `from_dirs` to `to` when a
+    /// Protocol folder is renamed, relocated, or promoted from staging.
+    pub(super) fn repoint_recorded_step_parquets(
+        &mut self,
+        from_dirs: &[&std::path::Path],
+        to: &std::path::Path,
+    ) {
+        for entry in &mut self.recorded_step_parquets {
+            if from_dirs
+                .iter()
+                .any(|from| same_protocol_dir(&entry.dir, from))
+            {
+                entry.dir = to.to_path_buf();
+            }
+        }
+    }
+
+    /// Cached recorded step Parquets belonging to the Protocol folder at
+    /// `path` (accepting either the folder itself or a manifest path inside it).
+    pub(super) fn step_parquets_for(
+        &self,
+        path: &std::path::Path,
+    ) -> Vec<(String, std::path::PathBuf)> {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        self.recorded_step_parquets
+            .iter()
+            .filter(|e| same_protocol_dir(&e.dir, dir) && e.parquet.is_file())
+            .map(|e| (e.step_name.clone(), e.parquet.clone()))
+            .collect()
     }
 
     /// Take the chart half of `boot` into the chart document, and nothing
@@ -1467,5 +1497,19 @@ impl MeridianApp {
             "Edits over {label} are not saved yet. Move back to the table the Protocol \
              opened as to save its chart, or discard these edits."
         ))
+    }
+}
+
+/// Whether `a` and `b` refer to the same Protocol directory, allowing macOS
+/// symlink aliases such as `/var` vs `/private/var`.
+pub(super) fn same_protocol_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        (Ok(ca), Err(_)) => ca == b,
+        (Err(_), Ok(cb)) => a == cb,
+        (Err(_), Err(_)) => false,
     }
 }

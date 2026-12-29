@@ -629,6 +629,7 @@ impl MeridianApp {
                     from_dirs.push(canonical);
                 }
                 self.repoint_protocol_secret_bindings(&from_dirs, &new);
+                self.repoint_recorded_step_parquets(&from_dirs, &new);
                 self.remember_own_protocol(&new, false);
                 self.casual_file_drop = false;
                 self.forget_door_listing();

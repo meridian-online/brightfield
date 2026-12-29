@@ -1065,7 +1065,7 @@ impl MeridianApp {
                     if run_succeeded {
                         let mut pruned_steps = Vec::new();
                         self.recorded_step_parquets.retain(|e| {
-                            if e.dir == run_dir
+                            if super::node_move::same_protocol_dir(&e.dir, &run_dir)
                                 && self.table_sessions.has_run_table(
                                     &run_dir,
                                     &e.step_name,
