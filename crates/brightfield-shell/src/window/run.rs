@@ -1085,6 +1085,7 @@ impl MeridianApp {
         // A run may have written or updated inputs that operator bounds count.
         self.bump_step_values_revision();
         self.sink_output_dir_cache = None;
+        self.model_summary_cache.clear();
         self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
         // A run may have updated tables, checks, measures, or run outcome backing a bound report.
         self.report_view_revision = self.report_view_revision.wrapping_add(1);

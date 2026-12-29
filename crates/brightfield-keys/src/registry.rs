@@ -4167,8 +4167,8 @@ mod tests {
             // Sentence case: after the first word, a capital opens a name
             // (Protocol, Brightfield, Ossie, Excel, Splink, CSV, JSON, Parquet, PDF, XML,
             // HTML, RSS, Atom, YAML, US, a Google Sheet / Google Sheets, OpenDocument,
-            // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R, Surprise) and no
-            // other word.
+            // SAS, SPSS, Stata, Windows, Python, JavaScript, TypeScript, R, Surprise, YDF,
+            // SVM) and no other word.
             for word in v.label.split(' ').skip(1) {
                 let word = word.trim_end_matches(',');
                 assert!(
@@ -4204,7 +4204,9 @@ mod tests {
                             "JavaScript",
                             "TypeScript",
                             "R",
-                            "Surprise"
+                            "Surprise",
+                            "YDF",
+                            "SVM"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

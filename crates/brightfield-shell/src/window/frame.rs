@@ -1689,6 +1689,8 @@ impl MeridianApp {
                         )
                     })
             };
+            self.protocol.doc.model_summary =
+                self.resolve_inspected_model_summary(inspected_is_source, sink_dir.as_deref());
             self.protocol.doc.holds_manifest = self
                 .step_values_dir()
                 .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
@@ -3715,5 +3717,84 @@ impl MeridianApp {
             self.report_view_revision,
             running,
         );
+    }
+
+    /// Resolve the read-only [`crate::model_summary::ModelSummary`] for the
+    /// currently inspected table (from the active grid preview when viewing an
+    /// unrun preview, or read-only from the Protocol's DuckDB database via
+    /// [`Self::model_summary_cache`] when no run is writing it).
+    fn resolve_inspected_model_summary(
+        &mut self,
+        inspected_is_source: bool,
+        dir: Option<&std::path::Path>,
+    ) -> Option<crate::model_summary::ModelSummary> {
+        if inspected_is_source {
+            return None;
+        }
+        let inspecting_front = match self.protocol.doc.model.pick() {
+            None => true,
+            Some(crate::protocol::Pick::Asset(id)) => self.canvas_holds.node() == Some(id),
+            Some(crate::protocol::Pick::Step(step)) => {
+                self.canvas_holds.node().is_some_and(|node| {
+                    self.protocol
+                        .doc
+                        .model
+                        .step_facts(step)
+                        .is_some_and(|f| f.writes.iter().any(|(id, _)| id == node))
+                })
+            }
+        };
+        if inspecting_front {
+            if let Some(page) = self
+                .charts
+                .doc
+                .grid_preview
+                .as_ref()
+                .and_then(crate::data_grid::GridPreview::page)
+            {
+                if let Some(summary) = crate::model_summary::ModelSummary::from_grid_page(page) {
+                    return Some(summary);
+                }
+            }
+        }
+        let table = match self.protocol.doc.model.pick() {
+            Some(crate::protocol::Pick::Step(step)) => {
+                let facts = self.protocol.doc.model.step_facts(step)?;
+                facts
+                    .writes
+                    .into_iter()
+                    .find(|(id, _)| {
+                        self.protocol.doc.model.inspector(Some(id)).kind
+                            == brightfield_protocol::graph::AssetKind::Table
+                    })
+                    .map(|(_, label)| label)?
+            }
+            Some(crate::protocol::Pick::Asset(id)) => {
+                let facts = self.protocol.doc.model.inspector(Some(id));
+                if !facts.present || facts.kind != brightfield_protocol::graph::AssetKind::Table {
+                    return None;
+                }
+                facts.label
+            }
+            None => {
+                let facts = self.protocol.doc.model.inspector(self.canvas_holds.node());
+                if !facts.present || facts.kind != brightfield_protocol::graph::AssetKind::Table {
+                    return None;
+                }
+                facts.label
+            }
+        };
+        let dir = dir?;
+        if self.running.iter().any(|pending| pending.run.dir() == dir) || self.adding_to(dir) {
+            return None;
+        }
+        self.model_summary_cache.get_or_read_in(dir, &table)
+    }
+
+    /// The trained linear model summary currently drawn in the Inspector's Step
+    /// section, when the inspected table holds one.
+    #[must_use]
+    pub fn inspected_model_summary(&self) -> Option<&crate::model_summary::ModelSummary> {
+        self.protocol.doc.model_summary.as_ref()
     }
 }

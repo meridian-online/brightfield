@@ -36,9 +36,11 @@ use crate::one_step::ColumnFacts;
 use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
+pub mod apply_model;
 pub mod build_features;
 pub mod cast_column;
 pub mod classify_neighbours;
+pub mod cluster_rows;
 pub mod cluster_values;
 pub mod compare_tables;
 pub mod correlate_columns;
@@ -102,7 +104,11 @@ pub mod sort_rows;
 pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
+pub mod test_counts;
+pub mod test_groups;
+pub mod test_means;
 pub mod tokenise_text;
+pub mod train_linear_model;
 pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
@@ -658,12 +664,12 @@ pub const OPERATIONS: [(&str, Slot); 98] = [
     ("read-elements", read_elements::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
-    ("train-linear-model", unbuilt),
-    ("apply-model", unbuilt),
-    ("cluster-rows", unbuilt),
-    ("test-means", unbuilt),
-    ("test-groups", unbuilt),
-    ("test-counts", unbuilt),
+    ("train-linear-model", train_linear_model::ui),
+    ("apply-model", apply_model::ui),
+    ("cluster-rows", cluster_rows::ui),
+    ("test-means", test_means::ui),
+    ("test-groups", test_groups::ui),
+    ("test-counts", test_counts::ui),
     ("simulate-rows", unbuilt),
     ("parse-address", parse_address::ui),
     ("embed-text", unbuilt),

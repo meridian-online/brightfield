@@ -880,6 +880,9 @@ pub struct ProtocolDoc {
     /// Post-Run output summary for a fresh or up-to-date file-writing sink step
     /// currently inspected in the Step section. Set by the window each frame.
     pub sink_output: Option<SinkOutputSummary>,
+    /// Read-only summary of what a trained linear model table holds, when the
+    /// inspected table carries the 9-column model layout. Set by the window each frame.
+    pub model_summary: Option<crate::model_summary::ModelSummary>,
     /// Local path a reader asked to reveal in Finder from the Step section this
     /// frame. Taken by the window.
     reveal_output_ask: Option<PathBuf>,
@@ -1695,6 +1698,7 @@ impl ProtocolDoc {
             filter_condition: None,
             condition_edit: None,
             sink_output: None,
+            model_summary: None,
             reveal_output_ask: None,
             copy_uri_ask: None,
             spine_pick: None,
@@ -1767,6 +1771,7 @@ impl ProtocolDoc {
             filter_condition: None,
             condition_edit: None,
             sink_output: None,
+            model_summary: None,
             reveal_output_ask: None,
             copy_uri_ask: None,
             spine_pick: None,
@@ -1992,6 +1997,7 @@ impl ProtocolDoc {
         self.filter_condition = None;
         self.condition_edit = None;
         self.sink_output = None;
+        self.model_summary = None;
         self.reveal_output_ask = None;
         self.copy_uri_ask = None;
         self.ambient_state.reset();

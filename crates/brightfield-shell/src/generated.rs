@@ -551,14 +551,23 @@ pub fn parse_any_generated(
             || line.starts_with("SET VARIABLE ")
             || line.starts_with("SELECT setseed(")
     }) {
+        let mut saw_begin = false;
         if all_sql[idx] == "BEGIN TRANSACTION;" {
+            saw_begin = true;
             idx += 1;
         }
-        // Only `SET VARIABLE …;`, `SELECT setseed(…);`, and `SELECT CASE WHEN …;`
-        // pre-check statements may sit ahead of the step's `CREATE OR REPLACE TABLE`.
+        // Only `SET VARIABLE …;`, `SELECT setseed(…);`, `SELECT CASE WHEN …;`
+        // pre-check statements, and at most one `BEGIN TRANSACTION;` (as
+        // `apply-model` writes after its `SET VARIABLE`s) may sit ahead of
+        // the step's `CREATE OR REPLACE TABLE`.
         while idx < all_sql.len() {
             let trimmed = all_sql[idx].trim();
             if trimmed.is_empty() {
+                idx += 1;
+                continue;
+            }
+            if !saw_begin && trimmed == "BEGIN TRANSACTION;" {
+                saw_begin = true;
                 idx += 1;
                 continue;
             }

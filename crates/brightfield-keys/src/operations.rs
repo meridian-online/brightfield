@@ -153,6 +153,23 @@ fn table_operator(longname: &'static str, label: &'static str, help: &'static st
     )
 }
 
+/// A `Table`-scoped operator that starts a program from outside the app.
+fn table_script_operator(
+    longname: &'static str,
+    label: &'static str,
+    help: &'static str,
+) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_TABLE_FULL_EDITION,
+        Vec::new(),
+        vec![Altitude::View],
+        help,
+        None,
+    )
+}
+
 /// An operation's entry: its long name as the verb, what it needs to start,
 /// one key in the grid's context, its help line, and the scores that defend the key.
 fn entry(
@@ -1013,6 +1030,78 @@ fn tokenise_text() -> VerbEntry {
     )
 }
 
+// ---- train-linear-model ----
+const TRAIN_LINEAR_MODEL_BUILT: bool = true;
+fn train_linear_model() -> VerbEntry {
+    unbound_entry(
+        "train-linear-model",
+        "Train a linear model",
+        NEEDS_TABLE,
+        "Train a linear regression, a logistic regression or a naive Bayes classifier, and keep the model as a table to read or apply later",
+    )
+}
+
+// ---- apply-model ----
+const APPLY_MODEL_BUILT: bool = true;
+const NEEDS_APPLY_MODEL: &[Requirement] = &[
+    SOURCE,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+fn apply_model() -> VerbEntry {
+    unbound_entry(
+        "apply-model",
+        "Apply a model",
+        NEEDS_APPLY_MODEL,
+        "Score each row of a table with a model an earlier step trained, adding its prediction and, when the model gives one, how probable it is",
+    )
+}
+
+// ---- cluster-rows ----
+const CLUSTER_ROWS_BUILT: bool = true;
+fn cluster_rows() -> VerbEntry {
+    unbound_entry(
+        "cluster-rows",
+        "Group similar rows",
+        NEEDS_TABLE,
+        "Group similar rows by their numeric columns with k-means, hierarchical clustering or DBSCAN, and number each row's cluster",
+    )
+}
+
+// ---- test-means ----
+const TEST_MEANS_BUILT: bool = true;
+fn test_means() -> VerbEntry {
+    unbound_entry(
+        "test-means",
+        "Compare two means",
+        NEEDS_TABLE,
+        "Test whether a mean differs between two groups, between paired columns or from a set value, with a t-test and a confidence interval",
+    )
+}
+
+// ---- test-groups ----
+const TEST_GROUPS_BUILT: bool = true;
+fn test_groups() -> VerbEntry {
+    unbound_entry(
+        "test-groups",
+        "Compare the means of groups",
+        NEEDS_TABLE,
+        "Test whether the means of two or more groups differ, with a one-way analysis of variance",
+    )
+}
+
+// ---- test-counts ----
+const TEST_COUNTS_BUILT: bool = true;
+fn test_counts() -> VerbEntry {
+    unbound_entry(
+        "test-counts",
+        "Test category counts",
+        NEEDS_TABLE,
+        "Test whether two categories are related, or whether one is evenly spread, with a chi-square test on row counts",
+    )
+}
+
 // ---- parse-address ----
 const PARSE_ADDRESS_BUILT: bool = true;
 fn parse_address() -> VerbEntry {
@@ -1269,6 +1358,12 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_ELEMENTS_BUILT, read_elements()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
+        (TRAIN_LINEAR_MODEL_BUILT, train_linear_model()),
+        (APPLY_MODEL_BUILT, apply_model()),
+        (CLUSTER_ROWS_BUILT, cluster_rows()),
+        (TEST_MEANS_BUILT, test_means()),
+        (TEST_GROUPS_BUILT, test_groups()),
+        (TEST_COUNTS_BUILT, test_counts()),
         (PARSE_ADDRESS_BUILT, parse_address()),
         (WRITE_FILE_BUILT, write_file()),
         (WRITE_DELIMITED_BUILT, write_delimited()),
@@ -1326,7 +1421,13 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         | "fit-regression"
         | "classify-neighbours"
         | "resample-series"
-        | "tokenise-text" => Some(Stage::Model),
+        | "tokenise-text"
+        | "train-linear-model"
+        | "apply-model"
+        | "cluster-rows"
+        | "test-means"
+        | "test-groups"
+        | "test-counts" => Some(Stage::Model),
         "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
         | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Some(Stage::Publish),
         other => is_operation_verb(other).then_some(Stage::Shape),
@@ -1377,7 +1478,7 @@ const OP_RUN_PROTOCOL_BUILT: bool = true;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = true;
-const OP_YDF_BUILT: bool = false;
+const OP_YDF_BUILT: bool = true;
 const OP_STATSFORECAST_BUILT: bool = true;
 const OP_SURPRISE_BUILT: bool = true;
 const OP_UMAP_PROJECT_BUILT: bool = false;
@@ -1401,9 +1502,9 @@ const OP_OPENDAL_PUT_BUILT: bool = true;
 const OP_ARCHIVE_CREATE_BUILT: bool = true;
 const OP_STATA_WRITE_BUILT: bool = true;
 const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = true;
-const OP_YDF_APPLY_BUILT: bool = false;
-const OP_SKLEARN_LINEAR_BUILT: bool = false;
-const OP_MODEL_STORE_BUILT: bool = false;
+const OP_YDF_APPLY_BUILT: bool = true;
+const OP_SKLEARN_LINEAR_BUILT: bool = true;
+const OP_MODEL_STORE_BUILT: bool = true;
 const OP_HMMLEARN_BUILT: bool = false;
 const OP_HIGHS_BUILT: bool = false;
 const OP_SKLEARN_MLP_BUILT: bool = false;
@@ -1526,7 +1627,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_YDF_BUILT,
             Stage::Model,
-            protocol_operator(
+            script_operator(
                 "op-ydf",
                 "Train and apply a decision forest with YDF",
                 "Train a gradient boosted trees, random forest or CART model on a Parquet file with YDF and write its predictions, and the model when asked",
@@ -1751,7 +1852,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_SKLEARN_LINEAR_BUILT,
             Stage::Model,
-            script_operator(
+            table_script_operator(
                 "op-sklearn-linear",
                 "Train a softmax regression or linear SVM with scikit-learn",
                 "Train a softmax regression or a linear SVM with scikit-learn, and keep the model as a table to read or apply later",
@@ -2022,6 +2123,12 @@ mod tests {
             "read-elements",
             "parse-xml",
             "tokenise-text",
+            "train-linear-model",
+            "apply-model",
+            "cluster-rows",
+            "test-means",
+            "test-groups",
+            "test-counts",
             "parse-address",
             "write-file",
             "write-delimited",

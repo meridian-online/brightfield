@@ -144,6 +144,7 @@ impl Item<ProtocolDoc> for InspectorPane {
         let mut jump_to: Option<AssetId> = None;
         let mut sink_action: Option<SinkOutputAction> = None;
         let sink_output = doc.sink_output.clone();
+        let model_summary = doc.model_summary.clone();
         if let Some(super::Pick::Step(step)) = doc.model.pick() {
             if let Some(step_facts) = doc.model.step_facts(step) {
                 let stale_state = doc.model.step_stale_state(step);
@@ -155,6 +156,7 @@ impl Item<ProtocolDoc> for InspectorPane {
                     mode,
                     stale_state,
                 );
+                model_summary_ui(ui, model_summary.as_ref(), mode);
                 jump_to = jumped;
                 sink_action = action;
             } else {
@@ -194,6 +196,7 @@ impl Item<ProtocolDoc> for InspectorPane {
                     key_grammar_fed,
                     stale_state,
                 );
+                model_summary_ui(ui, model_summary.as_ref(), mode);
             }
         }
         if let Some(id) = jump_to {
@@ -808,6 +811,98 @@ fn inspector_body(
 
     step_values_ui(ui, step_values, mode);
     sink_action
+}
+
+/// Heading over a trained linear model's readout in the Step section.
+pub const MODEL_SUMMARY_LABEL: &str = "Model";
+
+/// Maximum height of the scrollable parameter list in [`model_summary_ui`] so
+/// wide models stay bounded inside narrow inspector rails.
+const MODEL_PARAMS_MAX_HEIGHT: f32 = 160.0;
+
+/// Draw a read-only summary of what a trained linear model table holds:
+/// algorithm, target column and storage type, training library and version,
+/// classes (for classifiers), features, and fitted parameters.
+fn model_summary_ui(
+    ui: &mut egui::Ui,
+    summary: Option<&crate::model_summary::ModelSummary>,
+    mode: Mode,
+) {
+    let Some(summary) = summary else {
+        return;
+    };
+    let sem = semantic(mode.is_dark());
+    section_label(ui, mode, MODEL_SUMMARY_LABEL);
+    ui.label(
+        egui::RichText::new(summary.algorithm_label())
+            .font(ui_font())
+            .color(chrome::colour(sem.text.primary)),
+    );
+    let target_line = if summary.target_type.is_empty() {
+        format!("Target: {}", summary.target)
+    } else {
+        format!("Target: {} ({})", summary.target, summary.target_type)
+    };
+    ui.label(
+        egui::RichText::new(target_line)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.secondary)),
+    );
+    ui.label(
+        egui::RichText::new(format!("{} {}", summary.library, summary.library_version))
+            .font(mono_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+    if !summary.classes.is_empty() {
+        ui.label(
+            egui::RichText::new(format!("Classes: {}", summary.classes.join(", ")))
+                .font(ui_font())
+                .color(chrome::colour(sem.text.secondary)),
+        );
+    }
+    if !summary.parameters.is_empty() {
+        ui.add_space(spacing::SPACE_2);
+        let multi_class =
+            summary.classes.len() > 1 || summary.parameters.iter().any(|p| p.class.is_some());
+        egui::ScrollArea::vertical()
+            .id_salt("inspector-model-parameters")
+            .max_height(MODEL_PARAMS_MAX_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for param in &summary.parameters {
+                    let term = match (&param.feature, param.parameter.as_str()) {
+                        (None, p) => format!("({p})"),
+                        (Some(f), "coefficient") => f.clone(),
+                        (Some(f), p) => format!("{f} ({p})"),
+                    };
+                    let label = match (&param.class, multi_class) {
+                        (Some(c), true) => format!("{c} \u{00b7} {term}"),
+                        _ => term,
+                    };
+                    let value = crate::model_summary::ModelSummary::format_value(param.value);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(label)
+                                .font(ui_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                        ui.label(
+                            egui::RichText::new(value)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.primary)),
+                        );
+                    });
+                }
+            });
+        if summary.total_parameters > summary.parameters.len() {
+            let extra = summary.total_parameters - summary.parameters.len();
+            ui.label(
+                egui::RichText::new(format!("and {extra} more parameters"))
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.muted)),
+            );
+        }
+    }
 }
 
 /// The caption over a `command:` step's line of shell in the Step section.

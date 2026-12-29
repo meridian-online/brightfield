@@ -923,6 +923,12 @@ pub(crate) struct LoadedPreviewExtensions {
     /// post-lock step SQL can strip `FROM query_farm` on those statements
     /// without re-reading the repository file on disk.
     pub(crate) query_farm: BTreeSet<String>,
+    /// Loaded extension versions read from `system.main.duckdb_extensions()`
+    /// before locking external access, so arc-generated models that record
+    /// `(SELECT extension_version FROM duckdb_extensions() WHERE extension_name = '<ext>')`
+    /// (such as `train-linear-model` with `stats_duck`) preview without
+    /// touching the extensions directory post-lock.
+    pub(crate) versions: std::collections::BTreeMap<String, String>,
 }
 
 /// Loads extensions and `input.data`, shuts and locks the connection, makes
@@ -958,7 +964,15 @@ fn with_chain<T>(
 
     let mut previous = input.root_table.to_owned();
     for (name, op) in input.steps {
-        make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+        make_step(
+            &conn,
+            &previous,
+            name,
+            op,
+            &loaded.query_farm,
+            &loaded.versions,
+            &refused,
+        )?;
         match op {
             PreviewOp::Ddl {
                 inspect: Some(target),
@@ -1509,9 +1523,11 @@ pub(crate) fn load_preview_extensions(
                 .map_err(refused)?;
             loaded.insert(name);
         }
+        let versions = read_loaded_extension_versions(conn, &loaded);
         return Ok(LoadedPreviewExtensions {
             all: loaded,
             query_farm: BTreeSet::new(),
+            versions,
         });
     }
 
@@ -1613,7 +1629,69 @@ pub(crate) fn load_preview_extensions(
         }
         loaded.all.insert(name);
     }
+    loaded.versions = read_loaded_extension_versions(conn, &loaded.all);
     Ok(loaded)
+}
+
+/// Read `extension_version` for each pre-loaded extension in `loaded_names`
+/// before `enable_external_access` is turned off.
+fn read_loaded_extension_versions(
+    conn: &Connection,
+    loaded_names: &BTreeSet<String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut versions = std::collections::BTreeMap::new();
+    if loaded_names.is_empty() {
+        return versions;
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT lower(extension_name), coalesce(extension_version, '') \
+         FROM system.main.duckdb_extensions() \
+         WHERE loaded",
+    ) else {
+        return versions;
+    };
+    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    else {
+        return versions;
+    };
+    for (name, ver) in rows.flatten() {
+        if loaded_names.contains(&name) {
+            versions.insert(name, ver);
+        }
+    }
+    versions
+}
+
+/// Inline pre-read `extension_version` literals for arc's
+/// `duckdb_extensions()` version subquery (which otherwise scans the extension
+/// repository directory and fails under `enable_external_access = false`).
+pub(crate) fn inline_preloaded_extension_versions(
+    sql: &str,
+    loaded_versions: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut out = sql.to_string();
+    for (ext, version) in loaded_versions {
+        let needle = format!(
+            "(SELECT extension_version FROM duckdb_extensions() WHERE extension_name = '{ext}')"
+        );
+        if out.contains(&needle) {
+            let literal = format!("'{}'", version.replace('\'', "''"));
+            out = out.replace(&needle, &literal);
+        }
+    }
+    out
+}
+
+/// Prepare arc-generated model SQL for execution on a locked preview
+/// connection: strip `FROM query_farm` on pre-loaded Query.Farm extensions and
+/// inline pre-read `extension_version` literals.
+fn prepare_preview_model_sql(
+    model: &str,
+    loaded_query_farm: &BTreeSet<String>,
+    loaded_versions: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let stripped = crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm);
+    inline_preloaded_extension_versions(&stripped, loaded_versions)
 }
 
 /// Makes the step `name` as a table: `op` over `previous`, the table made just
@@ -1626,6 +1704,7 @@ pub(crate) fn make_step(
     name: &str,
     op: &PreviewOp,
     loaded_query_farm: &BTreeSet<String>,
+    loaded_versions: &std::collections::BTreeMap<String, String>,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<(), PreviewRefusal> {
     let create = match op {
@@ -1655,11 +1734,10 @@ pub(crate) fn make_step(
         }
         // arc's model names the table it makes and the tables it reads.
         PreviewOp::Model(model) => {
-            crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm)
-                .into_owned()
+            prepare_preview_model_sql(model, loaded_query_farm, loaded_versions)
         }
         PreviewOp::Ddl { model, inspect, .. } => {
-            let sql = crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm);
+            let sql = prepare_preview_model_sql(model, loaded_query_farm, loaded_versions);
             conn.execute_batch(&sql).map_err(refused)?;
             if let Some(target) = inspect {
                 made_its_table(conn, target).map_err(|e| match e {
@@ -1746,6 +1824,8 @@ pub struct WarmPreview {
     /// Subset of `loaded_extensions` loaded from `query_farm` (lowercased), so
     /// post-lock draft SQL can strip `FROM query_farm` on those statements.
     pub(crate) loaded_query_farm: BTreeSet<String>,
+    /// Versions of pre-loaded extensions captured before locking external access.
+    pub(crate) loaded_versions: std::collections::BTreeMap<String, String>,
     /// Multi-step Protocol database preview state, populated by
     /// `WarmPreview::open_from_protocol_db`.
     pub(crate) protocol: Option<crate::step_preview::ProtocolPreviewState>,
@@ -1877,7 +1957,15 @@ impl WarmPreview {
             let loaded =
                 load_and_shut(&conn, &input, &refused, || watch.refusal(PREVIEW_DEADLINE))?;
             for (name, op) in upstream {
-                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+                make_step(
+                    &conn,
+                    &previous,
+                    name,
+                    op,
+                    &loaded.query_farm,
+                    &loaded.versions,
+                    &refused,
+                )?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -1918,6 +2006,7 @@ impl WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            loaded_versions: loaded.versions,
             protocol: None,
         })
     }
@@ -2101,6 +2190,7 @@ impl WarmPreview {
                     name,
                     op,
                     &self.loaded_query_farm,
+                    &self.loaded_versions,
                     refused,
                 )?;
                 continue;
@@ -2118,6 +2208,7 @@ impl WarmPreview {
                     name,
                     op,
                     &self.loaded_query_farm,
+                    &self.loaded_versions,
                     refused,
                 )?;
                 self.extras.push(Extra {
@@ -2324,6 +2415,7 @@ impl WarmPreview {
             name,
             op,
             &self.loaded_query_farm,
+            &self.loaded_versions,
             refused,
         )?;
 
@@ -2377,9 +2469,10 @@ impl WarmPreview {
                 self.conn
                     .execute_batch("BEGIN TRANSACTION;")
                     .map_err(&refused)?;
-                let sql = crate::extensions::strip_preloaded_query_farm_from(
+                let sql = prepare_preview_model_sql(
                     model,
                     &self.loaded_query_farm,
+                    &self.loaded_versions,
                 );
                 self.conn.execute_batch(&sql).map_err(&refused)?;
                 match inspect {
@@ -3172,7 +3265,7 @@ pub fn preview_standalone_model_stoppable(
     lock_preview_connection(&conn, &refused)?;
     let page = match op {
         PreviewOp::Model(model) => {
-            let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            let sql = prepare_preview_model_sql(model, &loaded.query_farm, &loaded.versions);
             conn.execute_batch(&sql).map_err(&refused)?;
             made_its_table(&conn, name).map_err(|e| match e {
                 Some(e) => refused(e),
@@ -3181,7 +3274,7 @@ pub fn preview_standalone_model_stoppable(
             Some(warm_page_of(&conn, name, None, limit, &refused)?)
         }
         PreviewOp::Ddl { model, inspect, .. } => {
-            let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            let sql = prepare_preview_model_sql(model, &loaded.query_farm, &loaded.versions);
             conn.execute_batch(&sql).map_err(&refused)?;
             match inspect.as_deref() {
                 Some(target) => {
@@ -4634,5 +4727,21 @@ ORDER BY matched.filename, line_number;
             ),
             Err(PreviewRefusal::Engine(_))
         ));
+    }
+
+    #[test]
+    fn prepare_preview_model_sql_inlines_preloaded_extension_version_only() {
+        let mut versions = std::collections::BTreeMap::new();
+        versions.insert("stats_duck".to_string(), "v0.9.1".to_string());
+        let sql = "SELECT (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'stats_duck') AS v1, \
+                   (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'other') AS v2;";
+        let prepared = prepare_preview_model_sql(sql, &BTreeSet::new(), &versions);
+        assert!(prepared.contains("'v0.9.1' AS v1"), "{prepared}");
+        assert!(
+            prepared.contains(
+                "(SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'other') AS v2"
+            ),
+            "{prepared}"
+        );
     }
 }

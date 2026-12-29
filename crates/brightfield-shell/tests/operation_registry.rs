@@ -368,7 +368,13 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "fit-regression"
             | "classify-neighbours"
             | "resample-series"
-            | "tokenise-text" => Stage::Model,
+            | "tokenise-text"
+            | "train-linear-model"
+            | "apply-model"
+            | "cluster-rows"
+            | "test-means"
+            | "test-groups"
+            | "test-counts" => Stage::Model,
             "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
             | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Stage::Publish,
             _ => Stage::Shape,

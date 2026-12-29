@@ -21,9 +21,10 @@ use duckdb::Connection;
 
 use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
-    live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
-    quote, refusal, warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
-    PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
+    inline_preloaded_extension_versions, live_relations, load_preview_extensions,
+    lock_preview_connection, make_step, profile_of_table, quote, refusal, warm_page_of_in_tx,
+    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop, WarmPage,
+    Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
 };
 use crate::sql_ast::{
     is_code, is_ident_like, is_punct, is_word, lex_sql, matching_rparen, unquote_ident, SqlToken,
@@ -1887,7 +1888,15 @@ impl crate::WarmPreview {
                 recreate_views_post_lock(&conn, views_to_create, &watch)?;
             let mut previous = copied_tables.last().cloned().unwrap_or_default();
             for (name, op) in open.upstream {
-                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+                make_step(
+                    &conn,
+                    &previous,
+                    name,
+                    op,
+                    &loaded.query_farm,
+                    &loaded.versions,
+                    &refused,
+                )?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -1936,6 +1945,7 @@ impl crate::WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            loaded_versions: loaded.versions,
             protocol: Some(ProtocolPreviewState {
                 snapshot_revision: open.snapshot_revision,
                 later_in_place_tables: open.later_in_place_tables.clone(),
@@ -1989,7 +1999,10 @@ impl crate::WarmPreview {
         let mut substituted_prefix_sqls = Vec::with_capacity(prefix_statements.len());
         let mut validated_stmts: Vec<(ValidatedPrefixStmt, Option<String>)> = Vec::new();
         for stmt in prefix_statements {
-            let sub_sql = substitute_sql(&stmt.sql, &state.preloaded_files, &state.params);
+            let sub_sql = inline_preloaded_extension_versions(
+                &substitute_sql(&stmt.sql, &state.preloaded_files, &state.params),
+                &self.loaded_versions,
+            );
             let chunks = split_and_validate_prefix(&sub_sql, &self.loaded_extensions)?;
             refuse_sqlite_read(&sub_sql)?;
             let is_single = chunks.len() == 1;
@@ -1999,7 +2012,10 @@ impl crate::WarmPreview {
             }
             substituted_prefix_sqls.push(sub_sql);
         }
-        let substituted_query = substitute_sql(query_sql, &state.preloaded_files, &state.params);
+        let substituted_query = inline_preloaded_extension_versions(
+            &substitute_sql(query_sql, &state.preloaded_files, &state.params),
+            &self.loaded_versions,
+        );
         refuse_sqlite_read(&substituted_query)?;
         if crate::sql_gate::probe_statement_count(&substituted_query, "query") != Ok(1) {
             return Err(PreviewRefusal::Engine(
