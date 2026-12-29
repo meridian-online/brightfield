@@ -675,35 +675,29 @@ pub fn withheld(
         return None;
     };
 
-    let conn = manifest.connections.get(&grant.connection);
-    if let Some(conn) = conn {
-        let now = Address::of(conn);
-        if now != grant.address {
-            return Some(Withheld::AddressChanged {
-                saved: grant.address.clone(),
-                now,
-            });
-        }
-        let Some(saved_db) = databases.get(&grant.database) else {
-            return Some(Withheld::NoGrant);
-        };
-        let saved_addr = Address::of(&saved_db.connection);
-        if now != saved_addr {
-            return Some(Withheld::AddressChanged {
-                saved: saved_addr,
-                now,
-            });
-        }
-    } else if databases.get(&grant.database).is_none() {
+    let Some(conn) = manifest.connections.get(&grant.connection) else {
         return Some(Withheld::NoGrant);
+    };
+    let now = Address::of(conn);
+    if now != grant.address {
+        return Some(Withheld::AddressChanged {
+            saved: grant.address.clone(),
+            now,
+        });
+    }
+    let Some(saved_db) = databases.get(&grant.database) else {
+        return Some(Withheld::NoGrant);
+    };
+    let saved_addr = Address::of(&saved_db.connection);
+    if now != saved_addr {
+        return Some(Withheld::AddressChanged {
+            saved: saved_addr,
+            now,
+        });
     }
 
     let Some(entry) = entry else {
-        return if conn.is_none() {
-            Some(Withheld::NoGrant)
-        } else {
-            None
-        };
+        return Some(Withheld::NoGrant);
     };
 
     let mut granted_connection_reads_it = false;
@@ -725,11 +719,11 @@ pub fn withheld(
         }
     }
 
+    if !granted_connection_reads_it {
+        return Some(Withheld::NoGrant);
+    }
     if let Some(reader) = first_unallowed {
         return Some(Withheld::AlsoReadBy { reader });
-    }
-    if conn.is_none() || !granted_connection_reads_it {
-        return Some(Withheld::NoGrant);
     }
     None
 }

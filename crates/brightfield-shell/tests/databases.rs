@@ -2118,3 +2118,152 @@ fn editing_a_connection_field_clears_test_result_while_name_and_allow_writing_ke
         "editing a connection-affecting control must clear Test connection status"
     );
 }
+
+#[test]
+fn renamed_connection_withholds_as_no_grant_and_command_secret_cannot_bind_db_credential() {
+    // 1. Renaming `shop_db` to `other_db` (still reading `SHOP_DB_PASSWORD`) must return
+    // `Withheld::NoGrant`, NOT `Withheld::AlsoReadBy`.
+    let root = scratch_dir("rename-conn-and-db-cred-filter");
+    let proto = root.join("proto");
+    let (_store, vault, dbs, saved, _) =
+        saved_postgres_in_protocol(&root, &proto, "pw-rename-test");
+    let db_cred_id = saved.credential.clone().expect("saved db credential");
+
+    let yaml = std::fs::read_to_string(proto.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        proto.join("arcform.yaml"),
+        yaml.replace("  shop_db:", "  other_db:"),
+    )
+    .unwrap();
+    let renamed_manifest = Manifest::load(&proto).unwrap();
+    let binding = &vault.bindings_for_protocol(&proto).unwrap()["SHOP_DB_PASSWORD"];
+    assert_eq!(
+        withheld(binding, &renamed_manifest, "SHOP_DB_PASSWORD", &dbs),
+        Some(Withheld::NoGrant),
+        "renaming the granted connection must return NoGrant instead of AlsoReadBy"
+    );
+
+    // 2. A non-connection command step secret in Secrets for this run must NOT offer or allow
+    // binding a SavedDatabase-owned credential.
+    let cmd_proto = root.join("cmd_proto");
+    write_protocol(
+        &cmd_proto,
+        "name: cmd_only\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: leak\n    command: echo hi\n    secrets: [CMD_SECRET]\n",
+        &[],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&cmd_proto)
+        .expect("trust cmd_proto");
+
+    let ctx = egui::Context::default();
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .with_credentials_vault(vault)
+        .with_saved_databases(dbs);
+    app.open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            cmd_proto.clone(),
+        ));
+    let step_frame = |ctx: &egui::Context, app: &mut MeridianApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    for _ in 0..12 {
+        step_frame(&ctx, &mut app);
+    }
+
+    assert!(app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        step_frame(&ctx, &mut app);
+        if app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Group one-click bind refuses a database-owned credential set.
+    assert!(!app.bind_secrets_run_group("postgres", &db_cred_id));
+
+    // Even if a test directly selects the database-owned credential on a non-connection row,
+    // Continue & run must refuse and keep the sheet open.
+    {
+        let sheet = app.secrets_run_sheet_mut().expect("sheet open");
+        let row = sheet.row_mut("CMD_SECRET").expect("CMD_SECRET row");
+        row.mode = SupplyMode::Bind;
+        row.picked = Some(brightfield_shell::secrets_run_sheet::Picked {
+            entry_id: db_cred_id.clone(),
+            slot: Some("password".to_string()),
+            label: "Shop DB (password)".to_string(),
+        });
+    }
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(
+        app.secrets_run_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("Database passwords cannot be bound")),
+        "binding a database-owned credential to a non-connection secret must be refused"
+    );
+
+    // 3. When credentials.json failed to load, toggling Allow writing on a saved database still
+    // works while vault-dependent actions remain refused with DEGRADED_VAULT_REASON.
+    app.answer_secrets_for_run(&ctx, SecretsRunAction::Cancel);
+    let mut degraded_dbs = SavedDatabases::in_memory();
+    let sqlite_saved = degraded_dbs
+        .add(
+            "Local SQLite",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some("/tmp/local.sqlite".to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    let mut degraded_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .with_saved_databases(degraded_dbs)
+            .with_credentials_load_error(Some("corrupt credentials.json".to_string()));
+    degraded_app.open_credentials(&ctx);
+    degraded_app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::SetDatabaseAllowWriting {
+            id: sqlite_saved.id.clone(),
+            allow_writing: true,
+        },
+    );
+    assert!(
+        degraded_app
+            .saved_databases()
+            .get(&sqlite_saved.id)
+            .unwrap()
+            .allow_writing,
+        "SetDatabaseAllowWriting must remain available when only credentials.json failed to load"
+    );
+    degraded_app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::DeleteDatabase {
+            id: sqlite_saved.id.clone(),
+        },
+    );
+    assert!(
+        degraded_app
+            .saved_databases()
+            .get(&sqlite_saved.id)
+            .is_some(),
+        "DeleteDatabase must stay refused while credentials.json is degraded"
+    );
+}

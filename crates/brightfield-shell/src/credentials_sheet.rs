@@ -829,7 +829,14 @@ pub fn body_with_databases(
                 .as_ref()
                 .is_some_and(|p| !p.rows.is_empty() || p.manifest_error.is_some());
             if show_protocol {
-                draw_this_protocol_section(ui, sheet, vault, &mut action);
+                draw_this_protocol_section(
+                    ui,
+                    sheet,
+                    vault,
+                    databases,
+                    databases_load_error,
+                    &mut action,
+                );
                 ui.add_space(t.section_gap);
                 ui.separator();
                 ui.add_space(t.section_gap);
@@ -840,6 +847,7 @@ pub fn body_with_databases(
                 ui,
                 databases,
                 databases_load_error,
+                sheet.load_error.as_deref(),
                 open_protocol_dir,
                 &mut action,
             );
@@ -866,6 +874,8 @@ fn draw_this_protocol_section(
     ui: &mut egui::Ui,
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
+    databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
@@ -956,15 +966,19 @@ fn draw_this_protocol_section(
                                 sheet.binding_picker_for = Some(row.env_var.clone());
                             }
                         }
-                    } else if button(
-                        ui,
-                        Button::new("Add database\u{2026}")
+                    } else {
+                        let add_db_reason = databases_load_error
+                            .map(|_| "Saved databases could not be loaded.")
+                            .or_else(|| sheet.load_error.as_deref().map(|_| DEGRADED_VAULT_REASON));
+                        let mut add_db_btn = Button::new("Add database\u{2026}")
                             .weight(Weight::Quiet)
-                            .dense(),
-                    )
-                    .clicked
-                    {
-                        *action = Some(CredentialsAction::OpenAddDatabase);
+                            .dense();
+                        if let Some(reason) = add_db_reason {
+                            add_db_btn = add_db_btn.unavailable(reason);
+                        }
+                        if button(ui, add_db_btn).clicked && add_db_reason.is_none() {
+                            *action = Some(CredentialsAction::OpenAddDatabase);
+                        }
                     }
                 });
             });
@@ -972,7 +986,8 @@ fn draw_this_protocol_section(
             if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
                 ui.add_space(t.space[1]);
                 ui.indent("bind-chooser", |ui| {
-                    let candidates = bind_candidates_for_row(vault.entries(), row);
+                    let mut candidates = bind_candidates_for_row(vault.entries(), row);
+                    candidates.retain(|c| !databases.owns_credential(&c.entry_id));
                     if candidates.is_empty() {
                         ui.label(
                             egui::RichText::new("No saved credentials yet.")
@@ -1027,22 +1042,25 @@ fn draw_saved_databases_section(
     ui: &mut egui::Ui,
     databases: &crate::databases::SavedDatabases,
     databases_load_error: Option<&str>,
+    vault_load_error: Option<&str>,
     protocol_dir: Option<&Path>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
     let sem = semantic(ui.visuals().dark_mode);
     let secondary = chrome::colour(sem.text.secondary);
-    let degraded = databases_load_error.is_some();
+    let add_db_reason = databases_load_error
+        .map(|_| "Saved databases could not be loaded.")
+        .or_else(|| vault_load_error.map(|_| DEGRADED_VAULT_REASON));
 
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Saved databases").strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut add_btn = Button::new("Add database\u{2026}").dense();
-            if degraded {
-                add_btn = add_btn.unavailable("Saved databases could not be loaded.");
+            if let Some(reason) = add_db_reason {
+                add_btn = add_btn.unavailable(reason);
             }
-            if button(ui, add_btn).clicked && !degraded {
+            if button(ui, add_btn).clicked && add_db_reason.is_none() {
                 *action = Some(CredentialsAction::OpenAddDatabase);
             }
         });
@@ -1068,6 +1086,7 @@ fn draw_saved_databases_section(
         return;
     }
 
+    let vault_degraded = vault_load_error.is_some();
     for db in databases.entries() {
         ui.push_id(("saved-db", &db.id), |ui| {
             ui.horizontal(|ui| {
@@ -1081,14 +1100,24 @@ fn draw_saved_databases_section(
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = t.control_gap;
-                    if button(ui, Button::new("Delete").weight(Weight::Quiet).dense()).clicked {
+                    let mut delete_btn = Button::new("Delete").weight(Weight::Quiet).dense();
+                    let mut edit_btn = Button::new("Edit").weight(Weight::Quiet).dense();
+                    if vault_degraded {
+                        delete_btn = delete_btn.unavailable(DEGRADED_VAULT_REASON);
+                        edit_btn = edit_btn.unavailable(DEGRADED_VAULT_REASON);
+                    }
+                    if button(ui, delete_btn).clicked && !vault_degraded {
                         *action = Some(CredentialsAction::DeleteDatabase { id: db.id.clone() });
                     }
-                    if button(ui, Button::new("Edit").weight(Weight::Quiet).dense()).clicked {
+                    if button(ui, edit_btn).clicked && !vault_degraded {
                         *action = Some(CredentialsAction::EditDatabase { id: db.id.clone() });
                     }
                     if let Some(dir) = protocol_dir {
-                        if button(ui, Button::new("Use in this Protocol").dense()).clicked {
+                        let mut use_btn = Button::new("Use in this Protocol").dense();
+                        if vault_degraded {
+                            use_btn = use_btn.unavailable(DEGRADED_VAULT_REASON);
+                        }
+                        if button(ui, use_btn).clicked && !vault_degraded {
                             *action = Some(CredentialsAction::UseDatabaseInProtocol {
                                 id: db.id.clone(),
                                 protocol_dir: dir.to_path_buf(),

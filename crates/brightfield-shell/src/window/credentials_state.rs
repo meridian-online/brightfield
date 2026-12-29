@@ -5,7 +5,9 @@
 //! environment variable presence, and declared `.env` key names) and never calls
 //! [`crate::secrets::SecretStore::get`] until the user explicitly clicks Reveal on a field while
 //! editing (`credentials_sheet_manages_single_and_grouped_entries_and_explicit_bindings`).
-//! Mutating credentials or Protocol bindings never modifies any open Protocol's `arcform.yaml`.
+//! Mutating credentials or Protocol bindings leaves open `arcform.yaml` files untouched;
+//! [`CredentialsAction::UseDatabaseInProtocol`] splices the chosen saved database's `connections:`
+//! entry into the open Protocol's `arcform.yaml`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -416,8 +418,24 @@ impl MeridianApp {
     }
 
     /// Execute one [`CredentialsAction`] raised by the Credentials sheet against
-    /// [`Self::credentials_vault`], leaving open `arcform.yaml` files untouched.
+    /// [`Self::credentials_vault`] or [`Self::saved_databases`]. Credential and binding mutations
+    /// leave open `arcform.yaml` files untouched; [`CredentialsAction::UseDatabaseInProtocol`]
+    /// splices the chosen saved database's `connections:` entry into `arcform.yaml`.
     pub fn perform_credentials_action(&mut self, ctx: &egui::Context, action: CredentialsAction) {
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.error = None;
+        }
+        // Toggling Allow writing touches only `databases.json` and stays available even when
+        // `credentials.json` could not be loaded (matching `draw_saved_databases_section`).
+        if let CredentialsAction::SetDatabaseAllowWriting { id, allow_writing } = action {
+            if let Some(err) = self.saved_databases_load_error.clone() {
+                self.set_credentials_error(err);
+            } else if let Err(err) = self.saved_databases.set_allow_writing(&id, allow_writing) {
+                self.set_credentials_error(err);
+            }
+            ctx.request_repaint();
+            return;
+        }
         if let Some(load_err) = self.credentials_load_error.clone() {
             if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
                 sheet.load_error = Some(load_err);
@@ -425,9 +443,6 @@ impl MeridianApp {
             }
             ctx.request_repaint();
             return;
-        }
-        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
-            sheet.error = None;
         }
         match action {
             CredentialsAction::AddSingle {
@@ -624,10 +639,18 @@ impl MeridianApp {
                 }
             }
             CredentialsAction::OpenAddDatabase => {
-                self.open_add_database(ctx);
+                if let Some(err) = self.saved_databases_load_error.clone() {
+                    self.set_credentials_error(err);
+                } else {
+                    self.open_add_database(ctx);
+                }
             }
             CredentialsAction::EditDatabase { id } => {
-                self.open_edit_database(ctx, &id);
+                if let Some(err) = self.saved_databases_load_error.clone() {
+                    self.set_credentials_error(err);
+                } else {
+                    self.open_edit_database(ctx, &id);
+                }
             }
             CredentialsAction::DeleteDatabase { id } => {
                 if let Some(err) = self.saved_databases_load_error.clone() {
@@ -658,14 +681,7 @@ impl MeridianApp {
                     }
                 }
             }
-            CredentialsAction::SetDatabaseAllowWriting { id, allow_writing } => {
-                if let Some(err) = self.saved_databases_load_error.clone() {
-                    self.set_credentials_error(err);
-                } else if let Err(err) = self.saved_databases.set_allow_writing(&id, allow_writing)
-                {
-                    self.set_credentials_error(err);
-                }
-            }
+            CredentialsAction::SetDatabaseAllowWriting { .. } => unreachable!(),
             CredentialsAction::UseDatabaseInProtocol { id, protocol_dir } => {
                 if let Some(err) = self.saved_databases_load_error.clone() {
                     self.set_credentials_error(err);

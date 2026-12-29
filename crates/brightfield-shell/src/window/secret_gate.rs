@@ -426,6 +426,13 @@ impl MeridianApp {
                         .picked
                         .as_ref()
                         .ok_or("a secret has no saved credential")?;
+                    if self.saved_databases.owns_credential(&picked.entry_id) {
+                        return Err(
+                            "Database passwords cannot be bound to a non-database secret. Choose \
+                             another saved credential or enter a value for this run."
+                                .to_string(),
+                        );
+                    }
                     self.credentials_vault
                         .bind_protocol_var(dir, &row.env_var, &picked.entry_id, picked.slot.clone())
                         .map_err(|e| e.to_string())?;
@@ -611,8 +618,11 @@ impl MeridianApp {
     /// as the set's one-click button does: a test hook. Answers whether a group took it.
     pub fn bind_secrets_run_group(&mut self, hint: &str, entry_id: &str) -> bool {
         let vault = &self.credentials_vault;
+        let databases = &self.saved_databases;
         match self.overlay.as_mut() {
-            Some(Overlay::SecretsForRun(sheet)) => sheet.bind_group_to(vault, hint, entry_id),
+            Some(Overlay::SecretsForRun(sheet)) => {
+                sheet.bind_group_to_with_databases(vault, databases, hint, entry_id)
+            }
             _ => false,
         }
     }

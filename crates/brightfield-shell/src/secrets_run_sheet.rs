@@ -338,9 +338,10 @@ impl SecretsRunSheet {
 }
 
 /// The saved credential sets that can bind every row of `group` at once: a set of the group's
-/// kind holding a slot for each row.
+/// kind holding a slot for each row, excluding credentials owned by a saved database.
 fn group_candidates<'a>(
     vault: &'a CredentialsVault,
+    databases: &SavedDatabases,
     group: &SecretGroup,
 ) -> Vec<(&'a str, &'a str, GroupTemplate)> {
     let Some(hint) = group.hint.as_deref() else {
@@ -349,6 +350,7 @@ fn group_candidates<'a>(
     vault
         .entries()
         .iter()
+        .filter(|entry| !databases.owns_credential(&entry.id))
         .filter_map(|entry| match &entry.kind {
             CredentialKind::Group { template, slots }
                 if *template != GroupTemplate::Custom
@@ -382,6 +384,17 @@ impl SecretsRunSheet {
     /// Bind the rows of the group sharing `hint` to the saved set `entry_id`, as its one-click
     /// button does. Answers whether a group took it.
     pub fn bind_group_to(&mut self, vault: &CredentialsVault, hint: &str, entry_id: &str) -> bool {
+        self.bind_group_to_with_databases(vault, &SavedDatabases::in_memory(), hint, entry_id)
+    }
+
+    /// Like [`Self::bind_group_to`], also excluding credentials owned by a saved database.
+    pub fn bind_group_to_with_databases(
+        &mut self,
+        vault: &CredentialsVault,
+        databases: &SavedDatabases,
+        hint: &str,
+        entry_id: &str,
+    ) -> bool {
         let Some(group) = self
             .groups
             .iter_mut()
@@ -392,7 +405,7 @@ impl SecretsRunSheet {
         if group.rows.iter().any(|r| r.connection_name.is_some()) {
             return false;
         }
-        let Some((id, label, _)) = group_candidates(vault, group)
+        let Some((id, label, _)) = group_candidates(vault, databases, group)
             .into_iter()
             .find(|(id, _, _)| *id == entry_id)
         else {
@@ -449,7 +462,7 @@ pub fn body_with_databases(
                     let is_connection_group =
                         group.rows.iter().any(|r| r.connection_name.is_some());
                     if group.hint.is_some() && !is_connection_group {
-                        let sets = group_candidates(vault, group);
+                        let sets = group_candidates(vault, databases, group);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 egui::RichText::new(format!(
@@ -637,7 +650,8 @@ fn row_ui(
             }
         }
         Mode::Bind => {
-            let candidates = bind_candidates_for_row(vault.entries(), &row.as_protocol_row());
+            let mut candidates = bind_candidates_for_row(vault.entries(), &row.as_protocol_row());
+            candidates.retain(|c| !databases.owns_credential(&c.entry_id));
             if candidates.is_empty() {
                 ui.label(
                     egui::RichText::new(
