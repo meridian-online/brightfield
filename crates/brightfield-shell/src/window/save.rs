@@ -1499,9 +1499,13 @@ impl MeridianApp {
 
 /// Pin any `PackPolicy::Pinned` packs required by `op_ref` under top-level
 /// `packs:` in `dir/arcform.yaml` when not already pinned, reading the latest
-/// revision and digest from the pinned `arc` binary (`arc assets inspect`) and
-/// writing through [`crate::manifest_edit::write`] so the pre-pin manifest is
-/// kept in the Protocol's history.
+/// revision and digest from the pinned `arc` binary (`arc assets inspect`).
+///
+/// Checkpoints the pre-pin manifest in `history` (when provided) before
+/// writing the pin without adding a separate Save entry, so a successful
+/// `record_operator` keeps the pre-pin manifest reachable via Step back while
+/// a refused `record_operator` that restores `arcform.yaml` leaves no phantom
+/// pinned version in history.
 ///
 /// Returns the original `arcform.yaml` bytes when it wrote one or more pins so
 /// the caller can restore the manifest verbatim if `record_operator` refuses
@@ -1543,6 +1547,15 @@ fn ensure_operator_pack_pins(
             sha256: rev.pack_sha256.clone(),
         });
     }
-    crate::manifest_edit::write(dir, &edits, history)?;
+    let _hold = crate::run::hold_for(dir);
+    if let Some(store) = history {
+        let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(store, dir);
+        let local = store.open().map_err(|e| e.to_string())?;
+        local
+            .record_checkpoint(dir, &before)
+            .map_err(|e| e.to_string())?;
+        snap.finish();
+    }
+    arc::spec::edit_spec(dir, &edits).map_err(|e| e.to_string())?;
     Ok(Some(before))
 }

@@ -509,13 +509,15 @@ fn image_vectors_rollback_pack_pin_when_record_is_refused() {
     win.settle();
     assert!(win.app.making_operator().is_none(), "Enter keeps the step");
 
-    // Append a colliding step of the same name directly to `arcform.yaml` (still
-    // with no `packs:` entry) so `arc operator record` refuses the duplicate step
-    // *after* `ensure_operator_pack_pins` has written the `clip-vit-b32` pin.
+    // Append a colliding step of the same name directly to `arcform.yaml` (in
+    // the exact multi-line shape `arc sql record` writes, which `save_to`
+    // accepts as a generated/SQL step so Save proceeds into `record_pending`
+    // -> `ensure_operator_pack_pins` -> `record_operator`, where arc refuses
+    // the duplicate step name *after* the `clip-vit-b32` pin is written).
     std::fs::create_dir_all(folder.join("models")).expect("models dir");
     std::fs::write(
         folder.join("models/02_collide.sql"),
-        format!("CREATE OR REPLACE TABLE \"{step_name}\" AS SELECT 1 AS x;\n"),
+        format!("CREATE OR REPLACE TABLE \"{step_name}\" AS\nSELECT 1 AS x\n"),
     )
     .expect("write colliding sql");
     let base_manifest = std::fs::read_to_string(&manifest_path).expect("read initial manifest");
@@ -530,14 +532,45 @@ fn image_vectors_rollback_pack_pin_when_record_is_refused() {
 
     // Trigger Save: `ensure_operator_pack_pins` pins `clip-vit-b32`, then
     // `arc operator record` refuses the duplicate step name, so Save must
-    // restore `arcform.yaml` verbatim and leave the kept step pending.
+    // restore `arcform.yaml` verbatim, leave no phantom `packs:` entry in
+    // history, surface arc's duplicate-step refusal, and leave the kept step
+    // pending.
     win.run(vec![press(egui::Key::S, egui::Modifiers::COMMAND)]);
     win.settle();
 
+    assert!(
+        !win.saw("not overwriting it"),
+        "Save must have passed save_to and reached record_operator"
+    );
+    assert!(
+        win.saw("duplicate") || win.saw("already") || win.saw(&step_name),
+        "refusal banner must report arc's duplicate-step refusal from record_operator"
+    );
     let after = std::fs::read_to_string(&manifest_path).expect("read manifest after refused save");
     assert_eq!(
         after, colliding,
         "refused Save must restore arcform.yaml verbatim with no leftover packs: pin"
+    );
+    let history = brightfield_protocol::HistoryStore::At(root.join("history"))
+        .open()
+        .expect("history store opens");
+    let entries = history.entries(&folder).expect("history lists");
+    let newest = entries
+        .last()
+        .and_then(|e| history.read(&folder, &e.id).ok())
+        .expect("newest history entry reads");
+    assert_eq!(
+        newest, colliding,
+        "newest history entry after rollback must match arcform.yaml on disk (no phantom packs: pin)"
+    );
+    assert!(
+        entries.iter().all(|e| {
+            history
+                .read(&folder, &e.id)
+                .ok()
+                .is_none_or(|text| !text.contains("packs:"))
+        }),
+        "no history entry may hold a phantom packs: pin from a refused Save"
     );
     assert!(
         win.app

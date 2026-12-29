@@ -23,6 +23,10 @@ pub const INTO_FIELD: &str = "classify-text-into";
 /// The id of the form's `score_column` text field.
 pub const SCORE_COLUMN_FIELD: &str = "classify-text-score-column";
 
+/// Fixed columns produced by every `train-text-classifier` step.
+pub(crate) const CLASSIFIER_MODEL_COLUMNS: [&str; 4] =
+    ["label", "examples", "centroid", "model_id"];
+
 const MODES: [(&str, &str); 2] = [("categories", "Category names"), ("model", "Trained model")];
 
 /// Current optional `model` table read by `draft`, if any.
@@ -315,15 +319,53 @@ mod tests {
 
     #[test]
     fn classifier_model_tables_rank_ahead_of_other_tables() {
-        assert!(looks_like_classifier_model(&[
-            "label".to_string(),
-            "examples".to_string(),
-            "centroid".to_string(),
-            "model_id".to_string(),
-        ]));
-        assert!(!looks_like_classifier_model(&[
-            "id".to_string(),
-            "body".to_string(),
-        ]));
+        let mut draft = Draft::empty("classify-text");
+        draft.on = Some("articles".to_string());
+        let d = desc();
+        let q = |s: &str| s.to_string();
+        let cols = vec!["id".to_string(), "body".to_string()];
+        let begin = Begin {
+            start: Start::Cell,
+            table: Some("articles"),
+            column: Some("body"),
+            columns: &cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        };
+        let other_tables = vec![
+            (
+                "articles_embedded_body".to_string(),
+                vec![
+                    "id".to_string(),
+                    "body".to_string(),
+                    "embedding".to_string(),
+                ],
+            ),
+            (
+                "articles_classifier_topic".to_string(),
+                CLASSIFIER_MODEL_COLUMNS
+                    .iter()
+                    .map(|c| (*c).to_string())
+                    .collect(),
+            ),
+        ];
+        let cx = FormCx {
+            begin: &begin,
+            answer: None,
+            other_tables: &other_tables,
+            protocol_dir: None,
+            mode: crate::design::Mode::Light,
+        };
+        assert_eq!(
+            candidate_models(&draft, &cx),
+            vec![
+                "articles_classifier_topic".to_string(),
+                "articles_embedded_body".to_string(),
+            ]
+        );
     }
 }

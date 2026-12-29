@@ -388,3 +388,45 @@ fn classify_text_reopens_in_category_mode_after_cancelling_model_mode() {
         "a fresh Classify text form must open in Category names mode"
     );
 }
+
+#[test]
+fn classify_text_ranks_classifier_step_ahead_of_earlier_non_model_step() {
+    let mut win = articles();
+
+    // First keep and save a non-model step (`articles_embedded_body`) ahead of
+    // the classifier step so the classifier is not the first other table.
+    win.cursor_on("body");
+    until_making(&mut win, |win| win.palette("Turn text into vectors"));
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+
+    // Return to `articles` and keep a `train-text-classifier` step after it.
+    win.show_grid_of("articles");
+    win.settle();
+    win.cursor_on("body");
+    until_making(&mut win, |win| win.palette("Train a text classifier"));
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    win.save().expect("save both steps");
+
+    // Reopen on `articles`, start Classify text, and click Trained model: it
+    // must rank and preselect `articles_classifier_topic` ahead of
+    // `articles_embedded_body` and preview cleanly.
+    let mut reopened = win.reopen().with_height(1200.0);
+    reopened.show_grid_of("articles");
+    reopened.settle();
+    reopened.cursor_on("body");
+    until_making(&mut reopened, |win| win.palette("Classify text"));
+    reopened.settle_reads();
+
+    reopened.click_text("Trained model");
+    reopened.settle_reads();
+    let draft = reopened.making().expect("classify-text model draft");
+    assert_eq!(
+        draft.reads,
+        vec![("model".to_string(), "articles_classifier_topic".to_string())],
+        "classifier step must rank ahead of earlier non-model steps"
+    );
+    assert!(!reopened.grid_faded(), "{:?}", reopened.said());
+    assert_eq!(reopened.grid_cell(0, "category").as_deref(), Some("sport"));
+}
