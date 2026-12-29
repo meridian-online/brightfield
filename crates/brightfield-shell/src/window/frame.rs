@@ -2443,7 +2443,6 @@ impl MeridianApp {
                                     catalogue: catalogue.as_deref(),
                                     state: &mut explorer_state,
                                     rebins: &explorer_rebins,
-                                    mini_map: None,
                                     mode,
                                     takes_keys: explorer_takes_keys,
                                     reference_joins: show_held_ref_joins.then_some(&held_ref_joins),

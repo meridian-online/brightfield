@@ -293,7 +293,11 @@ fn a_click_on_the_type_and_on_the_missing_count_start_theirs() {
     assert_eq!(making.column.as_deref(), Some("house_age"));
     win.key(egui::Key::Escape);
 
-    // A column with no missing value says what the fill needs.
+    // A column with no missing value omits the amber dot in the compact band;
+    // closing the right rail shows the full band's validity row, whose click
+    // still says what the fill needs.
+    win.app.open_queue().ask_verb("toggle-inspector-rail");
+    win.settle();
     win.header("city", HeaderPart::Missing, Gesture::Click);
     assert!(win.app.making().is_none());
     assert_eq!(

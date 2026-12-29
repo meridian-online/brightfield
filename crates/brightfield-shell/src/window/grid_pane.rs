@@ -55,8 +55,9 @@ pub(super) fn grid_rows_note(
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
 /// split, and its content rect, with the right end of what the header drew at
-/// its leading end, whether it drew a size note, and its right-aligned
-/// activity switcher rect.
+/// its leading end, whether `grid_rows_note` should attach directly after a
+/// trailing `size_note` with `", "` (false when a `state_note` follows the
+/// size note), and its right-aligned activity switcher rect.
 pub(super) fn grid_pane_body(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -70,17 +71,17 @@ pub(super) fn grid_pane_body(
         return (
             body,
             drawn.leading_end(),
-            drawn.size_note.is_some(),
+            drawn.size_note.is_some() && drawn.state_note.is_none(),
             drawn.switcher,
         );
     };
     let subject = head.apply(subject);
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
     let right = drawn.leading_end();
-    let has_size_note = drawn.size_note.is_some();
+    let attach_to_size = drawn.size_note.is_some() && drawn.state_note.is_none();
     let switcher = drawn.switcher;
     head.keep(drawn, requests);
-    (body, right, has_size_note, switcher)
+    (body, right, attach_to_size, switcher)
 }
 
 /// Record of the clickable failed-rows quarantine badge (or back link)
@@ -359,9 +360,9 @@ impl NewChartHeaderControl {
     }
 }
 
-/// The buttons a canvas pane header carries after its switcher: `New chart`
-/// first, since it is there whenever it can act and so keeps its place, then
-/// `Step back`, which comes and goes with the exploratory moves.
+/// The buttons a canvas pane header carries right-aligned left of its
+/// switcher: `New chart` closest to the switcher, then `Step back` left of it
+/// when exploratory moves can be peeled off.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct HeaderButtons {
     /// The `New chart` button, when `new-chart` can act.
@@ -449,9 +450,9 @@ pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f3
         .sum()
 }
 
-/// The width a grid's `N of M columns` note takes at the trailing end of its
-/// header band, its margins included, or `0.0` when every column is on
-/// screen and no note is drawn.
+/// The width a grid's `N of M columns` note takes beside its row count, its
+/// margins included, or `0.0` when every column is on screen and no note is
+/// drawn.
 pub(super) fn rows_note_reserve(ui: &egui::Ui, charts: &ChartView) -> f32 {
     charts
         .doc
@@ -467,34 +468,67 @@ pub(super) fn rows_note_reserve(ui: &egui::Ui, charts: &ChartView) -> f32 {
         })
 }
 
+/// Separate width reserves kept ahead of `New chart` when the pane header
+/// narrows: the failed-rows quarantine badge keeps priority over `New chart`
+/// even when the off-screen column note alone would not also fit.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HeaderReserves {
+    pub(super) rows_note: f32,
+    pub(super) quarantine: f32,
+}
+
+impl HeaderReserves {
+    pub(super) const NONE: Self = Self {
+        rows_note: 0.0,
+        quarantine: 0.0,
+    };
+
+    pub(super) const fn rows_note(rows_note: f32) -> Self {
+        Self {
+            rows_note,
+            quarantine: 0.0,
+        }
+    }
+}
+
 /// Draw the pane header's buttons right-aligned at the trailing end of `room`,
 /// immediately left of the `[Grid | Chart]` switcher: `New chart` closest to
 /// the switcher and `Step back` left of it, queueing the verb of any clicked
 /// button. Returns the remaining room to their left and what was drawn.
 ///
-/// New chart is always one key away, so it gives way to the rest of the
-/// header: it leaves `Step back` and `keep` (the grid's `N of M columns` note)
-/// their room, and is omitted when it does not fit.
+/// New chart is always one key away, so it gives way first when the header
+/// narrows: it leaves the failed-rows quarantine badge, `Step back`, and the
+/// grid's `N of M columns` note their room, and is omitted when it does not
+/// fit.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,
     buttons: &HeaderButtons,
-    (mode, keep): (Mode, f32),
+    (mode, reserves): (Mode, HeaderReserves),
     requests: &mut Vec<Request>,
 ) -> (egui::Rect, HeaderButtonsDrawn) {
     let mut drawn = HeaderButtonsDrawn::default();
-    let note = if keep > room.width() { 0.0 } else { keep };
+    let badge = if reserves.quarantine <= room.width() {
+        reserves.quarantine
+    } else {
+        0.0
+    };
+    let note = if badge + reserves.rows_note <= room.width() {
+        reserves.rows_note
+    } else {
+        0.0
+    };
     let step_back_w = buttons.step_back.as_ref().map_or(0.0, |control| {
         pill_width(ui, &control.pill()) + spacing::SPACE_3
     });
 
     // Draw New chart first, anchored right beside the switcher, when room
-    // remains after the column note and Step back.
+    // remains after the quarantine badge, column note, and Step back.
     if let Some(new_chart) = &buttons.new_chart {
         let pill = new_chart.pill();
         let avail = egui::Rect::from_min_max(
             egui::pos2(
-                (room.min.x + note + step_back_w).min(room.max.x),
+                (room.min.x + badge + note + step_back_w).min(room.max.x),
                 room.top(),
             ),
             room.max,
@@ -511,18 +545,28 @@ pub(super) fn draw_header_buttons(
         drawn.new_chart = record;
     }
 
-    // Draw Step back to the left of New chart (or right beside the switcher).
+    // Draw Step back to the left of New chart (or right beside the switcher),
+    // keeping room for the quarantine badge first and the column note second.
     if let Some(step_back) = &buttons.step_back {
         let pill = step_back.pill();
         let avail = egui::Rect::from_min_max(
-            egui::pos2((room.min.x + note).min(room.max.x), room.top()),
+            egui::pos2((room.min.x + badge + note).min(room.max.x), room.top()),
             room.max,
         );
         let (rest, record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
         let (rest, record, clicked) = if record.is_some() {
             (rest, record, clicked)
         } else {
-            draw_header_pill_right(ui, room, &pill, mode)
+            let badge_only = egui::Rect::from_min_max(
+                egui::pos2((room.min.x + badge).min(room.max.x), room.top()),
+                room.max,
+            );
+            let (r, rec, clk) = draw_header_pill_right(ui, badge_only, &pill, mode);
+            if rec.is_some() {
+                (r, rec, clk)
+            } else {
+                draw_header_pill_right(ui, room, &pill, mode)
+            }
         };
         if record.is_some() {
             room.max.x = rest.max.x;
@@ -663,9 +707,9 @@ pub(super) struct GridContent<'a> {
 /// see where it is drawing.
 ///
 /// **And what it shares with the grid pane** is the `N of M columns` note
-/// at the trailing end of its own header band, through the same
-/// [`band_note`]. The premise for leaving it out was that a grid with the
-/// whole canvas usually fits the table; the full density's 128-point floor
+/// beside the row count in its header band, painted through
+/// [`leading_band_note`]. The premise for leaving it out was that a grid with
+/// the whole canvas usually fits the table; the full density's 128-point floor
 /// puts nine columns at 1152 points before the scrollbar, which a 1440-point
 /// window does not clear once the rails and the pane inset are taken out.
 /// Where the columns do fit, the note is not reached:
@@ -745,8 +789,11 @@ pub(super) fn draw_canvas_grid_pane(
     }
     let header = pane_header_of(rect, body);
     let room = grid_trailing_room(header, header_drawn_right, switcher);
-    let keep = rows_note_reserve(ui, charts) + quarantine_header_width(ui, quarantine);
-    let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, (mode, keep), requests);
+    let reserves = HeaderReserves {
+        rows_note: rows_note_reserve(ui, charts),
+        quarantine: quarantine_header_width(ui, quarantine),
+    };
+    let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, (mode, reserves), requests);
     let (room, quarantine_badge, quarantine_clicked) =
         draw_quarantine_header_control_right(ui, room, quarantine, mode);
     let rows_note = grid_rows_note(ui, charts, room, has_size_note, mode);
@@ -1074,8 +1121,8 @@ pub fn unheld_grid_headline(label: &str) -> String {
 ///
 /// A plain noun, where the pane beside it names its columns: what the hero is
 /// of changes with the file, while this pane is the file's grid whatever the
-/// file is. The number that does move here — how much of the table is across — is
-/// [`band_note`]'s, at the other end of the same band.
+/// file is. The off-screen column count is painted beside the row count via
+/// [`leading_band_note`].
 const GRID_PANE_TITLE: &str = "Grid";
 
 /// **What the grid pane is titled this frame**: [`GRID_PANE_TITLE`], or, while
@@ -1089,8 +1136,6 @@ pub(super) fn grid_pane_title(doc: &ChartDoc) -> String {
     }
 }
 
-/// Whether [`band_note`] would draw `text` inside `band`, a `SPACE_4` in from
-/// each end.
 /// Paint a quiet note at the **leading end of `band`** (immediately after the
 /// pane's title or row count): secondary ink, omitted rather than colliding
 /// when `band` is too narrow.
@@ -1438,13 +1483,20 @@ mod tests {
                     .pill(),
             );
             assert!(q_w > 0.0 && b_w > 0.0);
-            // Wide enough for either one alone, too narrow for both.
+            // Wide enough for either one alone, too narrow for both — even when
+            // an off-screen column note pushes the combined reserve past room.
             let narrow_w = q_w.max(b_w) + 8.0;
             assert!(narrow_w < q_w + b_w);
+            let rows_note_w = 120.0;
+            assert!(q_w + rows_note_w > narrow_w);
             let room = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(narrow_w, 36.0));
             let mut requests = Vec::new();
+            let reserves = HeaderReserves {
+                rows_note: rows_note_w,
+                quarantine: q_w,
+            };
             let (rest, btns) =
-                draw_header_buttons(ui, room, &buttons, (Mode::Light, q_w), &mut requests);
+                draw_header_buttons(ui, room, &buttons, (Mode::Light, reserves), &mut requests);
             let (_, badge, _) =
                 draw_quarantine_header_control_right(ui, rest, Some(&quarantine), Mode::Light);
             drawn_buttons = btns;

@@ -51,9 +51,6 @@ pub const OPEN_MAP_LABEL: &str = "Open map";
 /// on the canvas.
 pub const OPEN_CHART_LABEL: &str = "Open chart";
 
-/// Legacy alias retained for callers naming the expand control.
-pub const EXPAND_LABEL: &str = OPEN_MAP_LABEL;
-
 /// Horizontal inset matching the Column Explorer below the card.
 const INSET_X: f32 = spacing::PANEL_PADDING;
 

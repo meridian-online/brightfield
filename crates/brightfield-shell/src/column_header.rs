@@ -977,18 +977,13 @@ pub fn header_tooltip(facts: &ColumnFacts) -> String {
 ///
 /// The header's own claim on the column's width: the glyph and the name on one
 /// row (plus the amber missing-value dot at the compact density when missing or
-/// invalid values are present), and at the full density the leaf, storage type,
-/// and distinct count.
+/// invalid values are present), and at the full density the leaf and storage
+/// type.
 ///
 /// **A row that can be wider than the name has to be in this sum**, or the
-/// column is sized for a header it does not have —
-/// `the_width_a_column_claims_covers_its_distinct_row` is what holds that for
-/// the row it was missing. The distinct row was not in it:
-/// `1,234,567 distinct` lays out at 97 points against the 80 of content a
-/// column at the compact floor has, so a seven-figure count ran into the
-/// column beside it. It is the row here with no way to give way — the
-/// two-ended rows elide through [`text_ink::row_ends`] when the column is
-/// narrow, and a lone left-aligned label just keeps going.
+/// column is sized for a header it does not have. The two-ended rows elide
+/// through [`text_ink::row_ends`] when the column is narrow, while a lone
+/// left-aligned label runs past the cell edge if unmeasured.
 #[must_use]
 pub fn band_content_width(
     painter: &egui::Painter,
