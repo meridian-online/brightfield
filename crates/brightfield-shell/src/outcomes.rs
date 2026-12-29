@@ -261,8 +261,8 @@ impl Outcome {
         }
     }
 
-    /// Plain-English note naming the step this outcome adds, or `None` when it
-    /// only edits the chart.
+    /// Plain-English note naming the step this outcome adds, or `None` when
+    /// the outcome makes chart edits without adding a step.
     #[must_use]
     pub fn step_note(&self) -> Option<&str> {
         match self.change() {

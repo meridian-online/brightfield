@@ -3950,8 +3950,8 @@ pub fn write_patch_parquet(
 /// `as_name` (used for a generated dashboard whose spec reads `opened` while
 /// the Protocol table is named after the data file).
 ///
-/// Every source in `spec.data` is materialised into memory before locking
-/// external access to `output_parquet`'s parent directory alone, so `model_sql`
+/// Sources in `spec.data` are materialised into memory before locking
+/// external access to `output_parquet`'s parent directory, so `model_sql`
 /// cannot reach outside that temp folder and multi-pass models (such as top-N
 /// subqueries) scan memory rather than re-reading files.
 ///
