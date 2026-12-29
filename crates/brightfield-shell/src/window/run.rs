@@ -1063,16 +1063,43 @@ impl MeridianApp {
                     let run_succeeded = finished.succeeded && finished.record.is_some();
                     self.land_run(ctx, pending, finished);
                     if run_succeeded {
+                        let mut pruned_steps = Vec::new();
                         self.recorded_step_parquets.retain(|e| {
-                            e.dir != run_dir
-                                || !self.table_sessions.has_run_table(
+                            if e.dir == run_dir
+                                && self.table_sessions.has_run_table(
                                     &run_dir,
                                     &e.step_name,
                                     false,
                                     false,
                                     None,
                                 )
+                            {
+                                pruned_steps.push(e.step_name.clone());
+                                false
+                            } else {
+                                true
+                            }
                         });
+                        // Refresh an unedited open saved chart whose rows came
+                        // from a freshly materialised step so it reads the
+                        // run's database rows and drops its temporary snapshot
+                        // handle. An edited chart keeps its edits on screen and
+                        // keeps its `kept_step_dirs` handle alive.
+                        if !pruned_steps.is_empty()
+                            && !self.charts.doc.has_unsaved_edit()
+                            && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
+                                d.rows.iter().any(|(name, _)| {
+                                    pruned_steps.iter().any(|p| p.eq_ignore_ascii_case(name))
+                                })
+                            })
+                        {
+                            if let (Some(chart), Some(table)) = (
+                                self.protocol.doc.model.held_chart().cloned(),
+                                self.protocol.doc.model.table().cloned(),
+                            ) {
+                                let _ = self.open_chart_file(&chart, &table);
+                            }
+                        }
                     }
                 }
                 None => at += 1,

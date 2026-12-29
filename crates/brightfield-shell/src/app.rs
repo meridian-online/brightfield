@@ -398,6 +398,7 @@ pub(crate) struct ChartStash {
     pending_edits: Vec<ChartEdit>,
     waiting_steps: Vec<WaitingChartStep>,
     waiting_steps_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+    kept_step_dirs: Vec<std::sync::Arc<tempfile::TempDir>>,
     stepped_back: Option<SteppedBack>,
     shelf_undo: ShelfUndo,
     plot_edit_undo: Vec<PlotEditSnapshot>,
@@ -948,6 +949,9 @@ pub struct ChartDoc {
     /// Temporary folder outside the Protocol folder holding preview Parquet
     /// files for [`Self::waiting_steps`] and in-flight step previews.
     waiting_steps_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+    /// Reference-counted temp folder handles kept alive while this chart's
+    /// live session or `drawn_over.rows` reads preview Parquets from them.
+    pub(crate) kept_step_dirs: Vec<std::sync::Arc<tempfile::TempDir>>,
     /// The ledger's Versions panel: what the store keeps of this chart file and
     /// what is not yet saved to it. See [`crate::versions`].
     versions: crate::versions::Versions,
@@ -1170,6 +1174,7 @@ impl ChartDoc {
             pending_edits: Vec::new(),
             waiting_steps: Vec::new(),
             waiting_steps_dir: None,
+            kept_step_dirs: Vec::new(),
             versions: crate::versions::Versions::default(),
             version_shown: None,
             stepped_back: None,
@@ -1297,6 +1302,7 @@ impl ChartDoc {
             pending_edits: Vec::new(),
             waiting_steps: Vec::new(),
             waiting_steps_dir: None,
+            kept_step_dirs: Vec::new(),
             versions: crate::versions::Versions::default(),
             version_shown: None,
             stepped_back: None,
@@ -1368,6 +1374,7 @@ impl ChartDoc {
         self.pending_edits.clear();
         self.waiting_steps.clear();
         self.waiting_steps_dir = None;
+        self.kept_step_dirs.clear();
         self.versions.list_protocol(false);
         self.versions.invalidate();
         self.versions.clear_cursor();
@@ -1555,6 +1562,7 @@ impl ChartDoc {
             pending_edits: std::mem::take(&mut self.pending_edits),
             waiting_steps: std::mem::take(&mut self.waiting_steps),
             waiting_steps_dir: self.waiting_steps_dir.take(),
+            kept_step_dirs: std::mem::take(&mut self.kept_step_dirs),
             stepped_back: self.stepped_back.take(),
             shelf_undo: std::mem::take(&mut self.shelf_undo),
             plot_edit_undo: std::mem::take(&mut self.plot_edit_undo),
@@ -1608,6 +1616,7 @@ impl ChartDoc {
         self.pending_edits = stash.pending_edits;
         self.waiting_steps = stash.waiting_steps;
         self.waiting_steps_dir = stash.waiting_steps_dir;
+        self.kept_step_dirs = stash.kept_step_dirs;
         self.stepped_back = stash.stepped_back;
         self.shelf_undo = stash.shelf_undo;
         self.plot_edit_undo = stash.plot_edit_undo;
@@ -1661,6 +1670,7 @@ impl ChartDoc {
         swap(&mut self.pending_edits, &mut stash.pending_edits);
         swap(&mut self.waiting_steps, &mut stash.waiting_steps);
         swap(&mut self.waiting_steps_dir, &mut stash.waiting_steps_dir);
+        swap(&mut self.kept_step_dirs, &mut stash.kept_step_dirs);
         swap(&mut self.stepped_back, &mut stash.stepped_back);
         swap(&mut self.shelf_undo, &mut stash.shelf_undo);
         swap(&mut self.plot_edit_undo, &mut stash.plot_edit_undo);

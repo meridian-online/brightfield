@@ -1945,6 +1945,17 @@ impl ChartDoc {
                 if added_pt {
                     self.protocol_tables.push(step.name.clone());
                 }
+                if let Some(drawn_over) = self.drawn_over.as_mut() {
+                    drawn_over
+                        .rows
+                        .retain(|(name, _)| !name.eq_ignore_ascii_case(&step.name));
+                    drawn_over
+                        .rows
+                        .push((step.name.clone(), step.preview_parquet.clone()));
+                    if let Some(dir) = self.waiting_steps_dir.clone() {
+                        self.kept_step_dirs.push(dir);
+                    }
+                }
                 self.layer_profiles
                     .insert(step.name.to_lowercase(), Some(step.profiles.clone()));
                 let mv = super::ExploratoryMove::ChartWithStep {
@@ -3120,6 +3131,11 @@ impl ChartDoc {
                             .rposition(|t| t.eq_ignore_ascii_case(&step_name))
                         {
                             self.protocol_tables.remove(pos);
+                        }
+                        if let Some(drawn_over) = self.drawn_over.as_mut() {
+                            drawn_over
+                                .rows
+                                .retain(|(name, _)| !name.eq_ignore_ascii_case(&step_name));
                         }
                     }
                     self.layer_profiles.remove(&step_name.to_lowercase());

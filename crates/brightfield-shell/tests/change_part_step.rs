@@ -1279,3 +1279,115 @@ fn unpivot_under_grid_filter_skips_dropped_column_clause() {
         win2.app.chart_doc().chart_fault()
     );
 }
+
+/// Saving a step-backed chart keeps its new step table bound in `drawn_over`
+/// so Versions can draw and step back to saved versions reading that step, and
+/// landing a subsequent Run refreshes the chart cleanly without deleting files
+/// out from under an open session.
+#[test]
+fn saved_step_chart_draws_after_run_and_supports_versions_step_back() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let history_root =
+        scenes::scratch().join(format!("step-after-run-hist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+    let mut win = saved_protocol_with_csv(
+        "step_saved_after_run",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    win.settle();
+    let dir = folder(&win);
+    let chart_file = dir.join("charts/trend.yaml");
+
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    // 1. Keep Clear zeros, Save; then hide y grid lines, Save again.
+    search_change(&mut win, "clear zeros");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+
+    search_change(&mut win, "hide y grid lines");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+
+    // 2. Step back to the earlier saved version in Versions (which reads
+    //    `daily_clear_zeros` with no `file:` entry): must draw cleanly!
+    let store = HistoryStore::At(history_root);
+    win.app.chart_doc_mut().versions_mut().sync(
+        Some(brightfield_shell::versions::Source {
+            store,
+            file: chart_file,
+            older: None,
+            dir: dir.clone(),
+        }),
+        true,
+        &|_| String::new(),
+        &[],
+        None,
+        Vec::new,
+    );
+    assert!(win.app.chart_doc_mut().move_version_cursor(true));
+    assert!(
+        win.app.chart_doc_mut().step_back_to_cursor(),
+        "stepping back to a saved version reading daily_clear_zeros must succeed"
+    );
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "saved version reading daily_clear_zeros must draw with no fault: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+
+    // Save the stepped-back chart, then Run the Protocol to completion.
+    win.press("cmd-s");
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "run_protocol must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_in_progress() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(!win.app.run_in_progress(), "run did not finish in time");
+    win.settle();
+
+    // 3. After Run lands, the chart must still draw and accept edits with no
+    //    missing-file fault!
+    search_change(&mut win, "hide y grid lines");
+    win.press("enter");
+    win.settle();
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "chart must continue drawing and accepting edits after Run lands: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+}

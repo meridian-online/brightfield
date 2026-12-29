@@ -659,6 +659,16 @@ impl MeridianApp {
                     .doc
                     .layer_profiles
                     .insert(entry.step_name.to_lowercase(), Some(entry.profiles.clone()));
+                if built
+                    .drawn_over
+                    .rows
+                    .iter()
+                    .any(|(_, p)| p == &entry.parquet)
+                {
+                    if let Some(temp_dir) = entry._temp_dir.clone() {
+                        self.charts.doc.kept_step_dirs.push(temp_dir);
+                    }
+                }
             }
         }
         self.charts.doc.spec_path = Some(built.spec_path);
