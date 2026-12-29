@@ -1372,6 +1372,7 @@ pub struct ScaleSet {
     geo_extent: Option<crate::mark::GeoExtent>,
     shape_frame: Option<(f64, f64, f64, f64)>,
     plot_frame: Option<(f64, f64, f64, f64)>,
+    tile_width: Option<f64>,
     navigated: bool,
     navigated_axes: (bool, bool),
     view_extent_axes: (bool, bool),
@@ -1485,6 +1486,7 @@ impl ScaleSet {
             geo_extent: None,
             shape_frame: None,
             plot_frame: None,
+            tile_width: None,
             navigated: false,
             navigated_axes: (false, false),
             view_extent_axes: (false, false),
@@ -1556,6 +1558,21 @@ impl ScaleSet {
     /// logical pixels ([`Self::plot_frame`]).
     pub fn set_plot_frame(&mut self, frame: (f64, f64, f64, f64)) {
         self.plot_frame = Some(frame);
+    }
+
+    /// The full logical tile width in the same coordinate space as
+    /// [`Self::plot_frame`], set from `ChartLayout::width` when scales are
+    /// inferred from a layout. Used by explicit `axisX` marks so horizontal
+    /// tick-label containment matches `render_x_axis_line` even when the left
+    /// margin is wide.
+    #[must_use]
+    pub fn tile_width(&self) -> Option<f64> {
+        self.tile_width
+    }
+
+    /// Record the full logical tile width ([`Self::tile_width`]).
+    pub fn set_tile_width(&mut self, width: f64) {
+        self.tile_width = Some(width);
     }
 
     /// Record the plot's projection and the geographic extent its projected

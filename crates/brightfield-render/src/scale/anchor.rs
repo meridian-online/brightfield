@@ -50,6 +50,9 @@ pub fn anchor_scales(launch: &ScaleSet, fresh: ScaleSet) -> ScaleSet {
     if let Some(frame) = launch.plot_frame().or_else(|| fresh.plot_frame()) {
         anchored.set_plot_frame(frame);
     }
+    if let Some(width) = launch.tile_width().or_else(|| fresh.tile_width()) {
+        anchored.set_tile_width(width);
+    }
     // The lattice is the current batch's, so the fresh set's: a hexgrid over a
     // navigated hexbin draws on the lattice the hexbin is drawn on now.
     if let Some(lattice) = fresh.hex_lattice() {

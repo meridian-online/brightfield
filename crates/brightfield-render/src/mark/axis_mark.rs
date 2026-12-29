@@ -125,6 +125,7 @@ pub(crate) fn render_axis_mark_on_panel(
     let ctx = AxisDrawCtx {
         kind,
         frame,
+        tile_width: effective_tile_width(scales.tile_width(), frame.1),
         anchor,
         scale: Some(scale),
         ticks: &ticks,
@@ -182,6 +183,7 @@ pub(crate) fn render_axis_mark_title_only(
     let ctx = AxisDrawCtx {
         kind,
         frame,
+        tile_width: effective_tile_width(scales.tile_width(), frame.1),
         anchor,
         scale,
         ticks: &ticks,
@@ -238,6 +240,7 @@ pub(crate) fn render_facet_axis_mark(
     let ctx = AxisDrawCtx {
         kind,
         frame,
+        tile_width: effective_tile_width(Some(grid.outer().width), frame.1),
         anchor,
         scale: None,
         ticks: &ticks,
@@ -416,6 +419,7 @@ fn capped_tick_target(axis_len_px: f64, opts: &AxisMarkOptions) -> Option<usize>
 struct AxisDrawCtx<'a> {
     kind: AxisMarkKind,
     frame: (f64, f64, f64, f64),
+    tile_width: f64,
     anchor: FrameEdge,
     scale: Option<&'a Scale>,
     ticks: &'a [Tick],
@@ -426,6 +430,15 @@ struct AxisDrawCtx<'a> {
     ink: ChartInk,
     draw_ticks_and_labels: bool,
     draw_title: bool,
+}
+
+/// Resolve the tile width in the same coordinate space as `tick.position` so
+/// `plan_x_axis_labels` clamps against the tile's true right edge rather than
+/// against plot width plus a constant margin guess.
+fn effective_tile_width(tile_width: Option<f64>, fx1: f64) -> f64 {
+    tile_width
+        .filter(|w| w.is_finite() && *w >= fx1)
+        .unwrap_or(fx1 + 40.0)
 }
 
 fn plot_frame(scales: &ScaleSet) -> Option<(f64, f64, f64, f64)> {
@@ -905,8 +918,7 @@ fn render_axis_geometry(scene: &mut Scene, ctx: &AxisDrawCtx<'_>) {
                 );
             };
             if use_planner {
-                let tile_w = (fx1 - fx0).max(0.0) + 120.0;
-                match plan_x_axis_labels(ctx.ticks, size, tile_w, 0.0) {
+                match plan_x_axis_labels(ctx.ticks, size, ctx.tile_width, 0.0) {
                     XTickLayout::Horizontal(placed) => {
                         for (tick, centre) in placed {
                             draw_label(scene, tick, centre, 0.0, text_anchor);

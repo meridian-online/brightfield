@@ -242,6 +242,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.plot_y_start(),
         data.layout.plot_y_end(),
     ));
+    scales.set_tile_width(data.layout.width);
     if let Some(extent) = data.view_extent {
         scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
@@ -1871,6 +1872,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         layout.plot_y_start(),
         layout.plot_y_end(),
     ));
+    scales.set_tile_width(layout.width);
     if let Some(extent) = entries[0].view_extent {
         scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }

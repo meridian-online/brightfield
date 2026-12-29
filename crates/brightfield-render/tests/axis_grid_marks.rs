@@ -754,3 +754,27 @@ fn facet_preserves_grid_order_edge_anchors_single_title_and_options() {
     assert_ne!(scene_fingerprint(&gs.scene), scene_fingerprint(&gf.scene));
     assert_ne!(scene_fingerprint(&gb.scene), scene_fingerprint(&gf.scene));
 }
+
+#[test]
+fn axis_x_wide_left_margin_keeps_rightmost_label_on_tick() {
+    let src = "data:\n  t: [{ x: 0, y: 0 }, { x: 100, y: 100 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisX, data: [0, 100] }\nwidth: 660\nmarginLeft: 180\nmarginRight: 40\n";
+    let (drawn, _, _) = render_spec(src);
+    let (fx0, fx1, _, _) = drawn.scales.plot_frame().expect("plot frame set");
+    assert_eq!(fx0, 180.0);
+    assert_eq!(fx1, 620.0);
+    assert_eq!(drawn.scales.tile_width(), Some(660.0));
+    let rightmost = drawn
+        .scene
+        .encoding()
+        .resources
+        .glyph_runs
+        .iter()
+        .map(|r| r.transform.translation[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    // `glyph_run.transform.translation[0]` is the left edge of the centred `"100"` label
+    // sitting at `fx1 = 620` inside `width = 660`.
+    assert!(
+        rightmost > 600.0 && rightmost <= 625.0,
+        "rightmost axisX label x={rightmost} was detached from tick at fx1=620"
+    );
+}
