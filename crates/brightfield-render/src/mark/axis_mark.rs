@@ -629,7 +629,16 @@ fn tick_for_number(scale: &Scale, value: f64, opts: &AxisMarkOptions) -> Option<
         });
     }
     let position = scale.map_f64(value);
-    position.is_finite().then(|| Tick {
+    if !position.is_finite() {
+        return None;
+    }
+    let lo = scale.range_start().min(scale.range_end());
+    let hi = scale.range_start().max(scale.range_end());
+    const RANGE_TOL: f64 = 0.5;
+    if position < lo - RANGE_TOL || position > hi + RANGE_TOL {
+        return None;
+    }
+    Some(Tick {
         value,
         label: format_numeric_tick(scale, value, opts),
         position,

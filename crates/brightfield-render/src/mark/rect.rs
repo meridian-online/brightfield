@@ -221,7 +221,7 @@ impl RectRenderer {
         if should_stack {
             if let Some((oa, ob)) = other_edges {
                 let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
-                let order_keys = OrderKeys::of(batch, style);
+                let order_keys = OrderKeys::of(batch, style, series_col);
                 let panels = (!channel_map.facets().is_empty())
                     .then(|| crate::facet::row_panels(batch, channel_map.facets()));
                 let items: Vec<StackItem<'_>> = (0..batch.num_rows())

@@ -173,7 +173,7 @@ pub(super) fn bar_spans_for_mark(
     }
     let series_col = series_column(channel_map, Channel::Fill);
     let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
-    let order_keys = OrderKeys::of(batch, style);
+    let order_keys = OrderKeys::of(batch, style, series_col);
     let panels = (!channel_map.facets().is_empty())
         .then(|| crate::facet::row_panels(batch, channel_map.facets()));
 

@@ -1240,3 +1240,42 @@ data:
         "formatting ISO dates as '%Y' should emit fewer glyphs than raw ISO strings"
     );
 }
+
+#[test]
+fn explicit_continuous_ticks_outside_visible_domain_are_dropped() {
+    let data = "\
+data:
+  t:
+    - { x: 40, y: 10 }
+    - { x: 50, y: 20 }
+    - { x: 60, y: 30 }
+";
+    let wide_ticks = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisX, ticks: [0, 40, 50, 60, 100] }}\nxDomain: [40, 60]\n"
+    );
+    let in_domain_ticks = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisX, ticks: [40, 50, 60] }}\nxDomain: [40, 60]\n"
+    );
+    let wide_inline = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisX, data: [0, 50, 100] }}\nxDomain: [40, 60]\n"
+    );
+    let in_domain_inline = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisX, ticks: [50] }}\nxDomain: [40, 60]\n"
+    );
+
+    let (d_wide, _, _) = render_spec(&wide_ticks);
+    let (d_in, _, _) = render_spec(&in_domain_ticks);
+    assert_eq!(
+        scene_fingerprint(&d_wide.scene),
+        scene_fingerprint(&d_in.scene),
+        "out-of-domain ticks [0, 100] must be dropped on xDomain [40, 60]"
+    );
+
+    let (d_wide_inline, _, _) = render_spec(&wide_inline);
+    let (d_in_inline, _, _) = render_spec(&in_domain_inline);
+    assert_eq!(
+        scene_fingerprint(&d_wide_inline.scene),
+        scene_fingerprint(&d_in_inline.scene),
+        "out-of-domain inline data ticks [0, 100] must be dropped on xDomain [40, 60]"
+    );
+}

@@ -90,8 +90,16 @@ pub(super) struct OrderKeys {
 }
 
 impl OrderKeys {
-    pub(super) fn of(batch: &RecordBatch, style: &MarkStyle) -> Option<Self> {
-        let col = style.order.as_ref().and_then(StackOrder::column)?;
+    pub(super) fn of(
+        batch: &RecordBatch,
+        style: &MarkStyle,
+        series_col: Option<&str>,
+    ) -> Option<Self> {
+        let col = match style.order.as_ref().map(|o| o.unwrap_direction().0) {
+            Some(StackOrder::Column(col)) => col.as_str(),
+            Some(StackOrder::Z) => series_col?,
+            _ => return None,
+        };
         let numbers = column_as_f64(batch, col);
         let labels = if numbers.is_none() {
             column_as_labels(batch, col)
@@ -159,18 +167,23 @@ pub(super) fn compute_stacks(
     };
     let effective_reverse = reverse ^ order_descending;
 
-    // Group items by panel so `center`/`wiggle` and `sum`/`appearance` stay
-    // scoped to each small-multiple panel.
+    // Compute whole-plot series ranking (`sum`, `appearance`, `inside-out`,
+    // default first-appearance) once across all finite items so faceted panels
+    // share one consistent series order, matching Observable Plot.
+    let finite_items: Vec<StackItem<'_>> = items
+        .into_iter()
+        .filter(|item| item.value.is_finite())
+        .collect();
+    let series_rank = build_series_rank(&finite_items, base_order);
+
+    // Group items by panel so baseline offsets (`center`, `wiggle`) stay scoped
+    // to each small-multiple panel.
     let mut by_panel: HashMap<usize, Vec<StackItem<'_>>> = HashMap::new();
-    for item in items {
-        if item.value.is_finite() {
-            by_panel.entry(item.panel).or_default().push(item);
-        }
+    for item in finite_items {
+        by_panel.entry(item.panel).or_default().push(item);
     }
 
     for panel_items in by_panel.into_values() {
-        let series_rank = build_series_rank(&panel_items, base_order);
-
         // Group by exact bucket key and sort buckets by `pos` (needed for wiggle).
         let mut buckets: HashMap<StackBucketKey, (f64, Vec<StackItem<'_>>)> = HashMap::new();
         for item in panel_items {
@@ -379,11 +392,16 @@ fn sort_bucket<'a>(
             }
         }
         Some(StackOrder::Z) => {
-            bucket.sort_by(|a, b| match (a.series, b.series) {
-                (Some(sa), Some(sb)) => sa.cmp(sb),
+            bucket.sort_by(|a, b| match (&a.order_key, &b.order_key) {
+                (Some(ka), Some(kb)) => ka.cmp(kb),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
+                (None, None) => match (a.series, b.series) {
+                    (Some(sa), Some(sb)) => sa.cmp(sb),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
             });
         }
         Some(StackOrder::Value) => {
@@ -453,7 +471,7 @@ pub(super) fn recompute_binned_stack(
     let bins = column_as_f64(batch, channel_map.get(bin_channel)?)?;
     let groups = column_as_labels(batch, group_col)?;
     let measures = column_as_f64(batch, measure_col)?;
-    let order_keys = OrderKeys::of(batch, style);
+    let order_keys = OrderKeys::of(batch, style, Some(group_col));
     let panels = (!channel_map.facets().is_empty())
         .then(|| crate::facet::row_panels(batch, channel_map.facets()));
 
@@ -966,5 +984,126 @@ mod tests {
             default_wiggle, explicit_none,
             "explicit `order: none` must keep input order rather than inside-out"
         );
+    }
+
+    #[test]
+    fn order_z_sorts_numeric_series_numerically_and_order_sum_is_shared_across_panels() {
+        use super::{OrderKeys, StackOrder};
+        use arrow::array::{Float64Array, Int64Array};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        // 1. Numeric `z` column (`month = [10, 2, 1]`): `order: z` stacks 1, 2, 10
+        //    (not lexicographical 1, 10, 2), and `order: -z` stacks 10, 2, 1.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("month", DataType::Int64, false),
+            Field::new("val", DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![10, 2, 1])),
+                Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])),
+            ],
+        )
+        .expect("batch");
+        let style_z = MarkStyle {
+            order: Some(StackOrder::Z),
+            ..MarkStyle::default()
+        };
+        let keys = OrderKeys::of(&batch, &style_z, Some("month")).expect("numeric z order keys");
+        let make_z_items = || {
+            let labels = ["10", "2", "1"];
+            let vals = [10.0, 20.0, 30.0];
+            (0..3)
+                .map(|row| StackItem {
+                    row,
+                    panel: 0,
+                    bucket: StackBucketKey::Band(0),
+                    pos: 0.0,
+                    series: Some(labels[row]),
+                    order_key: keys.get(row),
+                    value: vals[row],
+                })
+                .collect()
+        };
+        let asc = compute_stacks(
+            3,
+            make_z_items(),
+            Some(&StackOrder::Z),
+            false,
+            MarkStackOffset::None,
+        );
+        // Order: row 2 (month 1, val 30) -> [0, 30], row 1 (month 2, val 20) -> [30, 50], row 0 (month 10, val 10) -> [50, 60].
+        assert_eq!(asc[2].map(|s| (s.from, s.to)), Some((0.0, 30.0)));
+        assert_eq!(asc[1].map(|s| (s.from, s.to)), Some((30.0, 50.0)));
+        assert_eq!(asc[0].map(|s| (s.from, s.to)), Some((50.0, 60.0)));
+
+        let desc_z = StackOrder::from_wire("-z").expect("-z");
+        let desc = compute_stacks(
+            3,
+            make_z_items(),
+            Some(&desc_z),
+            false,
+            MarkStackOffset::None,
+        );
+        assert_eq!(desc[0].map(|s| (s.from, s.to)), Some((0.0, 10.0)));
+        assert_eq!(desc[1].map(|s| (s.from, s.to)), Some((10.0, 30.0)));
+        assert_eq!(desc[2].map(|s| (s.from, s.to)), Some((30.0, 60.0)));
+
+        // 2. Across two faceted panels, `order: sum` ranks by plot-wide series total:
+        //    series A has total 10 + 1 = 11, series B has total 2 + 5 = 7, so B sits
+        //    below A in BOTH panels (even panel 1 where B=5 > A=1).
+        let facet_items = vec![
+            StackItem {
+                row: 0,
+                panel: 0,
+                bucket: StackBucketKey::Band(0),
+                pos: 0.0,
+                series: Some("A"),
+                order_key: None,
+                value: 10.0,
+            },
+            StackItem {
+                row: 1,
+                panel: 0,
+                bucket: StackBucketKey::Band(0),
+                pos: 0.0,
+                series: Some("B"),
+                order_key: None,
+                value: 2.0,
+            },
+            StackItem {
+                row: 2,
+                panel: 1,
+                bucket: StackBucketKey::Band(0),
+                pos: 0.0,
+                series: Some("A"),
+                order_key: None,
+                value: 1.0,
+            },
+            StackItem {
+                row: 3,
+                panel: 1,
+                bucket: StackBucketKey::Band(0),
+                pos: 0.0,
+                series: Some("B"),
+                order_key: None,
+                value: 5.0,
+            },
+        ];
+        let sums = compute_stacks(
+            4,
+            facet_items,
+            Some(&StackOrder::Sum),
+            false,
+            MarkStackOffset::None,
+        );
+        // Panel 0: B [0, 2], then A [2, 12].
+        assert_eq!(sums[1].map(|s| (s.from, s.to)), Some((0.0, 2.0)));
+        assert_eq!(sums[0].map(|s| (s.from, s.to)), Some((2.0, 12.0)));
+        // Panel 1: B [0, 5], then A [5, 6] (same plot-wide order as panel 0).
+        assert_eq!(sums[3].map(|s| (s.from, s.to)), Some((0.0, 5.0)));
+        assert_eq!(sums[2].map(|s| (s.from, s.to)), Some((5.0, 6.0)));
     }
 }
