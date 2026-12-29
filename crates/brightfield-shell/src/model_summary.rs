@@ -369,39 +369,24 @@ fn query_model_summary(conn: &Connection, table: &str, stop: &PreviewStop) -> Op
     // Validate whole-table single-model identity (including target_type and
     // non-null metadata) before sampling parameters, so mixed/appended models
     // suppress the summary even when a second model begins past row 200.
-    let (
-        total,
-        n_alg,
-        n_target,
-        n_target_type,
-        n_lib,
-        n_lib_ver,
-        nn_alg,
-        nn_target,
-        nn_lib,
-        nn_lib_ver,
-        algorithm,
-        target,
-        target_type,
-        library,
-        library_version,
-    ): (
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = conn
+    struct ModelIdentityRow {
+        total: i64,
+        n_alg: i64,
+        n_target: i64,
+        n_target_type: i64,
+        n_lib: i64,
+        n_lib_ver: i64,
+        nn_alg: i64,
+        nn_target: i64,
+        nn_lib: i64,
+        nn_lib_ver: i64,
+        algorithm: Option<String>,
+        target: Option<String>,
+        target_type: Option<String>,
+        library: Option<String>,
+        library_version: Option<String>,
+    }
+    let identity = conn
         .query_row(
             &format!(
                 "SELECT \
@@ -424,45 +409,46 @@ fn query_model_summary(conn: &Connection, table: &str, stop: &PreviewStop) -> Op
             ),
             [],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                    r.get(10)?,
-                    r.get(11)?,
-                    r.get(12)?,
-                    r.get(13)?,
-                    r.get(14)?,
-                ))
+                Ok(ModelIdentityRow {
+                    total: r.get(0)?,
+                    n_alg: r.get(1)?,
+                    n_target: r.get(2)?,
+                    n_target_type: r.get(3)?,
+                    n_lib: r.get(4)?,
+                    n_lib_ver: r.get(5)?,
+                    nn_alg: r.get(6)?,
+                    nn_target: r.get(7)?,
+                    nn_lib: r.get(8)?,
+                    nn_lib_ver: r.get(9)?,
+                    algorithm: r.get(10)?,
+                    target: r.get(11)?,
+                    target_type: r.get(12)?,
+                    library: r.get(13)?,
+                    library_version: r.get(14)?,
+                })
             },
         )
         .ok()?;
+    let total = identity.total;
     if total <= 0
-        || n_alg != 1
-        || n_target != 1
-        || n_target_type != 1
-        || n_lib != 1
-        || n_lib_ver != 1
-        || nn_alg != total
-        || nn_target != total
-        || nn_lib != total
-        || nn_lib_ver != total
+        || identity.n_alg != 1
+        || identity.n_target != 1
+        || identity.n_target_type != 1
+        || identity.n_lib != 1
+        || identity.n_lib_ver != 1
+        || identity.nn_alg != total
+        || identity.nn_target != total
+        || identity.nn_lib != total
+        || identity.nn_lib_ver != total
         || stop.is_stopped()
     {
         return None;
     }
-    let algorithm = algorithm?;
-    let target = target?;
-    let target_type = target_type.unwrap_or_default();
-    let library = library?;
-    let library_version = library_version?;
+    let algorithm = identity.algorithm?;
+    let target = identity.target?;
+    let target_type = identity.target_type.unwrap_or_default();
+    let library = identity.library?;
+    let library_version = identity.library_version?;
 
     let (classes, total_classes) = distinct_non_null_strings(conn, &quoted, "class")?;
     if stop.is_stopped() {

@@ -3112,7 +3112,7 @@ impl MeridianApp {
             let now = std::time::Instant::now();
             tried.insert(path.clone(), (now, None));
             drop(tried);
-            let Some(ref db_path) = db_path.as_ref().filter(|p| p.is_file()) else {
+            let Some(db_path) = db_path.as_ref().filter(|p| p.is_file()) else {
                 let err =
                     format!("Run the Protocol first so {table} is built before previewing it.");
                 self.operation
