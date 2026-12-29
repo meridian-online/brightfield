@@ -18,7 +18,7 @@ use super::{
 };
 
 /// The banner over rows from before the last run, kept for the unsaved edits they hold.
-const GRID_BEFORE_RUN: &str = "model-grid-before-run";
+pub(super) const GRID_BEFORE_RUN: &str = "model-grid-before-run";
 
 /// The most characters of a folder's name the toast that it opened shows.
 const OPENED_NAME_CHARS: usize = 40;
@@ -1974,10 +1974,11 @@ impl MeridianApp {
         let Some(step) = model.step_in_front.take() else {
             return;
         };
-        let before_run = model.grid_before_run;
+        let model_before_run = model.grid_before_run;
         let behind = model.grid_table.clone();
         let dir = model.doc.protocol.dir.clone();
         let moved = self.holds_a_moved_node();
+        let before_run = self.moved_rows_before_run().unwrap_or(model_before_run);
         let graph = &self.protocol.doc.model;
         let (table, held) = match &wanted {
             CanvasHolds::View { node, .. } if moved || graph.table() != Some(node) => (

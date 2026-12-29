@@ -3019,6 +3019,182 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
         said(&win),
         ["sales_named shows rows from before the last run"]
     );
+
+    // Opening another document dismisses the stale-rows banner rather than leaving it over the
+    // new document naming a table from the Protocol that was left.
+    let other_csv = scratch().join("before_run_banner_other.csv");
+    std::fs::write(&other_csv, "k,v\n1,a\n2,b\n").unwrap();
+    win.app.open_data_file(&ctx, &other_csv.to_string_lossy());
+    win.frame(Vec::new());
+    if win.app.close_question().is_some() {
+        win.app.answer_close_question(
+            &ctx,
+            brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+        );
+        win.frame(Vec::new());
+    }
+    assert!(
+        win.app.model_pane().is_none(),
+        "the other file did not replace the model Protocol"
+    );
+    assert!(
+        said(&win).is_empty(),
+        "the before-run banner survived opening another document: {:?}",
+        said(&win)
+    );
+}
+
+/// **A moved grid judges staleness by its own rows**, not by the originally opened model table:
+/// rows read after a run raise no before-run banner when returning from their step over an
+/// unsaved filter, while a moved node whose reread was skipped for unsaved edits still raises the
+/// banner, and going Home dismisses it.
+#[test]
+fn a_moved_grid_judges_before_run_by_its_own_rows() {
+    use brightfield_shell::node_activity::NodeActivity;
+    use brightfield_shell::overlays::CloseAnswer;
+
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    let ctx = win.ctx.clone();
+
+    // Open a model table's grid, record a derived SQL step, and run it so `land_run` marks the
+    // originally opened table (`sales`) as read before the run.
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+
+    let recorded = "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM sales";
+    let out = brightfield_shell::run::arc_with_args(
+        &runner(),
+        &dir,
+        &["sql", "record", "--name", "sales_named", recorded],
+    );
+    assert!(out.succeeded, "{}\n{}", out.stdout, out.stderr);
+    run_and_land(&mut win);
+    win.frame(Vec::new());
+
+    // Move the grid onto the derived table (`sales_named`), which reads its rows from the
+    // finished run while `sales` stays the originally opened model table behind it.
+    let derived_node = win
+        .app
+        .protocol_model()
+        .tables()
+        .into_iter()
+        .find(|(_, label, _)| label == "sales_named")
+        .map(|(id, _, _)| id)
+        .expect("sales_named is in the Protocol graph");
+    assert!(
+        win.app
+            .move_to_node(&ctx, &derived_node, NodeActivity::Grid),
+        "could not move to sales_named: {:?}",
+        said(&win)
+    );
+    win.frame(Vec::new());
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+    assert_eq!(win.app.protocol_model().table(), Some(&derived_node));
+    assert_ne!(win.app.opened_as(), Some(&derived_node));
+    let initial_rows = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("sales_named grid drew")
+        .rows;
+
+    // Apply an unsaved grid filter, open the step from the spine, and press the step header's
+    // Grid: the moved rows were read after the last run, so no banner appears and the filter stays.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("id > 0".to_string()),
+            order: None,
+        });
+    win.frame(Vec::new());
+    assert!(win.app.chart_doc().has_unsaved_work(), "nothing is unsaved");
+    let step_at = win.drawn_row("sales_named").step_rect.expect("its mark");
+    win.click(step_at.center());
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_named"));
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "Grid left the step up");
+    assert!(
+        said(&win).is_empty(),
+        "a moved grid read after the run raised a banner: {:?}",
+        said(&win)
+    );
+    assert!(win.app.chart_doc().has_unsaved_work(), "the filter went");
+    assert_eq!(
+        win.app.chart_doc().grid_view().condition.as_deref(),
+        Some("id > 0")
+    );
+
+    // Now land another run while the moved node holds unsaved edits so its reread is skipped:
+    // returning from the step must warn that the moved node's rows predate the last run.
+    let doubled =
+        "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM sales UNION ALL SELECT id, name FROM sales;\n";
+    win.app.set_step_sql_text(&ctx, "sales_named", doubled);
+    assert!(win.app.run_protocol(&ctx), "the run did not start");
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("id >= 1".to_string()),
+            order: None,
+        });
+    win.frame(Vec::new());
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "unsaved filter was not kept while the run is in flight"
+    );
+    land(&mut win);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .grid_drawn()
+            .expect("sales_named grid drew")
+            .rows,
+        initial_rows,
+        "unsaved edits should have held off rereading the moved node"
+    );
+    let step_at = win.drawn_row("sales_named").step_rect.expect("its mark");
+    win.click(step_at.center());
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_named"));
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "Grid left the step up");
+    assert_eq!(
+        said(&win),
+        ["sales_named shows rows from before the last run"]
+    );
+    assert_eq!(
+        win.app.chart_doc().grid_view().condition.as_deref(),
+        Some("id >= 1")
+    );
+
+    // Going Home while the banner is up dismisses it instead of leaving it over the front door.
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::H,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    }]);
+    win.frame(Vec::new());
+    for _ in 0..2 {
+        if win.app.close_question().is_some() {
+            win.app
+                .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+            win.frame(Vec::new());
+        }
+    }
+    assert!(
+        win.app.front_door_is_live(),
+        "Home did not reach the front door: {:?}",
+        said(&win)
+    );
+    assert!(
+        !said(&win)
+            .iter()
+            .any(|title| title.contains("shows rows from before the last run")),
+        "the before-run banner survived going Home: {:?}",
+        said(&win)
+    );
 }
 
 /// Going back from a step to a table whose saved chart was on the canvas goes back to the chart.
