@@ -1,18 +1,8 @@
 - layer: 3
-  at: plot 1, mark 1 (ruleY)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
-  cause: common-marks
-- layer: 3
   at: plot 1, mark 2 (image), title
   mosaic: '45 values, 45 different: Abraham Lincoln x1, Andrew Jackson x1, Andrew Johnson x1 (#a8370821)'
   brightfield: not read
   cause: mark-options
-- layer: 3
-  at: plot 1, y scale
-  mosaic: linear 0 to 95
-  brightfield: linear 25 to 95
-  cause: common-marks
 - layer: 4
   at: input 1 (menu), choose, plot 1 mark 2 (image), title
   mosaic: '45 values, 45 different: Abraham Lincoln x1, Andrew Jackson x1, Andrew Johnson x1'

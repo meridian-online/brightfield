@@ -1,15 +1,25 @@
 - layer: 3
-  at: plot 1, mark 1 (ruleX)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: ruleX'
-  cause: common-marks
+  at: plot 1, mark 1 (ruleX), x
+  mosaic: '1368400000000'
+  brightfield: '1368403200000'
+  cause: param-date-constant
 - layer: 3
-  at: plot 1, mark 2 (textX)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: textX'
-  cause: common-marks
+  at: plot 1, mark 2 (textX), x
+  mosaic: '1368400000000'
+  brightfield: '1368403200000'
+  cause: param-date-constant
 - layer: 3
-  at: plot 1, mark 3 (text), textAnchor
-  mosaic: start
-  brightfield: not read
-  cause: mark-options
+  at: plot 1, mark 2 (textX), text
+  mosaic: '1368400000000'
+  brightfield: 2013-05-13
+  cause: param-date-constant
+- layer: 4
+  at: plot 1, interactor 1, point at, plot 1 mark 1 (ruleX)
+  mosaic: as it opened
+  brightfield: changed, 1 rows
+  cause: param-date-constant
+- layer: 4
+  at: plot 1, interactor 1, point at, plot 1 mark 2 (textX)
+  mosaic: as it opened
+  brightfield: changed, 1 rows
+  cause: param-date-constant
