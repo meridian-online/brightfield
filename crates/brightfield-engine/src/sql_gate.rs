@@ -567,27 +567,46 @@ pub(super) fn gate_order(order: &str) -> Result<(), EngineError> {
 /// Push the last `column_names` element of each `COLUMN_REF` node under
 /// `node` onto `out`, skipping a name already there.
 pub(super) fn collect_column_refs(node: &serde_json::Value, out: &mut Vec<String>) {
+    let mut paths = Vec::new();
+    collect_column_ref_paths(node, &mut paths);
+    for path in paths {
+        if let Some(name) = path.into_iter().last() {
+            if !out.iter().any(|seen| seen == &name) {
+                out.push(name);
+            }
+        }
+    }
+}
+
+/// Push the full `column_names` segment path of each `COLUMN_REF` node under
+/// `node` onto `out`, skipping a path already there. Preserves struct-field
+/// paths such as `["category", "margin"]` and table-qualified references such
+/// as `["t", "unit_price"]`.
+pub(super) fn collect_column_ref_paths(node: &serde_json::Value, out: &mut Vec<Vec<String>>) {
     match node {
         serde_json::Value::Object(map) => {
             if map.get("class").and_then(serde_json::Value::as_str) == Some("COLUMN_REF") {
-                if let Some(name) = map
+                if let Some(names) = map
                     .get("column_names")
                     .and_then(serde_json::Value::as_array)
-                    .and_then(|names| names.last())
-                    .and_then(serde_json::Value::as_str)
                 {
-                    if !out.iter().any(|seen| seen == name) {
-                        out.push(name.to_string());
+                    let path: Vec<String> = names
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    if !path.is_empty() && !out.iter().any(|seen| seen == &path) {
+                        out.push(path);
                     }
                 }
             }
             for value in map.values() {
-                collect_column_refs(value, out);
+                collect_column_ref_paths(value, out);
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                collect_column_refs(item, out);
+                collect_column_ref_paths(item, out);
             }
         }
         _ => {}

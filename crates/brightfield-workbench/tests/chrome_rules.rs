@@ -112,7 +112,7 @@ fn an_item_is_handed_a_ui_that_starts_below_the_header_band() {
         let child = chrome::pane_frame(ui, &subject(), true, Mode::Light);
         child.max_rect()
     });
-    let band = control::binding(spacing::ROW_GRID).row;
+    let band = chrome::header_band_height();
     assert!(
         content.top() >= PANE.top() + band,
         "content starts at {} but the header band ends at {}",
@@ -141,7 +141,7 @@ fn a_pane_that_paints_its_own_header_through_its_ui_is_clipped_away() {
     const HEADER_INTRUDER: egui::Color32 = egui::Color32::from_rgb(255, 0, 255);
     const HONEST_CONTENT: egui::Color32 = egui::Color32::from_rgb(0, 255, 0);
 
-    let band = control::binding(spacing::ROW_GRID).row;
+    let band = chrome::header_band_height();
     let ((), primitives) = frame_pixels(|ui| {
         let child = chrome::pane_frame(ui, &subject(), true, Mode::Light);
         // A pane drawing a header of its own, precisely over the shell's.
@@ -186,7 +186,7 @@ fn a_tabbed_pane_gets_no_header_band_and_keeps_the_space() {
             .height();
         (a, b)
     });
-    let band = control::binding(spacing::ROW_GRID).row;
+    let band = chrome::header_band_height();
     assert!((without - with_header - band).abs() < 0.5);
 }
 

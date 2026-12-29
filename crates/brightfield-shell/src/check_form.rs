@@ -973,7 +973,7 @@ mod tests {
             .iter()
             .map(|c| c.header_text())
             .collect();
-        assert_eq!(headers, ["amount", "part · %"]);
+        assert_eq!(headers, ["amount", "part %"]);
     }
 
     #[test]

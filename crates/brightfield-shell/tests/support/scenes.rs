@@ -549,6 +549,7 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::CanvasSplits
             | Condition::RowsFitASheet
             | Condition::ReportToExport
+            | Condition::ProtocolTests
             | Condition::WhereEditable
             | Condition::TwoModelTables
             | Condition::GraphFilterDrawn => true,

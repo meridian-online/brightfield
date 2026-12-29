@@ -19,9 +19,10 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::ast::{Mark, ParamRef, SpecValue, ValueOrParamRef};
+use crate::ast::{AggregateFunc, Mark, ParamRef, SpecValue, ValueOrParamRef};
 use crate::expr::tokenise;
 use crate::vocab::{is_colour_literal, is_picture_address, MarkKind};
+use indexmap::IndexMap;
 
 /// A channel computed from the mark's source.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +40,198 @@ impl ComputedChannel {
     pub fn label(&self) -> String {
         self.expr.label()
     }
+
+    /// Build a `{ sql: ..., label: ... }` computed channel for a plain SQL
+    /// expression with no `$param` references (such as a struct field access
+    /// `"category"."name"`).
+    #[must_use]
+    pub fn sql_expr(text: impl Into<String>, label: Option<&str>) -> Self {
+        let text = text.into();
+        let mut map = IndexMap::new();
+        map.insert("sql".to_string(), SpecValue::String(text.clone()));
+        if let Some(label) = label {
+            map.insert("label".to_string(), SpecValue::String(label.to_string()));
+        }
+        Self {
+            expr: ChannelExpr::Sql(SqlText {
+                text,
+                label: label.map(str::to_string),
+                params: Vec::new(),
+            }),
+            written: SpecValue::Object(map),
+        }
+    }
+
+    /// Build a `{ sql: '"category"."name"', label: 'category.name' }` computed
+    /// channel for a struct leaf field path.
+    #[must_use]
+    pub fn struct_field(path: &[String], display_name: &str) -> Self {
+        let sql = path
+            .iter()
+            .map(|part| quoted(part))
+            .collect::<Vec<_>>()
+            .join(".");
+        Self::sql_expr(sql, Some(display_name))
+    }
+
+    /// Build an aggregate computed channel over a SQL expression with no
+    /// `$param` references, e.g. `{ avg: { sql: '"category"."margin"', label: 'category.margin' } }`.
+    #[must_use]
+    pub fn aggregate_struct_field(
+        func: AggregateFunc,
+        path: &[String],
+        display_name: &str,
+    ) -> Self {
+        let inner = Self::struct_field(path, display_name);
+        let transform_name = match func {
+            AggregateFunc::Count => TransformName::Count,
+            AggregateFunc::Sum => TransformName::Sum,
+            AggregateFunc::Avg => TransformName::Avg,
+            AggregateFunc::Min => TransformName::Min,
+            AggregateFunc::Max => TransformName::Max,
+        };
+        let mut outer = IndexMap::new();
+        outer.insert(func.wire_name().to_string(), inner.written);
+        Self {
+            expr: ChannelExpr::Call(TransformCall {
+                name: transform_name,
+                args: vec![inner.expr],
+                distinct: false,
+                partition_by: Vec::new(),
+                order_by: Vec::new(),
+                frame: None,
+                bin: BinOptions::default(),
+            }),
+            written: SpecValue::Object(outer),
+        }
+    }
+
+    /// When this computed channel is a plain struct field access
+    /// (`{ sql: '"category"."name"', ... }`) with no params, return its
+    /// identifier path segments and display label (`label:` if present, else
+    /// segments joined with `.`).
+    #[must_use]
+    pub fn as_struct_field(&self) -> Option<(Vec<String>, String)> {
+        let ChannelExpr::Sql(sql) = &self.expr else {
+            return None;
+        };
+        if !sql.params.is_empty() {
+            return None;
+        }
+        let path = parse_struct_sql_path(&sql.text)?;
+        let label = sql.label.clone().unwrap_or_else(|| path.join("."));
+        Some((path, label))
+    }
+
+    /// When this computed channel is a plain summary (`avg`, `sum`, `min`,
+    /// `max`, `count`) over a struct field access with no window/distinct
+    /// modifiers, return `(func, path, display_label)`.
+    #[must_use]
+    pub fn as_aggregate_struct_field(&self) -> Option<(AggregateFunc, Vec<String>, String)> {
+        let ChannelExpr::Call(call) = &self.expr else {
+            return None;
+        };
+        if call.distinct
+            || !call.partition_by.is_empty()
+            || !call.order_by.is_empty()
+            || call.frame.is_some()
+            || call.args.len() != 1
+        {
+            return None;
+        }
+        let func = match call.name {
+            TransformName::Count => AggregateFunc::Count,
+            TransformName::Sum => AggregateFunc::Sum,
+            TransformName::Avg => AggregateFunc::Avg,
+            TransformName::Min => AggregateFunc::Min,
+            TransformName::Max => AggregateFunc::Max,
+            _ => return None,
+        };
+        let ChannelExpr::Sql(sql) = &call.args[0] else {
+            return None;
+        };
+        if !sql.params.is_empty() {
+            return None;
+        }
+        let path = parse_struct_sql_path(&sql.text)?;
+        let label = sql.label.clone().unwrap_or_else(|| path.join("."));
+        Some((func, path, label))
+    }
+
+    /// When this computed channel is a plain summary (`count` with 0 or 1 arg,
+    /// or `sum`/`avg`/`min`/`max` with 1 arg) over a column name or a struct
+    /// field access, with no window or `distinct` modifiers, return
+    /// `(func, column_display_name)`.
+    #[must_use]
+    pub fn as_simple_aggregate(&self) -> Option<(AggregateFunc, Option<String>)> {
+        let ChannelExpr::Call(call) = &self.expr else {
+            return None;
+        };
+        if call.distinct
+            || !call.partition_by.is_empty()
+            || !call.order_by.is_empty()
+            || call.frame.is_some()
+        {
+            return None;
+        }
+        let func = match call.name {
+            TransformName::Count => AggregateFunc::Count,
+            TransformName::Sum => AggregateFunc::Sum,
+            TransformName::Avg => AggregateFunc::Avg,
+            TransformName::Min => AggregateFunc::Min,
+            TransformName::Max => AggregateFunc::Max,
+            _ => return None,
+        };
+        match call.args.as_slice() {
+            [] if func == AggregateFunc::Count => Some((AggregateFunc::Count, None)),
+            [ChannelExpr::Column(name)] => Some((func, Some(name.clone()))),
+            [ChannelExpr::Sql(sql)] if sql.params.is_empty() => {
+                let path = parse_struct_sql_path(&sql.text)?;
+                Some((func, Some(path.join("."))))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Parse a DuckDB quoted struct-field path such as `"category"."name"` or
+/// `"look ups"."a""b"` into its unescaped identifier segments. Requires at
+/// least two segments so a plain quoted column `"foo"` is not mistaken for a
+/// struct path, and rejects any extra tokens, operators, or parameters.
+#[must_use]
+pub fn parse_struct_sql_path(sql: &str) -> Option<Vec<String>> {
+    let mut rest = sql.trim();
+    let mut segments = Vec::new();
+    loop {
+        rest = rest.strip_prefix('"')?;
+        let mut ident = String::new();
+        let mut chars = rest.char_indices().peekable();
+        let mut end = None;
+        while let Some((idx, ch)) = chars.next() {
+            if ch == '"' {
+                if chars.peek().is_some_and(|&(_, next)| next == '"') {
+                    chars.next();
+                    ident.push('"');
+                } else {
+                    end = Some(idx + 1);
+                    break;
+                }
+            } else {
+                ident.push(ch);
+            }
+        }
+        let end = end?;
+        if ident.is_empty() {
+            return None;
+        }
+        segments.push(ident);
+        rest = rest[end..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix('.')?.trim_start();
+    }
+    (segments.len() >= 2).then_some(segments)
 }
 
 /// One value inside a computed channel.
@@ -1638,5 +1831,93 @@ mod tests {
             (y.column.as_str(), y.label.as_str()),
             ("__bf_ch_y", "wind, median")
         );
+    }
+
+    #[test]
+    fn struct_field_helpers_parse_build_and_round_trip() {
+        assert_eq!(
+            parse_struct_sql_path(r#""category"."name""#),
+            Some(vec!["category".into(), "name".into()])
+        );
+        assert_eq!(
+            parse_struct_sql_path(r#""look ups"."a""b"."c""#),
+            Some(vec!["look ups".into(), "a\"b".into(), "c".into()])
+        );
+        assert_eq!(parse_struct_sql_path(r#""solo""#), None);
+        assert_eq!(parse_struct_sql_path(r#""a"."b" + 1"#), None);
+
+        let path = vec!["category".to_string(), "margin".to_string()];
+        let plain = ComputedChannel::struct_field(&path, "category.margin");
+        assert_eq!(
+            plain.as_struct_field(),
+            Some((path.clone(), "category.margin".to_string()))
+        );
+        assert_eq!(plain.as_aggregate_struct_field(), None);
+
+        let agg =
+            ComputedChannel::aggregate_struct_field(AggregateFunc::Avg, &path, "category.margin");
+        assert_eq!(agg.as_struct_field(), None);
+        assert_eq!(
+            agg.as_aggregate_struct_field(),
+            Some((AggregateFunc::Avg, path, "category.margin".to_string()))
+        );
+
+        let yaml = "mark: barY\nx: { sql: '\"category\".\"name\"', label: category.name }\ny: { avg: { sql: '\"category\".\"margin\"', label: category.margin } }\n";
+        let parsed = parse_spec(yaml, Format::Yaml).expect("parses");
+        let Some(Component::Mark(mark)) = &parsed.spec.root else {
+            panic!("mark");
+        };
+        assert!(crate::analysis::mark_could_summarise(mark, "y"));
+        let again = parse_spec(
+            &serialise_spec(&parsed.spec).expect("serialise"),
+            Format::Yaml,
+        )
+        .expect("reparses");
+        assert_eq!(parsed.spec, again.spec);
+
+        // `mark_could_summarise` stays in parity with `banded_aggregate`:
+        // windowed or arbitrary SQL group expressions are refused; matching
+        // struct paths compare parsed segments regardless of `label:`.
+        let parse_mark = |src: &str| {
+            let parsed = parse_spec(src, Format::Yaml).expect("parses");
+            let Some(Component::Mark(mark)) = parsed.spec.root else {
+                panic!("mark");
+            };
+            mark
+        };
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: { lag: a, orderby: b }\ny: margin\n"),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: { sql: 'upper(name)' }\ny: margin\n"),
+            "y"
+        ));
+        assert!(crate::analysis::mark_could_summarise(
+            &parse_mark(
+                "mark: barY\nx: { sql: '\"category\".\"name\"', label: category.name }\nfill: { sql: '\"category\".\"name\"' }\ny: margin\n"
+            ),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark(
+                "mark: barY\nx: { sql: '\"category\".\"name\"', label: category.name }\ny: { avg: { sql: '\"category\".\"name\"' } }\n"
+            ),
+            "y"
+        ));
+        // Facet columns (`fx`/`fy`) are refused as value targets, and are not
+        // exempted from `splits` or `text` (matching `banded_aggregate`).
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: category\ny: sales\nfx: region\nfill: region\n"),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: text\nx: category\ny: sales\nfx: region\ntext: region\n"),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: category\ny: { avg: region }\nfx: region\n"),
+            "y"
+        ));
     }
 }

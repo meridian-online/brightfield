@@ -393,7 +393,7 @@ impl MeridianApp {
                             ctx.request_repaint();
                             return;
                         }
-                        self.drop_editor_buffer();
+                        self.drop_evictable_editor_buffer();
                     }
                     self.unsaved_kept();
                     self.go(ctx, other);
@@ -824,8 +824,12 @@ impl MeridianApp {
             Some(draft) => vec![format!("{} \u{b7} new, not saved yet", draft.name)],
             None => crate::versions::change_lines(&changes, &tile_of),
         };
+        let editor_name = self.editor_unsaved_name();
+        let editor_is_tests = self.editor_unsaved_is_tests();
         edits.extend(
-            self.editor_unsaved_name()
+            editor_name
+                .clone()
+                .filter(|_| !editor_is_tests)
                 .or_else(|| {
                     // Saved from the editor, but only into the generated file. A step back since
                     // is what a Save writes in place of that text, so it is not listed
@@ -847,6 +851,11 @@ impl MeridianApp {
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
         );
         let chart_edits = edits.len();
+        if editor_is_tests {
+            if let Some(name) = editor_name {
+                edits.push(format!("YAML editor \u{b7} {name} edited"));
+            }
+        }
         edits.extend(self.charts.doc.grid_view_line());
         edits.extend(self.charts.doc.typed_lines());
         edits.extend(self.charts.doc.removal_lines());
@@ -1037,11 +1046,31 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the YAML editor's dirty buffer holds the open Protocol's
+    /// `tests.yaml` rather than a chart or panel spec. `tests.yaml` belongs to
+    /// the Protocol as a whole, so moves within the same Protocol leave it open
+    /// rather than evicting it into Versions (which only lists chart, panel,
+    /// and manifest files).
+    pub(super) fn editor_unsaved_is_tests(&self) -> bool {
+        self.editor_unsaved()
+            && self.charts.doc.editor_buffer().is_some_and(|(path, _)| {
+                path.file_name()
+                    .is_some_and(|n| n == crate::protocol_tests::TESTS_FILENAME)
+            })
+    }
+
+    /// Whether the YAML editor holds unsaved chart/panel edits that an internal
+    /// transition within the same Protocol would evict.
+    pub(super) fn has_evictable_editor_work(&self) -> bool {
+        self.editor_unsaved() && !self.editor_unsaved_is_tests()
+    }
+
     /// Whether the chart document or YAML editor holds uncommitted work that an
     /// internal view/table/panel/model transition would evict (excluding the
-    /// model pane's own draft, which stays intact in `self.model`).
+    /// model pane's own draft and unsaved `tests.yaml` edits, which both belong
+    /// to the Protocol rather than the chart or table being replaced).
     pub(super) fn has_evictable_chart_or_editor_work(&self) -> bool {
-        self.charts.doc.has_unsaved_work() || self.editor_unsaved()
+        self.charts.doc.has_unsaved_work() || self.has_evictable_editor_work()
     }
 
     /// The Save command as a notice names it: `Save (⌘S)`, with the registry's `save-protocol`
@@ -1085,18 +1114,33 @@ impl MeridianApp {
     /// Why it could not be kept: a window with no Protocol to keep the
     /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
     pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
-        self.keep_unsaved_inner(true)
+        // Versions lists chart, panel, and manifest files rather than tests.yaml.
+        // Keep any chart/model edits first, then report explicitly that unsaved
+        // tests.yaml edits cannot be kept in Versions so Close without saving and
+        // a quit waiting on a run never discard them without a second confirmation.
+        let tests_unsaved = self.editor_unsaved_is_tests();
+        let kept = self.keep_unsaved_inner(true, !tests_unsaved);
+        if tests_unsaved {
+            kept?;
+            return Err(crate::overlays::TESTS_YAML_NOT_KEPT.to_string());
+        }
+        kept
     }
 
     /// Keep uncommitted chart and YAML-editor edits in Versions without
-    /// touching the model pane's own draft, for internal transitions that leave
-    /// `self.model` intact.
+    /// touching the model pane's own draft or a dirty `tests.yaml` buffer, for
+    /// internal transitions that stay inside the same Protocol.
     pub(super) fn keep_unsaved_chart_and_editor(&mut self) -> Result<(), String> {
-        self.keep_unsaved_inner(false)
+        let include_editor = !self.editor_unsaved_is_tests();
+        self.keep_unsaved_inner(false, include_editor)
     }
 
-    fn keep_unsaved_inner(&mut self, include_model: bool) -> Result<(), String> {
-        let in_view = self.keep_unsaved_in_view(include_model);
+    fn keep_unsaved_inner(
+        &mut self,
+        include_model: bool,
+        include_editor: bool,
+    ) -> Result<(), String> {
+        let in_view = self.keep_unsaved_in_view(include_model, include_editor);
         // Kept last, so it is the newest version of its file: a draft no cell
         // was picked on is kept against the same one.
         let behind = self.keep_text_behind_the_draft();
@@ -1162,12 +1206,18 @@ impl MeridianApp {
 
     /// [`Self::keep_unsaved_inner`] for the work in view: the YAML editor's
     /// buffer, the model pane's draft and the chart document's own.
-    fn keep_unsaved_in_view(&mut self, include_model: bool) -> Result<(), String> {
+    fn keep_unsaved_in_view(
+        &mut self,
+        include_model: bool,
+        include_editor: bool,
+    ) -> Result<(), String> {
         // Attempt each unsaved surface so a failure on one (for example, an
         // editor buffer) does not skip keeping the others in Versions.
         let mut first_err: Option<String> = None;
-        if let Err(err) = self.keep_editor_buffer() {
-            first_err.get_or_insert(err);
+        if include_editor {
+            if let Err(err) = self.keep_editor_buffer() {
+                first_err.get_or_insert(err);
+            }
         }
         if include_model {
             if let Err(err) = self.keep_model_draft() {
@@ -1222,7 +1272,7 @@ impl MeridianApp {
     /// # Errors
     ///
     /// A window given no store, and a store that does not take the version.
-    fn keep_editor_buffer(&mut self) -> Result<(), String> {
+    pub(super) fn keep_editor_buffer(&mut self) -> Result<(), String> {
         if !self.editor_unsaved() {
             return Ok(());
         }
@@ -1396,6 +1446,38 @@ impl MeridianApp {
             *editor = Box::new(crate::editor::EditorPane::new());
         }
         self.charts.doc.set_editor_buffer(None);
+        self.charts.doc.set_editor_open_path(None);
+    }
+
+    /// Drop the YAML editor buffer during an internal transition within the
+    /// same Protocol unless it holds unsaved `tests.yaml` edits.
+    pub(super) fn drop_evictable_editor_buffer(&mut self) {
+        if !self.editor_unsaved_is_tests() {
+            self.drop_editor_buffer();
+        }
+    }
+
+    /// Run `swap` (a same-Protocol `adopt_boot` transition such as moving
+    /// between the Model view and a table's grid) while preserving cached test
+    /// results and any unsaved `tests.yaml` file override so neither disappears
+    /// across same-Protocol view switches.
+    pub(super) fn keeping_same_protocol_tests_state<T>(
+        &mut self,
+        swap: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved_tests = std::mem::take(&mut self.protocol.doc.tests);
+        let dirty_tests_override = self
+            .editor_unsaved_is_tests()
+            .then(|| self.charts.doc.editor_file_override().map(PathBuf::from))
+            .flatten();
+        let out = swap(self);
+        self.protocol.doc.tests = saved_tests;
+        if let Some(path) = dirty_tests_override {
+            if self.editor_unsaved_is_tests() {
+                self.charts.doc.set_editor_file_override(Some(path));
+            }
+        }
+        out
     }
 }
 

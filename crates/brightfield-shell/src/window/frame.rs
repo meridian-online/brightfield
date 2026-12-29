@@ -19,7 +19,7 @@ use crate::editor::EDITOR;
 use crate::panel_tiles::TilesAction;
 use crate::protocol::{
     NodeView, CANVAS as PROTOCOL_CANVAS, INSPECTOR as PROTOCOL_INSPECTOR, LOG, OUTLINE, QUALITY,
-    STEPS,
+    STEPS, TESTS,
 };
 
 use super::canvas_panes::{
@@ -281,6 +281,10 @@ impl MeridianApp {
         // reloads the Protocol document, and a frame should draw the state the
         // run left rather than one frame of the state before it.
         self.poll_run(&ctx);
+        // Any background `arc test` run that finished since the last frame.
+        self.poll_tests(&ctx);
+        // Keep the Tests pane's declared list and shared Run-tests availability in sync.
+        self.sync_protocol_tests();
         // A run held back for its packs, and the open's check of them, for the same reason: a
         // run they let go starts on this frame.
         self.poll_asset_runs(&ctx);
@@ -990,7 +994,7 @@ impl MeridianApp {
                     self.ribbon_overflow_tab = None;
                     self.ribbon.close_dropdown();
                     ctx.request_repaint();
-                } else if menu.dismissed {
+                } else if menu.dismissed && !overflow_toggled {
                     self.ribbon_overflow_tab = None;
                     ctx.request_repaint();
                 }
@@ -1530,7 +1534,6 @@ impl MeridianApp {
             let inspector = plan.expect_region(arrangement::INSPECTOR_RAIL);
             let ledger_panes = region_panes(ledger);
             let navigator_panes = region_panes(navigator);
-            let inspector_panes = region_panes(inspector);
             let (projections, graph) = canvas_occupants(canvas);
 
             let projection = self.projection.min(projections.len() - 1);
@@ -1578,7 +1581,6 @@ impl MeridianApp {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
-            let inspector_labels = self.pane_titles(inspector_panes);
             // The right rail's tab, chosen against what the canvas holds now,
             // before anything below reads which tab is shown.
             let tab_seen = self.tab_seen_now();
@@ -1593,6 +1595,8 @@ impl MeridianApp {
                 grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
             self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
+            self.charts.doc.protocol_confined =
+                self.restricted.is_some() || self.held_untrusted().is_some();
             self.sync_change(ui.ctx(), mode);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
@@ -1707,9 +1711,7 @@ impl MeridianApp {
             let inspector_stub_label = chrome::StubLabel {
                 name: match rail_tab {
                     RightRailTab::Columns => explorer_rail::COLUMNS_TAB.to_string(),
-                    RightRailTab::Inspector => self
-                        .chart_pane_title(PaneKey::new(CONTROLS))
-                        .unwrap_or_else(|| "Inspector".to_string()),
+                    RightRailTab::Inspector => explorer_rail::DETAILS_TAB.to_string(),
                 },
                 selection: self
                     .charts
@@ -1781,6 +1783,15 @@ impl MeridianApp {
                 self.typed_in_grid = None;
                 self.charts.doc.show_preview(preview, ui.ctx());
             }
+            self.protocol.doc.model_summary = if step_section_open {
+                self.resolve_inspected_model_summary(
+                    ui.ctx(),
+                    inspected_is_source,
+                    sink_dir.as_deref(),
+                )
+            } else {
+                None
+            };
             // **A grid of a node the engine does not hold**: the label of the
             // node whose grid the canvas holds, when that node is not the table
             // the session read. The one grid lists the session's rows, so drawn
@@ -2079,10 +2090,7 @@ impl MeridianApp {
                 && !mini_map_state.collapsed;
             let rail_labels = [
                 explorer_rail::columns_label(explorer_feed.columns()),
-                inspector_labels
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "Inspector".to_string()),
+                explorer_rail::DETAILS_TAB.to_string(),
             ];
             let mut explorer_state = std::mem::take(&mut self.explorer.state);
             let explorer_rebins = std::mem::take(&mut self.explorer.rebins);
@@ -2142,6 +2150,7 @@ impl MeridianApp {
                 STEPS,
                 LOG,
                 QUALITY,
+                TESTS,
                 PROTOCOL_CANVAS,
                 CONTROLS,
                 EDITOR,
@@ -2384,10 +2393,43 @@ impl MeridianApp {
                     // reads the drawn rect back off the frame and finds the
                     // floor.
                     ui.set_min_width(ui.available_width());
-                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
-                    let (strip, body) = chrome::rail_split(ui.max_rect());
-                    // Two tabs: the table's columns, and the inspector's
-                    // sections.
+                    let whole = ui.max_rect();
+                    let (mut top_mini_drawn, mut top_mini_action) = (None, None);
+                    let lower_sheet = if show_mini_map && rail_tab == RightRailTab::Columns {
+                        let gap = chrome::region_gap();
+                        let avail_for_split =
+                            (whole.height() - gap - chrome::rail_selector_height()).max(0.0);
+                        let card_h = crate::mini_map_card::budgeted_card_height(
+                            mini_map_state.collapsed,
+                            avail_for_split,
+                        );
+                        let top_sheet =
+                            egui::Rect::from_min_size(whole.min, egui::vec2(whole.width(), card_h));
+                        let (drawn_card, card_act) = explorer_rail::draw_mini_map_sheet(
+                            ui,
+                            top_sheet,
+                            explorer_rail::MiniMapDraw {
+                                doc: &mut charts.doc,
+                                state: mini_map_state,
+                                expand_opens_split,
+                            },
+                            mode,
+                        );
+                        top_mini_drawn = Some(drawn_card);
+                        top_mini_action = card_act;
+                        egui::Rect::from_min_max(
+                            egui::pos2(
+                                whole.left(),
+                                (top_sheet.bottom() + gap).min(whole.bottom()),
+                            ),
+                            whole.max,
+                        )
+                    } else {
+                        whole
+                    };
+                    chrome::sheet(ui.painter(), lower_sheet, mode);
+                    let (strip, body) = chrome::rail_split(lower_sheet);
+                    // Two tabs: the table's columns, and the details sections.
                     let shown = match rail_tab {
                         RightRailTab::Columns => 0,
                         RightRailTab::Inspector => 1,
@@ -2404,12 +2446,7 @@ impl MeridianApp {
                     match rail_tab {
                         RightRailTab::Columns => {
                             let catalogue = charts.doc.catalogue_arc();
-                            let mini_map = show_mini_map.then_some(explorer_rail::MiniMapDraw {
-                                doc: &mut charts.doc,
-                                state: mini_map_state,
-                                expand_opens_split,
-                            });
-                            columns_drawn = Some(explorer_rail::draw_columns_tab(
+                            let mut tab_drawn = explorer_rail::draw_columns_tab(
                                 ui,
                                 body,
                                 explorer_rail::ColumnsTabInputs {
@@ -2417,12 +2454,18 @@ impl MeridianApp {
                                     catalogue: catalogue.as_deref(),
                                     state: &mut explorer_state,
                                     rebins: &explorer_rebins,
-                                    mini_map,
                                     mode,
                                     takes_keys: explorer_takes_keys,
                                     reference_joins: show_held_ref_joins.then_some(&held_ref_joins),
                                 },
-                            ));
+                            );
+                            if top_mini_drawn.is_some() {
+                                tab_drawn.mini_map = top_mini_drawn.take();
+                            }
+                            if let Some(act) = top_mini_action.take() {
+                                tab_drawn.action = Some(act);
+                            }
+                            columns_drawn = Some(tab_drawn);
                         }
                         RightRailTab::Inspector => {
                             inspector_answer = draw_inspector_sections(
@@ -3172,6 +3215,14 @@ impl MeridianApp {
         if let Some(edit) = self.protocol.doc.take_condition_edit() {
             self.apply_condition_edit(&ctx, &edit);
         }
+        // **Run tests** or single-test **Run** from the console's Tests pane.
+        if let Some(only) = self.protocol.doc.take_run_tests_ask() {
+            self.run_protocol_tests(only, &ctx);
+        }
+        // **Edit tests.yaml** from the console's Tests pane.
+        if self.protocol.doc.take_edit_tests_ask() {
+            self.open_tests_in_editor(&ctx);
+        }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
 
@@ -3578,7 +3629,7 @@ impl MeridianApp {
         let last_sort = moves
             .iter()
             .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridSort { .. }));
-        moves
+        let mut pending: Vec<crate::spine::PendingSpineStep> = moves
             .iter()
             .enumerate()
             .filter_map(|(idx, mv)| match mv {
@@ -3609,9 +3660,41 @@ impl MeridianApp {
                         parent_table: parent_table.clone(),
                     })
                 }
+                crate::app::ExploratoryMove::ChartWithStep {
+                    step_name,
+                    summary,
+                    parent_table: step_parent,
+                } => self.charts.doc.is_waiting_step_used(step_name).then(|| {
+                    crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::Step,
+                        summary: summary.clone(),
+                        parent_table: self.charts.doc.waiting_step_root_table(step_parent),
+                    }
+                }),
                 crate::app::ExploratoryMove::KeptStep { .. } => None,
             })
-            .collect()
+            .collect();
+        // The country map's steps stay off the Protocol graph until Save, so
+        // draw each unsaved step dashed on the spine beside its draft until
+        // Save adopts it.
+        if let Some((_, written_list)) = self.charts.draft.as_ref().and_then(|d| d.wrote.as_ref()) {
+            let shown_tables = self.protocol.doc.model.tables();
+            for written in written_list {
+                for step in &written.steps {
+                    let already_shown = shown_tables
+                        .iter()
+                        .any(|(_, label, _)| label.eq_ignore_ascii_case(step));
+                    if !already_shown {
+                        pending.push(crate::spine::PendingSpineStep {
+                            kind: crate::spine::PendingStepKind::Step,
+                            summary: step.clone(),
+                            parent_table: parent_table.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        pending
     }
 
     /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
@@ -3715,5 +3798,88 @@ impl MeridianApp {
             self.report_view_revision,
             running,
         );
+    }
+
+    /// Resolve the read-only [`crate::model_summary::ModelSummary`] for the
+    /// currently inspected table (from its own step preview when viewing an
+    /// unrun kept step, or read-only from the Protocol's DuckDB database via
+    /// [`Self::model_summary_cache`] on a background worker when no run is
+    /// writing it).
+    fn resolve_inspected_model_summary(
+        &mut self,
+        ctx: &egui::Context,
+        inspected_is_source: bool,
+        dir: Option<&std::path::Path>,
+    ) -> Option<crate::model_summary::ModelSummary> {
+        if inspected_is_source {
+            return None;
+        }
+        let table = match self.protocol.doc.model.pick() {
+            Some(crate::protocol::Pick::Step(step)) => {
+                let facts = self.protocol.doc.model.step_facts(step)?;
+                facts
+                    .writes
+                    .into_iter()
+                    .find(|(id, _)| {
+                        self.protocol.doc.model.kind_of(id)
+                            == Some(brightfield_protocol::graph::AssetKind::Table)
+                    })
+                    .map(|(_, label)| label)?
+            }
+            Some(crate::protocol::Pick::Asset(id)) => {
+                let facts = self.protocol.doc.model.inspector(Some(id));
+                if !facts.present || facts.kind != brightfield_protocol::graph::AssetKind::Table {
+                    return None;
+                }
+                facts.label
+            }
+            None => {
+                let facts = self.protocol.doc.model.inspector(self.canvas_holds.node());
+                if !facts.present || facts.kind != brightfield_protocol::graph::AssetKind::Table {
+                    return None;
+                }
+                facts.label
+            }
+        };
+        if let Some(preview) = self.charts.doc.grid_preview.as_ref() {
+            if !preview.is_typed() && preview.step().eq_ignore_ascii_case(&table) {
+                return preview
+                    .page()
+                    .and_then(crate::model_summary::ModelSummary::from_grid_page);
+            }
+            if preview.is_typed()
+                && self
+                    .preview_request()
+                    .is_some_and(|req| req.step.eq_ignore_ascii_case(&table))
+            {
+                return None;
+            }
+        }
+        if self.protocol.doc.model.is_typed(&table)
+            || self
+                .protocol
+                .doc
+                .model
+                .inspected_step(self.canvas_holds.node())
+                .is_some_and(|step| self.protocol.doc.model.is_typed(step))
+        {
+            return None;
+        }
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            self.model_summary_cache.clear();
+            return None;
+        }
+        let dir = dir?;
+        if self.running.iter().any(|pending| pending.run.dir() == dir) || self.adding_to(dir) {
+            return None;
+        }
+        self.model_summary_cache.poll_or_start_in(dir, &table, ctx)
+    }
+
+    /// The trained linear model summary currently drawn in the Inspector's Step
+    /// section, when the inspected table holds one.
+    #[must_use]
+    pub fn inspected_model_summary(&self) -> Option<&crate::model_summary::ModelSummary> {
+        self.protocol.doc.model_summary.as_ref()
     }
 }

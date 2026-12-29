@@ -35,10 +35,7 @@ fn the_grid_header_carries_new_chart_and_it_opens_the_four_square() {
     let key = brightfield_keys::keys_label("cmd-alt-n", brightfield_keys::KeyPlatform::host());
     let label = win.app.protocol_model().node_label(&table).to_owned();
     assert_eq!(button.tooltip, format!("New chart over {label} ({key})"));
-    assert!(
-        drew(&win, "+ New chart"),
-        "the button's words were not drawn"
-    );
+    assert!(drew(&win, "New chart"), "the button's words were not drawn");
 
     win.click(button.rect.center());
     assert_eq!(win.applied, [NEW_CHART], "{}", win.said());

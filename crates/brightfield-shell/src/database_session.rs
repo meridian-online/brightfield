@@ -1582,6 +1582,7 @@ mod tests {
             from: SecretBinding {
                 entry_id: "entry-1".to_string(),
                 slot: Some("password".to_string()),
+                grant: None,
             },
         };
         let opening = Opening {
@@ -1625,6 +1626,7 @@ mod tests {
                         from: SecretBinding {
                             entry_id: "e1".to_string(),
                             slot: None,
+                            grant: None,
                         },
                     },
                 ),
@@ -1635,6 +1637,7 @@ mod tests {
                         from: SecretBinding {
                             entry_id: "e2".to_string(),
                             slot: None,
+                            grant: None,
                         },
                     },
                 ),

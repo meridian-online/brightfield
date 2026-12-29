@@ -131,6 +131,9 @@ pub struct RebinKey {
     pub stamp: FileStamp,
     /// The column.
     pub column: String,
+    /// Struct leaf field path when re-binning a field inside a `STRUCT`
+    /// column; empty for top-level columns.
+    pub struct_path: Vec<String>,
     /// The scale its values were binned in.
     pub scale: RebinScale,
     /// The column's linear profile as the card drew it: its type, non-null
@@ -152,6 +155,7 @@ impl RebinKey {
             rows: rows.clone(),
             stamp,
             column: profile.name.clone(),
+            struct_path: profile.struct_path.clone(),
             scale,
             profile: (
                 profile.type_name.clone(),
@@ -568,6 +572,8 @@ mod tests {
             top: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

@@ -137,7 +137,9 @@ fn read_xml_previews_records_keeps_saves_reopens_and_runs() {
     let model = win.model_of("table_xml");
     assert!(model.starts_with("-- generated: read-xml"), "{model}");
     assert!(
-        model.contains("read_xml('books.xml', record_element = 'book', filename = true)"),
+        model.contains(
+            "read_xml('books.xml', record_element = 'book', inference_mode = 'sax', sample_files = -1, filename = true)"
+        ),
         "{model}"
     );
 

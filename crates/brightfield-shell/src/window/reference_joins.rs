@@ -596,6 +596,21 @@ impl MeridianApp {
             .map(|w| w.label.clone())
     }
 
+    /// Open the 100 MB reference-dataset download confirmation modal without
+    /// starting a download or checking the fetch cache: a test hook, for a
+    /// harness that draws the sheet.
+    #[doc(hidden)]
+    pub fn show_reference_join_confirm_sheet(
+        &mut self,
+        dir: PathBuf,
+        request: ReferenceJoinRequest,
+    ) {
+        self.overlay = Some(Overlay::ReferenceJoinConfirm(ReferenceJoinConfirmSheet {
+            dir,
+            request,
+        }));
+    }
+
     /// Entry point invoked when the explorer clicks **Join** from the Model
     /// inspector, Column inspector, or Column Explorer card.
     pub fn request_reference_join(

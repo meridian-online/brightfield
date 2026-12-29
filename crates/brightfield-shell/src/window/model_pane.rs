@@ -617,9 +617,9 @@ pub(super) fn draw_model_navigator_rail(
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             child.shrink_clip_rect(body);
-            // The model's open places stand above its spine, as a
-            // Protocol's stand above its own.
-            if protocol_doc.places.is_empty() {
+            // The model's open places stand above its spine once more than one
+            // place is open, matching a Protocol's spine.
+            if protocol_doc.places.len() <= 1 {
                 protocol_doc.spine_body = Some(body);
                 protocol_doc.places_drawn.clear();
             } else {
@@ -1112,7 +1112,11 @@ impl MeridianApp {
             };
             (self.protocol.doc.model.fold_state.clone(), known)
         });
-        self.adopt_boot(Boot::empty());
+        if same_dir {
+            self.keeping_same_protocol_tests_state(|window| window.adopt_boot(Boot::empty()));
+        } else {
+            self.adopt_boot(Boot::empty());
+        }
         let (known_stages, known_groups) = if let Some((fold_state, known)) = preserved {
             self.protocol.doc.model.fold_state = fold_state;
             known
@@ -1739,7 +1743,7 @@ impl MeridianApp {
                 if has_saved_chart {
                     boot.opening = super::OpeningSurface::AuthoredDashboard;
                 }
-                self.adopt_boot(boot);
+                self.keeping_same_protocol_tests_state(|window| window.adopt_boot(boot));
                 self.protocol.doc.model.fold_state = preserved_fold;
                 // The rows open in the grid, as the status band and the crumbs name them, with
                 // the generated chart a press of Chart away. A chart saved for them is what the
@@ -2066,7 +2070,7 @@ impl MeridianApp {
                 );
                 return false;
             }
-            self.drop_editor_buffer();
+            self.drop_evictable_editor_buffer();
         }
         self.notifications.dismiss(banner);
         self.notifications
@@ -2085,7 +2089,9 @@ impl MeridianApp {
         });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
         let preserved_ref_undo = self.reference_joins.take_undo_for(&model.doc.protocol.dir);
-        self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
+        self.keeping_same_protocol_tests_state(|window| {
+            window.keeping_step_sql(|window| window.adopt_boot(Boot::empty()))
+        });
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
         self.charts.doc.ephemeral_grid_condition = None;
@@ -2153,11 +2159,19 @@ impl MeridianApp {
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
         self.cancel_model_run_secrets();
+        self.refresh_saved_databases();
+        let loaded_manifest = arc::spec::Manifest::load(&dir).ok();
+        let read_only = loaded_manifest
+            .as_ref()
+            .map(|manifest| self.read_only_connections_for(&dir, manifest))
+            .unwrap_or_default();
+        let name = loaded_manifest
+            .as_ref()
+            .map_or_else(|| display_name(&dir), |m| m.name.clone());
         let Some(model) = self.model.as_mut() else {
             return false;
         };
-        let name = arc::spec::Manifest::load(&dir).map_or_else(|_| display_name(&dir), |m| m.name);
-        let finished = match model.doc.run_whole() {
+        let finished = match model.doc.run_whole_with_read_only(read_only) {
             Ok(finished) => finished,
             Err(why) => {
                 self.note_run_not_started();

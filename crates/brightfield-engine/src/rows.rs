@@ -600,6 +600,29 @@ impl RegionReader {
         crate::Profiler::plain(&self.conn).rebin_numeric_column(table, column, where_sql, scale)
     }
 
+    /// [`Session::rebin_numeric_path`] on this reader's connection, for a
+    /// top-level column or a struct leaf field path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::rebin_numeric_path`].
+    pub fn rebin_numeric_path(
+        &self,
+        table: &str,
+        column: &str,
+        struct_path: &[String],
+        where_sql: Option<&str>,
+        scale: crate::RebinScale,
+    ) -> Result<crate::NumericRebin, String> {
+        crate::Profiler::plain(&self.conn).rebin_numeric_path(
+            table,
+            column,
+            struct_path,
+            where_sql,
+            scale,
+        )
+    }
+
     /// Stop the query this reader is running, from any thread. The running
     /// [`Self::query`] returns an error. An interrupt issued before a query
     /// starts is lost, because DuckDB clears it at statement start.
@@ -1096,6 +1119,25 @@ impl Session {
                 condition: condition.to_string(),
                 refusal: error::ConditionRefusal::Unparseable { message },
             })
+    }
+
+    /// The distinct full `COLUMN_REF` segment paths `condition` names (e.g.
+    /// `["category", "margin"]` for `category.margin > 10`), in order of first
+    /// appearance, as DuckDB's own parser reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::ConditionRefused`] as the reads refuse it.
+    pub fn condition_column_paths(&self, condition: &str) -> Result<Vec<Vec<String>>, EngineError> {
+        gate_condition(condition)?;
+        let tree = serialized_sql(&self.conn, &format!("SELECT 1 FROM t WHERE {condition}"))
+            .map_err(|message| EngineError::ConditionRefused {
+                condition: condition.to_string(),
+                refusal: error::ConditionRefusal::Unparseable { message },
+            })?;
+        let mut out = Vec::new();
+        crate::sql_gate::collect_column_ref_paths(&tree, &mut out);
+        Ok(out)
     }
 
     /// [`Self::condition_columns`] for an order

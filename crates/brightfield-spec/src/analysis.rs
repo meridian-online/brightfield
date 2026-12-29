@@ -3409,23 +3409,28 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
 #[must_use]
 pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    if !matches!(
-        mark.options.get(band_key),
-        Some(ValueOrParamRef::Value(SpecValue::String(_)))
-    ) {
+    let band_is_column = match mark.options.get(band_key) {
+        Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+        Some(ValueOrParamRef::Value(SpecValue::Transform(c))) => c.as_struct_field().is_some(),
+        _ => false,
+    };
+    if !band_is_column {
         return None;
     }
-    match mark.options.get(value_key)? {
-        ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })
-            if matches!(
-                func,
-                AggregateFunc::Avg | AggregateFunc::Min | AggregateFunc::Max
-            ) =>
+    let func = match mark.options.get(value_key)? {
+        ValueOrParamRef::Value(SpecValue::Aggregate { func, .. }) => *func,
+        ValueOrParamRef::Value(SpecValue::Transform(c))
+            if mark_could_summarise(mark, value_key) =>
         {
-            Some(*func)
+            c.as_simple_aggregate()?.0
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    matches!(
+        func,
+        AggregateFunc::Avg | AggregateFunc::Min | AggregateFunc::Max
+    )
+    .then_some(func)
 }
 
 /// The columns of a mark that stacks its rows.
@@ -3672,12 +3677,46 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
         return false;
     };
-    let Some(ValueOrParamRef::Value(SpecValue::String(group_column))) = mark.options.get(group)
-    else {
-        return false;
+    enum GroupKey<'a> {
+        Column(&'a str),
+        Struct(Vec<String>),
+    }
+    let group_key = match mark.options.get(group) {
+        Some(ValueOrParamRef::Value(SpecValue::String(col))) => GroupKey::Column(col.as_str()),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            let Some((path, _)) = computed.as_struct_field() else {
+                return false;
+            };
+            GroupKey::Struct(path)
+        }
+        _ => return false,
+    };
+    let struct_path_of_map = |map: &IndexMap<String, SpecValue>| -> Option<Vec<String>> {
+        let mut sql_text = None;
+        for (k, v) in map {
+            match (k.as_str(), v) {
+                ("sql", SpecValue::String(s)) => sql_text = Some(s.as_str()),
+                ("label", SpecValue::String(_)) => {}
+                _ => return None,
+            }
+        }
+        crate::transform::parse_struct_sql_path(sql_text?)
     };
     let facets = crate::layout::named_mark_facets(mark);
-    let is_grouped_col = |col: &str| col == group_column || facets.columns().contains(&col);
+    let matches_group = |val: &SpecValue| match (&group_key, val) {
+        (GroupKey::Column(g), SpecValue::String(col)) => col == g,
+        (GroupKey::Struct(g), SpecValue::Transform(other)) => {
+            other.as_struct_field().is_some_and(|(path, _)| path == *g)
+        }
+        (GroupKey::Struct(g), SpecValue::Object(map)) => {
+            struct_path_of_map(map).is_some_and(|path| path == *g)
+        }
+        _ => false,
+    };
+    let matches_group_or_facet = |val: &SpecValue| {
+        matches_group(val)
+            || matches!(val, SpecValue::String(col) if facets.columns().contains(&col.as_str()))
+    };
     // `{sum: wind}` over the group `wind` is computed under a name of its own, so
     // it is read here as the map the spec wrote.
     let written = match mark.options.get(value) {
@@ -3685,18 +3724,18 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         Some(ValueOrParamRef::Value(value)) => Some(value),
         _ => None,
     };
-    let names_group = match written {
-        Some(SpecValue::String(col)) => is_grouped_col(col),
-        Some(SpecValue::Aggregate { func, column }) => {
-            *func != AggregateFunc::Count && column.as_deref().is_some_and(is_grouped_col)
+    let names_group = match (mark.options.get(value), written) {
+        (Some(ValueOrParamRef::Value(val)), _) if matches_group_or_facet(val) => true,
+        (_, Some(SpecValue::Aggregate { func, column })) => {
+            *func != AggregateFunc::Count
+                && column
+                    .as_deref()
+                    .is_some_and(|col| matches_group_or_facet(&SpecValue::String(col.to_string())))
         }
-        Some(SpecValue::Object(map)) if map.len() == 1 => {
+        (_, Some(SpecValue::Object(map))) if map.len() == 1 => {
             map.iter().next().is_some_and(|(k, v)| {
-                matches!(
-                    (AggregateFunc::from_wire(k), v),
-                    (Some(func), SpecValue::String(col))
-                        if func != AggregateFunc::Count && is_grouped_col(col)
-                )
+                AggregateFunc::from_wire(k)
+                    .is_some_and(|func| func != AggregateFunc::Count && matches_group_or_facet(v))
             })
         }
         _ => false,
@@ -3714,8 +3753,9 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         .iter()
         .any(|key| match mark.options.get(*key) {
             None => false,
+            Some(ValueOrParamRef::Value(val)) if matches_group(val) => false,
             Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
-                s != group_column && (*key == "z" || !crate::vocab::is_colour_literal(s))
+                *key == "z" || !crate::vocab::is_colour_literal(s)
             }
             Some(_) => true,
         });
@@ -3733,12 +3773,21 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
                 {
                     false
                 }
-                Some(ValueOrParamRef::Value(SpecValue::String(s)))
+                Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
                     if matches!(
                         mark.kind,
                         MarkKind::Text | MarkKind::TextX | MarkKind::TextY
                     ) && *key == "text"
-                        && s == group_column =>
+                        && computed.expr.aggregates() =>
+                {
+                    false
+                }
+                Some(ValueOrParamRef::Value(val))
+                    if matches!(
+                        mark.kind,
+                        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                    ) && *key == "text"
+                        && matches_group(val) =>
                 {
                     false
                 }
@@ -3768,12 +3817,37 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
 /// `line`, `area` or `text` with an aggregate on one axis; or any mark with a transform
-/// that groups its rows. Its rows are groups, so it
-/// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
+/// that groups its rows (except a bar whose value axis carries a plain
+/// aggregate over a column or struct field beside a column or struct band
+/// axis, where additive `count`/`sum` can highlight and non-additive
+/// `avg`/`min`/`max` are handled by [`non_additive_bar_aggregate`]). Its rows
+/// are groups, so it has no row to dim under a highlight and, unlike a bar, no
+/// part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
-    let groups = mark.options.values().any(|value| {
-        matches!(value, ValueOrParamRef::Value(SpecValue::Transform(computed))
-            if computed.expr.aggregates())
+    let bar_value_key = mark
+        .kind
+        .band_aggregate_axes()
+        .and_then(|(value_key, band_key)| {
+            let band_ok = match mark.options.get(band_key) {
+                Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(c))) => {
+                    c.as_struct_field().is_some()
+                }
+                _ => false,
+            };
+            (band_ok && mark_could_summarise(mark, value_key)).then_some(value_key)
+        });
+    let groups = mark.options.iter().any(|(key, value)| {
+        let ValueOrParamRef::Value(SpecValue::Transform(computed)) = value else {
+            return false;
+        };
+        if !computed.expr.aggregates() {
+            return false;
+        }
+        // A bar's own simple aggregate on its value axis (`{ count: }`,
+        // `{ sum: ... }`, `{ avg: ... }`, ...) is either additive (allowed to
+        // highlight) or non-additive (handled by `non_additive_bar_aggregate`).
+        !(bar_value_key == Some(key.as_str()) && computed.as_simple_aggregate().is_some())
     });
     groups
         || mark.kind.band_aggregate_axes().is_none()
@@ -7961,5 +8035,126 @@ vconcat:
             assert_eq!(stacked_bar(&mark), None, "{interval_bar}");
             assert_eq!(stacked_rows(&mark, None), None, "{interval_bar}");
         }
+    }
+
+    #[test]
+    fn split_bar_aggregate_withholds_highlight_while_unsplit_struct_bar_honours_it() {
+        let first_mark = |spec: &crate::ast::Spec| -> Mark {
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("expected root plot");
+            };
+            plot.items
+                .iter()
+                .find_map(|c| match c {
+                    Component::Mark(m) => Some(m.clone()),
+                    _ => None,
+                })
+                .expect("expected mark")
+        };
+
+        // Split bar with additive aggregate: must withhold highlight with HighlightOnAggregate.
+        let split_sum = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: category
+    y: { sum: amount }
+    fill: region
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(split_sum, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(!mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert!(
+            analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "expected HighlightOnAggregate for split sum bar, got {:?}",
+            analysis.warnings
+        );
+
+        // Split bar with non-additive aggregate: still HighlightOnAggregate, not NonAdditive.
+        let split_avg = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: category
+    y: { avg: amount }
+    fill: region
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(split_avg, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(!mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert!(
+            analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "expected HighlightOnAggregate for split avg bar, got {:?}",
+            analysis.warnings
+        );
+        assert!(
+            !analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnNonAdditiveAggregate { .. })),
+            "split avg bar must not emit HighlightOnNonAdditiveAggregate: {:?}",
+            analysis.warnings
+        );
+
+        // Unsplit bar over a folded struct field with additive aggregate honours highlight.
+        let struct_sum = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: { sql: '"category"."name"', label: "category.name" }
+    y: { sum: { sql: '"category"."amount"', label: "category.amount" } }
+  - { select: toggleX, as: $sel }
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(struct_sum, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert_eq!(analysis.highlight_bindings.len(), 1);
+        assert!(
+            analysis.warnings.is_empty(),
+            "unsplit struct sum bar must not warn on highlight: {:?}",
+            analysis.warnings
+        );
+
+        // Unsplit bar over a folded struct field with non-additive aggregate emits NonAdditive.
+        let struct_avg = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: barY
+    data: { from: sales }
+    x: { sql: '"category"."name"', label: "category.name" }
+    y: { avg: { sql: '"category"."amount"', label: "category.amount" } }
+  - { select: highlight, by: $sel }
+"#;
+        let parsed =
+            crate::parse::parse_spec(struct_avg, crate::parse::Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&parsed.spec).expect("analysis ok");
+        assert!(!mark_can_honour_highlight(&first_mark(&parsed.spec)));
+        assert!(
+            analysis
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnNonAdditiveAggregate { .. })),
+            "expected HighlightOnNonAdditiveAggregate for unsplit struct avg bar, got {:?}",
+            analysis.warnings
+        );
     }
 }

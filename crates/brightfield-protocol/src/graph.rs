@@ -1102,12 +1102,14 @@ fn decode_step_from_reading(
                     sql_error = Some(tagged);
                 }
             }
-            for created in &sr.creates {
-                let lower = created.to_lowercase();
-                if is_file_asset(created, asset_kinds) {
-                    out_files.push(lower);
-                } else {
-                    out_tables.push(lower);
+            if sql_error.is_none() {
+                for created in &sr.creates {
+                    let lower = created.to_lowercase();
+                    if is_file_asset(created, asset_kinds) {
+                        out_files.push(lower);
+                    } else {
+                        out_tables.push(lower);
+                    }
                 }
             }
             let explicit_dep_files: BTreeSet<String> = step

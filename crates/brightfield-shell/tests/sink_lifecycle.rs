@@ -64,8 +64,8 @@ fn show_inspector(win: &mut OpWindow) {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
-    if win.texts.iter().any(|t| t == "Columns") && win.texts.iter().any(|t| t == "Inspector") {
-        win.click_text("Inspector");
+    if win.texts.iter().any(|t| t == "Columns") && win.texts.iter().any(|t| t == "Details") {
+        win.click_text("Details");
         win.settle();
     }
 }

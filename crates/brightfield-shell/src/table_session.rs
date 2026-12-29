@@ -780,10 +780,12 @@ fn load_live_dashboard(
     live.set_region_columns(
         profiles
             .iter()
-            .zip(columns)
-            .map(|(profile, fact)| crate::regions::KnownColumn {
-                profile: profile.clone(),
-                representation: fact.representation.clone(),
+            .filter_map(|profile| {
+                let fact = columns.iter().find(|f| f.column == profile.name)?;
+                Some(crate::regions::KnownColumn {
+                    profile: profile.clone(),
+                    representation: fact.representation.clone(),
+                })
             })
             .collect(),
     );

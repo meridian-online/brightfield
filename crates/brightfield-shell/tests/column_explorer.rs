@@ -101,7 +101,7 @@ fn the_tab_follows_the_canvas_and_a_picked_tab_stands() {
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
 
     // The reader's pick, by a click on the strip, holds across frames.
-    win.click(tab_at(&win, "Inspector"));
+    win.click(tab_at(&win, "Details"));
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
     assert!(win.app.column_explorer_drawn().is_none());
     win.settle();
@@ -218,7 +218,7 @@ fn every_control_the_explorer_draws_is_named() {
             control.name
         );
     }
-    for name in ["Columns (9)", "Inspector"] {
+    for name in ["Columns (9)", "Details"] {
         assert!(
             named.iter().any(|control| control.name == name),
             "the strip's {name:?} is not named"
@@ -2744,8 +2744,11 @@ fn kittest_column_explorer_clamps_and_qualifies_approximate_distinct_counts() {
         }
     }
     let id_band = grid.band_named("id").expect("grid band drew id");
-    assert_eq!(id_band.distinct, Some(ROW_COUNT));
-    assert_eq!(id_band.distinct_text.as_deref(), Some("5,000 distinct"));
+    assert!(
+        id_band.hover_text.contains("5,000 distinct"),
+        "compact header hover carries clamped distinct count, got {:?}",
+        id_band.hover_text
+    );
 }
 
 /// Write a 14-column global airports CSV with coordinates for mini-map tests.
@@ -3017,12 +3020,13 @@ fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
         .expect("expanded mini-map card must draw a preview canvas");
     assert!(
         (preview.height() - brightfield_shell::mini_map_card::PREVIEW_HEIGHT).abs() <= 1.0,
-        "mini-map preview height should be ~125 pt, got {}",
+        "mini-map preview height should be ~{} pt, got {}",
+        brightfield_shell::mini_map_card::PREVIEW_HEIGHT,
         preview.height()
     );
     assert!(
-        card.title.contains("Auto-map"),
-        "expected Auto-map title for coordinate table, got {:?}",
+        card.title.contains('\u{d7}') || card.title == "Map",
+        "expected plain map title for coordinate table, got {:?}",
         card.title
     );
 
@@ -3882,7 +3886,7 @@ fn an_iso_date_column_is_listed_and_the_row_commands_stay_available() {
         "order_date's row is drawn as an ISO date"
     );
 
-    win.click(tab_at(&win, "Inspector"));
+    win.click(tab_at(&win, "Details"));
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
     assert_filter_and_sort_available(&win, "with the rail on Inspector");
     win.click(tab_at(&win, "Columns (12)"));

@@ -186,7 +186,15 @@ impl MeridianApp {
             // loads it from its grid copy, where the folder holds one written since the
             // Protocol's database last changed. The spine writes the copy of each table an
             // operation takes.
-            file_roots: self.current_model_file_roots(),
+            file_roots: {
+                let mut roots = self.current_model_file_roots();
+                for (table, path) in self.current_operator_table_file_roots() {
+                    if !roots.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
+                        roots.push((table, path));
+                    }
+                }
+                roots
+            },
             load_extensions,
             extensions,
         })
@@ -505,13 +513,7 @@ impl MeridianApp {
         {
             return name.to_owned();
         }
-        let model = &self.protocol.doc.model;
-        let mut taken: BTreeSet<String> = model
-            .generated()
-            .map(|g| g.steps.iter().map(|s| s.name.clone()).collect())
-            .unwrap_or_default();
-        taken.extend(model.source().map(|s| s.name.clone()));
-        taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
+        let taken = self.taken_step_names();
         typed_step_name(&answer.reading, &taken)
     }
 
@@ -595,6 +597,10 @@ impl MeridianApp {
                 destination: None,
             });
         }
+        self.operation
+            .invalidate_kept_schemas_for(&name, self.charts.doc.typed_steps());
+        self.operation
+            .record_kept_output_schema(&name, &answer.page);
         self.bring_kept_to_front(ctx, &name);
     }
 
@@ -711,6 +717,8 @@ impl MeridianApp {
                 .doc
                 .replace_draft(&name, request, model, extensions, patch, join_config);
             self.charts.doc.set_kept_destination(&name, destination);
+            self.operation
+                .invalidate_kept_schemas_for(&name, self.charts.doc.typed_steps());
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -876,6 +884,8 @@ impl MeridianApp {
     /// one step takes the rails a Protocol of several opens with, as a Save
     /// that adds a step does.
     pub(super) fn lay_out_typed_steps(&mut self) {
+        self.operation
+            .prune_kept_schemas(self.charts.doc.typed_steps());
         let was_one_step = self.ledger_opens_collapsed();
         self.step_sql_read = None;
         let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {

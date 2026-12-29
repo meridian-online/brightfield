@@ -11,6 +11,8 @@
 pub mod archive_create;
 pub mod archive_extract;
 pub mod convert_charset;
+pub mod datapackage_describe;
+pub mod describe_write;
 pub mod dlt;
 pub mod encrypt_column;
 pub mod evtx_read;
@@ -18,6 +20,7 @@ pub mod google_sheets_write;
 pub mod html_link_discover;
 pub mod http_fetch;
 pub mod image_embed;
+pub mod model_store;
 pub mod opendal_fetch;
 pub mod opendal_list;
 pub mod opendal_put;
@@ -28,6 +31,7 @@ pub mod reconcile;
 pub mod run_protocol;
 pub mod script;
 pub mod secret_env;
+pub mod sklearn_linear;
 pub mod splink;
 pub mod standardise_contact;
 pub mod stata_write;
@@ -35,6 +39,8 @@ pub mod statistics_read;
 pub mod statsforecast;
 pub mod surprise;
 pub mod web_creds;
+pub mod ydf;
+pub mod ydf_apply;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -84,6 +90,8 @@ pub struct OperatorBegin<'a> {
     pub column: Option<&'a str>,
     /// The active table's columns, in order (empty for Protocol-scoped starts).
     pub columns: &'a [String],
+    /// Column facts (including DuckDB storage types) known for the active table.
+    pub facts: &'a [crate::one_step::ColumnFacts],
     /// Tables picked from the spine for [`OperatorStart::Spine`], each with
     /// its known columns.
     pub taken: &'a [(String, Vec<String>)],
@@ -330,6 +338,12 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("reconcile", reconcile::slot),
     ("splink", splink::slot),
     ("image_embed", image_embed::slot),
+    ("describe_write", describe_write::slot),
+    ("datapackage_describe", datapackage_describe::slot),
+    ("ydf", ydf::slot),
+    ("ydf_apply", ydf_apply::slot),
+    ("sklearn_linear", sklearn_linear::slot),
+    ("model_store", model_store::slot),
 ];
 
 thread_local! {
@@ -632,6 +646,12 @@ mod tests {
                 "reconcile",
                 "splink",
                 "image_embed",
+                "describe_write",
+                "datapackage_describe",
+                "ydf",
+                "ydf_apply",
+                "sklearn_linear",
+                "model_store",
             ]
         );
         for (name, _) in OPERATORS {

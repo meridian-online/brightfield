@@ -659,12 +659,18 @@ fn versions_panel_tracks_a_draft_instead_of_the_tables_own_dashboard() {
         other => panic!("expected table dashboard listing, got {other:?}"),
     }
 
-    // Unpicked four-square draft has no target file, so Versions reports NoSource.
+    // Unpicked four-square draft has no target chart file, so Versions falls
+    // back to the Protocol's own versions (here empty) rather than showing the
+    // table dashboard's versions.
     win.press("cmd-alt-n");
     win.settle();
+    assert!(
+        win.app.chart_doc().versions().lists_protocol(),
+        "unpicked draft with no chart file should fall back to Protocol versions"
+    );
     assert_eq!(
         win.app.chart_doc().versions().listing(),
-        &Listing::NoSource,
+        &Listing::Empty,
         "unpicked draft should not show the table dashboard's versions"
     );
 
@@ -672,6 +678,10 @@ fn versions_panel_tracks_a_draft_instead_of_the_tables_own_dashboard() {
     let ctx = win.ctx.clone();
     assert!(win.app.pick_suggestion(&ctx, 0));
     win.settle();
+    assert!(
+        !win.app.chart_doc().versions().lists_protocol(),
+        "picked draft should track its own chart file rather than Protocol versions"
+    );
     assert_eq!(
         win.app.chart_doc().versions().listing(),
         &Listing::Empty,

@@ -425,6 +425,7 @@ fn a_child_that_dies_is_reported_once_with_its_reason() {
             from: SecretBinding {
                 entry_id: "entry-1".to_string(),
                 slot: Some("password".to_string()),
+                grant: None,
             },
         },
     );
@@ -570,6 +571,7 @@ fn no_secret_is_in_the_childs_arguments_or_environment() {
             from: SecretBinding {
                 entry_id: "entry-1".to_string(),
                 slot: Some("password".to_string()),
+                grant: None,
             },
         },
     );

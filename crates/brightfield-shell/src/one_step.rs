@@ -184,11 +184,22 @@ pub struct ColumnFacts {
     /// How the column's values are shown: the grid prints each cell by it and names its unit in
     /// the header. [`crate::representation::Representation::default`] for an unlabelled column.
     pub representation: crate::representation::Representation,
+    /// Path of identifier segments when this fact describes a profiled leaf
+    /// field inside a `STRUCT` column (e.g. `["category", "name"]`). Empty for
+    /// top-level table columns.
+    pub struct_path: Vec<String>,
 }
 
 impl ColumnFacts {
-    /// The header text the grid draws for the column: its name, then ` · ` and its unit where
-    /// the representation names one (`revenue · £`).
+    /// Whether this fact describes a leaf field extracted from a `STRUCT`
+    /// column rather than a top-level table column.
+    #[must_use]
+    pub fn is_struct_field(&self) -> bool {
+        !self.struct_path.is_empty()
+    }
+
+    /// The header text the grid draws for the column: its name, then a space and its unit where
+    /// the representation names one (`revenue £`).
     #[must_use]
     pub fn header_name(&self) -> String {
         header_name(&self.column, self.representation.grid_unit().as_deref())
@@ -1161,7 +1172,14 @@ fn yaml_quoted(value: &str) -> String {
 /// *tile*, not the *column*, and [`tiles_in_plot_order`] answers it directly
 /// through [`build_facts`] rather than through [`facts_for`].
 pub(crate) fn facts(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
-    columns.iter().map(|p| facts_for(p, dashboard)).collect()
+    let mut out = Vec::with_capacity(columns.len());
+    for col in columns {
+        out.push(facts_for(col, dashboard));
+        for leaf in &col.struct_fields {
+            out.push(facts_for(leaf, dashboard));
+        }
+    }
+    out
 }
 
 /// One column's facts, at the **column** level: the facts of whichever tile
@@ -1305,6 +1323,7 @@ fn build_facts(
         title: None,
         icon: None,
         representation: dashboard.representation(&profile.name),
+        struct_path: profile.struct_path.clone(),
     }
 }
 
@@ -1340,13 +1359,14 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
         title: None,
         icon: None,
         representation: crate::representation::Representation::default(),
+        struct_path: profile.struct_path.clone(),
     }
 }
 
-/// `name` with ` · ` and `unit` after it, where there is a unit.
+/// `name` followed by a space and `unit`, where there is a unit.
 #[must_use]
 pub fn header_name(name: &str, unit: Option<&str>) -> String {
-    unit.map_or_else(|| name.to_owned(), |unit| format!("{name} · {unit}"))
+    unit.map_or_else(|| name.to_owned(), |unit| format!("{name} {unit}"))
 }
 
 /// The columns the composition's **plots** draw, in the composition's own plot
@@ -1383,11 +1403,12 @@ pub(crate) fn tiles_in_plot_order(
     columns: &[ColumnProfile],
     dashboard: &Dashboard,
 ) -> Vec<ColumnFacts> {
+    let expanded = ColumnProfile::expand_struct_fields(columns);
     dashboard
         .plot_order()
         .into_iter()
         .filter_map(|tile| {
-            let profile = columns.iter().find(|p| p.name == tile.column())?;
+            let profile = expanded.iter().find(|p| p.name == tile.column())?;
             Some(build_facts(profile, Some(tile), dashboard))
         })
         .collect()
@@ -1535,6 +1556,8 @@ mod tests {
             moments: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 
@@ -1664,6 +1687,8 @@ mod tests {
             example: None,
             distinct_approximate: false,
             top_values: Vec::new(),
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         };
         let facts = facts_of_column(&profile);
         assert_eq!(facts.label, None);

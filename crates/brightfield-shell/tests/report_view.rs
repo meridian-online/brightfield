@@ -344,12 +344,20 @@ fn selecting_report_node_renders_preview_pages_on_worker() {
         "Report place must open: {:?}",
         win.app.open_places().places()
     );
+    let current_place = win
+        .app
+        .open_places()
+        .current()
+        .and_then(|idx| win.app.open_places().places().get(idx));
+    assert_eq!(
+        current_place,
+        Some(&Place::Report(report_id.clone())),
+        "Report place must be current: {:?}",
+        win.app.open_places().places()
+    );
     assert!(
-        win.app
-            .places_drawn()
-            .iter()
-            .any(|p| p.label.ends_with(" · Report") && p.current),
-        "open places must show '<title> · Report': {:?}",
+        win.app.places_drawn().is_empty(),
+        "a lone open report place hides the open places strip: {:?}",
         win.app.places_drawn()
     );
 
@@ -781,18 +789,63 @@ fn ribbon_tab_rect(win: &Window, pick: brightfield_shell::ribbon::RibbonPick) ->
         .unwrap_or_else(|| panic!("no {pick:?} tab in {:?}", win.app.ribbon_tab_rects()))
 }
 
-fn ribbon_cmd_rect(win: &Window, longname: &str) -> egui::Rect {
-    win.app
+fn ribbon_cmd_rect(win: &mut Window, longname: &str) -> egui::Rect {
+    if let Some((_, rect)) = win
+        .app
         .ribbon_command_rects()
         .iter()
         .find(|(name, _)| *name == longname)
-        .map(|(_, rect)| *rect)
-        .unwrap_or_else(|| {
-            panic!(
-                "no {longname:?} command in {:?}",
-                win.app.ribbon_command_rects()
-            )
-        })
+    {
+        return *rect;
+    }
+    let more = win.app.ribbon_overflow_rect().unwrap_or_else(|| {
+        panic!(
+            "no {longname:?} command in {:?} and no More overflow button",
+            win.app.ribbon_command_rects()
+        )
+    });
+    win.click(more.center());
+    assert!(
+        win.app.ribbon_overflow_open(),
+        "clicking More did not open the overflow menu for {longname:?}"
+    );
+    let menu_rect = win
+        .app
+        .ribbon_overflow_menu_rect()
+        .expect("open overflow menu recorded its rect");
+    let label = brightfield_keys::registry()
+        .into_iter()
+        .find(|v| v.longname == longname)
+        .map(|v| v.label)
+        .unwrap_or_else(|| panic!("unknown verb {longname:?}"));
+    let find_in_menu = |w: &Window| -> Option<egui::Rect> {
+        w.text_rects
+            .iter()
+            .find(|(text, rect)| menu_rect.contains(rect.center()) && text == label)
+            .map(|(_, rect)| *rect)
+    };
+    if let Some(rect) = find_in_menu(win) {
+        return rect;
+    }
+    // Scroll the overflow menu popover if leading operations push the item below
+    // its visible scroll viewport.
+    win.run(vec![egui::Event::PointerMoved(menu_rect.center())]);
+    for _ in 0..16 {
+        win.run(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -48.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        }]);
+        win.settle();
+        if let Some(rect) = find_in_menu(win) {
+            return rect;
+        }
+    }
+    panic!(
+        "overflow menu did not show {label:?} ({longname:?}) inside {menu_rect:?}; texts: {:?}",
+        win.texts
+    )
 }
 
 fn pdf_text(pdf: &[u8]) -> String {
@@ -817,7 +870,7 @@ fn export_report_pdf_refusal_messages_match_protocol_state() {
     );
     let publish = ribbon_tab_rect(&no_report_win, RibbonPick::Stage(Stage::Publish));
     no_report_win.click(publish.center());
-    let publish_cmd = ribbon_cmd_rect(&no_report_win, "export-report-pdf");
+    let publish_cmd = ribbon_cmd_rect(&mut no_report_win, "export-report-pdf");
     no_report_win.run(vec![egui::Event::PointerMoved(publish_cmd.center())]);
     no_report_win.settle();
     assert!(
@@ -986,7 +1039,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     );
     let clean_publish = ribbon_tab_rect(&clean_win, RibbonPick::Stage(Stage::Publish));
     clean_win.click(clean_publish.center());
-    let clean_publish_cmd = ribbon_cmd_rect(&clean_win, "export-report-pdf");
+    let clean_publish_cmd = ribbon_cmd_rect(&mut clean_win, "export-report-pdf");
     clean_win.click_now(clean_publish_cmd.center());
     assert!(
         clean_win.app.report_export_in_progress(),
@@ -1042,7 +1095,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     let mut custom_win = Window::open_exporting(&custom.dir, custom_out.path());
     let custom_publish = ribbon_tab_rect(&custom_win, RibbonPick::Stage(Stage::Publish));
     custom_win.click(custom_publish.center());
-    let custom_cmd = ribbon_cmd_rect(&custom_win, "export-report-pdf");
+    let custom_cmd = ribbon_cmd_rect(&mut custom_win, "export-report-pdf");
     custom_win.click(custom_cmd.center());
     custom_win.wait_report_export_settled(Duration::from_secs(90));
     let q1_pdf = std::fs::read(custom_out.path().join("q1.pdf"))
@@ -1104,7 +1157,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     // Invoking via Publish tab opens the same confirmation modal; Esc also cancels cleanly.
     let publish = ribbon_tab_rect(&win, RibbonPick::Stage(Stage::Publish));
     win.click(publish.center());
-    let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
+    let publish_cmd = ribbon_cmd_rect(&mut win, "export-report-pdf");
     win.click(publish_cmd.center());
     win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
@@ -1116,7 +1169,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     let toasts_before = win.app.toasts().len();
     let publish = ribbon_tab_rect(&win, RibbonPick::Stage(Stage::Publish));
     win.click(publish.center());
-    let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
+    let publish_cmd = ribbon_cmd_rect(&mut win, "export-report-pdf");
     win.click(publish_cmd.center());
     win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
@@ -1139,7 +1192,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     // Switching documents while the confirmation modal is open clears the overlay.
     let publish = ribbon_tab_rect(&win, RibbonPick::Stage(Stage::Publish));
     win.click(publish.center());
-    let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
+    let publish_cmd = ribbon_cmd_rect(&mut win, "export-report-pdf");
     win.click(publish_cmd.center());
     win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
@@ -1157,7 +1210,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     let mut swap_win = Window::open_exporting(&ran.dir, swap_out.path());
     let swap_publish = ribbon_tab_rect(&swap_win, RibbonPick::Stage(Stage::Publish));
     swap_win.click(swap_publish.center());
-    let swap_cmd = ribbon_cmd_rect(&swap_win, "export-report-pdf");
+    let swap_cmd = ribbon_cmd_rect(&mut swap_win, "export-report-pdf");
     swap_win.click_now(swap_cmd.center());
     assert!(swap_win.app.report_export_in_progress());
     swap_win
@@ -1239,7 +1292,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     );
     let publish = ribbon_tab_rect(&restricted_win, RibbonPick::Stage(Stage::Publish));
     restricted_win.click(publish.center());
-    let publish_cmd = ribbon_cmd_rect(&restricted_win, "export-report-pdf");
+    let publish_cmd = ribbon_cmd_rect(&mut restricted_win, "export-report-pdf");
     restricted_win.click(publish_cmd.center());
     restricted_win.wait_report_export_settled(Duration::from_secs(90));
     let confined_pdf = std::fs::read(confined_out.path().join("report.pdf"))

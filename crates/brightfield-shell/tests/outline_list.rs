@@ -36,7 +36,7 @@ use crate::support::harness::{housing, near};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
-use brightfield_shell::column_header::{column_header_frame, draw_column_band, GridDensity};
+use brightfield_shell::column_header::{column_header_frame, GridDensity};
 use brightfield_shell::data_file;
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::one_step::ColumnFacts;
@@ -53,7 +53,6 @@ use brightfield_workbench::chrome;
 use brightfield_workbench::ItemCtx;
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::{Harness, SnapshotOptions};
-use meridian_design::spacing;
 
 /// The Outline rail's default width.
 const WIDTH: f32 = 240.0;
@@ -431,35 +430,6 @@ fn the_row_the_cursor_is_on_is_the_one_drawn_with_the_bar_and_no_other() {
 // The rug: a numeric column's row draws its spread where its type would stand.
 // ---------------------------------------------------------------------------
 
-/// What the grid head draws of `facts` at its compact density, read off the
-/// drawing: the rug's rect and the alpha of each pixel column, in a cell wide
-/// enough that the rug is `width` points across.
-fn grid_head_rug(stage: &Stage, facts: &ColumnFacts, width: f32) -> (egui::Rect, Vec<f32>) {
-    let frame = column_header_frame(GridDensity::Compact, stage.mode);
-    let cell = egui::Rect::from_min_size(
-        ORIGIN,
-        egui::vec2(width + 2.0 * spacing::SPACE_4, frame.extent()),
-    );
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(cell.right() + ORIGIN.x, cell.bottom() + ORIGIN.y),
-        )),
-        ..Default::default()
-    };
-    let mut drawn = None;
-    let _ = stage.ctx.run_ui(raw, |ui| {
-        drawn = Some(draw_column_band(ui.painter(), cell, 0, facts, 0, &frame));
-    });
-    let drawn = drawn.expect("the grid head drew");
-    (
-        drawn
-            .rug
-            .expect("a numeric column's compact head draws a rug"),
-        drawn.rug_alphas,
-    )
-}
-
 /// The channels a tile over the mixed table takes, the count on x.
 fn mixed_channels() -> ShelfChannels {
     ShelfChannels {
@@ -626,19 +596,26 @@ fn a_rug_in_the_list_is_drawn_from_the_values_the_grid_heads_rug_is() {
     let stage = Stage::new(Mode::Light);
     let mut list = list(ShelfChannel::X);
     let frame = stage.draw(&mut list);
+    let header_frame = column_header_frame(GridDensity::Compact, Mode::Light);
     for (row, facts) in frame.drawn.rows.iter().zip(housing_facts()) {
         let rug = row.rug.as_ref().expect("a numeric row draws a rug");
-        let (head, head_alphas) = grid_head_rug(&stage, facts, rug.rect.width());
-        assert!(
-            near(head.width(), rug.rect.width()),
-            "{}: the two rugs are compared at one width, and the head's is {} against the list's {}",
-            row.column,
-            head.width(),
-            rug.rect.width()
-        );
+        let moments = facts.moments.as_ref().expect("housing column has moments");
+        let columns = (rug.rect.width().floor().max(1.0)) as usize;
+        let counts = moments.rug(columns);
+        let peak = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let expected: Vec<f32> = counts
+            .into_iter()
+            .map(|n| {
+                if n == 0 {
+                    0.0
+                } else {
+                    header_frame.rug_alpha(n as f32 / peak)
+                }
+            })
+            .collect();
         assert_eq!(
-            rug.alphas, head_alphas,
-            "{}: the list's rug and the grid head's are drawn from different values",
+            rug.alphas, expected,
+            "{}: the list's rug alphas must match the column's moments",
             row.column
         );
     }
@@ -650,7 +627,7 @@ fn a_rug_in_the_list_is_drawn_from_the_values_the_grid_heads_rug_is() {
             .rows
             .iter()
             .any(|r| r.rug.as_ref().is_some_and(|rug| rug.alphas != *first)),
-        "every column drew the same rug, so equality with the head says nothing"
+        "every column drew the same rug, so equality with the moments says nothing"
     );
 }
 

@@ -156,6 +156,13 @@ pub const UNSAVED_MARK: &str = "\u{2022}";
 /// the window's dispatch, its key and the palette.
 pub const RUN_PROTOCOL: &str = "run-protocol";
 
+/// The `run-protocol-tests` verb's longname — runs `arc test` for the open
+/// Protocol from the palette or the console's Tests pane.
+pub const RUN_PROTOCOL_TESTS: &str = "run-protocol-tests";
+
+/// The `open-protocol-tests` verb's longname — opens the console on the Tests tab.
+pub const OPEN_PROTOCOL_TESTS: &str = "open-protocol-tests";
+
 /// The `save-protocol` verb's longname — the registry's, spelled once here for the window's
 /// dispatch, its key, and the editor, which raises it after saving its buffer.
 pub const SAVE_PROTOCOL: &str = "save-protocol";
@@ -381,6 +388,16 @@ struct ProtocolView {
     items: ItemMap<ProtocolDoc>,
 }
 
+/// Preview Parquet snapshot kept alive in memory for a waiting chart step
+/// recorded by Save before a full Run writes the table to `build/db.duckdb`.
+pub(super) struct RecordedStepParquet {
+    pub(super) dir: PathBuf,
+    pub(super) step_name: String,
+    pub(super) parquet: PathBuf,
+    pub(super) profiles: Vec<brightfield_engine::ColumnProfile>,
+    pub(super) _temp_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+}
+
 /// The window.
 pub struct MeridianApp {
     /// The live layout — the arrangement, the window geometry, and what is
@@ -592,6 +609,9 @@ pub struct MeridianApp {
     /// directory sink's post-Run Inspector summary so `draw` never walks a
     /// directory tree on every frame.
     sink_output_dir_cache: Option<crate::protocol::SinkDirCache>,
+    /// One-entry cache of `(db_path, mtime, len, table) -> Option<ModelSummary>`
+    /// for trained linear model tables inspected in the Step section.
+    model_summary_cache: crate::model_summary::ModelSummaryCache,
     /// Last local output path requested via the Step section's **Reveal in
     /// Finder** button (test hook and per-document state).
     last_revealed_path: Option<PathBuf>,
@@ -730,6 +750,9 @@ pub struct MeridianApp {
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
+    /// Background `arc test` runs started from this window, at most one per
+    /// Protocol folder — see [`crate::protocol_tests::TestsRun`].
+    running_tests: Vec<crate::protocol_tests::TestsRun>,
     /// Runs asked for and held back while the downloaded packs their steps read are checked,
     /// asked about or downloaded: at most one per Protocol folder. Each goes on to
     /// [`Self::running`] once the packs it needs are in ([`asset_gate`]).
@@ -759,6 +782,11 @@ pub struct MeridianApp {
     /// Load error captured when reading `credentials.json` at app launch, surfaced on the
     /// Credentials sheet instead of hiding a corrupt index as an empty vault.
     credentials_load_error: Option<String>,
+    /// Machine-wide saved databases (`databases.json`; in-memory in headless tests, loaded at app
+    /// launch in `main.rs`).
+    saved_databases: crate::databases::SavedDatabases,
+    /// Load error captured when reading `databases.json` at app launch.
+    saved_databases_load_error: Option<String>,
     /// When the last run of each Protocol folder ended, for a folder whose last run ended without
     /// a record: refused before `arc` reached its steps, or not started. No record says it
     /// happened, so the window keeps it, for [`MeridianApp::last_run`] to say the run failed
@@ -904,6 +932,10 @@ pub struct MeridianApp {
     /// runs and open workers that may write into those folders finish: a draft
     /// that went while one did leaves the folder alone until then.
     choropleth_take_backs: Vec<(PathBuf, crate::boundaries::Written)>,
+    /// Preview Parquet snapshots (and their temp folder handles) kept alive for
+    /// waiting chart steps freshly recorded at Save so the saved chart can be
+    /// displayed immediately before the next Run materialises those tables.
+    recorded_step_parquets: Vec<RecordedStepParquet>,
     /// Whether the close question for a quit was answered Close without saving after it said the
     /// work could not be kept: the analyst chose to lose it, so a close during that quit's run
     /// wait that cannot keep the work either closes rather than ask again. Any other way out
@@ -1856,6 +1888,7 @@ impl MeridianApp {
             graph_reached_from: None,
             last_picked_step: None,
             sink_output_dir_cache: None,
+            model_summary_cache: crate::model_summary::ModelSummaryCache::default(),
             last_revealed_path: None,
             last_copied_uri: None,
             step_output_pick: None,
@@ -1889,6 +1922,7 @@ impl MeridianApp {
             opens_on_a_worker: false,
             shelf_pages_on_a_worker: false,
             running: Vec::new(),
+            running_tests: Vec::new(),
             asset_runs: Vec::new(),
             asset_check: asset_gate::OpenCheck::default(),
             missing_packs: None,
@@ -1898,6 +1932,8 @@ impl MeridianApp {
             assets_manager: None,
             credentials_vault: credentials_state::default_headless_vault(),
             credentials_load_error: None,
+            saved_databases: crate::databases::SavedDatabases::in_memory(),
+            saved_databases_load_error: None,
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,
@@ -1936,6 +1972,7 @@ impl MeridianApp {
             open_readers: Vec::new(),
             sources_preview_workers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             choropleth_take_backs: Vec::new(),
+            recorded_step_parquets: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),
             installed_extensions: None,
@@ -2515,9 +2552,26 @@ impl MeridianApp {
         self.step_sql_read = None;
         self.cte_measure.reset();
         self.sink_output_dir_cache = None;
+        self.model_summary_cache.clear();
+        self.operation.clear_kept_schemas();
         self.last_revealed_path = None;
         self.last_copied_uri = None;
         self.versions_hold = false;
+        let had_override = self.charts.doc.editor_file_override().is_some();
+        let holding_tests_yaml = self.charts.doc.editor_open_path().is_some_and(|p| {
+            p.file_name()
+                .is_some_and(|n| n == crate::protocol_tests::TESTS_FILENAME)
+        });
+        if matches!(rails, RailUpdate::Defaults) {
+            self.charts.doc.set_editor_file_override(None);
+            if (had_override || holding_tests_yaml) && !self.editor_unsaved() {
+                self.drop_editor_buffer();
+            }
+            self.protocol.doc.tests.reset();
+        } else if (had_override || holding_tests_yaml) && !self.editor_unsaved() {
+            self.charts.doc.set_editor_file_override(None);
+            self.drop_editor_buffer();
+        }
         // The title band's Name and Location fields are open over the document that was here:
         // what is typed in one names that Protocol, so another document arriving closes them. A
         // reload of the same document, or a move within it, leaves them as they are.
@@ -3125,7 +3179,7 @@ impl MeridianApp {
     /// drift the workbench exists to end.
     fn pane_title_of(&self, item: ItemId) -> String {
         if item == arrangement::INSPECTOR {
-            return "Inspector".to_string();
+            return crate::window::explorer_rail::DETAILS_TAB.to_string();
         }
         let key = PaneKey::new(item);
         if let Some(pane) = self.protocol.items.get(&key) {
@@ -3800,10 +3854,16 @@ impl MeridianApp {
         }
         if let Some(foot) = doc.foot_drawn() {
             if foot.where_rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(foot.where_rect, "where"));
+                controls.push(chrome::NamedControl::labelled(
+                    foot.where_rect,
+                    crate::grid_foot::FootField::Where.word(),
+                ));
             }
             if foot.order_rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
+                controls.push(chrome::NamedControl::labelled(
+                    foot.order_rect,
+                    crate::grid_foot::FootField::OrderBy.word(),
+                ));
             }
         }
         if let Some(mini_map) = &self.explorer.mini_map_drawn {
@@ -4029,8 +4089,8 @@ mod draft_chart;
 mod draft_save;
 mod explorer_rail;
 pub use explorer_rail::{
-    RightRailTab, COLUMNS_TAB, FILTER_READING, MAKING_BODY, NOT_PROFILED_TITLE, NO_TABLE_BODY,
-    NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
+    RightRailTab, COLUMNS_TAB, DETAILS_TAB, FILTER_READING, MAKING_BODY, NOT_PROFILED_TITLE,
+    NO_TABLE_BODY, NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
 };
 mod export;
 mod filled;
@@ -4235,6 +4295,10 @@ mod tests {
             (
                 EXPORT_REPORT_PDF,
                 Need::Condition(Condition::ReportToExport),
+            ),
+            (
+                RUN_PROTOCOL_TESTS,
+                Need::Condition(Condition::ProtocolTests),
             ),
             (crate::share_menu::SHARE, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),

@@ -20,8 +20,9 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::databases::SavedDatabases;
 use crate::run::Runner;
-use crate::secrets::{dotenv_defined_keys, CredentialsVault};
+use crate::secrets::{dotenv_defined_keys, withheld, CredentialsVault};
 
 /// What a preview of a node, or a run the window would start on its own, says in place of
 /// running a step that reads a secret.
@@ -69,32 +70,72 @@ pub struct CheckReport {
 
 impl CheckReport {
     /// The required secrets of this report that nothing supplies: neither the environment nor a
-    /// `.env` file (`present`), nor an explicit binding of the Protocol in `dir` to a saved
-    /// credential that still exists.
+    /// `.env` file (`present`), nor an unwithheld explicit binding of the Protocol in `dir` to a
+    /// saved credential that still exists.
     #[must_use]
-    pub fn unsupplied<'a>(&'a self, vault: &CredentialsVault, dir: &Path) -> Vec<&'a CheckEntry> {
+    pub fn unsupplied<'a>(
+        &'a self,
+        vault: &CredentialsVault,
+        databases: &SavedDatabases,
+        dir: &Path,
+    ) -> Vec<&'a CheckEntry> {
+        let manifest = arc::spec::Manifest::load(dir).ok();
         self.secrets
             .iter()
             .filter(|entry| {
-                entry.required && !entry.present && !is_bound(vault, dir, &entry.env_var)
+                entry.required
+                    && !entry.present
+                    && !is_bound_with_manifest(
+                        vault,
+                        databases,
+                        manifest.as_ref(),
+                        dir,
+                        &entry.env_var,
+                    )
             })
             .collect()
     }
 }
 
 /// Whether `env_var` of the Protocol in `dir` is explicitly bound to a saved credential whose
-/// slot still exists. Reads `credentials.json`'s index only, never a value.
+/// slot still exists and is not withheld by [`crate::secrets::withheld`]. Reads
+/// `credentials.json` and `databases.json` only, never a Keychain value.
 #[must_use]
-pub fn is_bound(vault: &CredentialsVault, dir: &Path, env_var: &str) -> bool {
-    vault
+pub fn is_bound(
+    vault: &CredentialsVault,
+    databases: &SavedDatabases,
+    dir: &Path,
+    env_var: &str,
+) -> bool {
+    let manifest = arc::spec::Manifest::load(dir).ok();
+    is_bound_with_manifest(vault, databases, manifest.as_ref(), dir, env_var)
+}
+
+fn is_bound_with_manifest(
+    vault: &CredentialsVault,
+    databases: &SavedDatabases,
+    manifest: Option<&arc::spec::Manifest>,
+    dir: &Path,
+    env_var: &str,
+) -> bool {
+    let Some(binding) = vault
         .bindings_for_protocol(dir)
         .and_then(|map| map.get(env_var))
-        .and_then(|binding| {
-            vault
-                .entry(&binding.entry_id)?
-                .item_id_for_slot(binding.slot.as_deref())
-        })
-        .is_some()
+    else {
+        return false;
+    };
+    let slot_exists = vault
+        .entry(&binding.entry_id)
+        .and_then(|entry| entry.item_id_for_slot(binding.slot.as_deref()))
+        .is_some();
+    if !slot_exists {
+        return false;
+    }
+    match manifest {
+        Some(m) => withheld(binding, m, env_var, databases).is_none(),
+        // Fail closed on granted or saved-database bindings if the manifest cannot be read.
+        None => binding.grant.is_none() && !databases.owns_credential(&binding.entry_id),
+    }
 }
 
 /// Whether the Protocol in `dir` declares any secret. A manifest that does not load declares
@@ -109,10 +150,14 @@ pub fn declares_secrets(dir: &Path) -> bool {
 
 /// The required secrets the Protocol in `dir` declares that nothing supplies yet, by name, in
 /// the manifest's order: what the canvas banner names on open. Reads the manifest, the process
-/// environment, `credentials.json`'s index and the keys of the manifest's `.env` files; never a
-/// Keychain value, and never starts a subprocess.
+/// environment, `credentials.json`'s index, `databases.json`, and the keys of the manifest's
+/// `.env` files; never a Keychain value, and never starts a subprocess.
 #[must_use]
-pub fn open_status(dir: &Path, vault: &CredentialsVault) -> Vec<String> {
+pub fn open_status(
+    dir: &Path,
+    vault: &CredentialsVault,
+    databases: &SavedDatabases,
+) -> Vec<String> {
     let Ok(manifest) = arc::spec::Manifest::load(dir) else {
         return Vec::new();
     };
@@ -129,7 +174,9 @@ pub fn open_status(dir: &Path, vault: &CredentialsVault) -> Vec<String> {
         .filter(|secret| {
             let in_env = std::env::var_os(&secret.env_var)
                 .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
-            !in_env && !dotenv.contains(&secret.env_var) && !is_bound(vault, dir, &secret.env_var)
+            !in_env
+                && !dotenv.contains(&secret.env_var)
+                && !is_bound_with_manifest(vault, databases, Some(&manifest), dir, &secret.env_var)
         })
         .map(|secret| secret.env_var)
         .collect()
@@ -518,8 +565,9 @@ mod tests {
         let dir = protocol(TWO_STEPS);
         let store = Arc::new(MemorySecretStore::new());
         let mut vault = CredentialsVault::in_memory(store.clone());
+        let databases = SavedDatabases::in_memory();
         assert_eq!(
-            open_status(dir.path(), &vault),
+            open_status(dir.path(), &vault, &databases),
             vec!["BF_CHECK_UNSET_TOKEN".to_string()]
         );
         let entry = vault.add_single("Token", None, "t0ps3cret-value").unwrap();
@@ -527,7 +575,7 @@ mod tests {
             .bind_protocol_var(dir.path(), "BF_CHECK_UNSET_TOKEN", &entry.id, None)
             .unwrap();
         store.reset_get_count();
-        assert!(open_status(dir.path(), &vault).is_empty());
+        assert!(open_status(dir.path(), &vault, &databases).is_empty());
         assert_eq!(
             store.get_count(),
             0,
@@ -540,7 +588,8 @@ mod tests {
         let dir = protocol(&format!("{TWO_STEPS}dotenv: [.env]\n"));
         std::fs::write(dir.path().join(".env"), "BF_CHECK_UNSET_TOKEN=abc\n").unwrap();
         let vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
-        assert!(open_status(dir.path(), &vault).is_empty());
+        let databases = SavedDatabases::in_memory();
+        assert!(open_status(dir.path(), &vault, &databases).is_empty());
     }
 
     #[test]
@@ -631,8 +680,9 @@ mod tests {
             ],"missing_required":["MISSING","BOUND"]}"#,
         )
         .unwrap();
+        let databases = SavedDatabases::in_memory();
         let names: Vec<&str> = report
-            .unsupplied(&vault, dir.path())
+            .unsupplied(&vault, &databases, dir.path())
             .iter()
             .map(|e| e.env_var.as_str())
             .collect();

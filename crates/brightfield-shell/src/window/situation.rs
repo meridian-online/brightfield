@@ -490,6 +490,17 @@ impl MeridianApp {
                 ));
             }
         }
+        match self.protocol_tests_availability() {
+            Ok(_) => {
+                when(true, Condition::ProtocolTests);
+            }
+            Err(sentence) => {
+                instead.push((
+                    brightfield_keys::Need::Condition(Condition::ProtocolTests),
+                    sentence,
+                ));
+            }
+        }
         if let (Some(node), Some(rows)) = (
             focused_table,
             table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),
@@ -838,12 +849,8 @@ impl MeridianApp {
         if !self.active_layer_reads_held_table() {
             return;
         }
-        let Some(profile) =
-            super::node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model)
-                .iter()
-                .find(|p| p.name == offer.column)
-                .cloned()
-        else {
+        let held = super::node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+        let Some(profile) = crate::shelf_edit::find_column(held, &offer.column).cloned() else {
             return;
         };
         let now = crate::data_file::preference_of(&file, &offer.column);
@@ -859,6 +866,13 @@ impl MeridianApp {
                 return;
             }
         };
+        // For Protocol `.grid/` files, merge folded dataset `written` metadata
+        // (such as `currency_symbol` and `negatives`) with the newly saved
+        // preference before rebuilding the live representation.
+        let record = crate::data_file::settled(&file)
+            .fields
+            .remove(&offer.column)
+            .unwrap_or(record);
         let existing_facts = self.charts.doc.column_facts().get(&offer.column).cloned();
         let label = existing_facts.as_ref().and_then(|f| f.label.as_deref());
         let rep = crate::dashboard::representation_with_record(&profile, label, &record, false);

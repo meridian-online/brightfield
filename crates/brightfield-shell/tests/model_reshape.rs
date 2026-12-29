@@ -249,7 +249,8 @@ fn fold_rewrites_silver() {
     .unwrap();
     let mut pane = opened(unfolded);
     let before = silver_file(&pane, "products").expect("products has silver");
-    assert!(!before.contains("\"categories_name\""), "{before}");
+    assert!(!before.contains("struct_pack("), "{before}");
+    assert!(!before.contains("END AS \"categories\""), "{before}");
     assert!(has_table(&pane, "categories"));
 
     // Fold into… offers only the tables a relationship joins categories to.
@@ -284,13 +285,14 @@ fn fold_rewrites_silver() {
     }
 
     let after = silver_file(&pane, "products").expect("products has silver");
-    assert!(after.contains("\"categories_name\""), "{after}");
+    assert!(after.contains("struct_pack("), "{after}");
+    assert!(after.contains("END AS \"categories\""), "{after}");
     assert!(silver_file(&pane, "categories").is_none());
     let rows = model_inspector::query(
         &pane.protocol.dir,
-        "SELECT count(categories_name) AS n FROM \"products\"",
+        "SELECT count(\"categories\".\"name\") AS n FROM \"products\"",
     )
-    .expect("the folded column is in the silver table");
+    .expect("the folded struct column is in the silver table");
     assert_eq!(rows.value(0, "n"), Some("5"));
     // A folded table has no table of its own left in the database.
     assert!(!has_table(&pane, "categories"));

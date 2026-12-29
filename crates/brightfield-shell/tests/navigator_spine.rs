@@ -2505,6 +2505,7 @@ fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
     // stub's pane title read below are its Inspector tab's.
     win.app
         .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     if !win.app.rail_is_collapsed(inspector) {
         win.click_rail_caret(inspector);
@@ -2531,12 +2532,7 @@ fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
     win.app
         .rail_stub_label_rect(inspector)
         .expect("the closed stub drew a rotated label");
-    let name = win
-        .app
-        .chart_pane_title(brightfield_workbench::PaneKey::new(
-            brightfield_shell::app::CONTROLS,
-        ))
-        .expect("the inspector slot carries a pane title");
+    let name = "Details";
     let stub = win
         .app
         .region_rect(inspector)
@@ -2565,6 +2561,7 @@ fn clicking_the_hero_paints_the_stub_dot_and_leaves_its_name_alone() {
     // stub's pane title read below are its Inspector tab's.
     win.app
         .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
 
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     if !win.app.rail_is_collapsed(inspector) {
@@ -2578,6 +2575,17 @@ fn clicking_the_hero_paints_the_stub_dot_and_leaves_its_name_alone() {
 
     let hero_column = win.app.chart_doc().tile_columns()[0].column.clone();
     win.click_tile(0);
+    // Clicking the hero opens the Change section in the Inspector rail; closing
+    // Change with Escape restores the rail to its collapsed stub while keeping
+    // the clicked column selected.
+    win.run(vec![vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]]);
+    win.settle();
 
     let selected = win
         .app
@@ -2597,18 +2605,13 @@ fn clicking_the_hero_paints_the_stub_dot_and_leaves_its_name_alone() {
         .width();
     assert_eq!(
         width, before_width,
-        "a tile click selects a column; it must not reopen the rail"
+        "closing Change after a tile click must restore the collapsed rail"
     );
 
     win.app
         .rail_stub_label_rect(inspector)
         .expect("the closed stub drew a rotated label");
-    let name = win
-        .app
-        .chart_pane_title(brightfield_workbench::PaneKey::new(
-            brightfield_shell::app::CONTROLS,
-        ))
-        .expect("the inspector slot carries a pane title");
+    let name = "Details".to_string();
     let stub = win
         .app
         .region_rect(inspector)
@@ -2654,6 +2657,7 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     // stub's pane title read below are its Inspector tab's.
     win.app
         .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
 
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     if !win.app.rail_is_collapsed(inspector) {
@@ -2661,6 +2665,16 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     }
     let hero_column = win.app.chart_doc().tile_columns()[0].column.clone();
     win.click_tile(0);
+    // Closing the Change section opened by clicking the hero restores the rail
+    // to its collapsed stub while keeping the column selected.
+    win.run(vec![vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]]);
+    win.settle();
 
     win.click_rail_caret(inspector);
 
@@ -2710,19 +2724,16 @@ fn the_pane_header_reads_the_step_and_the_node() {
     let crumbs = win.app.header_crumbs();
     assert_eq!(
         crumbs,
-        vec![
-            "california_housing_sample".to_string(),
-            "dashboard".to_string(),
-        ],
-        "the dashboard's header does not read the table it reads, then itself"
+        vec!["dashboard".to_string()],
+        "the dashboard's header names the node directly without a breadcrumb"
     );
     assert_painted_as_crumbs(&mut win, &crumbs);
 
     win.click_row("california_housing_sample");
     assert_eq!(
         win.app.header_crumbs(),
-        vec!["load".to_string(), "california_housing_sample".to_string()],
-        "the grid's header does not read the step, then the table"
+        vec!["california_housing_sample".to_string()],
+        "the grid's header names the table directly without a step breadcrumb"
     );
     let grid_crumbs = win.app.header_crumbs();
     assert_painted_as_crumbs(&mut win, &grid_crumbs);
@@ -2772,16 +2783,18 @@ fn assert_painted_as_crumbs(win: &mut Live, crumbs: &[String]) {
             .unwrap_or_else(|| panic!("no galley reading {crumb:?} landed at {at:?}"));
         assert_eq!(*got, want, "the crumb {crumb:?} painted in the wrong ink");
     }
-    let row = header.crumbs[0].1.y_range();
-    let (_, _, sep_ink) = painted
-        .iter()
-        .find(|(text, rect, _)| text == "\u{203a}" && row.contains(rect.center().y))
-        .unwrap_or_else(|| panic!("no separator glyph landed in the pane header"));
-    assert_eq!(
-        *sep_ink,
-        ink(sem.text.muted),
-        "the crumb separator is not painted text.muted"
-    );
+    if header.crumbs.len() > 1 {
+        let row = header.crumbs[0].1.y_range();
+        let (_, _, sep_ink) = painted
+            .iter()
+            .find(|(text, rect, _)| text == "\u{203a}" && row.contains(rect.center().y))
+            .unwrap_or_else(|| panic!("no separator glyph landed in the pane header"));
+        assert_eq!(
+            *sep_ink,
+            ink(sem.text.muted),
+            "the crumb separator is not painted text.muted"
+        );
+    }
 }
 
 /// **The header names the dashboard as the node, not as a view of the table.**
@@ -2812,11 +2825,8 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
     assert_eq!(win.app.canvas_holds(), &the_dashboard(&win.app));
     assert_eq!(
         win.app.header_crumbs(),
-        vec![
-            "california_housing_sample".to_string(),
-            "overview".to_string(),
-        ],
-        "the header's last crumb is not the dashboard node's own label"
+        vec!["overview".to_string()],
+        "the header is not the dashboard node's own label"
     );
     let row = win.row("overview");
     // What kind of row it is is the model's account; the list draws its mark.
@@ -3140,8 +3150,8 @@ fn each_table_carries_a_grid_row_and_its_click_lands_on_that_nodes_grid() {
     );
     assert_eq!(
         win.app.header_crumbs(),
-        vec!["by_age".to_string(), "rooms_by_age".to_string()],
-        "the header does not name the second table and the step that made it"
+        vec!["rooms_by_age".to_string()],
+        "the header does not name the second table directly"
     );
 
     win.click_grid_under("california_housing_sample");

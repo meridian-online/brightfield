@@ -30,6 +30,12 @@
 #         statsforecast and Surprise from the network. It fails, naming `uv`,
 #         when `uv` is not installed.
 #
+#   crates/brightfield-shell/tests/operator_model_forms.rs
+#     the_saved_ydf_ydf_apply_and_sklearn_linear_steps_run_through_uv
+#       - the YDF, YDF apply, and scikit-learn linear forms' steps, saved from
+#         the window and run for real through `uv`. It fails, naming `uv`, when
+#         `uv` is not installed.
+#
 #   crates/brightfield-engine/src/lib.rs  (unit tests)
 #     remote_https_parquet_executes_via_httpfs
 #     ducklake_catalog_attaches_read_only_over_https
@@ -177,6 +183,7 @@ case "$mode" in
     targets=(
       "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
       "forecast_recommend_run|-p brightfield-shell --test shell|operator_forecast_recommend_forms::the_saved_forecast_and_recommend_steps_run_through_uv|1"
+      "model_uv_run|-p brightfield-shell --test shell|operator_model_forms::the_saved_ydf_ydf_apply_and_sklearn_linear_steps_run_through_uv|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
       "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
       "international_addresses|-p brightfield-shell --test shell|operator_matching_forms::international_addresses_run_with_the_real_model|1|libpostal"

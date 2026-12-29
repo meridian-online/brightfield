@@ -31,7 +31,7 @@ use brightfield_workbench::channel::ShelfChannel;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{
-    axis_summary, column_of, holds_no_numbers, mark_cell_marks, marks_of, number_value,
+    axis_summary, column_name_of, holds_no_numbers, mark_cell_marks, marks_of, number_value,
     reads_selection, summary_word, NO_SUMMARY, SUMMARY_STEPS,
 };
 
@@ -1849,7 +1849,7 @@ fn mark_rows(plot: &PlotNode, layer: usize) -> Vec<SettingRow> {
         _ => None,
     };
     let dots = mark_option_is_consumed_by(kind.wire_name(), "r");
-    let size_left = if column_of(mark, "r").is_some() {
+    let size_left = if column_name_of(mark, "r").is_some() {
         SIZE_A_COLUMN
     } else {
         SIZE_THE_FILES
@@ -1910,6 +1910,12 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
             .ok()
             .filter(|n| key == "opacity" && n.is_finite())
             .map_or_else(|| MarkNumber::TheFiles(word.clone()), MarkNumber::Number),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_struct_field().map_or_else(
+                || MarkNumber::TheFiles(AN_EXPRESSION.to_string()),
+                |(_, label)| MarkNumber::TheFiles(label),
+            )
+        }
         Some(ValueOrParamRef::Value(_)) => MarkNumber::TheFiles(AN_EXPRESSION.to_string()),
     }
 }
@@ -2788,5 +2794,19 @@ mod tests {
         for said in [range, pivot, over, word] {
             assert!(plain(&said), "{said}");
         }
+    }
+
+    #[test]
+    fn mark_number_reads_struct_field_label() {
+        let yaml = "data:\n  t: { file: 'x.parquet' }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: { sql: '\"category\".\"margin\"', label: 'category.margin' }\n";
+        let spec = brightfield_spec::parse_spec(yaml, brightfield_spec::Format::Yaml)
+            .expect("parse")
+            .spec;
+        let plot = brightfield_spec::edit::plot_at_path(&spec, "root").expect("plot");
+        let mark = crate::shelf_edit::marks_of(plot)[0];
+        assert!(matches!(
+            super::mark_number(mark, "r"),
+            super::MarkNumber::TheFiles(ref s) if s == "category.margin"
+        ));
     }
 }

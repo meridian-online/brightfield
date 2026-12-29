@@ -332,7 +332,11 @@ fn run_probe(
             return rows;
         }
     };
-    match vault.resolve_bound_secrets_for_run(&args.proto_dir, &manifest) {
+    match vault.resolve_bound_secrets_for_run(
+        &args.proto_dir,
+        &manifest,
+        &crate::databases::SavedDatabases::in_memory(),
+    ) {
         Ok(map) if map.is_empty() => rows.push(ProbeRow::pass(
             "explicit-unbound",
             "0 secrets resolved without explicit per-Protocol binding",
@@ -382,7 +386,11 @@ fn run_probe(
         ));
         return rows;
     }
-    let resolved = match vault.resolve_bound_secrets_for_run(&args.proto_dir, &manifest) {
+    let resolved = match vault.resolve_bound_secrets_for_run(
+        &args.proto_dir,
+        &manifest,
+        &crate::databases::SavedDatabases::in_memory(),
+    ) {
         Ok(resolved) if resolved.len() == 1 && resolved.contains_key(PROBE_ENV_VAR) => resolved,
         Ok(resolved) => {
             rows.push(ProbeRow::fail(
@@ -613,7 +621,11 @@ fn run_scrub_check(
     if let Err(err) = vault.bind_protocol_var(scrub_proto_dir, PROBE_ENV_VAR, entry_id, None) {
         return ProbeRow::fail("scrub-logs", format!("bind_protocol_var failed: {err}"));
     }
-    let resolved = match vault.resolve_bound_secrets_for_run(scrub_proto_dir, &scrub_manifest) {
+    let resolved = match vault.resolve_bound_secrets_for_run(
+        scrub_proto_dir,
+        &scrub_manifest,
+        &crate::databases::SavedDatabases::in_memory(),
+    ) {
         Ok(map) => map,
         Err(err) => {
             return ProbeRow::fail(

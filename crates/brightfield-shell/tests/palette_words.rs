@@ -936,11 +936,11 @@ static TEST_DUCKLAKE_PUBLISH_SLOT: brightfield_shell::operator_ui::OperatorUi =
         notes: None,
     };
 
-static TEST_YDF_SLOT: brightfield_shell::operator_ui::OperatorUi =
+static TEST_HMMLEARN_SLOT: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
-        op_name: "ydf",
-        op_ref: "ydf@1",
-        verb: "op-ydf",
+        op_name: "hmmlearn",
+        op_ref: "hmmlearn@1",
+        verb: "op-hmmlearn",
         stage: brightfield_keys::ribbon::Stage::Model,
         icon: "code",
         start: brightfield_shell::operator_ui::OperatorStart::Protocol,
@@ -948,7 +948,7 @@ static TEST_YDF_SLOT: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_op_defaults,
         field_widget: None,
         check: None,
-        full_edition: false,
+        full_edition: true,
         name_rule: op_step_name,
         follow: None,
         notes: None,
@@ -963,7 +963,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present; unbuilt slots (ducklake_publish, ydf)
+    // Built production slots are present; unbuilt slots (ducklake_publish, hmmlearn)
     // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
@@ -999,11 +999,21 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "reconcile",
             "splink",
             "image_embed",
+            "describe_write",
+            "datapackage_describe",
+            "ydf",
+            "ydf_apply",
+            "sklearn_linear",
+            "model_store",
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_some());
+    assert!(operator_ui::by_op_name("ydf").is_some());
+    assert!(operator_ui::by_op_name("ydf_apply").is_some());
+    assert!(operator_ui::by_op_name("sklearn_linear").is_some());
+    assert!(operator_ui::by_op_name("model_store").is_some());
     assert!(operator_ui::by_op_name("ducklake_publish").is_none());
-    assert!(operator_ui::by_op_name("ydf").is_none());
+    assert!(operator_ui::by_op_name("hmmlearn").is_none());
 
     // Production Shape operators appear under Shape and match by title, long name, and aliases.
     let mut prod = chart_palette();
@@ -1065,6 +1075,10 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         "op-surprise",
         "op-reconcile",
         "op-splink",
+        "op-ydf",
+        "op-ydf-apply",
+        "op-sklearn-linear",
+        "op-model-store",
     ] {
         assert!(
             model_rows.contains(&verb),
@@ -1078,6 +1092,10 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         ("libpostal", "op-parse-international-address"),
         ("Wikidata", "op-reconcile"),
         ("Fellegi-Sunter", "op-splink"),
+        ("Gradient boosted trees", "op-ydf"),
+        ("load_model", "op-ydf-apply"),
+        ("LinearSVC", "op-sklearn-linear"),
+        ("Model Writer", "op-model-store"),
     ] {
         prod.update_query(words);
         assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
@@ -1134,7 +1152,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     );
     assert_eq!(prod.row(0).label, "Discover links on a web page");
 
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_YDF_SLOT];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_HMMLEARN_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
         let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
@@ -1273,7 +1291,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     assert_eq!(after, baseline);
     assert!(operator_ui::by_op_name("parquet_export").is_some());
     assert!(operator_ui::by_op_name("ducklake_publish").is_none());
-    assert!(operator_ui::by_op_name("ydf").is_none());
+    assert!(operator_ui::by_op_name("hmmlearn").is_none());
 }
 
 #[test]

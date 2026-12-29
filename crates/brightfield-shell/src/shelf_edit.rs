@@ -57,6 +57,7 @@
 //! reload-from-disk gate's refusal and not this path's.
 
 mod own;
+pub(crate) use own::leave_behind;
 mod summary;
 
 use std::fmt;
@@ -65,13 +66,15 @@ use brightfield_engine::ColumnProfile;
 use brightfield_render::scale::SequentialScheme;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{
-    declared_table, Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
+    declared_table, AggregateFunc, Component, Mark, MarkData, PlotNode, Spec, SpecValue,
+    ValueOrParamRef,
 };
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
     literal_attribute, resolve_colour_scale_diverging, resolve_colour_scale_quantile,
     resolve_colour_scale_quantize, DomainReading, PlotAxis,
 };
+use brightfield_spec::transform::ComputedChannel;
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
 
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
@@ -353,7 +356,7 @@ pub fn put_column_over(
     table: &[ColumnProfile],
     old: &RuleWritten,
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     own::with_labels_off(spec, plot, table, |spec| {
@@ -377,7 +380,9 @@ fn place_column(
     let marks = marks_of(target);
     let every_mark: Vec<usize> = (0..marks.len()).collect();
     let pair = map_pair(target, &every_mark, table);
-    let was_map = pair.is_some_and(|(lon, lat)| holds_pair(target, lon, lat));
+    let was_map = pair
+        .as_ref()
+        .is_some_and(|(lon, lat)| holds_pair(target, lon, lat));
 
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
@@ -421,7 +426,7 @@ fn place_column(
     if let Some((lon, lat)) = pair {
         let after =
             plot_at_path(&edited, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-        let is_map = holds_pair(after, lon, lat);
+        let is_map = holds_pair(after, &lon, &lat);
         let projected = after.attributes.contains_key(PROJECTION_KEY);
         let projection = match (was_map, is_map) {
             (true, false) if projected => Some(ChartEdit::RemovePlotAttribute {
@@ -441,7 +446,7 @@ fn place_column(
         }
         // The countries drawn behind a map go with the map and come back with
         // it, in the same edit list, so one `u` takes both back.
-        for e in backdrop_edits(&edited, plot, was_map, is_map, table, lat) {
+        for e in backdrop_edits(&edited, plot, was_map, is_map, table, &lat) {
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
@@ -480,7 +485,7 @@ pub fn put_column_layer(
     if layers.len() <= 1 && layer_index == 0 {
         return put_column_over(spec, plot, axis, column, table, old);
     }
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     own::with_labels_off(spec, plot, table, |spec| {
@@ -513,8 +518,9 @@ fn place_column_on_layer(
     let pair = (layer_index == 0)
         .then(|| map_pair(target, &layer.mark_ordinals, table))
         .flatten();
-    let was_map =
-        pair.is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
+    let was_map = pair
+        .as_ref()
+        .is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
 
     let binding: Vec<usize> = layer
         .mark_ordinals
@@ -557,7 +563,7 @@ fn place_column_on_layer(
     if let Some((lon, lat)) = pair {
         let after =
             plot_at_path(&edited, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-        let is_map = holds_pair_in_layer(after, &layer.mark_ordinals, lon, lat);
+        let is_map = holds_pair_in_layer(after, &layer.mark_ordinals, &lon, &lat);
         let projected = after.attributes.contains_key(PROJECTION_KEY);
         let projection = match (was_map, is_map) {
             (true, false) if projected => Some(ChartEdit::RemovePlotAttribute {
@@ -575,7 +581,7 @@ fn place_column_on_layer(
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
-        for e in leading_backdrop_edits(&edited, plot, was_map, is_map, table, lat) {
+        for e in leading_backdrop_edits(&edited, plot, was_map, is_map, table, &lat) {
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
@@ -899,7 +905,7 @@ pub fn put_colour_layer(
     column: &str,
     table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    if !table.iter().any(|c| c.name == column) {
+    if find_column(table, column).is_none() {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
     let target =
@@ -908,7 +914,7 @@ pub fn put_colour_layer(
     let marks = marks_of(target);
     if let Some(counts_rows) = painted
         .iter()
-        .find_map(|&i| summary::colour_splits(marks[i], column))
+        .find_map(|&i| summary::colour_splits(marks[i], column, table))
     {
         return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
     }
@@ -952,12 +958,17 @@ fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, She
 
 /// Whether [`put_colour_layer`] takes `column` on the layer at `layer_index` of
 /// `plot`, rather than refusing it for splitting the layer's summary.
-pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) -> bool {
+pub(crate) fn takes_colour(
+    plot: &PlotNode,
+    layer_index: usize,
+    column: &str,
+    table: &[ColumnProfile],
+) -> bool {
     let marks = marks_of(plot);
     colour_painted(plot, layer_index).is_ok_and(|painted| {
         painted
             .iter()
-            .all(|&i| summary::colour_splits(marks[i], column).is_none())
+            .all(|&i| summary::colour_splits(marks[i], column, table).is_none())
     })
 }
 
@@ -1045,10 +1056,7 @@ fn scale_leaves_column(
             edits.push(unset("colorRange"));
         }
     } else if diverging {
-        let moments = table
-            .iter()
-            .find(|c| c.name == column)
-            .and_then(|c| c.moments.as_ref());
+        let moments = find_column(table, column).and_then(|c| c.moments.as_ref());
         edits.push(match moments {
             Some(moments) => ChartEdit::SetPlotAttribute {
                 plot: plot.clone(),
@@ -1063,10 +1071,7 @@ fn scale_leaves_column(
 
 /// Whether `table` holds `column` as one the colour paints along a ramp.
 fn is_ramp_column(column: &str, table: &[ColumnProfile]) -> bool {
-    table
-        .iter()
-        .find(|c| c.name == column)
-        .is_some_and(|c| is_ramp_type(&c.type_name))
+    find_column(table, column).is_some_and(|c| is_ramp_type(&c.type_name))
 }
 
 /// Put `column` on the colour of the plot's marks `painted`, with what follows
@@ -1085,13 +1090,8 @@ fn paint_marks(
     let mut edits: Vec<ChartEdit> = painted
         .iter()
         .copied()
-        .filter(|&i| column_of(marks[i], COLOUR_KEY) != Some(column))
-        .map(|mark_ordinal| ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: COLOUR_KEY.to_string(),
-            column: column.to_string(),
-        })
+        .filter(|&i| column_name_of(marks[i], COLOUR_KEY).as_deref() != Some(column))
+        .map(|mark_ordinal| channel_edit(plot, mark_ordinal, COLOUR_KEY, column, table))
         .collect();
 
     let ramp = is_ramp_column(column, table);
@@ -1729,7 +1729,13 @@ pub fn put_mark_layer(
     for &mark_ordinal in &ordinals {
         let mark = marks[mark_ordinal];
         edits.extend(own::leave_behind(plot, mark_ordinal, mark, new_kind));
-        edits.extend(summary::undrawable(plot, mark_ordinal, mark, new_kind));
+        edits.extend(summary::undrawable(
+            plot,
+            mark_ordinal,
+            mark,
+            new_kind,
+            table,
+        ));
         if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
             mark.options.get("sort")
         {
@@ -1938,14 +1944,15 @@ pub fn add_layer(
     } else {
         let projected = target.attributes.contains_key(PROJECTION_KEY);
         if projected {
-            if let Some((lon_i, lat_i, _)) = coordinate_pair(table_profiles) {
+            let expanded = ColumnProfile::expand_struct_fields(table_profiles);
+            if let Some((lon_i, lat_i, _)) = coordinate_pair(&expanded) {
                 mark.options.insert(
                     "x".to_string(),
-                    ValueOrParamRef::Value(SpecValue::String(table_profiles[lon_i].name.clone())),
+                    ValueOrParamRef::Value(channel_value_for(&expanded[lon_i].name, &expanded)),
                 );
                 mark.options.insert(
                     "y".to_string(),
-                    ValueOrParamRef::Value(SpecValue::String(table_profiles[lat_i].name.clone())),
+                    ValueOrParamRef::Value(channel_value_for(&expanded[lat_i].name, &expanded)),
                 );
             }
         } else if let Some(primary) = primary_mark(target) {
@@ -2082,7 +2089,7 @@ impl ChannelState {
 }
 
 fn classify_column(name: &str, table: &[ColumnProfile]) -> ColClass {
-    let Some(profile) = table.iter().find(|c| c.name == name) else {
+    let Some(profile) = find_column(table, name) else {
         return ColClass::Unknown;
     };
     if is_binnable_type(&profile.type_name) {
@@ -2104,6 +2111,28 @@ fn channel_state(mark: &Mark, key: &str, table: &[ColumnProfile]) -> ChannelStat
         None | Some(ValueOrParamRef::Value(SpecValue::Null)) => ChannelState::Unset,
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
             ChannelState::Column(classify_column(name, table))
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            if let Some((path, _)) = computed.as_struct_field() {
+                let name = path.join(".");
+                if find_column(table, &name).is_some() {
+                    ChannelState::Column(classify_column(&name, table))
+                } else {
+                    ChannelState::Other
+                }
+            } else if let Some((_, col)) = computed.as_simple_aggregate() {
+                let is_unknown_struct = computed.as_aggregate_struct_field().is_some()
+                    && col
+                        .as_deref()
+                        .is_some_and(|c| find_column(table, c).is_none());
+                if is_unknown_struct {
+                    ChannelState::Other
+                } else {
+                    ChannelState::Aggregate
+                }
+            } else {
+                ChannelState::Other
+            }
         }
         Some(ValueOrParamRef::Value(SpecValue::Integer(_) | SpecValue::Float(_))) => {
             ChannelState::Literal
@@ -2407,11 +2436,92 @@ pub(crate) fn reads_selection(mark: &Mark) -> bool {
     )
 }
 
+/// Look up `name` in `table`, checking both top-level columns and profiled
+/// `STRUCT` leaf fields.
+pub(crate) fn find_column<'a>(table: &'a [ColumnProfile], name: &str) -> Option<&'a ColumnProfile> {
+    table.iter().find(|c| c.name == name).or_else(|| {
+        table
+            .iter()
+            .flat_map(|c| c.struct_fields.iter())
+            .find(|c| c.name == name)
+    })
+}
+
+/// The Mosaic [`SpecValue`] that binds `column` onto a channel: a plain string
+/// for a top-level column, or `{ sql: '"struct"."field"', label: "struct.field" }`
+/// for a profiled struct leaf field.
+pub(crate) fn channel_value_for(column: &str, table: &[ColumnProfile]) -> SpecValue {
+    match find_column(table, column) {
+        Some(profile) if !profile.struct_path.is_empty() => SpecValue::Transform(Box::new(
+            ComputedChannel::struct_field(&profile.struct_path, &profile.name),
+        )),
+        _ => SpecValue::String(column.to_string()),
+    }
+}
+
+/// The Mosaic [`SpecValue`] that summarises `column` with `func`: a lifted
+/// `SpecValue::Aggregate` for a top-level column, or a nested
+/// `{ avg: { sql: '"struct"."field"', label: "struct.field" } }` transform for
+/// a struct leaf field.
+pub(crate) fn aggregate_value_for(
+    func: AggregateFunc,
+    column: &str,
+    table: &[ColumnProfile],
+) -> SpecValue {
+    match find_column(table, column) {
+        Some(profile) if !profile.struct_path.is_empty() => SpecValue::Transform(Box::new(
+            ComputedChannel::aggregate_struct_field(func, &profile.struct_path, &profile.name),
+        )),
+        _ => SpecValue::Aggregate {
+            func,
+            column: Some(column.to_string()),
+        },
+    }
+}
+
+/// The [`ChartEdit`] that binds `column` onto `channel` of `mark_ordinal`.
+pub(crate) fn channel_edit(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    channel: &str,
+    column: &str,
+    table: &[ColumnProfile],
+) -> ChartEdit {
+    match channel_value_for(column, table) {
+        SpecValue::String(column) => ChartEdit::SetChannel {
+            plot: plot.clone(),
+            mark_ordinal,
+            channel: channel.to_string(),
+            column,
+        },
+        value => ChartEdit::SetMarkOption {
+            plot: plot.clone(),
+            mark_ordinal,
+            key: channel.to_string(),
+            value,
+        },
+    }
+}
+
 /// The column a mark binds `channel` to, when it binds it to a plain column
 /// name rather than to an aggregate, a transform or a param.
-pub(crate) fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
+#[cfg(test)]
+fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
     match mark.options.get(channel) {
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The column or struct field identity (`path.join(".")`) a mark binds
+/// `channel` to: a plain `SpecValue::String` or a `{ sql: '"struct"."field"', ... }`
+/// struct access. Uses the parsed path rather than the display `label:`.
+pub(crate) fn column_name_of(mark: &Mark, channel: &str) -> Option<String> {
+    match mark.options.get(channel) {
+        Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.clone()),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            computed.as_struct_field().map(|(path, _)| path.join("."))
+        }
         _ => None,
     }
 }
@@ -2463,10 +2573,8 @@ fn backdrop_edits(
         (false, true)
             if backdrops.is_empty() && spec.data.contains_key(crate::boundaries::COUNTRIES) =>
         {
-            let below_60s = table
-                .iter()
-                .find(|c| c.name == lat)
-                .is_some_and(crate::dashboard::reaches_below_60s);
+            let below_60s =
+                find_column(table, lat).is_some_and(crate::dashboard::reaches_below_60s);
             backdrop_mark(below_60s)
                 .map(|mark| ChartEdit::InsertMark {
                     plot: plot.clone(),
@@ -2521,10 +2629,8 @@ fn leading_backdrop_edits(
         (false, true)
             if !has_leading_backdrop && spec.data.contains_key(crate::boundaries::COUNTRIES) =>
         {
-            let below_60s = table
-                .iter()
-                .find(|c| c.name == lat)
-                .is_some_and(crate::dashboard::reaches_below_60s);
+            let below_60s =
+                find_column(table, lat).is_some_and(crate::dashboard::reaches_below_60s);
             backdrop_mark(below_60s)
                 .map(|mark| ChartEdit::InsertMark {
                     plot: plot.clone(),
@@ -2544,13 +2650,14 @@ fn leading_backdrop_edits(
 /// already draws. The second is a map saved over columns no label or name calls
 /// coordinates, and a column put on either of its axes takes it off the map:
 /// `a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves`.
-fn map_pair<'a>(
-    plot: &'a PlotNode,
+fn map_pair(
+    plot: &PlotNode,
     mark_ordinals: &[usize],
-    table: &'a [ColumnProfile],
-) -> Option<(&'a str, &'a str)> {
-    if let Some((lon, lat, _)) = coordinate_pair(table) {
-        return Some((table[lon].name.as_str(), table[lat].name.as_str()));
+    table: &[ColumnProfile],
+) -> Option<(String, String)> {
+    let expanded = ColumnProfile::expand_struct_fields(table);
+    if let Some((lon, lat, _)) = coordinate_pair(&expanded) {
+        return Some((expanded[lon].name.clone(), expanded[lat].name.clone()));
     }
     let projected = matches!(
         plot.attributes.get(PROJECTION_KEY),
@@ -2562,10 +2669,10 @@ fn map_pair<'a>(
     let marks = marks_of(plot);
     let (x, y) = mark_ordinals.iter().find_map(|&i| {
         let mark = marks.get(i)?;
-        Some((column_of(mark, "x")?, column_of(mark, "y")?))
+        Some((column_name_of(mark, "x")?, column_name_of(mark, "y")?))
     })?;
-    let held = |name: &str| table.iter().any(|c| c.name == name);
-    (held(x) && held(y)).then_some((x, y))
+    let held = |name: &str| find_column(table, name).is_some();
+    (held(&x) && held(&y)).then_some((x, y))
 }
 
 /// Whether the marks in `mark_ordinals` draw the coordinate pair (`lon`, `lat`).
@@ -2577,9 +2684,10 @@ fn holds_pair_in_layer(plot: &PlotNode, mark_ordinals: &[usize], lon: &str, lat:
         .filter(|m| m.options.contains_key("x") || m.options.contains_key("y"))
         .collect();
     !positional.is_empty()
-        && positional
-            .iter()
-            .all(|m| column_of(m, "x") == Some(lon) && column_of(m, "y") == Some(lat))
+        && positional.iter().all(|m| {
+            column_name_of(m, "x").as_deref() == Some(lon)
+                && column_name_of(m, "y").as_deref() == Some(lat)
+        })
 }
 
 /// Whether the plot draws the coordinate pair: at least one of its marks binds
@@ -2599,9 +2707,10 @@ fn holds_pair(plot: &PlotNode, lon: &str, lat: &str) -> bool {
         })
         .collect();
     !positional.is_empty()
-        && positional
-            .iter()
-            .all(|m| column_of(m, "x") == Some(lon) && column_of(m, "y") == Some(lat))
+        && positional.iter().all(|m| {
+            column_name_of(m, "x").as_deref() == Some(lon)
+                && column_name_of(m, "y").as_deref() == Some(lat)
+        })
 }
 
 #[cfg(test)]
@@ -2625,6 +2734,8 @@ mod layer_tests {
             top: None,
             top_values: Vec::new(),
             example: None,
+            struct_path: Vec::new(),
+            struct_fields: Vec::new(),
         }
     }
 

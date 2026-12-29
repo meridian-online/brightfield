@@ -1228,7 +1228,42 @@ pub fn settled(path: &Path) -> Settled {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let fields = protocol_fields(&protocol, &resource);
+        let mut fields = protocol_fields(&protocol, &resource);
+        if let Ok(text) = std::fs::read_to_string(protocol.join("model.ossie.yaml")) {
+            if let Ok(model) = brightfield_ossie::read(&text) {
+                for fold in brightfield_protocol::silver::fold_columns(&model, &resource) {
+                    let folded_fields = protocol_fields(&protocol, &fold.dataset);
+                    for field in &fold.fields {
+                        if let Some(record) = folded_fields.get(field) {
+                            fields
+                                .entry(format!("{}.{}", fold.column, field))
+                                .and_modify(|existing| {
+                                    if existing.label.is_none() {
+                                        existing.label = record.label.clone();
+                                    }
+                                    existing.nominated |= record.nominated;
+                                    if existing.written.currency_symbol.is_none() {
+                                        existing.written.currency_symbol =
+                                            record.written.currency_symbol.clone();
+                                    }
+                                    if existing.written.negatives.is_none() {
+                                        existing.written.negatives = record.written.negatives;
+                                    }
+                                    if existing.prefer.number_format.is_none() {
+                                        existing.prefer.number_format =
+                                            record.prefer.number_format.clone();
+                                    }
+                                    if existing.prefer.date_format.is_none() {
+                                        existing.prefer.date_format =
+                                            record.prefer.date_format.clone();
+                                    }
+                                })
+                                .or_insert_with(|| record.clone());
+                        }
+                    }
+                }
+            }
+        }
         return Settled {
             given_labels: labels_of(&fields),
             already_cast: true,

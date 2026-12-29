@@ -215,20 +215,19 @@ pub(super) fn banded_aggregate(
     kind.summary_axes()
         .iter()
         .find_map(|&(value_channel, group_channel)| {
-            let group_column = plain_column_at(parent, group_channel)?;
-            if mark_is_grouped_beyond(parent, &group_column) {
+            let group_key = group_key_at(parent, group_channel)?;
+            if mark_is_grouped_beyond(parent, &group_key) {
                 return None;
             }
-            let names_the_group =
-                || plain_column_at(parent, "text").is_some_and(|c| c == group_column);
+            let names_the_group = || group_key_at(parent, "text").as_ref() == Some(&group_key);
             if is_text && per_row(parent, "text") && label.is_none() && !names_the_group() {
                 return None;
             }
             let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
             if func != AggregateFunc::Count
-                && column
-                    .as_deref()
-                    .is_some_and(|col| col == group_column || mark_facet_matches(parent, col))
+                && column.as_deref().is_some_and(|col| {
+                    group_key.matches_plain(col) || mark_facet_matches(parent, col)
+                })
             {
                 return None;
             }
@@ -403,6 +402,41 @@ fn aggregate_transform(m: &serde_yaml::Mapping) -> Option<(AggregateFunc, Option
     }
 }
 
+/// A band or group channel key recognised by [`banded_aggregate`]: either a
+/// plain column name or a quoted struct field path (`{ sql: '"a"."b"', ... }`).
+#[derive(PartialEq, Eq)]
+enum GroupKey {
+    Plain(String),
+    Struct(Vec<String>),
+}
+
+impl GroupKey {
+    fn matches_plain(&self, col: &str) -> bool {
+        matches!(self, Self::Plain(name) if name == col)
+    }
+}
+
+/// Extract a [`GroupKey`] from `channel` on `parent`: a plain non-param column
+/// string or a `{ sql: '"struct"."field"' [, label: ...] }` struct access map.
+fn group_key_at(parent: &serde_yaml::Mapping, channel: &str) -> Option<GroupKey> {
+    if let Some(col) = plain_column_at(parent, channel) {
+        return Some(GroupKey::Plain(col));
+    }
+    let m = channel_map_at(parent, channel)?;
+    let mut sql_text = None;
+    for (k, v) in m {
+        match k.as_str()? {
+            "sql" => sql_text = Some(v.as_str()?),
+            "label" => {
+                v.as_str()?;
+            }
+            _ => return None,
+        }
+    }
+    let path = crate::transform::parse_struct_sql_path(sql_text?)?;
+    Some(GroupKey::Struct(path))
+}
+
 /// Whether a mark carries a grouping channel that would split each band into
 /// MORE than one bar.
 ///
@@ -411,12 +445,15 @@ fn aggregate_transform(m: &serde_yaml::Mapping) -> Option<(AggregateFunc, Option
 /// not stack two routes into one. A colour constant does not count either,
 /// for the same reason [`binned_grouping_is_unsupported`] excludes it.
 /// Anything else does.
-fn mark_is_grouped_beyond(parent: &serde_yaml::Mapping, band_column: &str) -> bool {
+fn mark_is_grouped_beyond(parent: &serde_yaml::Mapping, band: &GroupKey) -> bool {
     GROUPING_CHANNEL_FIELDS.iter().any(|field| {
+        if group_key_at(parent, field).as_ref() == Some(band) {
+            return false;
+        }
         match parent.get(serde_yaml::Value::String((*field).to_string())) {
             None => false,
             Some(serde_yaml::Value::String(s)) => {
-                s != band_column && (*field == "z" || !is_colour_literal(s))
+                !band.matches_plain(s) && (*field == "z" || !is_colour_literal(s))
             }
             // A non-string binding on a grouping channel (a map, a `$param`, a
             // number) is not the band column and not a colour constant, so it

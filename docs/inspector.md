@@ -1,10 +1,10 @@
 # The inspector
 
-The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Inspector tab describes the selection in titled, collapsible sections stacked top to bottom; the Columns tab is the column explorer (`docs/column-explorer.md`). Read this before changing what the Inspector tab draws, which section opens when, or how a step's values or a run's checks and measures are shown.
+The right rail is one pane with two tabs, `Columns (N)` and `Details`. The Details tab describes the selection in titled, collapsible sections stacked top to bottom; the Columns tab is the column explorer (`docs/column-explorer.md`). Read this before changing what the Details tab draws, which section opens when, or how a step's values or a run's checks and measures are shown.
 
 ## Its tabs
 
-`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Inspector tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
+`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Details tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
 
 ## Its sections
 
@@ -31,6 +31,8 @@ The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Ins
 
    When the node was made by an operator's step, such as the Parquet a UMAP projection writes, the node's facts are followed by that step's values; see "An operator step's values" below.
 
+   When the selected table holds a trained linear model (`train-linear-model`, `sklearn_linear`, or a model loaded by `model_store`, carrying the nine-column model layout `algorithm`, `target`, `target_type`, `class`, `feature`, `parameter`, `value`, `library`, `library_version`), the Step section shows a read-only **Model** summary (`model_summary.rs`): the algorithm, target column and type, training library and exact version, bounded class and feature lists (up to 20 labels with an exact overflow count after Run), and a bounded scrollable list of wrapped parameter rows. Before Run it reads directly from the kept step's own preview page in memory (never from an unsaved draft or typed query), noting when the 128-row preview page cap is reached; after Run it reads read-only on a hardened, interruptible DuckDB connection (`ProtocolDbGate`-coordinated) on a background worker behind a metadata-stamped cache only while the Step section is open on a trusted, unrestricted Protocol, querying bounded class/feature lists plus exact counts while capping displayed parameter rows at 200.
+
    When the selected node is an expanded SQL CTE measured against the Protocol's DuckDB database (`brightfield_protocol::cte_measure`), the Step section shows **Estimated rows** (`~N rows (est.)`, from `EXPLAIN (FORMAT JSON)` without executing the CTE or forcing `AS MATERIALIZED`) and **Schema** (column count plus each column name and DuckDB type from `DESCRIBE`), keeping estimates separate from exact materialised row counts.
 
    Under the facts of a table the last run checked or measured come **Checks** and **Measures**; see "A table's checks and measures" below.
@@ -41,7 +43,7 @@ Every other section is open until the reader closes it. What the reader opened a
 
 ## The Change section
 
-A click on a part of a chart opens **Change** at the top of the Inspector tab: what that part could become, each as a row with a small picture of this chart changed that way. It answers someone who knows which thing on the chart they want different and not what the setting for it is called.
+A click on a part of a chart opens **Change** at the top of the Details tab: what that part could become, each as a row with a small picture of this chart changed that way. It answers someone who knows which thing on the chart they want different and not what the setting for it is called.
 
 - **What can be clicked** is the hero plot's marks, an axis's title, labels or line, the legend, the title, and the space where no mark is (`chart_item.rs`, `part_clicked`). A click is a press and a release within 3 points of each other, so a sweep is still a selection. A click on a mark that selects still selects, with the section opened beside it, and the keys stay with the chart so the selection's own keys work. A click on a row or a ramp of a legend that names a selection with `as:` filters and opens nothing (`docs/legends.md`). It needs the shelf band drawn, as an axis click did before: a published picture has no parts to change. Bars that a click selects are asked what is under the pointer, so a click beside a bar is one on the space, as it is for the selection. A plot with no hover, no shapes that answer and no click selection, such as bars by category in a new chart, takes every click on its plot area as one on the marks. On a plot that pans under a plain drag, a press is a click until the hand has moved 3 points, and a pan after that.
 - **From the keyboard** `Shift+E` (`change-chart`) opens it on the marks, and Tab and Shift+Tab step through the parts, which are also a row of buttons at the top. The arrows move down the list, Enter keeps, and Esc closes. With the section open and the keys on the chart, `Shift+E` gives the section the keys on the part it is on.
@@ -52,8 +54,11 @@ A click on a part of a chart opens **Change** at the top of the Inspector tab: w
 - **The pictures** are composed on a thread of their own (`FourSquareWorker`), only for the rows in view, the newest request replacing an older one. A window that cannot start the thread lists the outcomes in words.
 - **The rail** is opened if it was shut and put back as it stood when the section closes, as an asked operation does.
 - **A target line** is a `ruleY` or `ruleX` at a constant over the chart's own table. Mosaic also draws a rule with no table, which the engine does not yet run, and a line over the same table draws the same in both.
+- **Outcomes that reshape data add one waiting step.** Some changes a chart asks for need a Protocol step before the chart can draw them (`Change::WithStep`): comparing several number columns as lines (`unpivot-table`), keeping the top five categories with the rest grouped as `Other` (`derive-column`), clearing zeros (`derive-column` with `NULLIF`), and leaving zeros out (`filter-rows`). Each builds its SQL in-process through arc's model generator and previews into a temporary Parquet file outside the Protocol folder (`preview_chart_step_to_parquet` with external access disabled), so hovering, thumbnail composition and keeping touch nothing on disk inside the Protocol folder before Save.
+- **Where a waiting step lives.** `ChartDoc` holds the waiting step beside the chart's edits as one `ExploratoryMove::ChartWithStep`, for drafts and saved charts alike. While the chart reads it, the spine draws a dashed pending row for it (`pending_spine_steps`) and `ChartDoc::pending_steps` keeps it in Versions if the window closes without saving. One `Step back` takes off both the waiting step and the chart edits together. A waiting step that no chart reads leaves the spine (and is skipped by Save) and comes back if `Step back` restores the chart reading it; saved steps are never removed this way. Save (`⌘S`) records each active waiting step through `arc operation record`, writes the chart reading the new step by name with no injected `file:` entry, and holds the preview Parquet in memory until the next Run finishes so the saved chart keeps drawing immediately.
+- **Read-only, untrusted and standalone charts.** On an untrusted, restricted or read-only Protocol, or on a standalone chart with no Protocol, chart-only outcomes still preview and keep while step-backed outcomes stay listed greyed out with the existing refusal reason and cannot be previewed or kept.
 
-`tests/change_part.rs` does each task by pointer and by keyboard, and `src/outcomes/tests.rs` applies every outcome to every chart it is offered on: the picture is the chart that is kept, the saved file reads back the same, and one Step back restores the chart.
+`tests/change_part.rs` does each chart-only task by pointer and by keyboard, `tests/change_part_step.rs` covers step-backed outcomes, waiting steps on the spine, Versions, Save, Step back and refusals, and `src/outcomes/tests.rs` applies every outcome to every chart it is offered on: the picture is the chart that is kept, the saved file reads back the same, and one Step back restores the chart.
 
 ## An operator step's values
 
@@ -168,7 +173,7 @@ A Protocol can ask questions of its own data with two step kinds of arc's: a che
 
 ## How it is drawn
 
-The rail declares one pane, `inspector`, and its strip offers the two tabs. On the Inspector tab the window draws each section with the design system's `meridian_egui::section` header, and under it the body of the pane that drew it when the rail held three, through `PaneChrome::body_ui`: the pane's own drawing, empty state and focus on a press, with no frame and no header band, since the section header already names it. The three panes' ids (`protocol-inspector`, `chart-controls`, `operation-inspector`) stay in their documents' registries and stay published, so a layout saved when the rail held three panes loads whole and opens on the one inspector.
+The rail declares one pane, `inspector`, and its strip offers the two tabs (`Columns` and `Details`). On the Details tab the window draws each section with the design system's `meridian_egui::section` header, and under it the body of the pane that drew it when the rail held three, through `PaneChrome::body_ui`: the pane's own drawing, empty state and focus on a press, with no frame and no header band, since the section header already names it. The three panes' ids (`protocol-inspector`, `chart-controls`, `operation-inspector`) stay in their documents' registries and stay published, so a layout saved when the rail held three panes loads whole and opens on the one inspector.
 
 Each open body scrolls within the room the headers below it leave, so those headers stay in the rail where a click can reach them. That room also leaves each open section below its body's inset above and below, which it keeps however little room its body is given, so a chart's sections keep the Step header in a short rail.
 

@@ -546,10 +546,10 @@ fn record_texts() -> Texts {
 }
 
 // ---------------------------------------------------------------------------
-// Four names, and a click on Versions opens the rail on it
+// Five names, and a click on Versions opens the rail on it
 // ---------------------------------------------------------------------------
 
-/// The strip names four panels, Run log, Problems, Versions and Editor, in
+/// The strip names five panels, Run log, Problems, Versions, Editor and Tests, in
 /// that order, with no Rows among them, since the grid lives on the canvas; and
 /// a click on Versions opens the rail on it at the ledger's own extents, 186 by
 /// default and 126 at least: 180 and 120 for its sheet, and the gap above and
@@ -559,10 +559,10 @@ fn the_ledger_strip_names_four_panels() {
     let mut s = Session::open("names");
     crate::support::harness::open_console(&mut s, |w| &w.app, |w, e| w.run(e));
     assert!(
-        s.app.rail_name_rect(LEDGER_RAIL, 4).is_none(),
-        "the strip drew a fifth name"
+        s.app.rail_name_rect(LEDGER_RAIL, 5).is_none(),
+        "the strip drew a sixth name"
     );
-    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor", "Tests"]
         .into_iter()
         .enumerate()
     {

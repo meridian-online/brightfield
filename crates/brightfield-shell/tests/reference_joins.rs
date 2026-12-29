@@ -696,19 +696,47 @@ fn preferences_online_switch_refreshes_with_etag_persists_and_honours_offline_on
         assert_eq!(inms.get(2).and_then(Option::as_deref), None);
     }
 
-    // Open Preferences and click "Offline only".
+    // Open Preferences, scroll to Reference datasets, and click "Offline only".
     app.open_preferences();
-    let texts = settle_text(&mut app, &ctx);
-    let offline_rect = texts
+    let mut texts = settle_text(&mut app, &ctx);
+    let mut offline_rect = texts
         .iter()
         .find(|(t, _)| t == "Offline only")
-        .map(|(_, r)| *r)
-        .unwrap_or_else(|| {
-            panic!(
-                "Preferences renders Offline only toggle; saw: {:?}",
-                texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
-            )
-        });
+        .map(|(_, r)| *r);
+    if offline_rect.is_none() {
+        let anchor = texts
+            .iter()
+            .find(|(t, _)| t == "Reference datasets" || t == "Appearance")
+            .map(|(_, r)| r.center())
+            .expect("Preferences modal drew its sections");
+        let _ = frame_with_text(&mut app, &ctx, vec![egui::Event::PointerMoved(anchor)]);
+        for _ in 0..16 {
+            let _ = frame_with_text(
+                &mut app,
+                &ctx,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -48.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                }],
+            );
+            texts = settle_text(&mut app, &ctx);
+            offline_rect = texts
+                .iter()
+                .find(|(t, _)| t == "Offline only")
+                .map(|(_, r)| *r);
+            if offline_rect.is_some() {
+                break;
+            }
+        }
+    }
+    let offline_rect = offline_rect.unwrap_or_else(|| {
+        panic!(
+            "Preferences renders Offline only toggle; saw: {:?}",
+            texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+        )
+    });
     let _ = frame_with_text(
         &mut app,
         &ctx,
@@ -1480,6 +1508,8 @@ fn model_inspector_column_inspector_and_open_card_render_all_five_facts_within_2
             confidence: 0.99,
             check: ValueCheck::NoEntry,
         },
+        struct_path: Vec::new(),
+        struct_fields: Vec::new(),
     };
     let explorer_col = ExplorerColumn {
         profile: &profile,
@@ -1585,7 +1615,7 @@ fn model_inspector_column_inspector_and_open_card_render_all_five_facts_within_2
 
     // Click the Inspector tab on the right rail if the rail started on Columns.
     let texts = settle_text(&mut app, &ctx_insp);
-    if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "Inspector") {
+    if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "Details") {
         let _ = frame_with_text(
             &mut app,
             &ctx_insp,

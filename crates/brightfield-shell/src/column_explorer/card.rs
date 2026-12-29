@@ -14,7 +14,7 @@ use crate::column_mark::{
     category_label_bar_fill, ColumnInks, ColumnMarkDrawn, MarkPaint, MarkShape,
 };
 use crate::explorer_filter::{
-    numeric_range, temporal_range, RangeFilter, CLEAR_COLUMN_FILTER, RUN_TO_BRUSH,
+    numeric_range_path, temporal_range_path, RangeFilter, CLEAR_COLUMN_FILTER, RUN_TO_BRUSH,
 };
 use crate::grid_scale::GridScale;
 use crate::receipt::{receipt_lines, share_text};
@@ -697,8 +697,9 @@ pub(super) fn draw_card(
         }
         if ref_items.len() > MAX_CARD_REF_JOINS {
             let more = format!(
-                "+{} more in Inspector",
-                ref_items.len() - MAX_CARD_REF_JOINS
+                "+{} more in {}",
+                ref_items.len() - MAX_CARD_REF_JOINS,
+                crate::window::DETAILS_TAB,
             );
             let galley = text_ink::fit(
                 &painter,
@@ -936,6 +937,7 @@ fn brush_plot(
 fn take_brush(
     brushing: &Brushing,
     column: &str,
+    struct_path: &[String],
     held: Option<&RangeFilter>,
     range_of: impl FnOnce(usize, usize) -> Option<RangeFilter>,
     drawn: &mut ColumnExplorerDrawn,
@@ -947,6 +949,7 @@ fn take_brush(
                 if held.map(|h| h.sql.as_str()) != Some(range.sql.as_str()) {
                     drawn.action = Some(ExplorerAction::BrushRange {
                         column: column.to_owned(),
+                        struct_path: struct_path.to_vec(),
                         range,
                     });
                 }
@@ -1015,6 +1018,7 @@ const LOG_EDGE_SLACK: f64 = 1e-9;
 /// and the rows the picture leaves out stay out.
 pub(super) fn numeric_bins_range(
     column: &str,
+    struct_path: &[String],
     moments: &ColumnMoments,
     rebin: Option<&NumericRebin>,
     first: usize,
@@ -1052,7 +1056,8 @@ pub(super) fn numeric_bins_range(
             )
         }
     };
-    (lo.is_finite() && hi.is_finite() && hi >= lo).then(|| numeric_range(column, lo, hi, closed))
+    (lo.is_finite() && hi.is_finite() && hi >= lo)
+        .then(|| numeric_range_path(column, struct_path, lo, hi, closed))
 }
 
 /// What a numeric card needs beyond its rect: the frame's ui and record, the
@@ -1180,8 +1185,18 @@ fn draw_numeric(
         take_brush(
             &brushing,
             &name,
+            &ctx.column.profile.struct_path,
             held.as_ref(),
-            |first, last| numeric_bins_range(&name, moments, rebin, first, last),
+            |first, last| {
+                numeric_bins_range(
+                    &name,
+                    &ctx.column.profile.struct_path,
+                    moments,
+                    rebin,
+                    first,
+                    last,
+                )
+            },
             ctx.drawn,
         );
     }
@@ -1651,6 +1666,7 @@ fn draw_temporal(
         take_brush(
             &brushing,
             column.name(),
+            &column.profile.struct_path,
             held.as_ref(),
             |first, last| {
                 let closed = last + 1 >= DISPLAY_BINS;
@@ -1658,8 +1674,9 @@ fn draw_temporal(
                     (i128::from(d.min_us) + span * i as i128 / DISPLAY_BINS as i128) as i64
                 };
                 let hi = if closed { d.max_us } else { edge(last + 1) };
-                Some(temporal_range(
+                Some(temporal_range_path(
                     column.name(),
+                    &column.profile.struct_path,
                     &column.storage,
                     edge(first),
                     hi,
@@ -1676,7 +1693,14 @@ fn draw_temporal(
         // A picture with no span has nothing to drag across, but a range it
         // still holds from before takes the click that lets it go.
         let brushing = brush_plot(ui, plot, clip, column.name(), filter.refusal, true, drawn);
-        take_brush(&brushing, column.name(), held.as_ref(), |_, _| None, drawn);
+        take_brush(
+            &brushing,
+            column.name(),
+            &column.profile.struct_path,
+            held.as_ref(),
+            |_, _| None,
+            drawn,
+        );
     }
     let bar_fill = column.mark.inks(palette.mode).bar;
     let bar_stroke = ColumnInks::bar_stroke(column.mark.kind, palette.mode);
@@ -1839,6 +1863,7 @@ fn draw_categories(
                 if response.clicked() {
                     drawn.action = Some(ExplorerAction::ToggleValue {
                         column: column.name().to_owned(),
+                        struct_path: column.profile.struct_path.clone(),
                         value: choice,
                     });
                 }

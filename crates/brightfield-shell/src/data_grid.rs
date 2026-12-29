@@ -1541,8 +1541,9 @@ fn paint_row_marks(
         let centre = egui::pos2(row.left() + pad / 2.0, row.top() + step * (at as f32 + 0.5));
         match mark {
             Mark::Selected => {
+                let side = r * 1.7;
                 painter.rect_filled(
-                    egui::Rect::from_center_size(centre, egui::Vec2::splat(r * 1.7)),
+                    egui::Rect::from_center_size(centre, egui::vec2(side, side)),
                     0.0,
                     ink,
                 );
@@ -1895,6 +1896,17 @@ impl MeridianTableDelegate<'_> {
                     role,
                     frame,
                 );
+                let hover_rect = ui.max_rect().intersect(ui.clip_rect());
+                if hover_rect.is_positive() {
+                    let _ = ui
+                        .interact(
+                            hover_rect,
+                            ui.id()
+                                .with(("grid-header-band-hover", cell.col_range.start)),
+                            egui::Sense::hover(),
+                        )
+                        .on_hover_text(drawn.hover_text.clone());
+                }
                 self.drawn.band.push(drawn);
                 return;
             }
@@ -6071,7 +6083,7 @@ mod tests {
             unit: Some("%".to_owned()),
             storage: None,
         };
-        assert_eq!(share.header_text_shown(false), "share · %");
+        assert_eq!(share.header_text_shown(false), "share %");
         assert_eq!(share.header_text_shown(true), "share");
     }
 
@@ -6154,6 +6166,8 @@ mod tests {
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
+
+            struct_path: Vec::new(),
         }
     }
 

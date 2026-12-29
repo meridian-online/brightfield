@@ -412,25 +412,27 @@ fn a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory() {
         "the reopened window lists another file's columns"
     );
 
-    // The pane header's crumbs: the table the data file loads into, named after
-    // its stem, then the dashboard that reads it. Checked through
-    // `header_crumbs` (with `pane_header()` still verified present) because a
-    // narrow split pane elides the most general crumb during painting.
+    // The reopened Protocol loads into the table named after the data file's
+    // stem, and the dashboard's pane header names the dashboard node alone.
     let stem = std::path::Path::new(HOUSING_FILE)
         .file_stem()
         .expect("the housing file has a stem")
         .to_string_lossy()
         .into_owned();
+    assert_eq!(
+        next.app.protocol_model().table_label(),
+        Some(stem.as_str()),
+        "the reopened Protocol did not load into the table named after {HOUSING_FILE}"
+    );
     assert!(
         next.app.pane_header().is_some(),
         "the canvas drew no pane header"
     );
     let crumbs = next.app.header_crumbs();
     assert_eq!(
-        crumbs.first().map(String::as_str),
-        Some(stem.as_str()),
-        "the pane header's crumbs do not lead with the table the saved \
-         Protocol's data file, {HOUSING_FILE}, loads into: {crumbs:?}"
+        crumbs,
+        ["dashboard"],
+        "the dashboard pane header does not name the dashboard node alone: {crumbs:?}"
     );
 }
 

@@ -184,7 +184,27 @@ impl Session {
         scale: RebinScale,
     ) -> Result<NumericRebin, String> {
         self.profiler()
-            .rebin_numeric_column(table, column, where_sql, scale)
+            .rebin_numeric_path(table, column, &[], where_sql, scale)
+    }
+
+    /// Re-bin one numeric column or struct leaf field (`struct_path`) of
+    /// `table` into [`profile::DISPLAY_BINS`] equal-width buckets in
+    /// transformed (`log` or `symlog`) space, optionally restricted by a
+    /// read-only SQL `WHERE` condition.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::rebin_numeric_column`].
+    pub fn rebin_numeric_path(
+        &self,
+        table: &str,
+        column: &str,
+        struct_path: &[String],
+        where_sql: Option<&str>,
+        scale: RebinScale,
+    ) -> Result<NumericRebin, String> {
+        self.profiler()
+            .rebin_numeric_path(table, column, struct_path, where_sql, scale)
     }
 
     /// A column's `min` and `max`, spelled for the bucket expression so the
@@ -282,16 +302,15 @@ impl Session {
     /// numeric column carrying a NULL row beside a numeric column that does
     /// not, both counted by the one statement, with each column's exact
     /// distribution asserted.
-    fn distribution_key(column: &str, min: f64, max: f64, distinct: u64) -> String {
-        let q = escape_ident(column);
+    fn distribution_key(col_sql: &str, min: f64, max: f64, distinct: u64) -> String {
         if distinct <= profile::VALUE_BAR_LIMIT {
-            format!("CAST(\"{q}\" AS DOUBLE)")
+            format!("CAST({col_sql} AS DOUBLE)")
         } else {
             let bins = profile::BIN_RESOLUTION;
             let last = bins - 1;
             let (lo, hi) = Self::extent_literals(min, max);
             format!(
-                "coalesce(least(floor((CAST(\"{q}\" AS DOUBLE) - {lo}) \
+                "coalesce(least(floor((CAST({col_sql} AS DOUBLE) - {lo}) \
                  / nullif({hi} - {lo}, 0) * {bins}), {last}), 0)"
             )
         }
@@ -316,18 +335,18 @@ impl Session {
         let mut entries: Vec<String> = Vec::with_capacity(asks.len());
 
         for (slot, ask) in asks.iter().enumerate() {
-            let q = escape_ident(&ask.column);
+            let col_sql = ask.sql_expr.as_str();
             let entry = match (&ask.kind, has_distinct) {
                 (FollowUpKind::NumericDistribution { min, max, distinct }, false) => {
-                    let key = Self::distribution_key(&ask.column, *min, *max, *distinct);
+                    let key = Self::distribution_key(col_sql, *min, *max, *distinct);
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}}} END"
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}}} END"
                     )
                 }
                 (FollowUpKind::NumericDistribution { min, max, distinct }, true) => {
-                    let key = Self::distribution_key(&ask.column, *min, *max, *distinct);
+                    let key = Self::distribution_key(col_sql, *min, *max, *distinct);
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
                     )
                 }
                 (
@@ -338,8 +357,8 @@ impl Session {
                     },
                     false,
                 ) => {
-                    let us = temporal_us_expr(&ask.column, &ask.type_name);
-                    let key = temporal_bin_key(&ask.column, &ask.type_name, *min_us, *max_us);
+                    let us = temporal_us_expr(col_sql, &ask.type_name);
+                    let key = temporal_bin_key(col_sql, &ask.type_name, *min_us, *max_us);
                     format!(
                         "CASE WHEN {us} IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}}} END"
                     )
@@ -352,8 +371,8 @@ impl Session {
                     },
                     true,
                 ) => {
-                    let us = temporal_us_expr(&ask.column, &ask.type_name);
-                    let key = temporal_bin_key(&ask.column, &ask.type_name, *min_us, *max_us);
+                    let us = temporal_us_expr(col_sql, &ask.type_name);
+                    let key = temporal_bin_key(col_sql, &ask.type_name, *min_us, *max_us);
                     format!(
                         "CASE WHEN {us} IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
                     )
@@ -366,10 +385,10 @@ impl Session {
                     },
                     _,
                 ) => {
-                    let key = temporal_bin_key(&ask.column, &ask.type_name, *min_us, *max_us);
+                    let key = temporal_bin_key(col_sql, &ask.type_name, *min_us, *max_us);
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE \
-                         {{'c': {slot}::BIGINT, 'k': coalesce({key}, -1.0::DOUBLE), 's': CAST(\"{q}\" AS VARCHAR)}} END"
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE \
+                         {{'c': {slot}::BIGINT, 'k': coalesce({key}, -1.0::DOUBLE), 's': CAST({col_sql} AS VARCHAR)}} END"
                     )
                 }
                 (
@@ -383,7 +402,7 @@ impl Session {
                         format!("{{'c': {slot}::BIGINT, 'k': {idx}.0::DOUBLE}}")
                     });
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE CASE CAST(\"{q}\" AS VARCHAR) {whens} ELSE NULL END END"
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE CASE CAST({col_sql} AS VARCHAR) {whens} ELSE NULL END END"
                     )
                 }
                 (
@@ -397,7 +416,7 @@ impl Session {
                         format!("{{'c': {slot}::BIGINT, 'k': {idx}.0::DOUBLE, 's': NULL::VARCHAR}}")
                     });
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE CASE CAST(\"{q}\" AS VARCHAR) {whens} ELSE NULL END END"
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE CASE CAST({col_sql} AS VARCHAR) {whens} ELSE NULL END END"
                     )
                 }
                 (
@@ -410,19 +429,19 @@ impl Session {
                     let whens =
                         candidate_when_clauses(candidates, |idx| format!("{idx}.0::DOUBLE"));
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE \
-                         {{'c': {slot}::BIGINT, 'k': CASE CAST(\"{q}\" AS VARCHAR) {whens} ELSE -1.0::DOUBLE END, \
-                         's': CAST(\"{q}\" AS VARCHAR)}} END"
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE \
+                         {{'c': {slot}::BIGINT, 'k': CASE CAST({col_sql} AS VARCHAR) {whens} ELSE -1.0::DOUBLE END, \
+                         's': CAST({col_sql} AS VARCHAR)}} END"
                     )
                 }
                 (FollowUpKind::ExactDistinctOnly { is_blob }, _) => {
                     let text = if *is_blob {
-                        format!("hex(\"{q}\")")
+                        format!("hex({col_sql})")
                     } else {
-                        format!("CAST(\"{q}\" AS VARCHAR)")
+                        format!("CAST({col_sql} AS VARCHAR)")
                     };
                     format!(
-                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE \
+                        "CASE WHEN {col_sql} IS NULL THEN NULL ELSE \
                          {{'c': {slot}::BIGINT, 'k': -1.0::DOUBLE, 's': {text}}} END"
                     )
                 }
@@ -505,6 +524,21 @@ impl<'a> Profiler<'a> {
         where_sql: Option<&str>,
         scale: RebinScale,
     ) -> Result<NumericRebin, String> {
+        self.rebin_numeric_path(table, column, &[], where_sql, scale)
+    }
+
+    /// Re-bin one numeric column or struct leaf field (`struct_path`) of
+    /// `table` into [`profile::DISPLAY_BINS`] equal-width transformed-space
+    /// buckets (`Log` or `Symlog`), optionally filtered by a read-only
+    /// `where_sql` condition.
+    pub(crate) fn rebin_numeric_path(
+        &self,
+        table: &str,
+        column: &str,
+        struct_path: &[String],
+        where_sql: Option<&str>,
+        scale: RebinScale,
+    ) -> Result<NumericRebin, String> {
         let where_clause = match where_sql.map(str::trim).filter(|s| !s.is_empty()) {
             Some(cond) => {
                 crate::gate_condition(cond).map_err(|e| e.to_string())?;
@@ -513,7 +547,7 @@ impl<'a> Profiler<'a> {
             None => String::new(),
         };
         let src = escape_ident(table);
-        let q = escape_ident(column);
+        let col_sql = profile::quote_column_path(column, struct_path);
         let bins_count = profile::DISPLAY_BINS;
         let last = bins_count - 1;
         let (transform_expr, positive_guard, excluded_sql) = match scale {
@@ -530,7 +564,7 @@ impl<'a> Profiler<'a> {
         };
         let sql = format!(
             "WITH base AS (\
-                 SELECT CAST(\"{q}\" AS DOUBLE) AS v FROM \"{src}\"{where_clause}\
+                 SELECT CAST({col_sql} AS DOUBLE) AS v FROM \"{src}\"{where_clause}\
              ), valid AS (\
                  SELECT CAST({transform_expr} AS DOUBLE) AS t FROM base \
                  WHERE v IS NOT NULL AND isfinite(v){positive_guard}\
@@ -661,6 +695,11 @@ impl<'a> Profiler<'a> {
     /// The aggregate pass over `columns` of `name` with `extra` riding it, then
     /// the unified follow-up pass for numeric distributions, temporal 24-bin
     /// histograms, exact top-10 categorical counts, and exact distinct re-checks.
+    ///
+    /// Named `STRUCT(...)` columns also have their leaf fields profiled in the
+    /// same aggregate and follow-up passes and attached under
+    /// [`ColumnProfile::struct_fields`], keeping the scan count within
+    /// [`profile::SCANS_PER_SOURCE`].
     fn profile_described(
         &self,
         name: &str,
@@ -669,19 +708,40 @@ impl<'a> Profiler<'a> {
         extra: &[String],
         has_user_rowid: bool,
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
+        let mut targets: Vec<ProfileTarget> = Vec::with_capacity(columns.len());
+        let mut top_level_indices: Vec<usize> = Vec::with_capacity(columns.len());
+        for (col, ty) in columns {
+            let parent_pos = top_level_indices.len();
+            top_level_indices.push(targets.len());
+            targets.push(ProfileTarget {
+                display_name: col.clone(),
+                sql_path: Vec::new(),
+                type_name: ty.clone(),
+                parent_index: None,
+            });
+            for (leaf_name, leaf_path, leaf_ty) in profile::collect_struct_leaves(col, ty) {
+                targets.push(ProfileTarget {
+                    display_name: leaf_name,
+                    sql_path: leaf_path,
+                    type_name: leaf_ty,
+                    parent_index: Some(parent_pos),
+                });
+            }
+        }
+
         // Bound per-statement column count so very wide tables avoid recursive
         // SQL parser/binder stack pressure in DuckDB while small tables still
         // execute as one aggregate pass and one follow-up pass.
         const PROFILE_CHUNK_COLUMNS: usize = 64;
-        let (mut outcome, extras, aux) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
-            let pass = self.aggregate_source(name, columns, all_columns, extra, has_user_rowid)?;
+        let (mut outcome, extras, aux) = if targets.len() <= PROFILE_CHUNK_COLUMNS {
+            let pass = self.aggregate_source(name, &targets, all_columns, extra, has_user_rowid)?;
             (pass.outcome, pass.extras, pass.aux)
         } else {
-            let mut combined = Vec::with_capacity(columns.len());
-            let mut combined_aux = Vec::with_capacity(columns.len());
+            let mut combined = Vec::with_capacity(targets.len());
+            let mut combined_aux = Vec::with_capacity(targets.len());
             let mut row_count = 0;
             let mut extras_out = Vec::new();
-            for (chunk_idx, chunk) in Self::balanced_chunks(columns, PROFILE_CHUNK_COLUMNS)
+            for (chunk_idx, chunk) in Self::balanced_chunks(&targets, PROFILE_CHUNK_COLUMNS)
                 .into_iter()
                 .enumerate()
             {
@@ -712,11 +772,11 @@ impl<'a> Profiler<'a> {
                 combined_aux,
             )
         };
-        // The follow-up pass: at most one entry per column covering numeric
+        // The follow-up pass: at most one entry per target covering numeric
         // distributions, temporal 24-bin histograms, Pass-3 exact counts for
         // Pass-2 top-10 categorical candidates, and exact distinct re-checks
         // for low-cardinality non-numeric columns. Packed into one streaming
-        // statement per 64-column chunk so any <= 64-column table stays within
+        // statement per 64-column chunk so any <= 64-target table stays within
         // `SCANS_PER_SOURCE = 3`.
         if let ProfileOutcome::Profiled { row_count, columns } = &mut outcome {
             let follow_ups = follow_up_asks(columns, &aux);
@@ -771,6 +831,21 @@ impl<'a> Profiler<'a> {
                     }
                 }
             }
+            // Fold each struct leaf profile back into its parent `STRUCT`
+            // column's `struct_fields`, keeping `columns` 1-to-1 with DESCRIBE.
+            let flat = std::mem::take(columns);
+            let mut top_level: Vec<ColumnProfile> = Vec::with_capacity(top_level_indices.len());
+            for (profile, target) in flat.into_iter().zip(targets.iter()) {
+                match target.parent_index {
+                    None => top_level.push(profile),
+                    Some(parent) => {
+                        if let Some(owner) = top_level.get_mut(parent) {
+                            owner.struct_fields.push(profile);
+                        }
+                    }
+                }
+            }
+            *columns = top_level;
         }
         Ok((outcome, extras))
     }
@@ -814,38 +889,39 @@ impl<'a> Profiler<'a> {
     fn aggregate_source(
         &self,
         name: &str,
-        columns: &[(String, String)],
+        targets: &[ProfileTarget],
         all_columns: &[(String, String)],
         extra: &[String],
         has_user_rowid: bool,
     ) -> Result<AggregatePass, String> {
         let mut selects: Vec<String> = vec!["CAST(count(*) AS BIGINT)".to_string()];
-        // Per column: whether it contributed min/max cells, and what the type
+        // Per target: whether it contributed min/max cells, and what the type
         // source asked for. Both drive the read back below, which walks the
         // one result row by position.
-        let mut gated: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the moment cells below.
-        let mut momented: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the temporal quantile cell, and
+        let mut gated: Vec<bool> = Vec::with_capacity(targets.len());
+        // Per target: whether it contributed the moment cells below.
+        let mut momented: Vec<bool> = Vec::with_capacity(targets.len());
+        // Per target: whether it contributed the temporal quantile cell, and
         // whether it contributed the most-frequent-value cell.
-        let mut dated: Vec<bool> = Vec::with_capacity(columns.len());
-        let mut topped: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the example value cell.
-        let mut sampled: Vec<bool> = Vec::with_capacity(columns.len());
-        // `Ok(())` — this column contributed a typing cell to the SELECT.
+        let mut dated: Vec<bool> = Vec::with_capacity(targets.len());
+        let mut topped: Vec<bool> = Vec::with_capacity(targets.len());
+        // Per target: whether it contributed the example value cell.
+        let mut sampled: Vec<bool> = Vec::with_capacity(targets.len());
+        // `Ok(())` — this target contributed a typing cell to the SELECT.
         // `Err(reason)` — the type source declined it, or there is none.
-        let mut typed: Vec<Result<(), SemanticType>> = Vec::with_capacity(columns.len());
-        for (col, ty) in columns {
-            let q = escape_ident(col);
+        let mut typed: Vec<Result<(), SemanticType>> = Vec::with_capacity(targets.len());
+        for target in targets {
+            let col_sql = target.sql_expr();
+            let ty = target.type_name.as_str();
             let m = profile::is_moment_type(ty);
-            selects.push(format!("CAST(count(\"{q}\") AS BIGINT)"));
+            selects.push(format!("CAST(count({col_sql}) AS BIGINT)"));
             if !m {
-                selects.push(format!("CAST(approx_count_distinct(\"{q}\") AS BIGINT)"));
+                selects.push(format!("CAST(approx_count_distinct({col_sql}) AS BIGINT)"));
             }
             let g = profile::is_min_max_type(ty);
             if g {
-                selects.push(format!("CAST(min(\"{q}\") AS VARCHAR)"));
-                selects.push(format!("CAST(max(\"{q}\") AS VARCHAR)"));
+                selects.push(format!("CAST(min({col_sql}) AS VARCHAR)"));
+                selects.push(format!("CAST(max({col_sql}) AS VARCHAR)"));
             }
             gated.push(g);
             // The moments ride the same pass for the reason the semantic term
@@ -858,16 +934,16 @@ impl<'a> Profiler<'a> {
             // it can take: DuckDB raises an error, failing the whole profile,
             // for a NaN, an infinity, or a magnitude past about 1e102.
             if m {
-                selects.push(format!("CAST(avg(\"{q}\") AS DOUBLE)"));
+                selects.push(format!("CAST(avg({col_sql}) AS DOUBLE)"));
                 selects.push(format!(
-                    "array_to_string(CAST(quantile_cont(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS DOUBLE[]), '|')"
+                    "array_to_string(CAST(quantile_cont({col_sql}, [0.05, 0.25, 0.5, 0.75, 0.95]) AS DOUBLE[]), '|')"
                 ));
-                selects.push(format!("CAST(stddev_samp(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(count(DISTINCT \"{q}\") AS BIGINT)"));
-                selects.push(format!("CAST(min(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(max(\"{q}\") AS DOUBLE)"));
+                selects.push(format!("CAST(stddev_samp({col_sql}) AS DOUBLE)"));
+                selects.push(format!("CAST(count(DISTINCT {col_sql}) AS BIGINT)"));
+                selects.push(format!("CAST(min({col_sql}) AS DOUBLE)"));
+                selects.push(format!("CAST(max({col_sql}) AS DOUBLE)"));
                 selects.push(format!(
-                    "CAST(skewness(CAST(\"{q}\" AS DOUBLE)) FILTER (WHERE isfinite(CAST(\"{q}\" AS DOUBLE)) AND abs(CAST(\"{q}\" AS DOUBLE)) < 1e100) AS DOUBLE)"
+                    "CAST(skewness(CAST({col_sql} AS DOUBLE)) FILTER (WHERE isfinite(CAST({col_sql} AS DOUBLE)) AND abs(CAST({col_sql} AS DOUBLE)) < 1e100) AS DOUBLE)"
                 ));
             }
             momented.push(m);
@@ -877,9 +953,9 @@ impl<'a> Profiler<'a> {
             let d = g && !m;
             if d {
                 selects.push(format!(
-                    "array_to_string(CAST(quantile_disc(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS VARCHAR[]), '|')"
+                    "array_to_string(CAST(quantile_disc({col_sql}, [0.05, 0.25, 0.5, 0.75, 0.95]) AS VARCHAR[]), '|')"
                 ));
-                let us = temporal_us_expr(col, ty);
+                let us = temporal_us_expr(&col_sql, ty);
                 selects.push(format!("CAST(min({us}) AS BIGINT)"));
                 selects.push(format!("CAST(max({us}) AS BIGINT)"));
             }
@@ -891,7 +967,7 @@ impl<'a> Profiler<'a> {
             // characters losslessly; Pass 3 counts each candidate exactly.
             let t = profile::is_top_type(ty);
             if t {
-                selects.push(format!("CAST(approx_top_k(\"{q}\", 10) AS VARCHAR[])"));
+                selects.push(format!("CAST(approx_top_k({col_sql}, 10) AS VARCHAR[])"));
             }
             topped.push(t);
             // One value from the column, for the Columns tab to show in place
@@ -902,7 +978,7 @@ impl<'a> Profiler<'a> {
             // that is not UTF-8 would fail the whole pass.
             let e = g || t;
             if e {
-                selects.push(format!("CAST(any_value(\"{q}\") AS VARCHAR)"));
+                selects.push(format!("CAST(any_value({col_sql}) AS VARCHAR)"));
             }
             sampled.push(e);
             // The semantic pass rides HERE, in the aggregate that is already
@@ -913,7 +989,7 @@ impl<'a> Profiler<'a> {
             // is issued for its column.
             let given = self
                 .given_labels
-                .and_then(|labels| labels.get(col))
+                .and_then(|labels| labels.get(&target.display_name))
                 .map(|label| SemanticType::Labelled {
                     label: label.clone(),
                     confidence: 1.0,
@@ -922,13 +998,20 @@ impl<'a> Profiler<'a> {
             typed.push(match (given, self.type_source) {
                 (Some(given), _) => Err(given),
                 (None, None) => Err(SemanticType::NotAsked),
-                (None, Some(src)) => match src.typing_expr(col, ty) {
-                    Ok(expr) => {
-                        selects.push(expr);
-                        Ok(())
+                (None, Some(src)) => {
+                    let expr = if target.sql_path.is_empty() {
+                        src.typing_expr(&target.display_name, ty)
+                    } else {
+                        src.typing_expr_for_path(target.header_hint(), &col_sql, ty)
+                    };
+                    match expr {
+                        Ok(expr) => {
+                            selects.push(expr);
+                            Ok(())
+                        }
+                        Err(reason) => Err(SemanticType::Unanswered { reason }),
                     }
-                    Err(reason) => Err(SemanticType::Unanswered { reason }),
-                },
+                }
             });
         }
         selects.extend(extra.iter().map(|e| format!("CAST(({e}) AS VARCHAR)")));
@@ -946,14 +1029,24 @@ impl<'a> Profiler<'a> {
                 // does not collapse keys across distinct rows.
                 const HASH_COLUMN_CAP: usize = 64;
                 const NARROW_SUBSET_THRESHOLD: usize = HASH_COLUMN_CAP / 2;
-                let hash_cols: Vec<&str> = if columns.len() < NARROW_SUBSET_THRESHOLD
-                    && all_columns.len() > columns.len()
+                let mut chunk_top: Vec<&str> = Vec::new();
+                for target in targets {
+                    let root = target
+                        .sql_path
+                        .first()
+                        .map_or(target.display_name.as_str(), String::as_str);
+                    if !chunk_top.contains(&root) {
+                        chunk_top.push(root);
+                    }
+                }
+                let hash_cols: Vec<&str> = if chunk_top.len() < NARROW_SUBSET_THRESHOLD
+                    && all_columns.len() > chunk_top.len()
                 {
-                    let mut extra_budget = HASH_COLUMN_CAP.saturating_sub(columns.len());
+                    let mut extra_budget = HASH_COLUMN_CAP.saturating_sub(chunk_top.len());
                     all_columns
                         .iter()
                         .filter_map(|(col, _)| {
-                            if columns.iter().any(|(c, _)| c == col) {
+                            if chunk_top.contains(&col.as_str()) {
                                 Some(col.as_str())
                             } else if extra_budget > 0 {
                                 extra_budget -= 1;
@@ -964,7 +1057,7 @@ impl<'a> Profiler<'a> {
                         })
                         .collect()
                 } else {
-                    columns.iter().map(|(c, _)| c.as_str()).collect()
+                    chunk_top
                 };
                 (
                     format!(
@@ -1011,10 +1104,10 @@ impl<'a> Profiler<'a> {
             .ok_or_else(|| "aggregate returned no rows".to_string())?;
 
         let row_count = profile::read_count(&batch, 0);
-        let mut out = Vec::with_capacity(columns.len());
-        let mut aux = Vec::with_capacity(columns.len());
+        let mut out = Vec::with_capacity(targets.len());
+        let mut aux = Vec::with_capacity(targets.len());
         let mut idx = 1usize;
-        for (((((((col, ty), &g), &m), &d), &t), &e), asked) in columns
+        for (((((((target, &g), &m), &d), &t), &e), asked), ()) in targets
             .iter()
             .zip(gated.iter())
             .zip(momented.iter())
@@ -1022,7 +1115,10 @@ impl<'a> Profiler<'a> {
             .zip(topped.iter())
             .zip(sampled.iter())
             .zip(typed)
+            .zip(std::iter::repeat(()))
         {
+            let col = &target.display_name;
+            let ty = &target.type_name;
             let non_null = profile::read_count(&batch, idx);
             idx += 1;
             let distinct_cap = non_null.min(row_count);
@@ -1175,18 +1271,32 @@ impl<'a> Profiler<'a> {
                 (Ok(()), Some(src)) => {
                     let cell = batch.column(idx).clone();
                     idx += 1;
-                    src.read_and_check_with_context(
-                        self.conn,
-                        name,
-                        col,
-                        ty,
-                        cell.as_ref(),
-                        0,
-                        TypingContext {
-                            row_position_keyed,
-                            distinct_estimate: distinct,
-                        },
-                    )
+                    let ctx = TypingContext {
+                        row_position_keyed,
+                        distinct_estimate: distinct,
+                    };
+                    if target.sql_path.is_empty() {
+                        src.read_and_check_with_context(
+                            self.conn,
+                            name,
+                            col,
+                            ty,
+                            cell.as_ref(),
+                            0,
+                            ctx,
+                        )
+                    } else {
+                        src.read_and_check_for_path(
+                            self.conn,
+                            name,
+                            target.header_hint(),
+                            &target.sql_expr(),
+                            ty,
+                            cell.as_ref(),
+                            0,
+                            ctx,
+                        )
+                    }
                 }
             };
             out.push(ColumnProfile {
@@ -1204,6 +1314,8 @@ impl<'a> Profiler<'a> {
                 top,
                 top_values,
                 example,
+                struct_path: target.sql_path.clone(),
+                struct_fields: Vec::new(),
             });
             aux.push(PassTwoAux {
                 top_candidates,
@@ -1221,6 +1333,31 @@ impl<'a> Profiler<'a> {
             extras,
             aux,
         })
+    }
+}
+
+/// One column or struct leaf field profiled inside Pass 2 and Pass 3.
+struct ProfileTarget {
+    display_name: String,
+    sql_path: Vec<String>,
+    type_name: String,
+    /// Index of the owning top-level `STRUCT` column in `top_level_indices`,
+    /// or `None` for a top-level column.
+    parent_index: Option<usize>,
+}
+
+impl ProfileTarget {
+    fn sql_expr(&self) -> String {
+        profile::quote_column_path(&self.display_name, &self.sql_path)
+    }
+
+    /// Header name handed to semantic typing: the leaf field's own name
+    /// (`"name"` for `"category"."name"`) so FineType's header hint sees the
+    /// field rather than the dotted prefix.
+    fn header_hint(&self) -> &str {
+        self.sql_path
+            .last()
+            .map_or(self.display_name.as_str(), String::as_str)
     }
 }
 
@@ -1282,16 +1419,15 @@ fn candidate_when_clauses(candidates: &[String], then_expr: impl Fn(usize) -> St
 }
 
 /// DuckDB SQL expression yielding signed BIGINT microseconds for a temporal
-/// column, returning `NULL` for SQL `NULL`, infinite dates/timestamps, or
-/// extreme dates outside `i64` microsecond range.
-fn temporal_us_expr(col: &str, duckdb_type: &str) -> String {
-    let q = escape_ident(col);
+/// column or struct field expression, returning `NULL` for SQL `NULL`,
+/// infinite dates/timestamps, or extreme dates outside `i64` microsecond range.
+fn temporal_us_expr(col_sql: &str, duckdb_type: &str) -> String {
     let upper = duckdb_type.trim().to_ascii_uppercase();
     let base = upper.split('(').next().unwrap_or(&upper).trim();
     if base.starts_with("TIME") && !base.starts_with("TIMESTAMP") {
-        format!("date_diff('microsecond', TIME '00:00:00', CAST(\"{q}\" AS TIME))")
+        format!("date_diff('microsecond', TIME '00:00:00', CAST({col_sql} AS TIME))")
     } else {
-        format!("CASE WHEN isfinite(\"{q}\") THEN try(epoch_us(\"{q}\")) END")
+        format!("CASE WHEN isfinite({col_sql}) THEN try(epoch_us({col_sql})) END")
     }
 }
 
@@ -1299,8 +1435,8 @@ fn temporal_us_expr(col: &str, duckdb_type: &str) -> String {
 /// into `0.0..=23.0` (`DISPLAY_BINS` equal-width buckets) using exact 128-bit
 /// `HUGEINT` integer division (`//`) so large epoch timestamps lose no
 /// precision.
-fn temporal_bin_key(col: &str, duckdb_type: &str, min_us: i64, max_us: i64) -> String {
-    let us = temporal_us_expr(col, duckdb_type);
+fn temporal_bin_key(col_sql: &str, duckdb_type: &str, min_us: i64, max_us: i64) -> String {
+    let us = temporal_us_expr(col_sql, duckdb_type);
     let span = i128::from(max_us) - i128::from(min_us);
     if span <= 0 {
         format!("CASE WHEN {us} IS NULL THEN NULL ELSE 0.0::DOUBLE END")
@@ -1321,8 +1457,8 @@ fn temporal_bin_key(col: &str, duckdb_type: &str, min_us: i64, max_us: i64) -> S
 struct FollowUpAsk {
     /// Where the column sits in [`ProfileOutcome::Profiled`]'s `columns`.
     at: usize,
-    /// The column's name, unquoted.
-    column: String,
+    /// The SQL expression reading the column or struct field (`"col"` or `"cat"."name"`).
+    sql_expr: String,
     /// The column's DuckDB type name.
     type_name: String,
     /// What Pass 3 computes for this column.
@@ -1423,7 +1559,7 @@ fn follow_up_asks(columns: &[ColumnProfile], aux: &[PassTwoAux]) -> Vec<FollowUp
             };
             Some(FollowUpAsk {
                 at,
-                column: column.name.clone(),
+                sql_expr: column.sql_expr(),
                 type_name: column.type_name.clone(),
                 kind,
             })
@@ -2913,5 +3049,124 @@ plot:
         assert!(empty_rebin.is_empty());
         assert_eq!(empty_rebin.included, 0);
         assert_eq!(empty_rebin.bins, [0u64; crate::profile::DISPLAY_BINS]);
+    }
+
+    #[test]
+    fn struct_columns_profile_leaf_fields_within_scan_budget_and_rebin() {
+        let dir = std::env::temp_dir().join(format!("bf-struct-profile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let parquet = dir.join("products.parquet");
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        conn.execute_batch(&format!(
+            "COPY (SELECT * FROM (VALUES \
+                ('A', 10.0, struct_pack(\"name\" := 'Beverages', \"margin\" := 1.0::DOUBLE, \"since\" := DATE '2024-01-01')), \
+                ('B', 20.0, struct_pack(\"name\" := 'Beverages', \"margin\" := 10.0::DOUBLE, \"since\" := DATE '2024-06-01')), \
+                ('C', 30.0, struct_pack(\"name\" := 'Snacks',    \"margin\" := 100.0::DOUBLE, \"since\" := DATE '2024-12-01')), \
+                ('D', 40.0, NULL::STRUCT(\"name\" VARCHAR, \"margin\" DOUBLE, \"since\" DATE)) \
+             ) t(sku, unit_price, category)) TO '{}' (FORMAT PARQUET)",
+            parquet.to_string_lossy().replace('\'', "''")
+        ))
+        .expect("write struct parquet");
+        let yaml = format!(
+            "data:\n  products:\n    file: '{}'\nplot:\n  - mark: dot\n    data: {{ from: products }}\n    x: unit_price\n    y: unit_price\n",
+            parquet.to_string_lossy().replace('\'', "''")
+        );
+        let (spec, analysis) = parse_and_analyse(&yaml);
+        let session = crate::Engine::new()
+            .load_spec(spec, analysis, None)
+            .expect("load_spec")
+            .session;
+        let (profiles, tally) = session.profile_sources_counting_scans();
+        assert_eq!(
+            tally.statements.len(),
+            3,
+            "DESCRIBE + Pass 2 + Pass 3: {tally:?}"
+        );
+        assert!(
+            tally
+                .file_reads()
+                .is_some_and(|s| s <= profile::SCANS_PER_SOURCE),
+            "struct profiling must stay within SCANS_PER_SOURCE file reads: {tally:?}"
+        );
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(
+            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["sku", "unit_price", "category"]
+        );
+        let cat = &cols[2];
+        assert_eq!(cat.non_null, 3);
+        assert_eq!(cat.nulls, 1);
+        assert_eq!(cat.struct_fields.len(), 3);
+
+        let name = &cat.struct_fields[0];
+        assert_eq!(name.name, "category.name");
+        assert_eq!(name.struct_path, vec!["category", "name"]);
+        assert_eq!(name.sql_expr(), "\"category\".\"name\"");
+        assert_eq!(name.non_null, 3);
+        assert_eq!(name.nulls, 1);
+        assert_eq!(name.distinct, 2);
+        assert!(!name.distinct_approximate);
+        assert_eq!(name.top.as_deref(), Some("Beverages"));
+        assert_eq!(
+            name.top_values,
+            vec![
+                TopValue {
+                    value: "Beverages".into(),
+                    count: 2
+                },
+                TopValue {
+                    value: "Snacks".into(),
+                    count: 1
+                },
+            ]
+        );
+
+        let margin = &cat.struct_fields[1];
+        assert_eq!(margin.name, "category.margin");
+        assert_eq!(margin.struct_path, vec!["category", "margin"]);
+        assert_eq!(margin.non_null, 3);
+        let m = margin
+            .moments
+            .as_ref()
+            .expect("numeric struct field moments");
+        assert_eq!(m.min, 1.0);
+        assert_eq!(m.max, 100.0);
+
+        let since = &cat.struct_fields[2];
+        assert_eq!(since.name, "category.since");
+        assert_eq!(since.struct_path, vec!["category", "since"]);
+        assert!(
+            since
+                .temporal
+                .as_ref()
+                .and_then(|t| t.distribution.as_ref())
+                .is_some(),
+            "temporal struct field has 24-bin distribution"
+        );
+
+        let expanded = ColumnProfile::expand_struct_fields(cols);
+        assert_eq!(
+            expanded.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec![
+                "sku",
+                "unit_price",
+                "category.name",
+                "category.margin",
+                "category.since"
+            ]
+        );
+
+        let rebin = session
+            .rebin_numeric_path(
+                "products",
+                "category.margin",
+                &margin.struct_path,
+                Some("\"category\".\"name\" = 'Beverages'"),
+                RebinScale::Log,
+            )
+            .expect("rebin_numeric_path over struct field");
+        assert_eq!(rebin.included, 2);
+        assert_eq!(rebin.bins.iter().sum::<u64>(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

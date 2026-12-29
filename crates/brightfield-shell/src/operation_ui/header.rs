@@ -416,7 +416,16 @@ pub fn header_pass(
         // a double-click on the name or a click on the type or the missing
         // count starts the operation that starts there.
         for (col, name, cell) in &cells {
-            let response = ui.interact(*cell, id.with(("cell", *col)), egui::Sense::click());
+            let mut response = ui.interact(*cell, id.with(("cell", *col)), egui::Sense::click());
+            if let Some(tip) = drawn
+                .band
+                .iter()
+                .find(|band| band.column == *col)
+                .map(|band| band.hover_text.as_str())
+                .filter(|tip| !tip.is_empty())
+            {
+                response = response.on_hover_text(tip);
+            }
             let sensed: Vec<(HeaderPart, egui::Rect)> = parts
                 .iter()
                 .filter(|(c, _, part, _)| c == col && starting_from(&ops, *part).next().is_some())
@@ -632,16 +641,15 @@ pub fn header_pass(
             let index = column
                 .as_ref()
                 .and_then(|column| begun_columns.iter().position(|c| c == column));
-            parts
+            let part_at = parts
                 .iter()
                 .find(|(col, _, p, _)| Some(*col) == index && *p == part)
-                .map(|(.., at)| *at)
-                .or_else(|| {
-                    cells
-                        .iter()
-                        .find(|(col, ..)| Some(*col) == index)
-                        .map(|(.., at)| *at)
-                })
+                .map(|(.., at)| *at);
+            let cell_at = cells
+                .iter()
+                .find(|(col, ..)| Some(*col) == index)
+                .map(|(.., at)| *at);
+            in_place_field_rect(part, part_at, cell_at)
         };
         if let Some(at) = at {
             let painter = ui.painter();
@@ -675,10 +683,11 @@ pub fn header_pass(
             }
             // What the operation offers, listed under the field.
             let row = at.height();
+            let menu_w = at.width().max(drawn.header_height).max(160.0);
             for (i, suggestion) in suggestions.iter().enumerate() {
                 let line = egui::Rect::from_min_size(
                     egui::pos2(at.left(), at.bottom() + row * i as f32),
-                    egui::vec2(at.width().max(drawn.header_height), row),
+                    egui::vec2(menu_w, row),
                 );
                 let ground = if selected == Some(i) {
                     sem.surfaces.sunken
@@ -709,4 +718,111 @@ pub fn header_pass(
         ui.ctx().request_repaint();
     }
     doc.header.drawn = out;
+}
+
+/// Resolve the screen rect for an in-place header field. On compact column
+/// headers the `Type` part is the kind glyph (~12 pt) and `Missing` is the
+/// amber dot (~5 pt), so those expand to span the header cell's content width
+/// and single-line field height instead of clipping the typed text and caret
+/// over the column name (`compact_cast_and_fill_fields_span_cell_width_not_glyph_or_dot`).
+fn in_place_field_rect(
+    part: HeaderPart,
+    part_at: Option<egui::Rect>,
+    cell_at: Option<egui::Rect>,
+) -> Option<egui::Rect> {
+    match (part_at, cell_at) {
+        (Some(part_rect), Some(cell_rect))
+            if matches!(part, HeaderPart::Type | HeaderPart::Missing) =>
+        {
+            let inset = spacing::SPACE_2;
+            let content_w = (cell_rect.width() - 2.0 * inset).max(0.0);
+            let min_h = spacing::SPACE_5 + spacing::SPACE_2;
+            if part_rect.width() < content_w * 0.5 || part_rect.height() < min_h {
+                let left = (cell_rect.left() + inset).min(cell_rect.right());
+                let right = (cell_rect.right() - inset).max(left);
+                let h = min_h.min(cell_rect.height());
+                let top = part_rect.top().clamp(
+                    cell_rect.top(),
+                    (cell_rect.bottom() - h).max(cell_rect.top()),
+                );
+                Some(egui::Rect::from_min_max(
+                    egui::pos2(left, top),
+                    egui::pos2(right, (top + h).min(cell_rect.bottom())),
+                ))
+            } else {
+                Some(part_rect)
+            }
+        }
+        (Some(part_rect), _) => Some(part_rect),
+        (None, cell_rect) => cell_rect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::column_header::{column_header_frame, draw_column_band, GridDensity};
+    use crate::one_step::ColumnFacts;
+
+    #[test]
+    fn compact_cast_and_fill_fields_span_cell_width_not_glyph_or_dot() {
+        let ctx = egui::Context::default();
+        let facts = ColumnFacts {
+            column: "amount".to_owned(),
+            label: None,
+            leaf: "VARCHAR".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 100,
+            nulls: 4,
+            invalid: 0,
+            min: None,
+            max: None,
+            moments: None,
+            distinct: 20,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+            struct_path: Vec::new(),
+        };
+        let cell = egui::Rect::from_min_size(egui::pos2(16.0, 20.0), egui::vec2(140.0, 64.0));
+        let frame = column_header_frame(GridDensity::Compact, Mode::Light);
+        let mut band = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            band = Some(draw_column_band(ui.painter(), cell, 0, &facts, 0, &frame));
+        });
+        let drawn_band = band.expect("compact band drew");
+        let kind_part = drawn_band.parts.kind.expect("compact glyph part");
+        let missing_part = drawn_band.parts.missing;
+        assert!(kind_part.width() < 20.0, "compact Type part is the glyph");
+        assert!(
+            missing_part.width() < 20.0,
+            "compact Missing part is the amber dot"
+        );
+
+        let expected_min_w = cell.width() - 2.0 * spacing::SPACE_2 - 1.0;
+        for (part, part_rect) in [
+            (HeaderPart::Type, Some(kind_part)),
+            (HeaderPart::Missing, Some(missing_part)),
+        ] {
+            let field_rect = in_place_field_rect(part, part_rect, Some(cell))
+                .unwrap_or_else(|| panic!("{part:?}: field rect resolved"));
+            assert!(
+                field_rect.width() >= expected_min_w,
+                "{part:?}: compact field width {} must span cell content width (>= {expected_min_w})",
+                field_rect.width()
+            );
+            assert!(
+                field_rect.height() >= spacing::SPACE_5 + spacing::SPACE_2 - 0.5,
+                "{part:?}: compact field height {} must fit single-line text",
+                field_rect.height()
+            );
+        }
+    }
 }

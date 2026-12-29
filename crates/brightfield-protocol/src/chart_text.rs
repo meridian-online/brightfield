@@ -86,6 +86,11 @@
 //!   a comment on or above the line stays
 //!   (`a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay`).
 //!
+//! - A [`ChartEdit::SetMarkSource`], the edit that points a mark at another
+//!   table (`data: { from: <table> }`). `from:` is rewritten in place for both
+//!   flow and block mappings, keeping `filterBy` and surrounding comments
+//!   (`setting_a_marks_source_rewrites_from_in_place`).
+//!
 //! - A [`ChartEdit::TurnSelections`], the edit that goes with bars turned on
 //!   their side. The `select:` value of each interactor that reads one axis is
 //!   rewritten in place, as a retyped mark's is, and so are the channels one
@@ -257,6 +262,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         | ChartEdit::SetMarkOption { plot, key, .. }
         | ChartEdit::RemoveMarkOption { plot, key, .. } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
+        ChartEdit::SetMarkSource { plot, .. } => (plot, "from"),
         ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
         ChartEdit::TurnSelections { plot } => (plot, "select"),
         ChartEdit::AddColourLegend { plot }
@@ -380,6 +386,54 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 }]);
             }
             splices.push(vec![set_key(text, mark, channel, spelled)]);
+            splices
+        }
+        ChartEdit::SetMarkSource {
+            mark_ordinal,
+            source,
+            ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut mark = route;
+            mark.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+            let mut data_path = mark.clone();
+            data_path.push(PathPart::from("data"));
+            let mut splices = Vec::with_capacity(3);
+            if let Some(serde_yaml::Value::String(from)) = current_value(text, &data_path, "from") {
+                let mut from_path = data_path.clone();
+                from_path.push(PathPart::from("from"));
+                splices.push(vec![SpecEdit::RewriteFragment {
+                    path: from_path,
+                    from,
+                    to: source.clone(),
+                }]);
+            }
+            if let Ok(spelled) = one_line("from", &SpecValue::String(source.clone())) {
+                splices.push(vec![set_key(text, data_path, "from", spelled)]);
+            }
+            if let Some(Component::Mark(edited_mark)) =
+                plot_at_path(&edited, &plot.0).and_then(|p| p.items.get(index))
+            {
+                if let Some(brightfield_spec::ast::MarkData::From {
+                    source: s,
+                    filter_by,
+                    extras,
+                }) = &edited_mark.data
+                {
+                    let mut map = extras.clone();
+                    map.shift_insert(0, "from".to_string(), SpecValue::String(s.clone()));
+                    if let Some(fb) = filter_by {
+                        map.shift_insert(1, "filterBy".to_string(), SpecValue::Param(fb.clone()));
+                    }
+                    if let Ok(spelled) = one_line("data", &SpecValue::Object(map)) {
+                        splices.push(vec![set_key(text, mark, "data", spelled)]);
+                    }
+                }
+            }
             splices
         }
         ChartEdit::AddColourLegend { .. } => {
@@ -1283,10 +1337,45 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
         let limit = limit.map_or_else(String::new, |n| format!(", limit: {n}"));
         return Ok(format!("{{ {channel}: {sign}{by}{limit} }}"));
     }
+    // A computed channel (such as `{ sql: '"category"."name"', label: "category.name" }`
+    // or `{ avg: { sql: ... } }`) is written as a single-line flow mapping so
+    // the line-by-line splice keeps valid YAML.
+    if let SpecValue::Transform(computed) = value {
+        return flow_value(&computed.written).ok_or_else(not_one_line);
+    }
     let spelled = serialise_value(value).map_err(|_| not_one_line())?;
     match spelled.strip_suffix('\n') {
         Some(line) if !line.contains('\n') => Ok(line.to_string()),
         _ => Err(not_one_line()),
+    }
+}
+
+/// Format a [`SpecValue`] (including nested mappings and arrays) as a single-line
+/// YAML flow expression, or `None` when it cannot be represented on one line.
+fn flow_value(item: &SpecValue) -> Option<String> {
+    match item {
+        SpecValue::Object(map) => {
+            let mut entries = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                let key = if !k.is_empty()
+                    && k.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    k.clone()
+                } else {
+                    serde_json::to_string(k).ok()?
+                };
+                let val = flow_value(v)?;
+                entries.push(format!("{key}: {val}"));
+            }
+            Some(format!("{{ {} }}", entries.join(", ")))
+        }
+        SpecValue::Array(items) => {
+            let spelled = items.iter().map(flow_value).collect::<Option<Vec<_>>>()?;
+            Some(format!("[{}]", spelled.join(", ")))
+        }
+        SpecValue::Transform(computed) => flow_value(&computed.written),
+        other => flow_scalar(other),
     }
 }
 

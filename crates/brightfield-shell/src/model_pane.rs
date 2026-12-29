@@ -1543,6 +1543,15 @@ impl ModelPane {
     /// Why the run was not started: an edit that does not read, a file or silver steps that could
     /// not be written.
     pub fn run_whole(&mut self) -> Result<crate::run::Finished, String> {
+        self.run_whole_with_read_only(Vec::new())
+    }
+
+    /// Like [`Self::run_whole`], also passing `--read-only <name>` to `arc run`
+    /// for each connection in `read_only_connections`.
+    pub fn run_whole_with_read_only(
+        &mut self,
+        read_only_connections: Vec<String>,
+    ) -> Result<crate::run::Finished, String> {
         self.settle_file_edit()?;
         self.drain_before_run();
         own_files::write_silver(&self.protocol, &self.model)?;
@@ -1565,7 +1574,14 @@ impl ModelPane {
                 .unwrap_or_else(|_| self.protocol.dir.clone());
             let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
             let _writing = own_files::protocol_database_lock(&self.protocol.dir);
-            crate::run::Run::begin(&self.runner, &self.protocol.dir, || {}).wait()
+            crate::run::Run::begin_with_secrets_and_read_only(
+                &self.runner,
+                &self.protocol.dir,
+                std::collections::BTreeMap::new(),
+                read_only_connections,
+                || {},
+            )
+            .wait()
         };
         // The run changed the tables under the model the inspector last read.
         self.inspected = None;

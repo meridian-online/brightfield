@@ -33,8 +33,19 @@ const NAMED_CHARTS_NEXT: &str =
 /// the chart left as it was kept.
 const SHELF_REFUSED: &str = "Could not update the chart";
 
-/// What loading a page hands back: its live session and its composition.
-type LoadedPage = Result<(LiveDashboard, Composed), String>;
+/// What loading a page hands back: its live session, its composition, and any
+/// waiting Protocol step materialised during the load.
+type LoadedPage = Result<(LiveDashboard, Composed, Option<super::WaitingChartStep>), String>;
+
+/// Inputs for running a waiting step's SQL model inside [`load_page`], writing
+/// its preview rows to a temp Parquet file outside the Protocol folder before
+/// applying `edits` and loading the page.
+pub(super) struct WaitingStepJob {
+    pub(super) step: crate::outcomes::PendingOperation,
+    pub(super) edits: Vec<ChartEdit>,
+    pub(super) output_parquet: std::path::PathBuf,
+    pub(super) source_alias: Option<(String, String)>,
+}
 
 /// What keeping a [`ShelfLoad`] records once its worker page lands.
 pub(super) enum ShelfKeep {
@@ -136,6 +147,8 @@ struct PageLoad {
     /// The grid's `where`, as the page's selections hold it
     /// ([`ChartDoc::grid_clauses_for`]).
     clauses: Vec<(String, ComponentPath, SqlPredicate)>,
+    /// Optional waiting Protocol step to materialise before loading the page.
+    waiting_step: Option<WaitingStepJob>,
 }
 
 /// **Load a page from `load.spec`**, set to what the window decided about the
@@ -144,7 +157,45 @@ struct PageLoad {
 /// are composed (`placements`, `None` for each). It is composed once under
 /// `clauses` where it can be ([`LiveDashboard::present_holding`]). `dir`
 /// is the base the first load resolved relative `file:` sources against.
-fn load_page(load: PageLoad) -> LoadedPage {
+fn load_page(mut load: PageLoad) -> LoadedPage {
+    let waiting = if let Some(job) = load.waiting_step.take() {
+        let built = job.step.operation_model()?;
+        let alias = job
+            .source_alias
+            .as_ref()
+            .map(|(from, to)| (from.as_str(), to.as_str()));
+        let profiles = brightfield_engine::preview_chart_step_to_parquet(
+            &load.spec,
+            load.dir.as_deref(),
+            alias,
+            &job.step.step_name,
+            &built.model,
+            &job.output_parquet,
+        )?;
+        load.spec.data.insert(
+            job.step.step_name.clone(),
+            brightfield_spec::ast::DataSource {
+                kind: brightfield_spec::ast::DataSourceKind::File(
+                    job.output_parquet.to_string_lossy().into_owned(),
+                ),
+                extras: Default::default(),
+            },
+        );
+        load.spec = crate::outcomes::apply_edits(&load.spec, &job.edits)
+            .map_err(|e| e.to_string())?
+            .unwrap_or(load.spec);
+        Some(super::WaitingChartStep {
+            name: job.step.step_name.clone(),
+            request: job.step.step_request(),
+            model: built.model,
+            summary: job.step.spine_summary.clone(),
+            parent_table: job.step.on.clone(),
+            preview_parquet: job.output_parquet,
+            profiles,
+        })
+    } else {
+        None
+    };
     LiveDashboard::load(load.spec, load.dir.as_deref()).and_then(|mut live| {
         live.set_viewport(load.viewport);
         live.set_mode(load.mode);
@@ -153,7 +204,7 @@ fn load_page(load: PageLoad) -> LoadedPage {
         live.set_named_chart_paths(load.named_chart_paths);
         let _ = live.set_plot_placements(load.placements);
         live.present_holding(load.clauses)
-            .map(|composed| (live, composed))
+            .map(|composed| (live, composed, waiting))
     })
 }
 
@@ -270,8 +321,14 @@ impl ShelfWorker {
                 let page =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_page(load)))
                         .unwrap_or_else(|_| Err("Could not load chart data".to_string()));
-                // A request replaced since has dropped its receiver.
-                let _ = send.send(page);
+                // A request replaced since has dropped its receiver; remove
+                // any preview Parquet it wrote once DuckDB releases it.
+                if let Err(std::sync::mpsc::SendError(Ok((live, _, Some(waiting))))) =
+                    send.send(page)
+                {
+                    drop(live);
+                    let _ = std::fs::remove_file(&waiting.preview_parquet);
+                }
                 continue;
             }
             busy.store(false, Ordering::Release);
@@ -317,6 +374,9 @@ pub(super) struct ShelfPreview {
     pub(super) kept: (LiveDashboard, Composed),
     /// Slider drag handles belonging to `kept`, restored on `drop_shelf_preview`.
     kept_drags: crate::interval_drag::IntervalDrags,
+    /// Waiting Protocol step materialised for this preview, kept when the
+    /// preview is kept and discarded when the preview is dropped.
+    pub(super) waiting_step: Option<super::WaitingChartStep>,
 }
 
 /// One column kept from the shelf's list, or one step back to a saved version,
@@ -334,6 +394,11 @@ pub(super) struct KeptShelfEdit {
     /// The dashboard's named-chart entry paths before this edit, restored on
     /// undo so a step back or legend move recovers the exact prior paths.
     pub(super) before_named_chart_paths: Vec<String>,
+    /// Waiting Protocol step added by this move, removed together with the
+    /// chart edits on one undo / Step back.
+    pub(super) waiting_step: Option<String>,
+    /// Whether this move added `waiting_step` to `ChartDoc::protocol_tables`.
+    pub(super) added_protocol_table: bool,
 }
 
 /// **What a step back went over**: the edits held and the version stepped back
@@ -417,18 +482,21 @@ pub(super) struct PlotEditSnapshot {
     pub(super) summary: String,
 }
 
-/// The single plain column binned by `channel` across `layer`'s marks on `plot`
-/// (`{ bin: col }`), or `None` when no mark in `layer` bins a plain column on `channel`, or when
-/// a mark binds a SQL expression or a different column.
+/// The single plain column (or unscaled struct leaf field) binned by `channel`
+/// across `layer`'s marks on `plot` (`{ bin: col }` or
+/// `{ bin: { sql: '"struct"."field"' } }`), or `None` when no mark in `layer`
+/// bins one, or when a mark binds a compound SQL expression or a different
+/// column.
 fn plain_bin_column<'a>(
     plot: &'a brightfield_spec::ast::PlotNode,
     layer: usize,
     channel: &str,
-) -> Option<&'a str> {
+) -> Option<std::borrow::Cow<'a, str>> {
     use brightfield_spec::ast::{BinOperand, SpecValue, ValueOrParamRef};
+    use std::borrow::Cow;
     let (_, ordinals) = crate::shelf_edit::mark_cell_marks(plot, layer)?;
     let marks = crate::shelf_edit::marks_of(plot);
-    let mut found: Option<&'a str> = None;
+    let mut found: Option<Cow<'a, str>> = None;
     for &i in &ordinals {
         let Some(mark) = marks.get(i) else {
             continue;
@@ -436,16 +504,21 @@ fn plain_bin_column<'a>(
         let Some(val) = mark.options.get(channel) else {
             continue;
         };
-        match val {
+        let col: Cow<'a, str> = match val {
             ValueOrParamRef::Value(SpecValue::Bin {
                 operand: BinOperand::Column(col),
                 ..
-            }) => match found {
-                None => found = Some(col.as_str()),
-                Some(prev) if prev == col => {}
-                Some(_) => return None,
-            },
+            }) => Cow::Borrowed(col.as_str()),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Expression(sql),
+                ..
+            }) => Cow::Owned(brightfield_spec::transform::parse_struct_sql_path(sql)?.join(".")),
             _ => return None,
+        };
+        match &found {
+            None => found = Some(col),
+            Some(prev) if prev.as_ref() == col.as_ref() => {}
+            Some(_) => return None,
         }
     }
     found
@@ -486,6 +559,7 @@ fn opened_on_log(plot: &brightfield_spec::ast::PlotNode, table: &[ColumnProfile]
     binned
         && table
             .iter()
+            .chain(table.iter().flat_map(|c| c.struct_fields.iter()))
             .any(|c| crate::dashboard::opens_on_log(c) && expression_names_only(plot, "x", &c.name))
 }
 
@@ -501,9 +575,19 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
             BinOperand::Column(name) => {
                 out.insert(name.clone());
             }
-            BinOperand::Expression(sql) => sql_columns(sql, out),
+            BinOperand::Expression(sql) => {
+                sql_columns_with_structs(sql, out, true);
+            }
         },
-        SpecValue::Transform(computed) => columns_named(&computed.written, out),
+        SpecValue::Transform(computed) => {
+            if let Some((path, _)) = computed.as_struct_field() {
+                out.insert(path.join("."));
+            } else if let Some((_, column)) = computed.as_simple_aggregate() {
+                out.extend(column);
+            } else {
+                columns_named(&computed.written, out);
+            }
+        }
         SpecValue::Expression(node) => node.spans.iter().for_each(|span| sql_columns(span, out)),
         SpecValue::Array(items) => items.iter().for_each(|v| columns_named(v, out)),
         SpecValue::Object(map) => {
@@ -524,6 +608,14 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
 /// SQL keywords and type names in its list. Text in single quotes is a literal, and a number,
 /// exponent and all, is no column.
 fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
+    sql_columns_with_structs(sql, out, false);
+}
+
+/// Scan `sql` for column references into `out`. When `join_quoted_paths` is
+/// true (used for `{ bin: { sql: ... } }` expressions such as
+/// `"category"."revenue" / 1e9`), consecutive double-quoted segments separated
+/// by `.` are recorded as one dotted struct leaf name (`category.revenue`).
+fn sql_columns_with_structs(sql: &str, out: &mut BTreeSet<String>, join_quoted_paths: bool) {
     const WORDS: [&str; 34] = [
         "and", "or", "not", "null", "case", "when", "then", "else", "end", "as", "cast", "is",
         "true", "false", "like", "ilike", "in", "between", "distinct", "interval", "exists",
@@ -537,29 +629,59 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             .find(|c| !c.is_whitespace())
             == Some(&want)
     };
+    let read_quoted = |from: usize, quote: char| -> (String, usize) {
+        let mut text = String::new();
+        let mut idx = from + 1;
+        while idx < chars.len() {
+            if chars[idx] == quote {
+                if chars.get(idx + 1) == Some(&quote) {
+                    text.push(quote);
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            text.push(chars[idx]);
+            idx += 1;
+        }
+        (text, (idx + 1).min(chars.len()))
+    };
     let mut at = 0;
     // The word after `::` or `AS` is a type.
     let mut typed = false;
     while at < chars.len() {
         match chars[at] {
             quote @ ('"' | '\'') => {
-                let mut text = String::new();
-                at += 1;
-                while at < chars.len() {
-                    if chars[at] == quote {
-                        if chars.get(at + 1) == Some(&quote) {
-                            text.push(quote);
-                            at += 2;
-                            continue;
+                let (text, next) = read_quoted(at, quote);
+                at = next;
+                if quote == '"' {
+                    if join_quoted_paths && next_is(at, '.') {
+                        let mut segments = vec![text];
+                        loop {
+                            let mut probe = at;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'.') {
+                                break;
+                            }
+                            probe += 1;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'"') {
+                                break;
+                            }
+                            let (seg, after_seg) = read_quoted(probe, '"');
+                            segments.push(seg);
+                            at = after_seg;
                         }
-                        break;
+                        if segments.len() >= 2 && !next_is(at, '.') {
+                            out.insert(segments.join("."));
+                        }
+                    } else if !next_is(at, '.') {
+                        out.insert(text);
                     }
-                    text.push(chars[at]);
-                    at += 1;
-                }
-                at += 1;
-                if quote == '"' && !next_is(at, '.') {
-                    out.insert(text);
                 }
                 typed = false;
             }
@@ -595,6 +717,37 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// Columns removed from the table by a previewed [`WaitingStepJob`] (the
+/// wide measure columns of an `unpivot-table` operation).
+fn dropped_columns_of_job(job: &WaitingStepJob) -> Vec<String> {
+    if job.step.long_name != "unpivot-table" {
+        return Vec::new();
+    }
+    job.step
+        .args
+        .iter()
+        .find(|(k, _)| k == "columns")
+        .and_then(|(_, v)| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Preview inputs bundled for [`ChartDoc::install_shelf_preview_with_step`]
+/// and [`ChartDoc::begin_shelf_load`].
+struct ShelfPreviewRequest {
+    spec: brightfield_spec::ast::Spec,
+    layer: usize,
+    channel: ShelfChannel,
+    column: String,
+    row: Option<&'static str>,
+    edits: Vec<ChartEdit>,
+    waiting_step: Option<WaitingStepJob>,
 }
 
 impl ChartDoc {
@@ -921,13 +1074,14 @@ impl ChartDoc {
             placements,
             named_chart_paths,
             clauses,
+            waiting_step: None,
         });
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
         if rebuilt.is_ok() {
             self.interaction_fault = None;
         }
-        rebuilt.map_err(|e| e.to_string())
+        rebuilt.map(|(l, c, _)| (l, c)).map_err(|e| e.to_string())
     }
 
     /// **Draw the plot at `plot` with `column` on `channel`, as a preview**: the
@@ -1164,10 +1318,54 @@ impl ChartDoc {
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
     ) -> bool {
+        self.install_shelf_preview_with_step(ShelfPreviewRequest {
+            spec,
+            layer,
+            channel,
+            column,
+            row,
+            edits,
+            waiting_step: None,
+        })
+    }
+
+    fn install_shelf_preview_with_step(&mut self, req: ShelfPreviewRequest) -> bool {
         if self.shelf_pages_on_a_worker {
-            return self.begin_shelf_load(spec, layer, channel, column, row, edits);
+            return self.begin_shelf_load(req);
         }
-        let rebuilt = self.rebuild(spec);
+        let ShelfPreviewRequest {
+            spec,
+            layer,
+            channel,
+            column,
+            row,
+            edits,
+            waiting_step,
+        } = req;
+        let rebuilt = if let Some(job) = waiting_step {
+            let Some(live) = self.live.as_ref() else {
+                return false;
+            };
+            let dropped = dropped_columns_of_job(&job);
+            let load = PageLoad {
+                dir: live.base_dir().map(std::path::Path::to_path_buf),
+                viewport: live.viewport(),
+                mode: live.mode(),
+                region_columns: live.region_columns().to_vec(),
+                pictures: live.pictures().clone(),
+                placements: self.opening_placements_for(&spec),
+                named_chart_paths: live.named_chart_paths().to_vec(),
+                clauses: self.grid_clauses_for_with_dropped(&spec, &dropped),
+                spec,
+                waiting_step: Some(job),
+            };
+            self.activity.begin(Activity::EngineQuery);
+            let page = load_page(load);
+            self.activity.end(Activity::EngineQuery);
+            page
+        } else {
+            self.rebuild(spec).map(|(l, c)| (l, c, None))
+        };
         self.show_shelf_page(rebuilt, layer, channel, column, row, edits)
     }
 
@@ -1208,16 +1406,22 @@ impl ChartDoc {
         edits: Vec<ChartEdit>,
     ) -> bool {
         match page {
-            Ok((live, composed)) => {
+            Ok((live, composed, waiting_step)) => {
                 let (shown_live, shown_drags) = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page before this one is the kept page when no preview
                 // was up, and the previous preview's — dropped — when one was.
                 let (kept, kept_drags) = match self.shelf_preview.take() {
-                    Some(previous) => (previous.kept, previous.kept_drags),
+                    Some(previous) => {
+                        self.discard_preview_parquet(previous.waiting_step.as_ref());
+                        (previous.kept, previous.kept_drags)
+                    }
                     None => match shown_live {
                         Some(live) => ((live, shown_composed), shown_drags),
-                        None => return false,
+                        None => {
+                            self.discard_preview_parquet(waiting_step.as_ref());
+                            return false;
+                        }
                     },
                 };
                 self.shelf_preview = Some(ShelfPreview {
@@ -1228,6 +1432,7 @@ impl ChartDoc {
                     edits,
                     kept,
                     kept_drags,
+                    waiting_step,
                 });
                 self.publish_grid_condition();
                 self.canvas.invalidate();
@@ -1285,15 +1490,16 @@ impl ChartDoc {
     /// Ask a worker for the page `spec` draws, as the shelf's preview of
     /// `column` (or of `row`) on `channel`. A load already under way is
     /// dropped: the last page asked for is the one drawn.
-    fn begin_shelf_load(
-        &mut self,
-        spec: brightfield_spec::ast::Spec,
-        layer: usize,
-        channel: ShelfChannel,
-        column: String,
-        row: Option<&'static str>,
-        edits: Vec<ChartEdit>,
-    ) -> bool {
+    fn begin_shelf_load(&mut self, req: ShelfPreviewRequest) -> bool {
+        let ShelfPreviewRequest {
+            spec,
+            layer,
+            channel,
+            column,
+            row,
+            edits,
+            waiting_step,
+        } = req;
         // A keep under way is never replaced: it lands first.
         self.settle_shelf_keep();
         let Some(live) = self.live.as_ref() else {
@@ -1306,7 +1512,11 @@ impl ChartDoc {
         let named_chart_paths = live.named_chart_paths().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
-        let clauses = self.grid_clauses_for(&spec);
+        let dropped = waiting_step
+            .as_ref()
+            .map(dropped_columns_of_job)
+            .unwrap_or_default();
+        let clauses = self.grid_clauses_for_with_dropped(&spec, &dropped);
         let (send, answer) = std::sync::mpsc::channel();
         let asked = self.shelf_worker.ask(PageRequest {
             load: PageLoad {
@@ -1319,6 +1529,7 @@ impl ChartDoc {
                 placements,
                 named_chart_paths,
                 clauses,
+                waiting_step,
             },
             send,
         });
@@ -1420,7 +1631,7 @@ impl ChartDoc {
         };
         self.activity.end(Activity::EngineQuery);
         // The window may have resized or changed its ink while the page loaded.
-        let page = page.map(|(mut live, mut composed)| {
+        let page = page.map(|(mut live, mut composed, waiting)| {
             if let Some(shown) = self.live.as_ref() {
                 let moved = live.set_viewport(shown.viewport());
                 let inked = live.set_mode(shown.mode());
@@ -1430,7 +1641,7 @@ impl ChartDoc {
                     }
                 }
             }
-            (live, composed)
+            (live, composed, waiting)
         });
         if page.is_ok() {
             self.interaction_fault = None;
@@ -1450,11 +1661,13 @@ impl ChartDoc {
                 // superseded when the kept page lands; on failure restore the
                 // kept page rather than leaving a stale preview on screen.
                 if page.is_ok() {
-                    self.shelf_preview = None;
+                    if let Some(previous) = self.shelf_preview.take() {
+                        self.discard_preview_parquet(previous.waiting_step.as_ref());
+                    }
                 } else {
                     self.drop_shelf_preview();
                 }
-                self.apply_axis_row_page(page, *axis_keep);
+                self.apply_axis_row_page(page.map(|(l, c, _)| (l, c)), *axis_keep);
                 // Rebind on both success and failure: success updates scales
                 // and marks from the landed page, while failure reverts any
                 // optimistic display of the pending spec in the open list.
@@ -1629,6 +1842,8 @@ impl ChartDoc {
                         added,
                         unstep: None,
                         before_named_chart_paths,
+                        waiting_step: None,
+                        added_protocol_table: false,
                     },
                 );
                 self.exploratory_moves
@@ -1715,6 +1930,8 @@ impl ChartDoc {
                         added,
                         unstep: None,
                         before_named_chart_paths,
+                        waiting_step: None,
+                        added_protocol_table: false,
                     },
                 );
                 self.exploratory_moves
@@ -1790,17 +2007,61 @@ impl ChartDoc {
     fn keep_preview_as(&mut self, preview: ShelfPreview, words: String) {
         let before = preview.kept.0.spec().clone();
         let before_named_chart_paths = preview.kept.0.named_chart_paths().to_vec();
+        let (waiting_step_name, added_protocol_table, exploratory) =
+            if let Some(step) = preview.waiting_step {
+                let added_pt = !self
+                    .protocol_tables
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&step.name));
+                if added_pt {
+                    self.protocol_tables.push(step.name.clone());
+                }
+                self.kept_step_rows
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case(&step.name));
+                self.kept_step_rows
+                    .push((step.name.clone(), step.preview_parquet.clone()));
+                if let Some(dir) = self.waiting_steps_dir.clone() {
+                    self.kept_step_dirs.push(dir);
+                }
+                if let Some(drawn_over) = self.drawn_over.as_mut() {
+                    drawn_over
+                        .rows
+                        .retain(|(name, _)| !name.eq_ignore_ascii_case(&step.name));
+                    drawn_over
+                        .rows
+                        .push((step.name.clone(), step.preview_parquet.clone()));
+                }
+                self.layer_profiles
+                    .insert(step.name.to_lowercase(), Some(step.profiles.clone()));
+                let mv = super::ExploratoryMove::ChartWithStep {
+                    step_name: step.name.clone(),
+                    summary: step.summary.clone(),
+                    parent_table: step.parent_table.clone(),
+                };
+                let step_name = step.name.clone();
+                self.waiting_steps.push(step);
+                (Some(step_name), added_pt, mv)
+            } else {
+                (
+                    None,
+                    false,
+                    super::ExploratoryMove::ChartTweak {
+                        summary: words.clone(),
+                    },
+                )
+            };
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words: words.clone(),
+                words,
                 added: preview.edits.len(),
                 unstep: None,
                 before_named_chart_paths,
+                waiting_step: waiting_step_name,
+                added_protocol_table,
             },
         );
-        self.exploratory_moves
-            .push(super::ExploratoryMove::ChartTweak { summary: words });
+        self.exploratory_moves.push(exploratory);
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
@@ -1914,7 +2175,9 @@ impl ChartDoc {
             })
         {
             self.cancel_shelf_load();
-            self.shelf_preview = None;
+            if let Some(previous) = self.shelf_preview.take() {
+                self.discard_preview_parquet(previous.waiting_step.as_ref());
+            }
             let keep = AxisRowKeep {
                 plot,
                 spec,
@@ -2138,6 +2401,7 @@ impl ChartDoc {
                 placements,
                 named_chart_paths,
                 clauses,
+                waiting_step: None,
             },
             send,
         }) {
@@ -2181,7 +2445,11 @@ impl ChartDoc {
 
     /// Commit a loaded page produced for [`Self::set_axis_row`], updating
     /// `self.live`, `self.composed`, undo history, and `pending_edits`.
-    fn apply_axis_row_page(&mut self, page: LoadedPage, keep: AxisRowKeep) -> bool {
+    fn apply_axis_row_page(
+        &mut self,
+        page: Result<(LiveDashboard, Composed), String>,
+        keep: AxisRowKeep,
+    ) -> bool {
         match page {
             Ok((live, composed)) => {
                 self.install_rebuilt_live(live, composed);
@@ -2203,6 +2471,8 @@ impl ChartDoc {
                             added: step.applied.len(),
                             unstep: None,
                             before_named_chart_paths: step.before_named_chart_paths,
+                            waiting_step: None,
+                            added_protocol_table: false,
                         },
                     );
                     self.exploratory_moves
@@ -2685,9 +2955,9 @@ impl ChartDoc {
     ) -> (Option<String>, Option<String>) {
         (
             self.rule_column(plot, layer, node, &channels.x, "x")
-                .map(str::to_owned),
+                .map(std::borrow::Cow::into_owned),
             self.rule_column(plot, layer, node, &channels.y, "y")
-                .map(str::to_owned),
+                .map(std::borrow::Cow::into_owned),
         )
     }
 
@@ -2703,7 +2973,7 @@ impl ChartDoc {
         let rule = |axis: &Binding, key: &str| {
             let column = self.rule_column(plot, layer, node, axis, key)?;
             self.column_facts
-                .get(column)?
+                .get(column.as_ref())?
                 .representation
                 .tick_format
                 .clone()
@@ -2713,8 +2983,9 @@ impl ChartDoc {
 
     /// The column the rule reads for an axis of `node` on `layer`, the page's plot number `plot`,
     /// that holds `binding` under the channel `key`: the held column, a plain binned column
-    /// (`{ bin: col }`, even on draft or saved charts with no `tile_columns`), or, for a SQL
-    /// expression, the tile column when the expression names that column and no other.
+    /// (`{ bin: col }` or `{ bin: { sql: '"struct"."field"' } }`, even on draft or saved charts
+    /// with no `tile_columns`), or, for a compound SQL expression, the tile column when the
+    /// expression names that column and no other.
     fn rule_column<'a>(
         &'a self,
         plot: usize,
@@ -2722,20 +2993,22 @@ impl ChartDoc {
         node: &'a brightfield_spec::ast::PlotNode,
         binding: &'a Binding,
         key: &str,
-    ) -> Option<&'a str> {
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
         match binding {
-            Binding::Column(name) => Some(name.as_str()),
+            Binding::Column(name) => Some(Cow::Borrowed(name.as_str())),
             // A count is a number of rows, whatever its column holds.
             Binding::Summary {
                 func: brightfield_spec::ast::AggregateFunc::Count,
                 ..
             } => None,
-            Binding::Summary { column, .. } => column.as_deref(),
+            Binding::Summary { column, .. } => column.as_deref().map(Cow::Borrowed),
             Binding::Expression => plain_bin_column(node, layer, key).or_else(|| {
                 self.tile_columns()
                     .get(plot)
                     .map(|c| c.column.as_str())
                     .filter(|t| expression_names_only(node, key, t))
+                    .map(Cow::Borrowed)
             }),
             Binding::Unset => None,
         }
@@ -2772,12 +3045,15 @@ impl ChartDoc {
                 ..Default::default()
             };
         };
-        let shown = self.column_facts.get(column).map(|f| &f.representation);
+        let shown = self
+            .column_facts
+            .get(column.as_ref())
+            .map(|f| &f.representation);
         let mut titles = vec![column.to_string()];
         if let Some(unit) = shown.and_then(|r| r.title_unit.as_ref()) {
             titles.push(format!("{column} ({unit})"));
         }
-        if let Some(unit) = self.generated_title_unit(column) {
+        if let Some(unit) = self.generated_title_unit(&column) {
             let generated = format!("{column} ({unit})");
             if !titles.contains(&generated) {
                 titles.push(generated);
@@ -2910,6 +3186,8 @@ impl ChartDoc {
                     words,
                     added,
                     unstep,
+                    waiting_step,
+                    added_protocol_table,
                     ..
                 } = edit;
                 if let Some(unstep) = unstep {
@@ -2921,7 +3199,47 @@ impl ChartDoc {
                     let kept = self.pending_edits.len().saturating_sub(added);
                     self.pending_edits.truncate(kept);
                 }
-                if sync_moves {
+                if let Some(step_name) = waiting_step {
+                    if let Some(pos) = self
+                        .waiting_steps
+                        .iter()
+                        .rposition(|s| s.name.eq_ignore_ascii_case(&step_name))
+                    {
+                        self.waiting_steps.remove(pos);
+                    }
+                    if added_protocol_table {
+                        if let Some(pos) = self
+                            .protocol_tables
+                            .iter()
+                            .rposition(|t| t.eq_ignore_ascii_case(&step_name))
+                        {
+                            self.protocol_tables.remove(pos);
+                        }
+                        if let Some(drawn_over) = self.drawn_over.as_mut() {
+                            drawn_over
+                                .rows
+                                .retain(|(name, _)| !name.eq_ignore_ascii_case(&step_name));
+                        }
+                    }
+                    self.layer_profiles.remove(&step_name.to_lowercase());
+                    if sync_moves {
+                        if let Some(pos) = self.exploratory_moves.iter().rposition(|m| {
+                            matches!(
+                                m,
+                                super::ExploratoryMove::ChartWithStep { step_name: s, .. }
+                                    if s.eq_ignore_ascii_case(&step_name)
+                            )
+                        }) {
+                            self.exploratory_moves.remove(pos);
+                        } else if let Some(pos) = self
+                            .exploratory_moves
+                            .iter()
+                            .rposition(|m| matches!(m, super::ExploratoryMove::ChartTweak { .. }))
+                        {
+                            self.exploratory_moves.remove(pos);
+                        }
+                    }
+                } else if sync_moves {
                     if let Some(pos) = self
                         .exploratory_moves
                         .iter()
@@ -3008,6 +3326,7 @@ impl ChartDoc {
             return false;
         };
         self.put_back(preview.kept, preview.kept_drags);
+        self.discard_preview_parquet(preview.waiting_step.as_ref());
         true
     }
 
@@ -3115,6 +3434,18 @@ mod tests {
     fn an_sql_expression_names_its_columns_and_no_keyword_type_or_table() {
         assert_eq!(columns_of(r#""a""b" / 1e9"#), [r#"a"b"#]);
         assert!(names_only(r#"{ bin: { sql: '"a""b" / 1e9' } }"#, r#"a"b"#));
+        assert!(names_only(
+            r#"{ bin: { sql: '"category"."revenue" / 1e9' } }"#,
+            "category.revenue"
+        ));
+        assert!(!names_only(
+            r#"{ bin: { sql: '"category"."revenue" / 1e9' } }"#,
+            "revenue"
+        ));
+        assert!(!names_only(
+            r#"{ bin: { sql: '"category"."revenue" / "units"' } }"#,
+            "category.revenue"
+        ));
         assert_eq!(columns_of("revenue::FLOAT / 1e9"), ["revenue"]);
         assert_eq!(columns_of("CAST(revenue AS VARCHAR)"), ["revenue"]);
         assert_eq!(columns_of("CAST(revenue AS DECIMAL(18, 2))"), ["revenue"]);
@@ -3130,5 +3461,19 @@ mod tests {
             ["rev"],
             "an unclosed quote ends the text"
         );
+    }
+
+    #[test]
+    fn plain_bin_column_recognises_unscaled_struct_field_bin_only() {
+        let plain_struct = plot_with_x(r#"{ bin: { sql: '"category"."margin"' } }"#);
+        let plot = edit::plot_at_path(&plain_struct, "root").expect("plot");
+        assert_eq!(
+            super::plain_bin_column(plot, 0, "x").as_deref(),
+            Some("category.margin")
+        );
+
+        let scaled_struct = plot_with_x(r#"{ bin: { sql: '"category"."margin" / 1e9' } }"#);
+        let plot = edit::plot_at_path(&scaled_struct, "root").expect("plot");
+        assert_eq!(super::plain_bin_column(plot, 0, "x"), None);
     }
 }
