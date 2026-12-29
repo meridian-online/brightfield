@@ -2254,13 +2254,18 @@ pub(crate) fn sql_stack_config(
     grouped_col: impl Fn(&str) -> Option<String>,
 ) -> (StackOffset, String) {
     let style = MarkStyle::of(mark, ctx.params);
+    let (base_order, order_descending) = match &style.order {
+        Some(order) => {
+            let (base, desc) = order.unwrap_direction();
+            (Some(base), desc)
+        }
+        None => (None, false),
+    };
     if matches!(
         style.offset,
         Some(MarkStackOffset::Center | MarkStackOffset::Wiggle)
-    ) || matches!(
-        style.order,
-        Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut)
-    ) {
+    ) || base_order.is_some_and(StackOrder::is_whole_panel)
+    {
         return (StackOffset::None, default_order.join(", "));
     }
     let offset = match style.offset {
@@ -2268,8 +2273,12 @@ pub(crate) fn sql_stack_config(
         Some(MarkStackOffset::None) => StackOffset::None,
         _ => ctx.stack_offset,
     };
-    let dir = if style.reverse { " DESC" } else { "" };
-    let primary = match &style.order {
+    let dir = if style.reverse ^ order_descending {
+        " DESC"
+    } else {
+        ""
+    };
+    let primary = match base_order {
         Some(StackOrder::Z) => z_col.map(str::to_string),
         Some(StackOrder::Value) => Some(measure.to_string()),
         Some(StackOrder::Column(col)) => grouped_col(col),

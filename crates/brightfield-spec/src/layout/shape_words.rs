@@ -349,25 +349,71 @@ pub enum StackOrder {
     Z,
     /// Order by an explicit column name.
     Column(String),
+    /// Descending variant of another stack order (`-value`, `-sum`,
+    /// `-appearance`, `-inside-out`, `-z`, or `-<column>`).
+    Descending(Box<Self>),
 }
 
 impl StackOrder {
-    /// Parse a Mosaic / Observable Plot stack order word or column name.
+    /// Parse a Mosaic / Observable Plot stack order word or column name,
+    /// stripping an optional leading `-` to mark descending order.
     #[must_use]
     pub fn from_wire(name: &str) -> Option<Self> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return None;
         }
-        Some(match trimmed.to_ascii_lowercase().as_str() {
+        let (descending, base) = match trimmed.strip_prefix('-') {
+            Some(rest) if !rest.is_empty() => (true, rest),
+            Some(_) => return None,
+            None => (false, trimmed),
+        };
+        let inner = match base.to_ascii_lowercase().as_str() {
             "none" => Self::None,
             "value" | "x" | "y" => Self::Value,
             "sum" => Self::Sum,
             "appearance" => Self::Appearance,
             "inside-out" => Self::InsideOut,
             "z" => Self::Z,
-            _ => Self::Column(trimmed.to_string()),
+            _ => Self::Column(base.to_string()),
+        };
+        Some(if descending && inner != Self::None {
+            Self::Descending(Box::new(inner))
+        } else {
+            inner
         })
+    }
+
+    /// Unwrap any [`Self::Descending`] wrapper, returning `(base_order, is_descending)`.
+    #[must_use]
+    pub fn unwrap_direction(&self) -> (&Self, bool) {
+        let mut current = self;
+        let mut descending = false;
+        while let Self::Descending(inner) = current {
+            current = inner;
+            descending = !descending;
+        }
+        (current, descending)
+    }
+
+    /// The unprefixed column name when this order sorts by an explicit column,
+    /// whether ascending (`col`) or descending (`-col`).
+    #[must_use]
+    pub fn column(&self) -> Option<&str> {
+        match self.unwrap_direction().0 {
+            Self::Column(col) => Some(col.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether this order depends on whole-panel statistics (`sum`,
+    /// `appearance`, `inside-out`, ascending or descending).
+    #[must_use]
+    pub fn is_whole_panel(&self) -> bool {
+        matches!(
+            self.unwrap_direction().0,
+            Self::Sum | Self::Appearance | Self::InsideOut
+        )
     }
 }
 

@@ -474,10 +474,10 @@ fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str
         Series::Column(column) => Some(column.as_str()),
         _ => None,
     };
-    let order_col = match &style.order {
-        Some(brightfield_spec::layout::StackOrder::Column(column)) => Some(column.as_str()),
-        _ => None,
-    };
+    let order_col = style
+        .order
+        .as_ref()
+        .and_then(brightfield_spec::layout::StackOrder::column);
     [
         (
             "fillOpacity",

@@ -15,7 +15,7 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
     mark_row_select, read_sort_spec, read_stack_order, MarkFacets, NumberOrColumn, SortSpec,
-    StackOffset, StackOrder,
+    StackOffset,
 };
 use brightfield_spec::transform::{channel_output, computed_column};
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
@@ -123,10 +123,9 @@ impl BarSumPass {
                 ("fill" | "stroke", Some(SpecValue::String(name))) => {
                     (!is_colour_literal(name)).then(|| name.clone())
                 }
-                ("order", Some(value)) => match read_stack_order(value) {
-                    Some(StackOrder::Column(col)) => Some(col),
-                    _ => None,
-                },
+                ("order", Some(value)) => {
+                    read_stack_order(value).and_then(|o| o.column().map(str::to_string))
+                }
                 ("z" | "fill" | "stroke", _) => None,
                 (_, Some(value)) => match NumberOrColumn::read(value) {
                     Some(NumberOrColumn::Column(name)) => Some(name),
@@ -350,6 +349,26 @@ mod tests {
             )
             .map(|pass| pass.keys),
             Some(vec!["cat".to_string(), "weight_col".to_string()])
+        );
+
+        // Descending built-in orders (`-sum`, `-value`) do not invent a fake
+        // column key, while descending column orders (`-weight_col`) group by
+        // the unprefixed column name.
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, fill: series, order: -sum"),
+            Some(vec!["cat".to_string(), "series".to_string()])
+        );
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, fill: series, order: -value"),
+            Some(vec!["cat".to_string(), "series".to_string()])
+        );
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, fill: series, order: -weight_col"),
+            Some(vec![
+                "cat".to_string(),
+                "series".to_string(),
+                "weight_col".to_string()
+            ])
         );
     }
 }

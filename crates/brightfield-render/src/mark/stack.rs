@@ -72,10 +72,7 @@ pub(super) fn needs_render_recompute(style: &MarkStyle) -> bool {
     matches!(
         style.offset,
         Some(MarkStackOffset::Center | MarkStackOffset::Wiggle)
-    ) || matches!(
-        style.order,
-        Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut)
-    )
+    ) || style.order.as_ref().is_some_and(StackOrder::is_whole_panel)
 }
 
 /// Whether `style` asks for stacking transforms even on a single series.
@@ -94,9 +91,7 @@ pub(super) struct OrderKeys {
 
 impl OrderKeys {
     pub(super) fn of(batch: &RecordBatch, style: &MarkStyle) -> Option<Self> {
-        let Some(StackOrder::Column(col)) = &style.order else {
-            return None;
-        };
+        let col = style.order.as_ref().and_then(StackOrder::column)?;
         let numbers = column_as_f64(batch, col);
         let labels = if numbers.is_none() {
             column_as_labels(batch, col)
@@ -148,6 +143,22 @@ pub(super) fn compute_stacks(
         return out;
     }
 
+    // Observable Plot defaults `offset: wiggle` to `order: inside-out` unless
+    // the author wrote an explicit `order` (including `order: none` / `null`).
+    let effective_order = match order {
+        Some(explicit) => Some(explicit),
+        None if offset == MarkStackOffset::Wiggle => Some(&StackOrder::InsideOut),
+        None => None,
+    };
+    let (base_order, order_descending) = match effective_order {
+        Some(o) => {
+            let (base, desc) = o.unwrap_direction();
+            (Some(base), desc)
+        }
+        None => (None, false),
+    };
+    let effective_reverse = reverse ^ order_descending;
+
     // Group items by panel so `center`/`wiggle` and `sum`/`appearance` stay
     // scoped to each small-multiple panel.
     let mut by_panel: HashMap<usize, Vec<StackItem<'_>>> = HashMap::new();
@@ -158,7 +169,7 @@ pub(super) fn compute_stacks(
     }
 
     for panel_items in by_panel.into_values() {
-        let series_rank = build_series_rank(&panel_items, order);
+        let series_rank = build_series_rank(&panel_items, base_order);
 
         // Group by exact bucket key and sort buckets by `pos` (needed for wiggle).
         let mut buckets: HashMap<StackBucketKey, (f64, Vec<StackItem<'_>>)> = HashMap::new();
@@ -179,8 +190,8 @@ pub(super) fn compute_stacks(
             Vec::with_capacity(sorted_buckets.len());
 
         for (_, _, mut bucket) in sorted_buckets {
-            sort_bucket(&mut bucket, order, &series_rank);
-            if reverse {
+            sort_bucket(&mut bucket, base_order, &series_rank);
+            if effective_reverse {
                 bucket.reverse();
             }
 
@@ -385,6 +396,9 @@ fn sort_bucket<'a>(
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             });
+        }
+        Some(StackOrder::Descending(_)) => {
+            unreachable!("compute_stacks unwraps StackOrder::Descending before sorting")
         }
     }
 }
@@ -833,5 +847,124 @@ mod tests {
         let spans = compute_stacks(2, items, None, false, MarkStackOffset::None);
         assert_eq!(spans[0].map(|s| (s.from, s.to)), Some((0.0, 3.0)));
         assert_eq!(spans[1].map(|s| (s.from, s.to)), Some((0.0, 5.0)));
+    }
+
+    #[test]
+    fn descending_stack_orders_reverse_ascending_stacks_and_combine_with_reverse() {
+        use super::{OrderKey, StackOrder};
+        let make_items = || {
+            vec![
+                StackItem {
+                    row: 0,
+                    panel: 0,
+                    bucket: StackBucketKey::Band(0),
+                    pos: 0.0,
+                    series: Some("a"),
+                    order_key: Some(OrderKey::Number(1.0)),
+                    value: 2.0,
+                },
+                StackItem {
+                    row: 1,
+                    panel: 0,
+                    bucket: StackBucketKey::Band(0),
+                    pos: 0.0,
+                    series: Some("b"),
+                    order_key: Some(OrderKey::Number(3.0)),
+                    value: 10.0,
+                },
+                StackItem {
+                    row: 2,
+                    panel: 0,
+                    bucket: StackBucketKey::Band(0),
+                    pos: 0.0,
+                    series: Some("c"),
+                    order_key: Some(OrderKey::Number(2.0)),
+                    value: 5.0,
+                },
+            ]
+        };
+
+        for (asc_wire, desc_wire) in [
+            ("value", "-value"),
+            ("sum", "-sum"),
+            ("z", "-z"),
+            ("weight", "-weight"),
+        ] {
+            let asc = StackOrder::from_wire(asc_wire).expect("asc parses");
+            let desc = StackOrder::from_wire(desc_wire).expect("desc parses");
+            let asc_rev = compute_stacks(3, make_items(), Some(&asc), true, MarkStackOffset::None);
+            let desc_only =
+                compute_stacks(3, make_items(), Some(&desc), false, MarkStackOffset::None);
+            assert_eq!(
+                desc_only, asc_rev,
+                "`order: {desc_wire}` must match `order: {asc_wire}, reverse: true`"
+            );
+
+            // Combining `-order` with `reverse: true` restores ascending order.
+            let asc_only =
+                compute_stacks(3, make_items(), Some(&asc), false, MarkStackOffset::None);
+            let desc_rev =
+                compute_stacks(3, make_items(), Some(&desc), true, MarkStackOffset::None);
+            assert_eq!(
+                desc_rev, asc_only,
+                "`order: {desc_wire}, reverse: true` must match `order: {asc_wire}`"
+            );
+        }
+    }
+
+    #[test]
+    fn wiggle_defaults_to_inside_out_order_unless_explicitly_overridden() {
+        use super::StackOrder;
+        // Three series peaking at different positions so `inside-out` places
+        // them differently from input order (`s1`, `s2`, `s3`).
+        let make_items = || {
+            let data: &[(u64, &str, f64)] = &[
+                (0, "late", 1.0),
+                (0, "early", 9.0),
+                (0, "mid", 2.0),
+                (1, "late", 2.0),
+                (1, "early", 3.0),
+                (1, "mid", 8.0),
+                (2, "late", 10.0),
+                (2, "early", 1.0),
+                (2, "mid", 2.0),
+            ];
+            data.iter()
+                .enumerate()
+                .map(|(row, &(x, s, v))| StackItem {
+                    row,
+                    panel: 0,
+                    bucket: StackBucketKey::Band(x),
+                    pos: x as f64,
+                    series: Some(s),
+                    order_key: None,
+                    value: v,
+                })
+                .collect()
+        };
+
+        let default_wiggle = compute_stacks(9, make_items(), None, false, MarkStackOffset::Wiggle);
+        let explicit_inside_out = compute_stacks(
+            9,
+            make_items(),
+            Some(&StackOrder::InsideOut),
+            false,
+            MarkStackOffset::Wiggle,
+        );
+        let explicit_none = compute_stacks(
+            9,
+            make_items(),
+            Some(&StackOrder::None),
+            false,
+            MarkStackOffset::Wiggle,
+        );
+        assert_eq!(
+            default_wiggle, explicit_inside_out,
+            "`offset: wiggle` with no order must match `order: inside-out`"
+        );
+        assert_ne!(
+            default_wiggle, explicit_none,
+            "explicit `order: none` must keep input order rather than inside-out"
+        );
     }
 }
