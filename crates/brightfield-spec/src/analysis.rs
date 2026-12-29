@@ -3566,7 +3566,8 @@ pub fn stacked_area(
 /// Matches the renderer's unbinned rect stacking rules: explicit value bounds
 /// (`y1`/`y2` on `rectY`, `x1`/`x2` on `rectX`), binned band channels,
 /// `z: null`, and an `interval` paired with explicit span bounds (`x1`/`x2` on
-/// `rectY`, `y1`/`y2` on `rectX`) all decline stacking.
+/// `rectY`, `y1`/`y2` on `rectX`) decline stacking
+/// (`stacked_area_rect_and_bar_interval_classification`).
 #[must_use]
 pub fn stacked_rect(
     mark: &Mark,
@@ -3618,9 +3619,9 @@ pub fn stacked_rect(
 ///
 /// Stacks a bar's rows when the bar names its value and neither end of it, so
 /// the rows that share a category end at their total. A bar that aggregates has
-/// one row a category and nothing to stack, one that writes an end (`y1`, `y2`)
+/// one row a category rather than a stack, one that writes an end (`y1`, `y2`)
 /// has said where each row goes, and a `barX`/`barY` with `interval` draws
-/// unstacked spans.
+/// unstacked spans (`stacked_area_rect_and_bar_interval_classification`).
 #[must_use]
 pub fn stacked_bar(mark: &Mark) -> Option<StackedRows> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
