@@ -673,9 +673,9 @@ fn insets_frames_ticks_and_rounded_rects_match_plot() {
     // 5. `ruleX y1 y2` reference case from `rects.json` (`x: 4, y1: 2, y2: 7, insetTop: 3`).
     // Plot 0.6.17 applies `y1 + insetTop` (140 + 3 = 143) rather than shifting
     // the top edge (65 + 3 = 68); Brightfield normalises segment endpoints so
-    // `insetTop` always shrinks the top edge (`65 -> 68`) and `insetBottom`
-    // always shrinks the bottom edge (`140 -> 137`), matching `barY`, `rect`,
-    // `frame`, and full-frame `ruleX`.
+    // `insetTop` shrinks the top edge (`65 -> 68`) and `insetBottom` shrinks
+    // the bottom edge (`140 -> 137`), matching `barY`, `rect`, `frame`, and
+    // full-frame `ruleX`.
     {
         let want = ref_lines(&cases["ruleX y1 y2"])[0];
         let batch = RecordBatch::try_from_iter([(
