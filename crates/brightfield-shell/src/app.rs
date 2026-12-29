@@ -1941,8 +1941,7 @@ impl ChartDoc {
     }
 
     /// The root Protocol table that `table_name` descends from through waiting
-    /// or freshly recorded chart steps, or `table_name` itself if it is none of
-    /// them.
+    /// or freshly recorded chart steps, or `table_name` itself otherwise.
     #[must_use]
     pub fn waiting_step_root_table(&self, table_name: &str) -> String {
         let mut cur = table_name.to_string();
