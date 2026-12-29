@@ -350,14 +350,15 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
 }
 
 /// Whether `mark` is a decorative backdrop or literal annotation (countries
-/// map backdrop, `hexgrid` mesh, a globe's outline and lines, or inline-row mark carried on `data: [...]`)
-/// that keeps returning rows even when every source-backed data mark on the
-/// same plot has been emptied by a selection or navigation viewport.
+/// map backdrop, `hexgrid` mesh, `frame` border, a globe's outline and lines,
+/// or inline-row mark carried on `data: [...]`) that keeps returning rows even
+/// when every source-backed data mark on the same plot has been emptied by a
+/// selection or navigation viewport.
 fn is_frame_backdrop(mark: &Mark) -> bool {
     super::is_countries_backdrop(mark)
         || matches!(
             mark.kind,
-            MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+            MarkKind::Hexgrid | MarkKind::Frame | MarkKind::Sphere | MarkKind::Graticule
         )
         || matches!(mark.data, Some(MarkData::Inline(_)))
 }
@@ -367,9 +368,9 @@ fn is_frame_backdrop(mark: &Mark) -> bool {
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// backdrops, `hexgrid`, `sphere`, `graticule` and inline-row annotation marks
-/// carry no filtered table rows, so none of them keeps a plot from counting as
-/// emptied (`a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
+/// backdrops, `hexgrid`, `frame`, `sphere`, `graticule` and inline-row
+/// annotation marks carry no filtered table rows, so none of them keeps a plot
+/// from counting as emptied (`a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the

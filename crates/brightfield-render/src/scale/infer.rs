@@ -747,7 +747,7 @@ fn project_positional_domains(
 }
 
 /// Union a list of scales of the same type into a single scale.
-pub(super) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Scale> {
+pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Scale> {
     if scales.is_empty() {
         return None;
     }

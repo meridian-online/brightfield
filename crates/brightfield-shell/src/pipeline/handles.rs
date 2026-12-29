@@ -834,11 +834,12 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
 /// The [`HoverLayer`] for a plot, given its mark indices, the marks it
 /// **drew** in draw order, and the scales it drew them against.
 ///
-/// The layer that narrows, latest first; the topmost drawn layer when no mark
-/// of the plot narrows, which is what an authored single-layer plot gets. When
-/// the plot carries a narrowing layer that drew zero rows (for example after a
-/// brush emptied the subset), this returns `None` rather than falling back to
-/// the unfiltered ghost layer behind it.
+/// The layer that narrows, latest first; otherwise the topmost drawn
+/// non-backdrop layer (skipping decorative `frame`, `hexgrid`, `sphere` and
+/// `graticule` marks that carry no data rows), which is what an authored
+/// single-layer plot gets. When the plot carries a narrowing layer that drew
+/// zero rows (for example after a brush emptied the subset), this returns
+/// `None` rather than falling back to the unfiltered ghost layer behind it.
 ///
 /// Offers [`HoverKind::Bin`] for a binned rect on continuous numeric scales,
 /// and [`HoverKind::Rows`] for a mark binding both positional channels to plain
@@ -860,7 +861,16 @@ pub(super) fn hover_layer(
             .find(|&&mi| narrows(marks[mi]))
             .copied()?
     } else {
-        drawn.last().copied()?
+        drawn
+            .iter()
+            .rev()
+            .find(|&&mi| {
+                !matches!(
+                    marks[mi].kind,
+                    MarkKind::Frame | MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+                )
+            })
+            .copied()?
     };
     if let Some(kind) = binned_rect_hover(marks[mark], scales) {
         return Some(HoverLayer {

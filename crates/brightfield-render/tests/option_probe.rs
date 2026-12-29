@@ -39,15 +39,32 @@ const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
 /// Options with nothing to act on, on a mark that has no such part. Observable
 /// Plot takes them there and draws no difference either.
 fn acts_on_nothing(mark: &str, key: &str) -> bool {
-    let strokes_only = matches!(mark, "ruleX" | "ruleY" | "hexgrid");
+    let strokes_only = matches!(
+        mark,
+        "ruleX" | "ruleY" | "tickX" | "tickY" | "arrow" | "hexgrid"
+    );
     // Drawn as one picture, which has no edge to stroke.
     let picture = matches!(mark, "heatmap" | "raster");
     let regression = matches!(mark, "regressionX" | "regressionY");
     // A line's ends and corners show only where it has some.
-    let no_corners = matches!(mark, "ruleX" | "ruleY" | "dot" | "dotX" | "dotY" | "circle");
+    let no_corners = matches!(
+        mark,
+        "ruleX" | "ruleY" | "tickX" | "tickY" | "dot" | "dotX" | "dotY" | "circle"
+    );
     let closed = !matches!(
         mark,
-        "ruleX" | "ruleY" | "line" | "lineX" | "lineY" | "contour" | "regressionX" | "regressionY"
+        "ruleX"
+            | "ruleY"
+            | "tickX"
+            | "tickY"
+            | "line"
+            | "lineX"
+            | "lineY"
+            | "link"
+            | "arrow"
+            | "contour"
+            | "regressionX"
+            | "regressionY"
     );
     // Lines, the least of which cross at their ends and not at corners.
     let mesh = matches!(mark, "voronoiMesh" | "delaunayMesh" | "delaunayLink");
@@ -55,6 +72,10 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         // Which way a browser fetches tiles ahead of a pan.
         "dim" => true,
         "fill" | "fillOpacity" if strokes_only => true,
+        // A 2-point tick or rule has no middle vertex for `markerMid`, and a
+        // 2-point link has no interior control point for `tension`.
+        "markerMid" => matches!(mark, "tickX" | "tickY" | "ruleX" | "ruleY"),
+        "tension" => mark == "link",
         // The column makes the axis a rule crosses from end to end, so another
         // column there leaves the rule where it was.
         "y" => mark == "ruleX",
@@ -64,7 +85,7 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
             strokes_only
                 || picture
                 || regression
-                || matches!(mark, "line" | "lineX" | "lineY" | "contour")
+                || matches!(mark, "line" | "lineX" | "lineY" | "link" | "contour")
         }
         // Mosaic colours a regression's line and its band by `stroke`.
         "fill" if regression => true,
@@ -100,11 +121,17 @@ fn channels(mark: &str) -> &'static str {
         "barX" => "x: b, y: c",
         "barY" => "x: c, y: b",
         "cell" => "x: c, y: d",
+        "cellX" => "x: c",
+        "cellY" => "y: d",
         "rect" => "x1: a, x2: n, y1: b, y2: m",
         "rectX" => "x: b, y1: a, y2: n",
         "rectY" => "y: b, x1: a, x2: n",
         "ruleX" => "x: a, y: b",
         "ruleY" => "x: a, y: b",
+        "tickX" => "x: a, y: c",
+        "tickY" => "x: c, y: b",
+        "link" | "arrow" => "x1: a, y1: b, x2: n, y2: m",
+        "frame" => "",
         "text" => "x: a, y: b, text: c",
         "densityX" => "x: a",
         "densityY" => "y: a",
@@ -125,6 +152,7 @@ fn beside(key: &str) -> &'static str {
         "strokeLinejoin" | "strokeLinecap" | "paintOrder" => "strokeWidth: 6",
         "tension" => "curve: cardinal",
         "markerStart" | "markerMid" | "markerEnd" => "marker: dot",
+        "sweep" => "bend: 20",
         "facet" => "fx: d",
         "preserveAspectRatio" => "width: 40, height: 10",
         "weight" => "pixelSize: 20",
@@ -146,7 +174,13 @@ fn values(key: &str) -> &'static [&'static str] {
         "strokeMiterlimit" => &["1", "9"],
         "mixBlendMode" => &["multiply"],
         "paintOrder" => &["stroke"],
-        "dx" | "dy" | "inset" => &["4"],
+        "dx" | "dy" | "inset" | "insetTop" | "insetRight" | "insetBottom" | "insetLeft"
+        | "insetStart" | "insetEnd" => &["4"],
+        "rx" | "ry" => &["6"],
+        "bend" => &["true", "30"],
+        "sweep" => &["-x", "-1"],
+        "headAngle" => &["30"],
+        "headLength" => &["16"],
         "curve" => &["step"],
         "tension" => &["0.8"],
         "marker" | "markerStart" | "markerMid" | "markerEnd" => &["arrow", "none"],
@@ -171,7 +205,7 @@ fn values(key: &str) -> &'static [&'static str] {
         "length" | "width" | "height" => &["30"],
         "rotate" => &["45"],
         "shape" => &["arrow", "spike"],
-        "anchor" => &["start", "end"],
+        "anchor" => &["top", "start", "end"],
         "src" => &["d"],
         "preserveAspectRatio" => &["none"],
         "imageRendering" => &["pixelated"],
@@ -379,6 +413,21 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             // A label with a place on both axes has no use for the frame.
             if key == "frameAnchor" {
                 with.retain(|(name, _)| !matches!(*name, "x" | "y"));
+            }
+            // A link or arrow with both x1 and x2 set has no fallback for `x`
+            // (and symmetrically for `y`).
+            if matches!(mark, "link" | "arrow") {
+                if key == "x" {
+                    with.retain(|(name, _)| *name != "x2");
+                } else if key == "y" {
+                    with.retain(|(name, _)| *name != "y2");
+                }
+            }
+            // A straight 2-point link has no interior vertex or corner; a step
+            // curve has both.
+            if mark == "link" && matches!(key, "strokeLinejoin" | "strokeMiterlimit" | "markerMid")
+            {
+                with.push(("curve", "step"));
             }
             with.extend(pairs(beside(key)));
             // The plot drops the rows a `filter` leaves out before the mark

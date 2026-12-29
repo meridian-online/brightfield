@@ -263,14 +263,15 @@ fn mark_filter_draws_only_matching_labels_on_published_examples() {
     let total_metros: usize = arrows_batches.iter().map(|b| b.num_rows()).sum();
     assert_eq!(total_metros, 195, "all 195 cities stay in the batch");
     let arrows_scales = &arrows_composed.plots[0].scales;
-    // Axes still cover every row of the 195 cities (min POP_2015 is 100937,
-    // whereas the smallest highlighted city is Binghamton at 232022).
+    // Axes still cover every row of the 195 cities across the arrow and text
+    // layers (min POP_1980 is 100900 and min R90_10_1980 is 3.3, whereas the
+    // smallest highlighted city is Binghamton at 232022).
     assert!(
         (arrows_scales
             .get(Channel::X)
             .and_then(Scale::domain_min)
             .expect("x min")
-            - 100_937.0)
+            - 100_900.0)
             .abs()
             < 1.0,
         "x axis must cover all 195 rows, not just the 8 highlighted cities"
@@ -280,7 +281,7 @@ fn mark_filter_draws_only_matching_labels_on_published_examples() {
             .get(Channel::Y)
             .and_then(Scale::domain_min)
             .expect("y min")
-            - 3.9)
+            - 3.3)
             .abs()
             < 1e-6,
         "y axis must cover all 195 rows"

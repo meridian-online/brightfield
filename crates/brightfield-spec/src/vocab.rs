@@ -110,14 +110,14 @@ vocab_enum! {
         BarY => ("barY", Implemented),
         BarX => ("barX", Implemented),
         // Cells
-        // cell v1 wired end-to-end (density marks, 2026-07-06):
-        // pre-aggregated categorical x × categorical y with a numeric fill
-        // through a Sequential ramp (Utf8 fill keeps the Colour path).
-        // cellX/cellY and the self-aggregating fill: count form stay
-        // Unimplemented (deferred with hexbin).
+        // `cell` bands both axes; `cellX` and `cellY` band their named axis
+        // and span the plot along the omitted one. A numeric `fill` maps
+        // through a sequential ramp, a Utf8 `fill` keeps the categorical
+        // colour path, and an aggregate `fill` (`count`, `avg`, ...) is
+        // grouped by `CellLowerer`.
         Cell => ("cell", Implemented),
-        CellX => ("cellX", Unimplemented),
-        CellY => ("cellY", Unimplemented),
+        CellX => ("cellX", Implemented),
+        CellY => ("cellY", Implemented),
         // Dots / circles
         Dot => ("dot", Implemented),
         DotX => ("dotX", Unimplemented),
@@ -139,19 +139,19 @@ vocab_enum! {
         Rule => ("rule", Unimplemented),
         RuleX => ("ruleX", Implemented),
         RuleY => ("ruleY", Implemented),
-        TickX => ("tickX", Unimplemented),
-        TickY => ("tickY", Unimplemented),
+        TickX => ("tickX", Implemented),
+        TickY => ("tickY", Implemented),
         // Text
         Text => ("text", Implemented),
         TextX => ("textX", Unimplemented),
         TextY => ("textY", Unimplemented),
         // Links / vectors / arrows
-        Link => ("link", Unimplemented),
+        Link => ("link", Implemented),
         Vector => ("vector", Implemented),
         VectorX => ("vectorX", Implemented),
         VectorY => ("vectorY", Implemented),
         Spike => ("spike", Implemented),
-        Arrow => ("arrow", Unimplemented),
+        Arrow => ("arrow", Implemented),
         // Density / heatmap / contour / raster
         Density => ("density", Implemented),
         DensityX => ("densityX", Implemented),
@@ -182,7 +182,7 @@ vocab_enum! {
         ErrorbarX => ("errorbarX", Unimplemented),
         ErrorbarY => ("errorbarY", Unimplemented),
         // Frame / axis / grid
-        Frame => ("frame", Unimplemented),
+        Frame => ("frame", Implemented),
         AxisX => ("axisX", Unimplemented),
         AxisY => ("axisY", Unimplemented),
         AxisFx => ("axisFx", Unimplemented),
@@ -254,13 +254,14 @@ impl MarkKind {
                 | Self::RegressionX
                 | Self::RegressionY
                 | Self::RasterTile
+                | Self::Frame
                 | Self::Sphere
                 | Self::Graticule
         )
     }
 
     /// The channels a mark of this kind draws as bands of categories: a bar's
-    /// band axis and both of a cell's axes, by wire name.
+    /// band axis, a tick's band axis and a cell's axes, by wire name.
     ///
     /// Observable Plot puts these channels on a band scale whatever the column
     /// holds, so a number column there (a month, an hour) reads as categories
@@ -269,9 +270,9 @@ impl MarkKind {
     #[must_use]
     pub fn band_channels(self) -> &'static [&'static str] {
         match self {
-            Self::BarY | Self::WaffleY => &["x"],
-            Self::BarX | Self::WaffleX => &["y"],
-            Self::Cell => &["x", "y"],
+            Self::BarY | Self::WaffleY | Self::TickY => &["x"],
+            Self::BarX | Self::WaffleX | Self::TickX => &["y"],
+            Self::Cell | Self::CellX | Self::CellY => &["x", "y"],
             _ => &[],
         }
     }
@@ -361,6 +362,7 @@ impl MarkKind {
                 | Self::DelaunayMesh
                 | Self::DelaunayLink
                 | Self::Hull
+                | Self::Frame
                 | Self::Sphere
                 | Self::Graticule
         )
@@ -635,11 +637,22 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ///   `ChannelMap::dx`, `ChannelMap::dy`, `ChannelMap::font_size` and
 ///   `ChannelMap::frame_anchor`, and drawn by
 ///   `brightfield_render::mark::TextRenderer`.
-/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`: `inset` — read by
-///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::inset`, and applied by `BarRenderer`, `RectRenderer` and
-///   `CellRenderer` to shrink each rectangle on four sides
+/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`, `cellX`, `cellY`:
+///   `RECT_BOX_KEYS` (`inset`, `insetTop`, `insetRight`, `insetBottom`,
+///   `insetLeft`, `rx`, `ry`) — read via `ChannelMap::inset` and `MarkStyle`
+///   into `mark_side_insets` and `rect_radii`, and applied by `BarRenderer`,
+///   `RectRenderer` and `CellRenderer`
 ///   (`bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects`).
+/// - `frame`: `FRAME_KEYS` (`RECT_BOX_KEYS` plus `anchor`) — read by
+///   `FrameRenderer` via `mark_side_insets`, `rect_radii` and `MarkStyle::anchor`.
+/// - `tickX`, `tickY`: `TICK_X_KEYS` / `TICK_Y_KEYS` (cross-axis insets) —
+///   read by `TickRenderer` via `mark_side_insets`.
+/// - `ruleX`, `ruleY`: cross-axis insets (`inset` plus `insetTop`/`insetBottom`
+///   or `insetLeft`/`insetRight`) — read by `RuleRenderer` via
+///   `mark_side_insets`.
+/// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
+///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
+///   `ChannelMap::inset` and `MarkStyle`.
 /// - `dot`: `r` — read by `brightfield_render::channel::ChannelMap::from_mark`
 ///   as `Channel::R` (a constant pixel radius or a data column mapped through a
 ///   square-root scale in `brightfield_render::scale`), and drawn by
@@ -656,12 +669,20 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["tip"]),
     ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
-    ("barX", &["inset"]),
-    ("barY", &["inset"]),
-    ("rect", &["inset"]),
-    ("rectX", &["inset"]),
-    ("rectY", &["inset"]),
-    ("cell", &["inset"]),
+    ("barX", RECT_BOX_KEYS),
+    ("barY", RECT_BOX_KEYS),
+    ("rect", RECT_BOX_KEYS),
+    ("rectX", RECT_BOX_KEYS),
+    ("rectY", RECT_BOX_KEYS),
+    ("cell", RECT_BOX_KEYS),
+    ("cellX", RECT_BOX_KEYS),
+    ("cellY", RECT_BOX_KEYS),
+    ("frame", FRAME_KEYS),
+    ("tickX", TICK_X_KEYS),
+    ("tickY", TICK_Y_KEYS),
+    ("ruleX", &["inset", "insetTop", "insetBottom"]),
+    ("ruleY", &["inset", "insetLeft", "insetRight"]),
+    ("arrow", ARROW_KEYS),
     ("dot", &["r", "channels"]),
     ("hexagon", HEXAGON_KEYS),
     ("vector", VECTOR_KEYS),
@@ -678,6 +699,64 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("delaunayMesh", DELAUNAY_KEYS),
     ("delaunayLink", DELAUNAY_KEYS),
     ("hull", DELAUNAY_KEYS),
+];
+
+/// Read by `BarRenderer`, `RectRenderer` and `CellRenderer`: per-side insets
+/// and corner radii.
+const RECT_BOX_KEYS: &[&str] = &[
+    "inset",
+    "insetTop",
+    "insetRight",
+    "insetBottom",
+    "insetLeft",
+    "rx",
+    "ry",
+];
+
+/// Read by `FrameRenderer`: optional single-edge `anchor`, per-side insets and
+/// corner radii.
+const FRAME_KEYS: &[&str] = &[
+    "anchor",
+    "inset",
+    "insetTop",
+    "insetRight",
+    "insetBottom",
+    "insetLeft",
+    "rx",
+    "ry",
+];
+
+/// Read by `TickRenderer` for vertical ticks (`tickX`).
+const TICK_X_KEYS: &[&str] = &[
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+];
+
+/// Read by `TickRenderer` for horizontal ticks (`tickY`).
+const TICK_Y_KEYS: &[&str] = &[
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+];
+
+/// Read by `ArrowRenderer`.
+const ARROW_KEYS: &[&str] = &[
+    "bend",
+    "sweep",
+    "headAngle",
+    "headLength",
+    "inset",
+    "insetStart",
+    "insetEnd",
 ];
 
 /// Read by `brightfield_render::mark::ImageRenderer`. `crossOrigin` is a
@@ -773,6 +852,10 @@ fn mark_reads_style(kind: MarkKind, key: &str) -> bool {
     }
     match kind {
         MarkKind::Line | MarkKind::LineX | MarkKind::LineY => LINE_OPTION_KEYS.contains(&key),
+        MarkKind::Link => matches!(
+            key,
+            "curve" | "tension" | "marker" | "markerStart" | "markerMid" | "markerEnd"
+        ),
         MarkKind::AreaX | MarkKind::AreaY => matches!(key, "curve" | "tension" | "z"),
         _ => false,
     }
@@ -821,7 +904,10 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
         // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
         "fill" => matches!(mark, "heatmap" | "image"),
-        "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "contour" | "image"),
+        "fillOpacity" => matches!(
+            mark,
+            "line" | "lineX" | "lineY" | "link" | "contour" | "image"
+        ),
         // A picture has no fill or edge of its own.
         "paintOrder" => PICTURES.contains(&mark),
         _ if key.starts_with("stroke") => PICTURES.contains(&mark),
@@ -1324,8 +1410,11 @@ mod tests {
         for key in ["dx", "dy"] {
             assert!(mark_option_is_consumed_by("dot", key));
         }
-        for mark in ["barX", "barY", "rect", "rectX", "rectY", "cell"] {
-            assert!(mark_option_is_consumed_by(mark, "inset"));
+        for mark in [
+            "barX", "barY", "rect", "rectX", "rectY", "cell", "cellX", "cellY", "frame", "tickX",
+            "tickY", "ruleX", "ruleY", "arrow",
+        ] {
+            assert!(mark_option_is_consumed_by(mark, "inset"), "{mark}");
         }
         assert!(!mark_option_is_consumed_by("dot", "inset"));
         assert!(mark_option_is_consumed_by("rectY", "x1"));
@@ -1428,18 +1517,17 @@ mod tests {
         }
     }
 
-    /// RE-PINNED by the hexbin follow-up, then by geo.
-    /// Heatmap, Contour, Cell (density marks) plus Hexbin and Hexgrid are
-    /// Implemented: hexbin is pixel-space cube-round binning with a
-    /// self-aggregating fill, hexgrid the decorative dataless mesh. The
-    /// still-deferred marks stay Unimplemented: cellX/cellY, and `rule`, which
-    /// Mosaic's published file format does not have.
+    /// Heatmap, Contour, Cell, CellX, CellY plus Hexbin and Hexgrid are
+    /// Implemented; `rule`, which Mosaic's published file format does not have,
+    /// stays Unimplemented.
     #[test]
     fn density_mark_promotions_and_non_promotions() {
         for promoted in [
             MarkKind::Heatmap,
             MarkKind::Contour,
             MarkKind::Cell,
+            MarkKind::CellX,
+            MarkKind::CellY,
             MarkKind::Hexbin,
             MarkKind::Hexgrid,
         ] {
@@ -1449,13 +1537,11 @@ mod tests {
                 "{promoted:?} is wired end-to-end — promoted"
             );
         }
-        for staged_out in [MarkKind::CellX, MarkKind::CellY, MarkKind::Rule] {
-            assert_eq!(
-                staged_out.status(),
-                ImplStatus::Unimplemented,
-                "{staged_out:?} stays deferred — it must NOT ride this promotion"
-            );
-        }
+        assert_eq!(
+            MarkKind::Rule.status(),
+            ImplStatus::Unimplemented,
+            "Rule stays deferred — it must NOT ride this promotion"
+        );
     }
 
     /// Geo mark. `MarkKind::Geo` is promoted to

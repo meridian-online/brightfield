@@ -1651,7 +1651,7 @@ impl Walker {
         }
         // A heatmap, a contour and a density draw the count of rows, so that is
         // the one they have.
-        let reads_one = kind == MarkKind::Cell
+        let reads_one = matches!(kind, MarkKind::Cell | MarkKind::CellX | MarkKind::CellY)
             || (!takes_aggregate(kind, "y") && (takes_aggregate(kind, "fill") || key == "count"));
         if !reads_one && TransformName::from_wire(key).is_some() {
             return None;

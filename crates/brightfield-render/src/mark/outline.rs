@@ -246,6 +246,10 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
     fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
         self.mark.suppresses_frame(channel_map)
     }
+
+    fn clips_to_plot(&self) -> bool {
+        self.mark.clips_to_plot()
+    }
 }
 
 #[cfg(test)]
@@ -280,7 +284,13 @@ mod tests {
             MarkKind::BarY,
             MarkKind::RectY,
             MarkKind::RuleX,
+            MarkKind::TickX,
+            MarkKind::TickY,
+            MarkKind::Link,
+            MarkKind::Arrow,
             MarkKind::Cell,
+            MarkKind::CellX,
+            MarkKind::CellY,
             MarkKind::Hexbin,
             MarkKind::Geo,
         ] {

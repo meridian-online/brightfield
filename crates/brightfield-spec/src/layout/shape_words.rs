@@ -206,3 +206,87 @@ impl Symbol {
         matches!(self, Self::Asterisk | Self::Plus | Self::Times)
     }
 }
+
+/// Which side of the plot frame a `frame` mark draws when `anchor:` is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameEdge {
+    /// The top edge of the plot frame.
+    Top,
+    /// The right edge of the plot frame.
+    Right,
+    /// The bottom edge of the plot frame.
+    Bottom,
+    /// The left edge of the plot frame.
+    Left,
+}
+
+impl FrameEdge {
+    /// Parse a Mosaic / Observable Plot `frame` `anchor` word.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "top" => Self::Top,
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+        }
+    }
+}
+
+/// Which way an `arrow` mark's bend turns (`sweep:` option).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ArrowSweep {
+    /// Clockwise for a positive bend, whichever way the arrow points.
+    #[default]
+    Bend,
+    /// Counter-clockwise for a positive bend.
+    Against,
+    /// No bend (numeric sweep equal to 0).
+    Never,
+    /// Clockwise for an arrow pointing left, counter-clockwise for right (`+x`).
+    PlusX,
+    /// Clockwise for an arrow pointing right (`-x`).
+    MinusX,
+    /// Clockwise for an arrow pointing up the screen (`+y`).
+    PlusY,
+    /// Clockwise for an arrow pointing down the screen (`-y`).
+    MinusY,
+}
+
+impl ArrowSweep {
+    /// Parse a Mosaic / Observable Plot `sweep` word (`+x`, `-x`, `+y`, `-y`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "+x" => Self::PlusX,
+            "-x" => Self::MinusX,
+            "+y" => Self::PlusY,
+            "-y" => Self::MinusY,
+            _ => return None,
+        })
+    }
+
+    /// Resolve a numeric `sweep` value, of which only the sign counts.
+    #[must_use]
+    pub fn from_number(value: f64) -> Self {
+        if value > 0.0 {
+            Self::Bend
+        } else if value < 0.0 {
+            Self::Against
+        } else {
+            Self::Never
+        }
+    }
+}

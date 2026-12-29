@@ -63,11 +63,17 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
             | MarkKind::BarX
             | MarkKind::BarY
             | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
             | MarkKind::Rect
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::RuleX
             | MarkKind::RuleY
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Link
+            | MarkKind::Arrow
             | MarkKind::Text
             | MarkKind::WaffleX
             | MarkKind::WaffleY

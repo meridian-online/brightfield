@@ -60,13 +60,23 @@ pub(super) fn draw_grid(
             if let Some(backdrop) = &backdrop {
                 scene.append(backdrop, Some(place));
             }
-            scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
-            for layer in &layers {
+            let mut clipped = false;
+            for (entry, layer) in entries.iter().zip(&layers) {
+                let needs_clip = entry.renderer.clips_to_plot();
+                if needs_clip && !clipped {
+                    scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
+                    clipped = true;
+                } else if !needs_clip && clipped {
+                    scene.pop_layer();
+                    clipped = false;
+                }
                 for panel in layer.at(column, row) {
                     scene.append(panel, Some(place));
                 }
             }
-            scene.pop_layer();
+            if clipped {
+                scene.pop_layer();
+            }
         }
     }
 

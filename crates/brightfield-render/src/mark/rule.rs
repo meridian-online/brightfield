@@ -9,7 +9,9 @@ use crate::paint::Paint;
 use crate::scale::ScaleSet;
 
 use super::outline::Outline;
-use super::{column_as_f64, constant_ink, HighlightState, MarkRenderer, LINE_STROKE_WIDTH};
+use super::{
+    column_as_f64, constant_ink, mark_side_insets, HighlightState, MarkRenderer, LINE_STROKE_WIDTH,
+};
 
 /// Which axis a rule is positioned on.
 #[derive(Clone, Copy)]
@@ -33,6 +35,7 @@ pub struct RuleRenderer {
 }
 
 impl MarkRenderer for RuleRenderer {
+    #[allow(clippy::float_equality_without_abs)]
     fn render(
         &self,
         scene: &mut Scene,
@@ -54,7 +57,26 @@ impl MarkRenderer for RuleRenderer {
             Some(s) => s,
             None => return,
         };
-        let (span0, span1) = (span_scale.range_start(), span_scale.range_end());
+        let (raw0, raw1) = (span_scale.range_start(), span_scale.range_end());
+        let (il, it, ir, ib) = mark_side_insets(channel_map);
+        let (span0, span1) = match self.axis {
+            RuleAxis::X if it == 0.0 && ib == 0.0 => (raw0, raw1),
+            RuleAxis::Y if il == 0.0 && ir == 0.0 => (raw0, raw1),
+            RuleAxis::X => {
+                let (lo, hi) = (raw0.min(raw1) + it, raw0.max(raw1) - ib);
+                if (hi - lo) < f64::EPSILON {
+                    return;
+                }
+                (lo, hi)
+            }
+            RuleAxis::Y => {
+                let (lo, hi) = (raw0.min(raw1) + il, raw0.max(raw1) - ir);
+                if (hi - lo) < f64::EPSILON {
+                    return;
+                }
+                (lo, hi)
+            }
+        };
 
         // Positions in pixels: a literal constant (one rule) or a column value
         // per row (one rule each).

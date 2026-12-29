@@ -722,7 +722,21 @@ pub(super) fn consumed_option_shape_is_readable(
                 || names_a_transform(val)
         }
         ("text", "dx" | "dy")
-        | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        | (
+            "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame"
+            | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow",
+            "inset",
+        ) => is_finite_number(val),
+        ("frame", "anchor") => {
+            matches!(val, serde_yaml::Value::Null)
+                || val
+                    .as_str()
+                    .is_some_and(|s| crate::layout::FrameEdge::from_wire(s).is_some())
+        }
+        (
+            "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame",
+            "rx" | "ry",
+        ) => val.as_f64().is_some_and(|r| r.is_finite() && r >= 0.0),
         // The two shapes Plot has names for; a shape written as code is not drawn.
         ("vector" | "vectorX" | "vectorY" | "spike", "shape") => {
             matches!(val.as_str(), Some("arrow" | "spike"))

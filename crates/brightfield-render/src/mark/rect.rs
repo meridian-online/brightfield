@@ -10,9 +10,9 @@ use crate::scale::{merge_cell_extent, ScaleSet};
 
 use super::outline::{is_filled, outline_stroke, Outline};
 use super::{
-    apply_highlight, column_as_f64, inset_rect, remainder_ink, selected_counts,
-    selected_fraction_of, selected_tip, FillColour, HighlightState, MarkRenderer,
-    DENSITY_COUNT_COL,
+    apply_highlight, column_as_f64, draw_rect_shape, inset_rect_sides, mark_side_insets,
+    rect_radii, remainder_ink, selected_counts, selected_fraction_of, selected_tip, FillColour,
+    HighlightState, MarkRenderer, DENSITY_COUNT_COL,
 };
 
 /// Which ranged form a rect mark takes.
@@ -164,7 +164,8 @@ impl MarkRenderer for RectRenderer {
                 column_as_f64(batch, measure)
             })
             .flatten();
-        let inset = channel_map.inset().unwrap_or(0.0);
+        let insets = mark_side_insets(channel_map);
+        let radii = rect_radii(channel_map);
         let paint = Paint::of(channel_map, batch, outline_stroke());
         let filled = is_filled(channel_map, scales);
         let outline = Outline::of(scales, channel_map, batch);
@@ -194,7 +195,7 @@ impl MarkRenderer for RectRenderer {
                 continue;
             }
             // Skip degenerate (zero-area) rects — an empty bin or collapsed edge.
-            let Some(rect) = inset_rect(left, top, right, bottom, inset) else {
+            let Some(rect) = inset_rect_sides(left, top, right, bottom, insets) else {
                 continue;
             };
 
@@ -210,7 +211,14 @@ impl MarkRenderer for RectRenderer {
                 }
             };
             let line = outline.as_ref().map(|stroke| stroke.colour(i));
-            paint.draw(scene, i, &rect, filled.then(|| muted(ink)), line.map(muted));
+            draw_rect_shape(
+                &paint,
+                scene,
+                i,
+                rect,
+                radii,
+                (filled.then(|| muted(ink)), line.map(muted)),
+            );
 
             // THE PART-OF-WHOLE READING. When the batch carries a per-group
             // count of selected rows, the whole bar above has just been drawn
@@ -260,7 +268,7 @@ impl MarkRenderer for RectRenderer {
                 RectKind::Xy => None,
             };
             if let Some(part) = part {
-                paint.draw(scene, i, &part, filled.then_some(ink), line);
+                draw_rect_shape(&paint, scene, i, part, radii, (filled.then_some(ink), line));
             }
         }
     }

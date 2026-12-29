@@ -1,6 +1,7 @@
-//! Cell mark renderer (`cell` categorical grid).
+//! Cell mark renderer (`cell`, `cellX`, and `cellY` categorical grids).
 
 use arrow::record_batch::RecordBatch;
+use kurbo::Rect;
 use peniko::Color;
 use vello::Scene;
 
@@ -9,24 +10,121 @@ use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
-use super::{column_as_f64, inset_rect, position_keys, FillColour, HighlightState, MarkRenderer};
+use super::{
+    column_as_f64, draw_rect_shape, inset_rect_sides, mark_side_insets, position_keys, rect_radii,
+    FillColour, HighlightState, MarkRenderer,
+};
 
-/// Renders one filled rect per (x category, y category) pair — a
-/// calendar-style value matrix (density marks). Cell v1 is
-/// PRE-AGGREGATED: one row per pair, with a numeric `fill:` column carrying
-/// the cell's value. Both axes ride the per-channel Band inference, a number
-/// column included ([`crate::channel::band_channels_of`]); each rect is
-/// centred via `map_category` and sized via `band_width`.
+/// Which axes a cell mark requires bands on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CellAxis {
+    /// `cell`: requires bands on both `x` and `y`.
+    #[default]
+    Both,
+    /// `cellX`: requires a band on `x`; spans the plot vertically when `y` is
+    /// absent.
+    X,
+    /// `cellY`: requires a band on `y`; spans the plot horizontally when `x`
+    /// is absent.
+    Y,
+}
+
+/// Renders one filled rect per occupied band cell: a categorical `x × y`
+/// matrix for `cell`, or a single-band strip spanning the plot along the
+/// omitted axis for `cellX` and `cellY`.
 ///
 /// A NUMERIC fill maps through the Fill [`Scale::Sequential`] built in
 /// [`Self::augment_scales`] — generic column inference types a numeric fill
 /// Linear, so the ramp must be built here. A Utf8 fill keeps the existing
-/// categorical Colour path (`FillColour`) untouched. Self-aggregating
-/// `fill: count`/`avg` (a CellLowerer) is deferred with hexbin.
+/// categorical Colour path (`FillColour`) untouched.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CellRenderer {
+    /// Which band axis form this renderer draws (`cell`, `cellX`, `cellY`).
+    pub axis: CellAxis,
     /// The continuous colour scheme for numeric fills (default viridis).
     pub scheme: SequentialScheme,
+}
+
+/// Placed cell rectangles `(row, rect)`, shared between [`CellRenderer`] and
+/// `mark::drawn` so hit-testing matches what is drawn.
+pub(super) fn cell_rects(
+    axis: CellAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<(usize, Rect)>> {
+    let x_band = match channel_map.get(Channel::X) {
+        Some(col) => {
+            let scale = scales.get(Channel::X)?;
+            let bw = scale.band_width()?;
+            let keys = position_keys(batch, col, scale)?;
+            Some((scale, bw, keys))
+        }
+        None if axis == CellAxis::Y => None,
+        None => return None,
+    };
+    let y_band = match channel_map.get(Channel::Y) {
+        Some(col) => {
+            let scale = scales.get(Channel::Y)?;
+            let bh = scale.band_width()?;
+            let keys = position_keys(batch, col, scale)?;
+            Some((scale, bh, keys))
+        }
+        None if axis == CellAxis::X => None,
+        None => return None,
+    };
+    let frame = (x_band.is_none() || y_band.is_none())
+        .then(|| {
+            scales.plot_frame().or_else(|| {
+                let (xs, ys) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+                Some((
+                    xs.range_start(),
+                    xs.range_end(),
+                    ys.range_start(),
+                    ys.range_end(),
+                ))
+            })
+        })
+        .flatten();
+    if (x_band.is_none() || y_band.is_none()) && frame.is_none() {
+        return None;
+    }
+
+    let insets = mark_side_insets(channel_map);
+    let mut out = Vec::with_capacity(batch.num_rows());
+    for i in 0..batch.num_rows() {
+        let (x0, x1) = match (&x_band, frame) {
+            (Some((scale, bw, keys)), _) => {
+                let Some(xc) = keys[i].as_deref() else {
+                    continue;
+                };
+                let Some(cx) = scale.map_category(xc) else {
+                    continue;
+                };
+                (cx - bw / 2.0, cx + bw / 2.0)
+            }
+            (None, Some((fx0, fx1, _, _))) => (fx0, fx1),
+            (None, None) => return None,
+        };
+        let (y0, y1) = match (&y_band, frame) {
+            (Some((scale, bh, keys)), _) => {
+                let Some(yc) = keys[i].as_deref() else {
+                    continue;
+                };
+                let Some(cy) = scale.map_category(yc) else {
+                    continue;
+                };
+                (cy - bh / 2.0, cy + bh / 2.0)
+            }
+            (None, Some((_, _, fy0, fy1))) => (fy0, fy1),
+            (None, None) => return None,
+        };
+        let Some(cell) = inset_rect_sides(x0, y0, x1, y1, insets) else {
+            continue;
+        };
+        out.push((i, cell));
+    }
+    Some(out)
 }
 
 impl MarkRenderer for CellRenderer {
@@ -42,26 +140,7 @@ impl MarkRenderer for CellRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
-        let (Some(x_col), Some(y_col)) = (channel_map.get(Channel::X), channel_map.get(Channel::Y))
-        else {
-            return;
-        };
-        let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
-        else {
-            return;
-        };
-        // Both axes are bands: a number column on either is banded by scale
-        // inference, as Plot bands it. An axis the plot wrote a continuous
-        // scale for has no band width, so the cell draws nothing rather than
-        // misplacing, and the composition names it as a mark that drew
-        // nothing.
-        let (Some(x_strs), Some(y_strs)) = (
-            position_keys(batch, x_col, x_scale),
-            position_keys(batch, y_col, y_scale),
-        ) else {
-            return;
-        };
-        let (Some(bw), Some(bh)) = (x_scale.band_width(), y_scale.band_width()) else {
+        let Some(cells) = cell_rects(self.axis, batch, channel_map, scales) else {
             return;
         };
 
@@ -76,18 +155,12 @@ impl MarkRenderer for CellRenderer {
         };
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
-        let inset = channel_map.inset().unwrap_or(0.0);
+        let (rx, ry) = rect_radii(channel_map);
         let paint = Paint::of(channel_map, batch, outline_stroke());
         let filled = is_filled(channel_map, scales);
         let outline = Outline::of(scales, channel_map, batch);
 
-        for i in 0..batch.num_rows() {
-            let (Some(xc), Some(yc)) = (x_strs[i].as_deref(), y_strs[i].as_deref()) else {
-                continue;
-            };
-            let (Some(cx), Some(cy)) = (x_scale.map_category(xc), y_scale.map_category(yc)) else {
-                continue;
-            };
+        for (i, cell) in cells {
             let colour = match (&fill_ramp, fill_vals.as_ref().and_then(|v| v[i])) {
                 (Some(ramp), Some(value)) => Color::new(ramp.map_continuous(value)),
                 // A ramp-backed numeric fill whose value is NULL at this row is
@@ -96,17 +169,15 @@ impl MarkRenderer for CellRenderer {
                 (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                 _ => fill_colour.resolve(i),
             };
-            let Some(cell) = inset_rect(
-                cx - bw / 2.0,
-                cy - bh / 2.0,
-                cx + bw / 2.0,
-                cy + bh / 2.0,
-                inset,
-            ) else {
-                continue;
-            };
-            let outline = outline.as_ref().map(|stroke| stroke.colour(i));
-            paint.draw(scene, i, &cell, filled.then_some(colour), outline);
+            let line = outline.as_ref().map(|stroke| stroke.colour(i));
+            draw_rect_shape(
+                &paint,
+                scene,
+                i,
+                cell,
+                (rx, ry),
+                (filled.then_some(colour), line),
+            );
         }
     }
 
@@ -288,6 +359,7 @@ mod tests {
         cm.insert(Channel::Y, "day".to_string());
         cm.insert(Channel::Fill, "value".to_string());
         let renderer = CellRenderer {
+            axis: super::CellAxis::Both,
             scheme: SequentialScheme::Blues,
         };
 
@@ -423,5 +495,53 @@ mod tests {
             std::collections::HashSet::from([packed(cat_a), packed(cat_b)]),
             "cells draw in the categorical palette colours"
         );
+    }
+
+    #[test]
+    fn cell_x_and_cell_y_span_the_plot_along_the_omitted_axis_and_support_elliptical_radii() {
+        let batch = cell_batch();
+        let mut cm_x = ChannelMap::new();
+        cm_x.insert(Channel::X, "slot".to_string());
+        cm_x.insert(Channel::Fill, "grade".to_string());
+        let mut scales = infer_scales(&batch, &cm_x, (40.0, 280.0), (170.0, 20.0));
+        scales.set_plot_frame((40.0, 280.0, 20.0, 170.0));
+
+        let rects_x =
+            super::cell_rects(super::CellAxis::X, &batch, &cm_x, &scales).expect("cellX spans y");
+        assert_eq!(rects_x.len(), 4);
+        for (_, rect) in &rects_x {
+            assert!((rect.y0 - 20.0).abs() < 1e-6);
+            assert!((rect.y1 - 170.0).abs() < 1e-6);
+        }
+
+        let mut cm_y = ChannelMap::new();
+        cm_y.insert(Channel::Y, "day".to_string());
+        cm_y.insert(Channel::Fill, "grade".to_string());
+        let mut scales_y = infer_scales(&batch, &cm_y, (40.0, 280.0), (170.0, 20.0));
+        scales_y.set_plot_frame((40.0, 280.0, 20.0, 170.0));
+        let rects_y =
+            super::cell_rects(super::CellAxis::Y, &batch, &cm_y, &scales_y).expect("cellY spans x");
+        assert_eq!(rects_y.len(), 4);
+        for (_, rect) in &rects_y {
+            assert!((rect.x0 - 40.0).abs() < 1e-6);
+            assert!((rect.x1 - 280.0).abs() < 1e-6);
+        }
+
+        // Elliptical corner radii (`rx != ry`) change the rendered path.
+        let mut plain = Scene::new();
+        let renderer = CellRenderer {
+            axis: super::CellAxis::X,
+            scheme: SequentialScheme::default(),
+        };
+        renderer.render(&mut plain, &batch, &cm_x, &scales, None);
+        let mut rounded_cm = cm_x.clone();
+        rounded_cm.set_style(brightfield_spec::layout::MarkStyle {
+            rx: Some(6.0),
+            ry: Some(12.0),
+            ..Default::default()
+        });
+        let mut rounded = Scene::new();
+        renderer.render(&mut rounded, &batch, &rounded_cm, &scales, None);
+        assert_ne!(plain.encoding().path_data, rounded.encoding().path_data);
     }
 }

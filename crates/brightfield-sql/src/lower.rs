@@ -2455,13 +2455,11 @@ fn apply_mark_sort(
     }
 }
 
-/// Lowerer for the cell mark, handling BOTH the pre-aggregated path and the
-/// self-aggregating form. When `fill` is a self-aggregating channel
-/// (`{count:}` / `{avg: col}`) on Band × Band categorical axes, it GROUP BYs
-/// the two category columns and aggregates (aliased so the existing
-/// `CellRenderer` numeric-fill path renders it unchanged). Otherwise it
-/// delegates to [`SimpleLowerer`] — the shipped pre-aggregated cell path stays
-/// byte-for-byte identical. cellX/cellY remain Unimplemented.
+/// Lowerer for `cell`, `cellX` and `cellY`. When `fill` is an aggregate
+/// (`{count:}` / `{avg: col}`) on Band categorical axes, it GROUP BYs the
+/// bound category columns and aggregates (aliased so `CellRenderer`'s
+/// numeric-fill path renders it unchanged). Otherwise it delegates to
+/// [`SimpleLowerer`].
 pub struct CellLowerer;
 
 impl MarkLower for CellLowerer {
@@ -2470,40 +2468,65 @@ impl MarkLower for CellLowerer {
             // Pre-aggregated cell — unchanged (cell.png byte-identical).
             return SimpleLowerer.lower(mark, ctx);
         };
+        let kind_name = mark.kind.wire_name();
         let (source, filter) = match &mark.data {
             Some(MarkData::From { source, extras, .. }) => {
                 (source.clone(), data_filter_sql(extras))
             }
             _ => {
                 return Err(EmitError::UnsupportedMark {
-                    kind: "cell (self-aggregating requires data: { from: ... })".to_string(),
+                    kind: format!("{kind_name} (self-aggregating requires data: {{ from: ... }})"),
                 })
             }
         };
-        let x_col = opt_string(&mark.options, "x").ok_or_else(|| EmitError::UnsupportedMark {
-            kind: "cell (missing x)".to_string(),
-        })?;
-        let y_col = opt_string(&mark.options, "y").ok_or_else(|| EmitError::UnsupportedMark {
-            kind: "cell (missing y)".to_string(),
-        })?;
+        let x_col = opt_string(&mark.options, "x");
+        let y_col = opt_string(&mark.options, "y");
+        let (x_col, y_col) = match mark.kind {
+            MarkKind::CellX => (
+                Some(x_col.ok_or_else(|| EmitError::UnsupportedMark {
+                    kind: "cellX (missing x)".to_string(),
+                })?),
+                y_col,
+            ),
+            MarkKind::CellY => (
+                x_col,
+                Some(y_col.ok_or_else(|| EmitError::UnsupportedMark {
+                    kind: "cellY (missing y)".to_string(),
+                })?),
+            ),
+            _ => (
+                Some(x_col.ok_or_else(|| EmitError::UnsupportedMark {
+                    kind: "cell (missing x)".to_string(),
+                })?),
+                Some(y_col.ok_or_else(|| EmitError::UnsupportedMark {
+                    kind: "cell (missing y)".to_string(),
+                })?),
+            ),
+        };
 
         // The data filter scopes the aggregated rows (F4). Cell GROUP BYs the
-        // category columns — no pixel extents to scope, so the row WHERE is the
-        // only place it applies.
-        let x_q = quoted_name(x_col);
-        let y_q = quoted_name(y_col);
+        // bound category columns — no pixel extents to scope, so the row WHERE
+        // is the only place it applies.
+        let mut group_by: Vec<String> = Vec::with_capacity(2);
+        let mut not_null: Vec<String> = Vec::with_capacity(2);
+        for col in [x_col, y_col].into_iter().flatten() {
+            let q = quoted_name(col);
+            not_null.push(format!("{q} IS NOT NULL"));
+            if !group_by.contains(&q) {
+                group_by.push(q);
+            }
+        }
         let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
         let filtered = QueryPlan::Filter {
             input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!(
-                "{x_q} IS NOT NULL AND {y_q} IS NOT NULL{row_filter}"
-            )),
+            predicate: Predicate::Expr(format!("{}{row_filter}", not_null.join(" AND "))),
         };
-        // GROUP BY the two category columns; aggregate aliased (count →
+        // GROUP BY the bound category columns; aggregate aliased (count →
         // __bf_count, column aggregate → its source column) — the same
         // convention as hexbin, so the renderer's numeric-fill path reads it.
-        let mut group_by = vec![x_q.clone(), y_q.clone()];
-        group_by.extend(ctx.facet_keys(&[&x_q, &y_q]));
+        let existing: Vec<&str> = group_by.iter().map(String::as_str).collect();
+        let facet_keys = ctx.facet_keys(&existing);
+        group_by.extend(facet_keys);
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {
                 input: Box::new(filtered),
@@ -2586,6 +2609,10 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::AreaX, Box::new(SummaryLowerer)),
         (MarkKind::RuleX, Box::new(SimpleLowerer)),
         (MarkKind::RuleY, Box::new(SimpleLowerer)),
+        (MarkKind::TickX, Box::new(SimpleLowerer)),
+        (MarkKind::TickY, Box::new(SimpleLowerer)),
+        (MarkKind::Link, Box::new(SimpleLowerer)),
+        (MarkKind::Arrow, Box::new(SimpleLowerer)),
         (MarkKind::Text, Box::new(SummaryLowerer)),
         // Bar family — a pre-aggregated bar delegates to SimpleLowerer; a
         // positional aggregate on the value axis with a column on the band
@@ -2623,6 +2650,8 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         // numeric fill column) AND the self-aggregating form (fill: {count:}/
         // {avg: col} → GROUP BY the two categories). See CellLowerer.
         (MarkKind::Cell, Box::new(CellLowerer)),
+        (MarkKind::CellX, Box::new(CellLowerer)),
+        (MarkKind::CellY, Box::new(CellLowerer)),
         (MarkKind::RegressionY, Box::new(RegressionLowerer)),
         (MarkKind::RegressionX, Box::new(RegressionLowerer)),
         (
@@ -2673,8 +2702,9 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         // Hexbin — Mosaic's flagship at-scale mark, pixel-space hex binning
         // fully in SQL (hexbin follow-up).
         (MarkKind::Hexbin, Box::new(HexbinLowerer)),
-        // Hexgrid — decorative dataless mesh; emits a singleton row.
+        // Hexgrid and frame — decorative dataless marks; emit a singleton row.
         (MarkKind::Hexgrid, Box::new(HexgridLowerer)),
+        (MarkKind::Frame, Box::new(HexgridLowerer)),
         // The globe's outline and graticule are drawn from the projection.
         (MarkKind::Sphere, Box::new(HexgridLowerer)),
         (MarkKind::Graticule, Box::new(HexgridLowerer)),
@@ -3373,10 +3403,50 @@ mod tests {
             MarkKind::RasterTile,
             MarkKind::Sphere,
             MarkKind::Graticule,
+            MarkKind::TickX,
+            MarkKind::TickY,
+            MarkKind::Link,
+            MarkKind::Arrow,
+            MarkKind::Frame,
+            MarkKind::CellX,
+            MarkKind::CellY,
         ] {
             assert!(kinds.contains(&kind), "{kind:?}");
         }
-        assert_eq!(kinds.len(), 43);
+        assert_eq!(kinds.len(), 50);
+    }
+
+    #[test]
+    fn cell_x_self_aggregating_lowers_with_single_x_axis() {
+        let mut options = IndexMap::new();
+        options.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("cat".to_string())),
+        );
+        options.insert(
+            "fill".to_string(),
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Count,
+                column: None,
+            }),
+        );
+        let mark = Mark {
+            kind: MarkKind::CellX,
+            status: MarkKind::CellX.status(),
+            data: Some(MarkData::From {
+                source: "t".to_string(),
+                filter_by: None,
+                extras: IndexMap::new(),
+            }),
+            options,
+        };
+        let plan = CellLowerer
+            .lower(&mark, &make_ctx())
+            .expect("cellX with x alone lowers");
+        let sql = crate::render::render_query(&plan, &mut Vec::new());
+        assert!(sql.contains("SELECT \"cat\", CAST(COUNT(*)"), "{sql}");
+        assert!(sql.contains("GROUP BY 1"), "{sql}");
+        assert!(sql.contains("ORDER BY \"cat\" ASC"), "{sql}");
     }
 
     #[test]

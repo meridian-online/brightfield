@@ -90,13 +90,9 @@ impl Surface {
 pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
     Some(match wire_name {
         "errorbarX" | "errorbarY" => "error bar layer",
-        "arrow" => "arrow layer",
-        "link" => "link layer",
         "rule" => "rule line",
-        "tickX" | "tickY" => "tick mark layer",
         "textX" | "textY" => "text label layer",
         "circle" => "circle layer",
-        "frame" => "chart frame layer",
         "axisX" | "axisY" | "axisFx" | "axisFy" => "custom axis layer",
         "gridX" | "gridY" | "gridFx" | "gridFy" => "custom gridline layer",
         "interval" => "drag selection",

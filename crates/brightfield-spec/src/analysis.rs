@@ -2144,14 +2144,16 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
         return None;
     }
     match mark.kind {
-        // A fitted line's rows are its coefficients, and a mesh has none, so
-        // neither holds a row's place for a hover to find.
-        MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid => Some(&[]),
+        // A fitted line's rows are its coefficients, and a mesh or frame has none, so
+        // none of them holds a row's place for a hover to find.
+        MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid | MarkKind::Frame => {
+            Some(&[])
+        }
         kind if kind.draws_a_summary() => Some(&["x", "y"]),
         MarkKind::Rect | MarkKind::RectX | MarkKind::RectY => {
             (binned("x") || binned("y")).then_some(&["x", "y", "fill"])
         }
-        MarkKind::Cell => summed("fill").then_some(&["x", "y"]),
+        MarkKind::Cell | MarkKind::CellX | MarkKind::CellY => summed("fill").then_some(&["x", "y"]),
         kind => kind
             .summary_axes()
             .iter()
@@ -3333,6 +3335,10 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::Text
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Link
+            | MarkKind::Arrow
             | MarkKind::WaffleX
             | MarkKind::WaffleY
             | MarkKind::Hexagon
@@ -3640,6 +3646,8 @@ fn mark_kind_aggregates(kind: MarkKind) -> bool {
             | MarkKind::Contour
             | MarkKind::Raster
             | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
             | MarkKind::Hexbin
             | MarkKind::DenseLine
             | MarkKind::RasterTile
@@ -6684,6 +6692,45 @@ hconcat:
         }
         for mark in ["hull", "voronoiMesh", "delaunayMesh"] {
             assert!(!subscribes(mark), "{mark}");
+        }
+    }
+
+    #[test]
+    fn ticks_links_and_arrows_take_a_highlight_and_cells_warn() {
+        for mark in ["tickX", "tickY", "link", "arrow"] {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b }}\n  \
+                 - {{ select: toggleX, as: $picked }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert_eq!(analysis.highlight_bindings.len(), 1, "{mark}");
+            assert!(
+                analysis
+                    .selection_subscribers
+                    .get("picked")
+                    .is_some_and(|subs| !subs.is_empty()),
+                "{mark} subscribes"
+            );
+        }
+        for mark in ["cell", "cellX", "cellY"] {
+            let yaml = format!(
+                "params:\n  picked: {{ select: single }}\nplot:\n  \
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, fill: {{ count: }} }}\n  \
+                 - {{ select: highlight, by: $picked }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert!(
+                analysis
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+                "{mark} raises HighlightOnAggregate: {:?}",
+                analysis.warnings
+            );
         }
     }
 
