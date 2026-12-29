@@ -1389,11 +1389,41 @@ impl MeridianApp {
         manifest.block_of(step).map(|b| b.name.clone())
     }
 
+    /// Why `step`'s SQL buffer cannot be edited here, or `None` when it may be
+    /// edited and saved. Shared by [`Self::step_writable`], `StepPane`, and the
+    /// Inspector's Condition field so a read-only step's condition is drawn as
+    /// text with its reason rather than a live field
+    /// (`a_model_named_filter_in_a_multi_file_protocol_is_text_while_an_ordinary_filter_stays_editable`
+    /// and `a_filter_inside_a_block_is_text_with_its_reason` in
+    /// `tests/filter_condition_edit.rs`).
+    pub(super) fn step_sql_refusal(&self, step: &str) -> Option<String> {
+        if !self.step_sql_writable() {
+            return Some(self.edit_step_refusal().unwrap_or_else(|| {
+                "This Protocol is open read-only, so its steps cannot be edited here.".to_string()
+            }));
+        }
+        if self.model_writes_step(step) {
+            return Some(MODEL_WRITES_THIS_STEP.to_string());
+        }
+        let buf = self.step_pane.buffers.get(step);
+        let in_block = match buf {
+            Some(buf) => buf.in_block.clone(),
+            None => self.step_enclosing_block(step),
+        };
+        if let Some(block) = in_block {
+            let file = buf
+                .and_then(|buf| buf.path.as_ref())
+                .map_or_else(|| "its SQL file".to_string(), |p| p.display().to_string());
+            return Some(format!(
+                "Read-only: {step} sits inside block {block}. Edit {file} directly."
+            ));
+        }
+        None
+    }
+
     /// Whether `step`'s SQL may be edited and saved here.
-    fn step_writable(&self, step: &str) -> bool {
-        self.step_sql_writable()
-            && !self.model_writes_step(step)
-            && self.step_enclosing_block(step).is_none()
+    pub(super) fn step_writable(&self, step: &str) -> bool {
+        self.step_sql_refusal(step).is_none()
     }
 
     /// Run `swap`, which replaces the window's document with one of the same Protocol by way of
@@ -1782,8 +1812,8 @@ impl MeridianApp {
     /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`. A
     /// kept operator or command step is given no buffer.
     pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
+        let base_writable = self.step_sql_writable() && !self.model_writes_step(step);
         if !self.step_pane.buffers.contains_key(step) {
-            let writable = self.step_writable(step);
             let loaded = if let Some(typed) = self
                 .charts
                 .doc
@@ -1803,7 +1833,7 @@ impl MeridianApp {
                     current: typed.statement.clone(),
                     dirty: false,
                     conflict_armed: false,
-                    writable,
+                    writable: base_writable,
                     in_block: None,
                     path: None,
                 })
@@ -1814,7 +1844,7 @@ impl MeridianApp {
                         current: text,
                         dirty: false,
                         conflict_armed: false,
-                        writable: writable && in_block.is_none(),
+                        writable: base_writable && in_block.is_none(),
                         in_block,
                         path: Some(rel),
                     }
@@ -1828,7 +1858,9 @@ impl MeridianApp {
                 return None;
             }
         }
-        self.step_pane.buffers.get_mut(step)
+        let buf = self.step_pane.buffers.get_mut(step)?;
+        buf.writable = base_writable && buf.in_block.is_none();
+        Some(buf)
     }
 
     /// Programmatically update a step's SQL buffer (matching user typing) and
@@ -2383,7 +2415,8 @@ impl MeridianApp {
         let Some((rel, disk, in_block)) = resolve_manifest_step_sql_path(&dir, step) else {
             return Err(format!("Could not read SQL file for {step}"));
         };
-        let writable = self.step_writable(step) && in_block.is_none();
+        let writable =
+            self.step_sql_writable() && !self.model_writes_step(step) && in_block.is_none();
         self.step_pane.buffers.insert(
             step.to_owned(),
             StepSqlBuffer {
@@ -2589,12 +2622,12 @@ impl MeridianApp {
         top_ui.shrink_clip_rect(top_rect);
 
         if is_sql_editable {
+            let _ = self.ensure_step_buffer(step);
             let access = if self.step_writable(step) {
                 Access::Editable
             } else {
                 Access::ReadOnly
             };
-            let _ = self.ensure_step_buffer(step);
             let current_sql = self
                 .step_pane
                 .buffers
@@ -2649,24 +2682,14 @@ impl MeridianApp {
                         action.reload_step = Some(step.to_owned());
                     }
                 }
-                let model_writes = self
-                    .model_writes_step(step)
-                    .then_some(MODEL_WRITES_THIS_STEP);
-                let in_block_notice = self.step_pane.buffers.get(step).and_then(|buf| {
-                    let block = buf.in_block.as_deref()?;
-                    let file = buf
-                        .path
-                        .as_ref()
-                        .map_or_else(|| "its SQL file".to_string(), |p| p.display().to_string());
-                    Some(format!(
-                        "Read-only: {step} sits inside block {block}. Edit {file} directly."
-                    ))
-                });
+                let step_read_only = self
+                    .step_sql_writable()
+                    .then(|| self.step_sql_refusal(step))
+                    .flatten();
                 if let Some(notice) = conflict_msg
                     .as_deref()
                     .or(save_err.as_deref())
-                    .or(model_writes)
-                    .or(in_block_notice.as_deref())
+                    .or(step_read_only.as_deref())
                 {
                     let tone_ink = if conflict_msg.is_some() {
                         chrome::tone_colour(Tone::Warning, mode)

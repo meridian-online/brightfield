@@ -4178,7 +4178,7 @@ pub use status::{
     RUN_STATUS_RUNNING, SELECTED_ROWS_STATUS_ID, SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID,
     STATUS_LEAD_ID, TEACH_FOR, VERSION_SHOWN_STATUS_ID,
 };
-pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
+pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer, MODEL_WRITES_THIS_STEP};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,
