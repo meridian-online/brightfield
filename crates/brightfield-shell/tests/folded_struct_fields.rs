@@ -812,6 +812,123 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         "bar summarising a struct leaf must offer sort-biggest and sort-smallest: {ids:?}"
     );
 
+    // 4b. `unpivot-columns` omits struct numeric leaves so DuckDB UNPIVOT
+    //     receives top-level numeric columns.
+    let single_measure_profiles: Vec<ColumnProfile> = raw_profiles
+        .iter()
+        .filter(|p| p.name != "category_id")
+        .cloned()
+        .collect();
+    let single_line_yaml = format!(
+        "data:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: lineY\n    data: {{ from: products }}\n    x: sku\n    y: unit_price\n"
+    );
+    let single_line_spec = parse_spec(&single_line_yaml, Format::Yaml)
+        .expect("parse lineY")
+        .spec;
+    let single_line_plot =
+        brightfield_spec::edit::plot_at_path(&single_line_spec, "root").expect("plot");
+    let single_line_channels = ShelfChannels::of_plot(single_line_plot).expect("channels");
+    let no_unpivot =
+        brightfield_shell::outcomes::every_outcome(&brightfield_shell::outcomes::Facts {
+            spec: &single_line_spec,
+            path: &plot_path,
+            layer: 0,
+            channels: &single_line_channels,
+            settings: &brightfield_shell::shelf::ChannelSettings::default(),
+            table: &single_measure_profiles,
+        });
+    assert!(
+        !no_unpivot.iter().any(|o| o.id == "unpivot-columns"),
+        "one top-level numeric column + one struct numeric leaf must not offer unpivot-columns"
+    );
+    let with_unpivot =
+        brightfield_shell::outcomes::every_outcome(&brightfield_shell::outcomes::Facts {
+            spec: &single_line_spec,
+            path: &plot_path,
+            layer: 0,
+            channels: &single_line_channels,
+            settings: &brightfield_shell::shelf::ChannelSettings::default(),
+            table: &raw_profiles,
+        });
+    let unpivot = with_unpivot
+        .iter()
+        .find(|o| o.id == "unpivot-columns")
+        .expect("two top-level numeric columns offer unpivot-columns");
+    if let brightfield_shell::outcomes::Change::WithStep { step, .. } = &unpivot.change {
+        let cols_arg = step
+            .args
+            .iter()
+            .find(|(k, _)| k == "columns")
+            .expect("columns arg")
+            .1
+            .to_string();
+        assert!(
+            !cols_arg.contains("category.margin"),
+            "unpivot-table must omit struct leaf fields: {cols_arg}"
+        );
+    } else {
+        panic!("expected WithStep for unpivot-columns");
+    }
+
+    // 4c. `top-five-other` on a struct band field with > 5 distinct values
+    //     emits `"category"."name"` and `avg("category"."margin")`, updates
+    //     matching `fill`, and executes cleanly in DuckDB.
+    let mut wide_profiles = raw_profiles.clone();
+    for col in &mut wide_profiles {
+        for leaf in &mut col.struct_fields {
+            if leaf.name == "category.name" {
+                leaf.distinct = 8;
+            }
+        }
+    }
+    let coloured_bar_yaml = format!(
+        "data:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: barY\n    data: {{ from: products }}\n    x: {{ sql: '\"category\".\"name\"', label: 'category.name' }}\n    y: {{ avg: {{ sql: '\"category\".\"margin\"', label: 'category.margin' }} }}\n    fill: {{ sql: '\"category\".\"name\"', label: 'category.name' }}\n"
+    );
+    let coloured_bar_spec = parse_spec(&coloured_bar_yaml, Format::Yaml)
+        .expect("parse coloured struct barY")
+        .spec;
+    let coloured_bar_plot =
+        brightfield_spec::edit::plot_at_path(&coloured_bar_spec, "root").expect("plot");
+    let coloured_bar_channels = ShelfChannels::of_plot(coloured_bar_plot).expect("channels");
+    let top_five_outcomes =
+        brightfield_shell::outcomes::every_outcome(&brightfield_shell::outcomes::Facts {
+            spec: &coloured_bar_spec,
+            path: &plot_path,
+            layer: 0,
+            channels: &coloured_bar_channels,
+            settings: &brightfield_shell::shelf::ChannelSettings::default(),
+            table: &wide_profiles,
+        });
+    let top_five = top_five_outcomes
+        .iter()
+        .find(|o| o.id == "top-five-other")
+        .expect("bar over struct leaf with > 5 distinct values offers top-five-other");
+    let brightfield_shell::outcomes::Change::WithStep { step, edits } = &top_five.change else {
+        panic!("expected WithStep for top-five-other");
+    };
+    let expr = step
+        .args
+        .iter()
+        .find(|(k, _)| k == "expression")
+        .and_then(|(_, v)| v.as_str())
+        .expect("derive-column expression");
+    assert!(
+        expr.contains("\"category\".\"name\"") && expr.contains("avg(\"category\".\"margin\")"),
+        "top-five-other SQL must quote struct path and struct rank expression: {expr}"
+    );
+    assert!(
+        edits.iter().any(|e| matches!(
+            e,
+            brightfield_spec::edit::ChartEdit::SetChannel { channel, .. } if channel == "fill"
+        )),
+        "top-five-other must update matching struct fill channel: {edits:?}"
+    );
+    let conn = Connection::open_in_memory().expect("duckdb");
+    conn.execute_batch(&format!(
+        "CREATE VIEW products AS SELECT * FROM read_parquet('{pq}'); SELECT {expr} FROM products;"
+    ))
+    .expect("top-five-other derive-column expression executes cleanly in DuckDB");
+
     // 5. `text` mark summarising a struct field on `y` with a summarised
     //    top-level label (`text: { avg: unit_price }`): clearing `y`'s summary
     //    unwraps `text` to `unit_price`, and changing `x` preserves `text`.
