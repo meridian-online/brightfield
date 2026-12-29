@@ -130,11 +130,9 @@ struct UrlParts {
 }
 
 fn parse_url_parts(rest: &str) -> Result<UrlParts, String> {
-    // Strip any fragment (#...) first only if it appears outside the userinfo.
-    // Split authority from path/query carefully: authority ends at the first `/`, `?`, or `#`
-    // that comes AFTER any `@` in the userinfo. Wait: passwords may contain percent-encoded
-    // `/` or `?` or `#`, never raw ones in valid URLs, so we locate `/` or `?` first to bound
-    // the authority, then split on the last `@` inside the authority.
+    // Authority ends at the first `/`, `?`, or `#` (valid URLs percent-encode
+    // those characters in passwords); the last `@` inside the authority
+    // separates userinfo from host and port.
     let (before_query, raw_query) = match rest.split_once('?') {
         Some((b, q)) => {
             let q = q.split('#').next().unwrap_or(q);

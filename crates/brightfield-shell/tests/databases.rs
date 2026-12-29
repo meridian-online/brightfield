@@ -381,11 +381,13 @@ fn a_changed_address_gets_no_password() {
             proto.clone(),
         ));
     let step_frame = |ctx: &egui::Context, app: &mut MeridianApp| {
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 800.0),
-        ));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     };
     for _ in 0..12 {
@@ -974,11 +976,13 @@ fn test_connection_says_how_many_tables_or_what_failed() {
     // and recommends a read-only account for Postgres/MySQL.
     let ctx = egui::Context::default();
     let mut managed_form = DatabaseForm::new(Edition::Managed);
-    let mut input = egui::RawInput::default();
-    input.screen_rect = Some(egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(720.0, 640.0),
-    ));
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(720.0, 640.0),
+        )),
+        ..Default::default()
+    };
     let out = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             let _ = database_form::body(ui, &mut managed_form);
@@ -1059,7 +1063,7 @@ fn a_failed_save_puts_the_old_list_back() {
             false,
         )
         .is_err());
-    assert_eq!(dbs.entries(), &[first.clone()]);
+    assert_eq!(dbs.entries(), std::slice::from_ref(&first));
 
     // 2. `set_allow_writing` fails and keeps `allow_writing == false`.
     assert!(dbs.set_allow_writing(&first.id, true).is_err());
@@ -1067,7 +1071,7 @@ fn a_failed_save_puts_the_old_list_back() {
 
     // 3. `remove` fails and keeps `first`.
     assert!(dbs.remove(&first.id).is_err());
-    assert_eq!(dbs.entries(), &[first.clone()]);
+    assert_eq!(dbs.entries(), std::slice::from_ref(&first));
 
     // 4. `DatabaseForm::save_into` with a password fails, keeps old list, AND cleans up
     // the Keychain entry it staged so no orphan secret remains.
@@ -1078,7 +1082,7 @@ fn a_failed_save_puts_the_old_list_back() {
     form.user = "u".to_string();
     form.password = zeroize::Zeroizing::new("must-rollback-pw".to_string());
     assert!(form.save_into(&mut dbs, &mut vault).is_err());
-    assert_eq!(dbs.entries(), &[first.clone()]);
+    assert_eq!(dbs.entries(), std::slice::from_ref(&first));
     assert!(
         vault.entries().is_empty(),
         "orphan credential must be cleaned up when databases.json save fails"
@@ -1503,11 +1507,13 @@ fn corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only() {
             proto.clone(),
         ));
     let step_frame = |ctx: &egui::Context, app: &mut MeridianApp| {
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 800.0),
-        ));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     };
     for _ in 0..12 {
