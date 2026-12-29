@@ -680,7 +680,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "keep-selection-as-filter",
-            label: "Keep as filter",
+            label: "Keep as a step",
             needs: NEEDS_BRUSH_TO_KEEP,
             tier: CommandTier::View,
             binding_specs: vec![ws("shift-w"), grid("shift-w")],

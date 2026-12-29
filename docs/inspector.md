@@ -1,10 +1,10 @@
 # The inspector
 
-The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Inspector tab describes the selection in titled, collapsible sections stacked top to bottom; the Columns tab is the column explorer (`docs/column-explorer.md`). Read this before changing what the Inspector tab draws, which section opens when, or how a step's values or a run's checks and measures are shown.
+The right rail is one pane with two tabs, `Columns (N)` and `Details`. The Details tab describes the selection in titled, collapsible sections stacked top to bottom; the Columns tab is the column explorer (`docs/column-explorer.md`). Read this before changing what the Details tab draws, which section opens when, or how a step's values or a run's checks and measures are shown.
 
 ## Its tabs
 
-`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Inspector tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
+`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Details tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
 
 ## Its sections
 

@@ -231,8 +231,8 @@ fn w_on_a_cell_asks_where_from_that_cell() {
     assert_eq!(band.where_text, expected);
     let drawn = win.text_in(band.rect);
     assert!(
-        drawn.iter().any(|t| t == "where") && drawn.iter().any(|t| t == &expected),
-        "the band does not read `where {expected}`: {drawn:?}"
+        drawn.iter().any(|t| t == "Filter") && drawn.iter().any(|t| t == &expected),
+        "the band does not read `Filter {expected}`: {drawn:?}"
     );
 }
 
@@ -527,7 +527,7 @@ fn the_band_is_26_high_and_holds_the_count() {
         );
     }
     // The order field is drawn after its word too.
-    assert!(win.text_in(band.rect).iter().any(|t| t == "order by"));
+    assert!(win.text_in(band.rect).iter().any(|t| t == "Sort"));
 }
 
 /// **`o` opens `order by` with the cursor's column.**
@@ -1000,7 +1000,7 @@ fn a_press_on_the_order_by_field_opens_it() {
     }
     let word = texts
         .into_iter()
-        .find(|(pos, text)| text == "order by" && band.contains(*pos + egui::vec2(1.0, 1.0)))
+        .find(|(pos, text)| text == "Sort" && band.contains(*pos + egui::vec2(1.0, 1.0)))
         .map(|(pos, _)| pos)
         .expect("the band drew the field's word");
     // Past the word, inside the field after it.
@@ -1035,7 +1035,7 @@ fn a_press_on_order_by_while_where_is_edited_moves_to_it() {
     }
     let word = texts
         .into_iter()
-        .find(|(pos, text)| text == "order by" && band.contains(*pos + egui::vec2(1.0, 1.0)))
+        .find(|(pos, text)| text == "Sort" && band.contains(*pos + egui::vec2(1.0, 1.0)))
         .map(|(pos, _)| pos)
         .expect("the band drew the field's word");
     let at = egui::pos2(word.x + 110.0, band.center().y);

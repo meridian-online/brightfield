@@ -375,12 +375,11 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
         compact.header_height,
         full.header_height
     );
-    // The bar chart over the rug (28 less 12), two more points of range row
-    // (11 less 9), and three caption rows (13 each) — less the one row the
-    // compact density carries and the full one does not, its own solo
-    // distinct-count row (13). Both densities stack a type row (13): the leaf
-    // and storage type at the full one, the catalogue title at the compact one.
-    let added = (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
+    // Compact headers stack name (16) + bar distribution (26) + range (14) +
+    // top/bottom inset (8) = 64 pt; the full band (127 pt) adds the inline type
+    // row, validity bar and count, taller plot, and three summary statistic
+    // rows — 63 pt in all.
+    let added = 63.0;
     assert!(
         (full_extent - compact_extent - added).abs() < f32::EPSILON,
         "the full band is {full_extent} points and the compact one \
@@ -561,11 +560,10 @@ fn the_same_table_draws_two_densities_by_where_its_pane_is() {
             .all(|c| c.density == GridDensity::Compact
                 && c.leaf.is_none()
                 && c.stats.is_none()
-                && c.bars.is_empty()
-                && c.rug.is_some()
-                && c.distinct.is_some()),
-        "beneath the hero the band draws the compact rows — the distinct \
-         count among them — and no others: {:?}",
+                && !c.bars.is_empty()
+                && c.rug.is_none()),
+        "beneath the hero the band draws the compact rows with distribution \
+         bars and none of the full-density statistics: {:?}",
         compact.band
     );
 
@@ -608,7 +606,7 @@ fn the_same_table_draws_two_densities_by_where_its_pane_is() {
 /// CSV directly rather than through a second query.
 #[test]
 fn the_compact_bands_own_row_states_the_distinct_count() {
-    let mut win = Live::open();
+    let win = Live::open();
     let drawn = win.drawn();
     let oracle = fixture_stats();
     let want = oracle.get("house_age").expect("the fixture has house_age");
@@ -622,49 +620,28 @@ fn the_compact_bands_own_row_states_the_distinct_count() {
         .band_named("house_age")
         .unwrap_or_else(|| panic!("the compact band drew no cell for house_age"));
     assert_eq!(cell.density, GridDensity::Compact);
-    let want_distinct = want.distinct as u64;
-    assert_eq!(
-        cell.distinct,
-        Some(want_distinct),
-        "the compact band's distinct count is {:?} and the file has {}",
-        cell.distinct,
-        want.distinct
-    );
-    let text = cell
-        .distinct_text
-        .clone()
-        .unwrap_or_else(|| panic!("house_age drew no distinct-count text: {cell:?}"));
-    assert_eq!(text, format!("{} distinct", want.distinct));
-
-    // …and it is on screen, not merely in the record.
-    let painted: Vec<String> = texts(&win.shapes())
-        .into_iter()
-        .filter(|(pos, _)| cell.cell.contains(*pos))
-        .map(|(_, text)| text)
-        .collect();
+    let want_text = format!("{} distinct", want.distinct);
     assert!(
-        painted.contains(&text),
-        "the record says the compact band drew {text:?} and no galley inside \
-         the cell carries it. Painted there: {painted:?}"
+        cell.hover_text.contains(&want_text),
+        "the compact band's hover {:?} does not state {want_text:?}",
+        cell.hover_text
+    );
+    assert!(
+        !cell.bars.is_empty(),
+        "compact numeric header draws distribution bars: {cell:?}"
+    );
+    assert!(
+        cell.range.is_some(),
+        "compact numeric header draws its min..max range: {cell:?}"
     );
 }
 
 // ---------------------------------------------------------------------------
-// The distinct count draws below the rug, never over it.
+// The range row draws below the distribution bars, never over them.
 // ---------------------------------------------------------------------------
 
-/// **The compact band's distinct-count row is stacked below the range
-/// row and the rug, not painted over the rug's pixel columns.**
-///
-/// The record above only says a galley carrying the right text exists
-/// somewhere inside the cell — it says nothing about where, so a change that
-/// painted the distinct count at the top of the plot area, on top of the rug,
-/// would leave every other assertion in this file green while a reader saw
-/// the count sitting on the distribution it is meant to sit under. This reads
-/// the rects the frame actually drew and pins the stacking order: the centre
-/// of the distinct row's line sits below the centre of the range row's, and
-/// its box never overlaps the rug's at all. Centres, not edges — the comment
-/// in the body says why.
+/// **The compact band's range row is stacked below its distribution bars,
+/// never painted over them.**
 #[test]
 fn the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug() {
     let win = Live::open();
@@ -674,39 +651,26 @@ fn the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug()
         .unwrap_or_else(|| panic!("the compact band drew no cell for house_age"));
     assert_eq!(cell.density, GridDensity::Compact);
 
-    let rug = cell
-        .rug
-        .unwrap_or_else(|| panic!("house_age drew no rug: {cell:?}"));
+    assert!(
+        !cell.bars.is_empty(),
+        "house_age drew no compact distribution bars: {cell:?}"
+    );
+    let bars_bottom = cell
+        .bars
+        .iter()
+        .map(|r| r.bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
     let (range_lo, range_hi) = cell
         .range_rects
         .unwrap_or_else(|| panic!("house_age drew no range: {cell:?}"));
-    let distinct_rect = cell
-        .distinct_rect
-        .unwrap_or_else(|| panic!("house_age drew no distinct-count rect: {cell:?}"));
 
-    // Adjacent rows are packed tighter than a caption glyph's own ascent and
-    // descent, so a correctly-stacked pair's bounding boxes can still touch
-    // by a point at the seam — comparing bounding-box edges would read that
-    // as a failure. The center of each painted line is the row it belongs
-    // to, with none of that slop, so that is what stacking order is read
-    // from here.
-    let range_mid = (range_lo.center().y + range_hi.center().y) / 2.0;
     assert!(
-        distinct_rect.center().y > range_mid,
-        "the distinct row at {distinct_rect:?} (center y {}) is not below \
-         the range row's own line (center y {range_mid}), so it is stacked \
-         ahead of the range instead of below it",
-        distinct_rect.center().y
+        range_lo.top() >= bars_bottom - 0.5 && range_hi.top() >= bars_bottom - 0.5,
+        "the range row ({range_lo:?}, {range_hi:?}) overlaps the bars ending at y={bars_bottom}"
     );
     assert!(
-        !distinct_rect.intersects(rug),
-        "the distinct row at {distinct_rect:?} overlaps the rug's rect \
-         {rug:?} — a reader would see the count painted on the rug's pixel \
-         columns instead of below them"
-    );
-    assert!(
-        cell.cell.contains_rect(distinct_rect),
-        "the distinct row at {distinct_rect:?} is not inside the band's own \
+        cell.cell.contains_rect(range_lo) && cell.cell.contains_rect(range_hi),
+        "the range row ({range_lo:?}, {range_hi:?}) is not inside the band's own \
          cell {:?}",
         cell.cell
     );

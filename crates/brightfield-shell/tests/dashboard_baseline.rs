@@ -1145,7 +1145,7 @@ fn assert_grid_view_is_what_is_being_photographed(at: egui::Pos2) {
     assert!(
         drawn.band.iter().all(|cell| cell.density
             == brightfield_shell::column_header::GridDensity::Compact
-            && cell.distinct.is_some()),
+            && (!cell.bars.is_empty() || cell.range.is_some() || cell.distinct.is_some())),
         "the band in the frame being photographed is not the compact one: {:?}",
         drawn.band
     );

@@ -173,8 +173,8 @@ fn header_carries_the_unit() {
             .unwrap_or_else(|| panic!("no column {name}"))
             .header_text()
     };
-    assert_eq!(header("revenue"), "revenue · £");
-    assert_eq!(header("share"), "share · %");
+    assert_eq!(header("revenue"), "revenue £");
+    assert_eq!(header("share"), "share %");
     assert_eq!(header("day"), "day");
 
     // The band header names the same unit.
@@ -184,7 +184,7 @@ fn header_carries_the_unit() {
         .iter()
         .find(|c| c.column == "revenue")
         .unwrap();
-    assert_eq!(facts.header_name(), "revenue · £");
+    assert_eq!(facts.header_name(), "revenue £");
 }
 
 /// A date column's cells are written in its format: the label's own leaves an ISO day as it is,
@@ -233,7 +233,7 @@ fn a_preview_page_agrees_with_its_header() {
         .expect("rows");
     let page = page_of(&batches, facts.shown());
     let share = page.columns.iter().position(|c| c.name == "share").unwrap();
-    assert_eq!(page.columns[share].header_text(), "share · %");
+    assert_eq!(page.columns[share].header_text(), "share %");
     assert!(page.rows.iter().any(|r| r[share].text == "45%"));
     // Without the representations the page is as stored, and its header names no unit.
     let bare = page_of(&batches, &Default::default());
@@ -290,8 +290,8 @@ fn pane_showing(
 fn the_pane_draws_the_unit_and_the_formatted_cells() {
     use egui_kittest::kittest::Queryable;
     const DRAWN: &[&str] = &[
-        "revenue · £",
-        "share · %",
+        "revenue £",
+        "share %",
         "count",
         "day",
         "booked",
@@ -346,7 +346,7 @@ fn the_pane_showing_stored_values_draws_them_under_bare_names() {
             "the grid draws no stored {label}"
         );
     }
-    for label in ["revenue · £", "share · %", "(£12.00)", "45%"] {
+    for label in ["revenue £", "share %", "(£12.00)", "45%"] {
         assert!(
             harness.query_all_by_label(label).next().is_none(),
             "the grid still draws the formatted {label}"
@@ -517,7 +517,7 @@ fn a_typed_statement_formats_a_column_by_its_source() {
     let (_, answer) = typed_answer("typed_source.csv", |table| {
         format!("select share * 100 as share, share as part from {table} order by year")
     });
-    assert_eq!(headers(&answer.page), ["share", "part · %"]);
+    assert_eq!(headers(&answer.page), ["share", "part %"]);
     assert_eq!(answer.page.rows[0][0].text, "12");
     assert_eq!(answer.page.rows[0][1].text, "12%");
 }
@@ -553,7 +553,7 @@ fn the_part_at_the_cursor_formats_a_column_by_its_source() {
     let Some(PartView::Rows(part)) = reads.part_view() else {
         panic!("the CTE was not previewed: {:?}", reads.part_view());
     };
-    assert_eq!(headers(&part.page), ["share", "part · %"]);
+    assert_eq!(headers(&part.page), ["share", "part %"]);
     assert_eq!(part.page.rows[0][0].text, "12");
     assert_eq!(part.page.rows[0][1].text, "12%");
 }
@@ -607,7 +607,7 @@ fn a_draft_operation_formats_a_column_by_its_source() {
         .iter()
         .position(|c| c.name == "part")
         .expect("the renamed column");
-    assert_eq!(renamed.columns[part].header_text(), "part · %");
+    assert_eq!(renamed.columns[part].header_text(), "part %");
     assert!(renamed.rows[0][part].text.ends_with('%'));
 
     let summed = ask(
@@ -662,7 +662,7 @@ fn a_draft_over_a_preludes_table_formats_a_column_by_its_source() {
         .unwrap_or_else(|| panic!("refused: {:?}", reads.refusal()))
         .page;
     assert!(
-        page.columns.iter().any(|c| c.header_text() == "part · %"),
+        page.columns.iter().any(|c| c.header_text() == "part %"),
         "{:?}",
         headers(page)
     );

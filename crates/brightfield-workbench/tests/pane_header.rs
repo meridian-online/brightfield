@@ -76,11 +76,11 @@ fn the_header_draws_the_crumbs_in_place_of_the_title_then_the_switcher_then_the_
     assert_eq!(labels, ["rank", "ranking"]);
     let switcher = header.switcher.expect("the switcher was drawn");
     let note = header.size_note.expect("the size note was drawn");
-    assert!(header.crumbs[1].1.right() < switcher.left());
-    assert!(switcher.right() < note.left());
+    assert!(header.crumbs[1].1.right() < note.left());
+    assert!(note.right() < switcher.left());
     assert!(
-        note.right() <= 600.0 && note.right() > 560.0,
-        "the note is not at the right end: {note:?}"
+        switcher.right() <= 600.0 && switcher.right() > 480.0,
+        "the switcher is not at the right end: {switcher:?}"
     );
     assert!(
         switcher.height() <= chrome::header_band_height(),
@@ -207,7 +207,7 @@ fn a_narrow_header_drops_the_size_note_before_it_touches_the_switcher() {
     let switcher = header.switcher.expect("the switcher keeps its place");
     if let Some(note) = header.size_note {
         assert!(
-            note.left() > switcher.right(),
+            note.right() < switcher.left(),
             "the note {note:?} overlaps the switcher {switcher:?}"
         );
     }

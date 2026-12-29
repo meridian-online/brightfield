@@ -29,13 +29,13 @@ pub(super) fn read_grid_sort(
     layout.grid_sort_of(id).unwrap_or_default()
 }
 
-/// Paint the trailing off-screen column count in the grid pane's header band
-/// when some columns did not fit on screen.
+/// Paint the off-screen column count beside the grid pane's row count
+/// (`14,132 rows, 9 of 22 columns`) when some columns do not fit on screen.
 pub(super) fn grid_rows_note(
     ui: &egui::Ui,
     charts: &ChartView,
     room: egui::Rect,
-    grid_right: Option<f32>,
+    has_size_note: bool,
     mode: Mode,
 ) -> Option<(egui::Rect, String)> {
     charts
@@ -43,15 +43,20 @@ pub(super) fn grid_rows_note(
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
-        // Left out, as the lone grid's is, rather than drawn over its own
-        // header's title, crumbs or switcher.
-        .filter(|text| grid_right.is_none() || band_note_fits(ui, room, text))
-        .map(|text| (band_note(ui, room, &text, mode), text))
+        .and_then(|text| {
+            let painted = if has_size_note {
+                format!(", {text}")
+            } else {
+                text.clone()
+            };
+            leading_band_note(ui, room, &painted, has_size_note, mode).map(|rect| (rect, text))
+        })
 }
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
 /// split, and its content rect, with the right end of what the header drew at
-/// its leading end: its title or crumbs, and its switcher.
+/// its leading end, whether it drew a size note, and its right-aligned
+/// activity switcher rect.
 pub(super) fn grid_pane_body(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -59,17 +64,23 @@ pub(super) fn grid_pane_body(
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     mode: Mode,
-) -> (egui::Rect, Option<f32>, Option<egui::Rect>) {
+) -> (egui::Rect, Option<f32>, bool, Option<egui::Rect>) {
     let Some(head) = head else {
         let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-        return (body, drawn.leading_end(), drawn.size_note);
+        return (
+            body,
+            drawn.leading_end(),
+            drawn.size_note.is_some(),
+            drawn.switcher,
+        );
     };
     let subject = head.apply(subject);
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
     let right = drawn.leading_end();
-    let size_note = drawn.size_note;
+    let has_size_note = drawn.size_note.is_some();
+    let switcher = drawn.switcher;
     head.keep(drawn, requests);
-    (body, right, size_note)
+    (body, right, has_size_note, switcher)
 }
 
 /// Record of the clickable failed-rows quarantine badge (or back link)
@@ -159,10 +170,10 @@ pub(super) fn quarantine_header_width(
 }
 
 /// Draw the clickable failed-rows quarantine badge (or `← Back to <table>`
-/// link) at the leading end of `room`, right beside the `[Grid | Chart]`
-/// switcher. Returns the remaining room to the right of the badge, the drawn
-/// record, and the target node id if clicked this frame.
-pub(super) fn draw_quarantine_header_control(
+/// link) right-aligned at the trailing end of `room`, left of any header
+/// buttons. Returns the remaining room to its left, the drawn record, and the
+/// target node id if clicked this frame.
+pub(super) fn draw_quarantine_header_control_right(
     ui: &mut egui::Ui,
     room: egui::Rect,
     control: Option<&QuarantineHeaderControl>,
@@ -189,7 +200,10 @@ pub(super) fn draw_quarantine_header_control(
         return (room, None, None);
     }
     let rect = egui::Rect::from_min_size(
-        egui::pos2(room.left(), room.center().y - pill_h / 2.0),
+        egui::pos2(
+            (room.right() - pill_w).max(room.left()),
+            room.center().y - pill_h / 2.0,
+        ),
         egui::vec2(pill_w, pill_h),
     );
     if !ui.clip_rect().contains_rect(rect) {
@@ -256,11 +270,11 @@ pub(super) fn draw_quarantine_header_control(
         fg_colour,
     );
     let rest = egui::Rect::from_min_max(
+        room.min,
         egui::pos2(
-            (rect.right() + spacing::SPACE_3).min(room.max.x),
-            room.top(),
+            (rect.left() - spacing::SPACE_3).max(room.left()),
+            room.bottom(),
         ),
-        room.max,
     );
     let failed_rows = match control {
         QuarantineHeaderControl::FailedRows { info, .. } => Some(info.failed_rows),
@@ -339,7 +353,7 @@ impl NewChartHeaderControl {
             id: "pane-header-new-chart",
             verb: brightfield_keys::activity::NEW_CHART,
             label: NEW_CHART_LABEL,
-            text: format!("+ {NEW_CHART_LABEL}"),
+            text: NEW_CHART_LABEL.to_owned(),
             tooltip: self.tooltip(),
         }
     }
@@ -360,13 +374,6 @@ impl HeaderButtons {
     /// Whether the header carries no button.
     pub(super) fn is_empty(&self) -> bool {
         self.new_chart.is_none() && self.step_back.is_none()
-    }
-
-    fn pills(&self) -> impl Iterator<Item = HeaderPill> + '_ {
-        self.new_chart
-            .iter()
-            .map(NewChartHeaderControl::pill)
-            .chain(self.step_back.iter().map(StepBackHeaderControl::pill))
     }
 }
 
@@ -424,9 +431,10 @@ fn pill_text_size(ui: &egui::Ui, pill: &HeaderPill) -> egui::Vec2 {
         .size()
 }
 
-/// The width a pill is drawn at: its text and its padding either side.
+/// The width a header button is drawn at: `meridian_egui::Button` horizontal
+/// padding plus its text width.
 fn pill_width(ui: &egui::Ui, pill: &HeaderPill) -> f32 {
-    (spacing::SPACE_2 * 2.0 + pill_text_size(ui, pill).x).ceil()
+    (spacing::SPACE_4 * 2.0 + pill_text_size(ui, pill).x).ceil()
 }
 
 /// Width the pane header holds back from its title for its buttons (each
@@ -459,16 +467,14 @@ pub(super) fn rows_note_reserve(ui: &egui::Ui, charts: &ChartView) -> f32 {
         })
 }
 
-/// Draw the pane header's buttons at the leading end of `room`, right beside
-/// the `[Grid | Chart]` switcher (and after any quarantine badge), queueing
-/// the verb of a button clicked this frame. Returns the remaining room and
-/// what was drawn.
+/// Draw the pane header's buttons right-aligned at the trailing end of `room`,
+/// immediately left of the `[Grid | Chart]` switcher: `New chart` closest to
+/// the switcher and `Step back` left of it, queueing the verb of any clicked
+/// button. Returns the remaining room to their left and what was drawn.
 ///
 /// New chart is always one key away, so it gives way to the rest of the
-/// header: it leaves Step back the room for its pill, and it leaves
-/// `keep` at the trailing end, the grid's `N of M columns` note, which says
-/// the grid is not showing every column. The note's room is kept only where
-/// the note fits at all. Where New chart has no room it is not drawn.
+/// header: it leaves `Step back` and `keep` (the grid's `N of M columns` note)
+/// their room, and is omitted when it does not fit.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,
@@ -478,119 +484,108 @@ pub(super) fn draw_header_buttons(
 ) -> (egui::Rect, HeaderButtonsDrawn) {
     let mut drawn = HeaderButtonsDrawn::default();
     let note = if keep > room.width() { 0.0 } else { keep };
-    let step_back = buttons.step_back.as_ref().map_or(0.0, |control| {
+    let step_back_w = buttons.step_back.as_ref().map_or(0.0, |control| {
         pill_width(ui, &control.pill()) + spacing::SPACE_3
     });
-    let keep = note + step_back;
-    for pill in buttons.pills() {
-        let verb = pill.verb;
-        let (rest, record, clicked) = if verb == brightfield_keys::activity::NEW_CHART {
-            let mut short = room;
-            short.max.x = (room.max.x - keep).max(room.min.x);
-            let (rest, record, clicked) = draw_header_pill(ui, short, &pill, mode);
-            let rest = if record.is_some() {
-                egui::Rect::from_min_max(rest.min, room.max)
-            } else {
-                room
-            };
-            (rest, record, clicked)
-        } else {
-            // Step back keeps clear of the note where it fits beside it, and
-            // takes the room it always had where it does not.
-            let mut short = room;
-            short.max.x = (room.max.x - note).max(room.min.x);
-            let (rest, record, clicked) = draw_header_pill(ui, short, &pill, mode);
-            if record.is_some() {
-                (
-                    egui::Rect::from_min_max(rest.min, room.max),
-                    record,
-                    clicked,
-                )
-            } else {
-                draw_header_pill(ui, room, &pill, mode)
-            }
-        };
-        room = rest;
+
+    // Draw New chart first, anchored right beside the switcher, when room
+    // remains after the column note and Step back.
+    if let Some(new_chart) = &buttons.new_chart {
+        let pill = new_chart.pill();
+        let avail = egui::Rect::from_min_max(
+            egui::pos2(
+                (room.min.x + note + step_back_w).min(room.max.x),
+                room.top(),
+            ),
+            room.max,
+        );
+        let (rest, record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
+        if record.is_some() {
+            room.max.x = rest.max.x;
+        }
         if clicked {
             requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
-                verb,
+                pill.verb,
             )));
         }
-        if verb == brightfield_keys::activity::NEW_CHART {
-            drawn.new_chart = record;
-        } else {
-            drawn.step_back = record;
-        }
+        drawn.new_chart = record;
     }
+
+    // Draw Step back to the left of New chart (or right beside the switcher).
+    if let Some(step_back) = &buttons.step_back {
+        let pill = step_back.pill();
+        let avail = egui::Rect::from_min_max(
+            egui::pos2((room.min.x + note).min(room.max.x), room.top()),
+            room.max,
+        );
+        let (rest, record, clicked) = draw_header_pill_right(ui, avail, &pill, mode);
+        let (rest, record, clicked) = if record.is_some() {
+            (rest, record, clicked)
+        } else {
+            draw_header_pill_right(ui, room, &pill, mode)
+        };
+        if record.is_some() {
+            room.max.x = rest.max.x;
+        }
+        if clicked {
+            requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
+                pill.verb,
+            )));
+        }
+        drawn.step_back = record;
+    }
+
     (room, drawn)
 }
 
-/// Draw one clickable pane-header button at the leading end of `room`: its
-/// words alone, with its key named by its hover. A button with no room is
-/// not drawn and registers nothing. Returns the remaining room, the drawn
-/// record, and whether the button was clicked this frame.
-fn draw_header_pill(
+/// Draw one clickable pane-header button right-aligned at the trailing end of
+/// `room` using `meridian_egui::button` (`Weight::Quiet`): its words alone,
+/// with its key named by its hover. A button with no room is not drawn and
+/// registers nothing.
+fn draw_header_pill_right(
     ui: &mut egui::Ui,
     room: egui::Rect,
     pill: &HeaderPill,
-    mode: Mode,
+    _mode: Mode,
 ) -> (egui::Rect, Option<HeaderButtonDrawn>, bool) {
-    let font = ui_font();
     let pill_w = pill_width(ui, pill);
-    if pill_w > room.width() {
+    if pill_w > room.width() || room.height() <= 0.0 {
         return (room, None, false);
     }
-    let pill_h = control::HEIGHT_XS.min(room.height());
-    if pill_h <= 0.0 {
-        return (room, None, false);
-    }
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(room.left(), room.center().y - pill_h / 2.0),
-        egui::vec2(pill_w, pill_h),
-    );
-    if !ui.clip_rect().contains_rect(rect) {
-        return (room, None, false);
-    }
-    let response = ui
-        .interact(rect, egui::Id::new(pill.id), egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(pill.tooltip.clone());
-    let sem = semantic(mode.is_dark());
-    let neutral = sem.role(meridian_design::Role::Neutral);
-    let bg = if response.hovered() {
-        neutral.background.hover
-    } else {
-        neutral.background.base
-    };
-    let fg_colour = chrome::colour(neutral.foreground.base);
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        radius::CONTROL,
-        chrome::colour(bg),
-        egui::Stroke::new(1.0, chrome::colour(neutral.border.base)),
-        egui::StrokeKind::Inside,
-    );
-    let x = rect.left() + spacing::SPACE_2;
-    let label_galley = painter.layout_no_wrap(pill.text.clone(), font, fg_colour);
-    painter.galley(
-        egui::pos2(x, rect.center().y - label_galley.size().y / 2.0),
-        label_galley,
-        fg_colour,
-    );
-    let rest = egui::Rect::from_min_max(
-        egui::pos2(
-            (rect.right() + spacing::SPACE_3).min(room.max.x),
-            room.top(),
-        ),
+    let slot = egui::Rect::from_min_max(
+        egui::pos2((room.right() - pill_w).max(room.left()), room.top()),
         room.max,
+    );
+    if !ui.clip_rect().contains_rect(slot) {
+        return (room, None, false);
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(pill.id)
+            .max_rect(slot)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let result = meridian_egui::button(
+        &mut child,
+        meridian_egui::Button::new(pill.text.as_str())
+            .weight(meridian_egui::Weight::Quiet)
+            .dense(),
+    );
+    let rect = result.response.rect;
+    let _ = result.response.on_hover_text(pill.tooltip.clone());
+    let rest = egui::Rect::from_min_max(
+        room.min,
+        egui::pos2(
+            (rect.left() - spacing::SPACE_3).max(room.left()),
+            room.bottom(),
+        ),
     );
     let drawn = HeaderButtonDrawn {
         label: pill.label.to_string(),
         tooltip: pill.tooltip.clone(),
         rect,
     };
-    (rest, Some(drawn), response.clicked())
+    (rest, Some(drawn), result.clicked)
 }
 
 /// Outcomes reported by [`draw_canvas_grid_pane`] alongside the laid-out panes.
@@ -604,19 +599,21 @@ pub(super) struct GridPaneOutcome {
     pub(super) join_tabs_drawn: Option<crate::join_profile_ui::JoinGridTabsDrawn>,
 }
 
-/// Span of `header` between the leading header content and the trailing
-/// `size_note` when drawn, clamped so `min.x <= max.x`.
+/// Span of `header` between the leading header content and the right-aligned
+/// activity switcher when drawn (or the pane's trailing inset otherwise),
+/// clamped so `min.x <= max.x`.
 pub(super) fn grid_trailing_room(
     header: egui::Rect,
     leading_end: Option<f32>,
-    size_note: Option<egui::Rect>,
+    switcher: Option<egui::Rect>,
 ) -> egui::Rect {
     let mut room = header;
-    if let Some(note) = size_note {
-        room.max.x = note.left().max(room.min.x);
-    }
+    room.max.x = match switcher {
+        Some(sw) => (sw.left() - spacing::SPACE_3).max(room.min.x),
+        None => (header.right() - spacing::PANEL_PADDING).max(room.min.x),
+    };
     if let Some(right) = leading_end {
-        room.min.x = (right + spacing::SPACE_4).min(room.max.x);
+        room.min.x = right.min(room.max.x);
     }
     room
 }
@@ -710,7 +707,7 @@ pub(super) fn draw_canvas_grid_pane(
         let reserve_pts = badge_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         subject = subject.with_trailing_reserve(reserve_pts);
     }
-    let (body, header_drawn_right, size_note) =
+    let (body, header_drawn_right, has_size_note, switcher) =
         grid_pane_body(ui, rect, subject, head, requests, mode);
     if !has_preview && !mini_map_active {
         charts
@@ -747,23 +744,12 @@ pub(super) fn draw_canvas_grid_pane(
         );
     }
     let header = pane_header_of(rect, body);
-    let room = grid_trailing_room(header, header_drawn_right, size_note);
-    let (room, quarantine_badge, quarantine_clicked) =
-        draw_quarantine_header_control(ui, room, quarantine, mode);
+    let room = grid_trailing_room(header, header_drawn_right, switcher);
     let keep = rows_note_reserve(ui, charts);
     let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, (mode, keep), requests);
-    // …and what the grid could not fit, inside what the node's size note
-    // leaves of the band. Read off the cells the table drew this frame,
-    // matching the dashboard's grid pane.
-    let rows_note = charts
-        .doc
-        .grid_drawn()
-        .filter(|drawn| drawn.some_column_is_off_screen())
-        .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
-        // Left out, as the header leaves out its size note, rather than
-        // drawn over the title, the crumbs or the switcher.
-        .filter(|text| band_note_fits(ui, room, text))
-        .map(|text| (band_note(ui, room, &text, mode), text));
+    let (room, quarantine_badge, quarantine_clicked) =
+        draw_quarantine_header_control_right(ui, room, quarantine, mode);
+    let rows_note = grid_rows_note(ui, charts, room, has_size_note, mode);
     GridPaneOutcome {
         panes: CanvasPanes {
             panes: vec![CanvasPane {
@@ -1105,37 +1091,27 @@ pub(super) fn grid_pane_title(doc: &ChartDoc) -> String {
 
 /// Whether [`band_note`] would draw `text` inside `band`, a `SPACE_4` in from
 /// each end.
-fn band_note_fits(ui: &egui::Ui, band: egui::Rect, text: &str) -> bool {
-    let width = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), ui_font(), egui::Color32::PLACEHOLDER)
-        .size()
-        .x;
-    width + 2.0 * spacing::SPACE_4 <= band.width()
-}
-
-/// A note at the **trailing end of a pane's header band**: muted, in the
-/// chrome's own face, painted rather than laid out.
-///
-/// The band is drawn by [`brightfield_workbench::chrome::pane_frame`] from the
-/// pane's `Subject` before the pane's body exists, so a readout that depends
-/// on what the body drew cannot be part of the title without being a frame
-/// stale. Painting it here instead keeps the claim and the frame the same one.
-/// Takes `&egui::Ui` rather than `&mut`: allocating needs `&mut`, so this
-/// cannot move the pane's content rect.
-///
-/// Returns the rect it painted into, for a test to read.
-fn band_note(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) -> egui::Rect {
+/// Paint a quiet note at the **leading end of `band`** (immediately after the
+/// pane's title or row count): secondary ink, omitted rather than colliding
+/// when `band` is too narrow.
+fn leading_band_note(
+    ui: &egui::Ui,
+    band: egui::Rect,
+    text: &str,
+    flush_left: bool,
+    mode: Mode,
+) -> Option<egui::Rect> {
     let sem = semantic(mode.is_dark());
-    let ink = chrome::colour(sem.text.muted);
+    let ink = chrome::colour(sem.text.secondary);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), ui_font(), ink);
     let size = galley.size();
-    let at = egui::pos2(
-        band.right() - spacing::SPACE_4 - size.x,
-        band.center().y - size.y / 2.0,
-    );
+    let pad_left = if flush_left { 0.0 } else { spacing::SPACE_4 };
+    if pad_left + size.x + spacing::SPACE_3 > band.width() {
+        return None;
+    }
+    let at = egui::pos2(band.left() + pad_left, band.center().y - size.y / 2.0);
     ui.painter().galley(at, galley, ink);
-    egui::Rect::from_min_size(at, size)
+    Some(egui::Rect::from_min_size(at, size))
 }
 
 impl MeridianApp {

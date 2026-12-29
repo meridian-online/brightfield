@@ -141,8 +141,8 @@ impl FootField {
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
-            Self::Where => "where",
-            Self::OrderBy => "order by",
+            Self::Where => "Filter",
+            Self::OrderBy => "Sort",
         }
     }
 
@@ -1222,6 +1222,32 @@ fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: us
     total_chars
 }
 
+/// Render a simple trailing `ASC`/`DESC` sort direction in plain words beside
+/// a resting column mark chip (`newest first`, `high to low`, `A to Z`), while
+/// leaving compound expressions untouched.
+fn plain_sort_direction(
+    tail: &str,
+    kind: Option<meridian_design::semantic::ColumnKind>,
+) -> Option<&'static str> {
+    use meridian_design::semantic::ColumnKind;
+    let trimmed = tail.trim();
+    if trimmed.eq_ignore_ascii_case("desc") {
+        Some(match kind {
+            Some(ColumnKind::DateTime) => " newest first",
+            Some(ColumnKind::Number) => " high to low",
+            _ => " Z to A",
+        })
+    } else if trimmed.eq_ignore_ascii_case("asc") {
+        Some(match kind {
+            Some(ColumnKind::DateTime) => " oldest first",
+            Some(ColumnKind::Number) => " low to high",
+            _ => " A to Z",
+        })
+    } else {
+        None
+    }
+}
+
 /// The words of the foot band's control that retracts the chart selection
 /// narrowing the grid's rows.
 pub const CLEAR_SELECTION_WORDS: &str = "Clear selection";
@@ -1709,9 +1735,22 @@ pub fn foot_band(
                     }
                     if cursor < idle_text.len() && x < field_rect.right() {
                         if let Some(tail) = idle_text.get(cursor..) {
+                            let display_tail =
+                                if field == FootField::OrderBy && idle_col_tokens.len() == 1 {
+                                    plain_sort_direction(tail, idle_col_tokens[0].1.kind)
+                                        .unwrap_or(tail)
+                                } else {
+                                    tail
+                                };
                             let room = (field_rect.right() - x).max(0.0);
                             if room > 0.0 {
-                                let g = text_ink::fit(&clip_painter, tail, font.clone(), room, ink);
+                                let g = text_ink::fit(
+                                    &clip_painter,
+                                    display_tail,
+                                    font.clone(),
+                                    room,
+                                    ink,
+                                );
                                 let sz = g.size();
                                 segments.push(IdleSegment::Text {
                                     x,

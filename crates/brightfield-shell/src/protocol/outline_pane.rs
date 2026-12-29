@@ -56,7 +56,7 @@ impl Item<ProtocolDoc> for OutlinePane {
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         if doc.spine_width == crate::spine::SpineWidth::Graph {
-            if doc.places.is_empty() {
+            if doc.places.len() <= 1 {
                 doc.spine_body = Some(ui.max_rect());
                 doc.places_drawn.clear();
             } else {
@@ -338,7 +338,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                 (step.to_string(), edited_in_a_form)
             })
             .collect();
-        if doc.places.is_empty() {
+        if doc.places.len() <= 1 {
             doc.spine_body = Some(ui.max_rect());
             doc.places_drawn.clear();
         } else {

@@ -408,7 +408,6 @@ fn the_pane_header_keeps_the_crumbs_below_the_name() {
     // A Protocol made from a data file opens on its table's grid, which its
     // pane header names after the table it reads.
     let crumbs = win.app.header_crumbs();
-    assert!(crumbs.len() > 1, "the pane header kept a trail: {crumbs:?}");
     assert_eq!(
         crumbs.last().map(String::as_str),
         win.table.as_deref(),

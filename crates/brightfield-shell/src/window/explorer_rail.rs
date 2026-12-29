@@ -30,8 +30,8 @@ use crate::explorer_rebin::{
 };
 use crate::filter_profiles::{FilterAnswer, FilterProfileStatus};
 use crate::mini_map_card::{
-    budgeted_card_height, draw_mini_map_card, hero_card_title, preview_size_for_card,
-    MiniMapCardAction, MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
+    budgeted_card_height, draw_mini_map_card, hero_card_title, hero_open_label,
+    preview_size_for_card, MiniMapCardAction, MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
 };
 use crate::typed_sql::{TypedProfile, TypedSource};
 
@@ -50,6 +50,9 @@ pub enum RightRailTab {
 
 /// The word the rail's strip and its collapsed stub name the Columns tab by.
 pub const COLUMNS_TAB: &str = "Columns";
+
+/// The word the rail's strip and its collapsed stub name the Details tab by.
+pub const DETAILS_TAB: &str = "Details";
 
 /// What the Columns tab says over the whole table's columns while a `where`
 /// holds and the rows it keeps could not be profiled.
@@ -894,6 +897,48 @@ pub(super) struct ColumnsTabInputs<'a> {
     >,
 }
 
+/// Draw the standalone top sheet holding the auto-map or main chart preview
+/// above the `Columns | Details` sheet in the right rail.
+pub(super) fn draw_mini_map_sheet(
+    ui: &mut egui::Ui,
+    sheet_rect: egui::Rect,
+    mini: MiniMapDraw<'_>,
+    mode: Mode,
+) -> (MiniMapCardDrawn, Option<ExplorerAction>) {
+    chrome::sheet(ui.painter(), sheet_rect, mode);
+    let MiniMapDraw {
+        doc,
+        state: card_state,
+        expand_opens_split,
+    } = mini;
+    let texture = if !card_state.collapsed {
+        if let Some(size) = preview_size_for_card(sheet_rect.width(), sheet_rect.height()) {
+            doc.compose_hero_mini_in(size.x, size.y, mode);
+            doc.present(ui.ctx().pixels_per_point(), mode);
+            doc.canvas_texture()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let title = hero_card_title(doc);
+    let open_label = hero_open_label(doc);
+    let input = MiniMapCardInput {
+        title: &title,
+        open_label,
+        texture,
+        expand_opens_split,
+        mode,
+    };
+    let (drawn_card, card_act) = draw_mini_map_card(ui, sheet_rect, &input, &card_state);
+    let action = card_act.map(|act| match act {
+        MiniMapCardAction::ToggleCollapsed => ExplorerAction::ToggleMiniMapCollapsed,
+        MiniMapCardAction::Expand => ExplorerAction::ExpandMiniMap,
+    });
+    (drawn_card, action)
+}
+
 /// Draw the Columns tab into `body`: an optional pinned auto-chart mini-map
 /// card, a notice line where the feed owes one, and the explorer; or the
 /// reading line or empty state in its place.
@@ -957,8 +1002,10 @@ pub(super) fn draw_columns_tab(
                         None
                     };
                     let title = hero_card_title(doc);
+                    let open_label = hero_open_label(doc);
                     let input = MiniMapCardInput {
                         title: &title,
+                        open_label,
                         texture,
                         expand_opens_split,
                         mode,

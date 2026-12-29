@@ -702,7 +702,7 @@ impl ChartItem {
         let can_keep = doc.can_keep_selection_as_filter();
         let mut keep = ToolbarEntry::button(
             "chart-keep-selection-as-filter",
-            "Keep as filter",
+            "Keep as a step",
             Verb::new(crate::window::KEEP_SELECTION_AS_FILTER),
         )
         .enabled(can_keep);

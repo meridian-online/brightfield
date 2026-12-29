@@ -1176,27 +1176,26 @@ fn the_grid_beneath_the_hero_draws_the_compact_band() {
         assert_eq!(cell.missing, 0, "{}", cell.name);
         assert_eq!(cell.valid, 240, "{}", cell.name);
         assert!(
-            cell.rug.is_some() && !cell.rug_alphas.is_empty(),
-            "the compact band draws a rug: {cell:?}"
+            cell.missing_mark.is_none(),
+            "a 100% valid compact column draws no amber mark: {cell:?}"
         );
         assert!(
-            cell.rug_alphas.iter().any(|a| *a > 0.0),
-            "{}'s rug drew no inked column at all, so it is a rug-shaped \
-             rectangle of nothing: {:?}",
-            cell.name,
-            cell.rug_alphas
+            !cell.bars.is_empty(),
+            "the compact band draws distribution bars for numeric columns: {cell:?}"
+        );
+        assert!(
+            cell.hover_text.contains("100% valid"),
+            "the compact band carries valid share on hover: {:?}",
+            cell.hover_text
         );
         assert!(
             cell.range.is_some(),
             "the compact band states the range: {cell:?}"
         );
         assert!(
-            cell.leaf.is_none()
-                && cell.storage.is_none()
-                && cell.bars.is_empty()
-                && cell.stats.is_none(),
+            cell.leaf.is_none() && cell.storage.is_none() && cell.stats.is_none(),
             "the compact band has room for none of the rows the full density \
-             adds — no leaf, no storage, no bar distribution, no statistics: \
+             adds — no leaf, no storage, no statistics: \
              {cell:?}"
         );
     }
@@ -1219,13 +1218,18 @@ fn the_grid_beneath_the_hero_draws_the_compact_band() {
         .first()
         .expect("the band drew at least one column");
     let (min, max) = first.range.clone().expect("the first column's range");
-    for wanted in [first.name.clone(), first.count_text.clone(), min, max] {
+    for wanted in [first.name.clone(), min, max] {
         assert!(
             painted.contains(&wanted),
             "the record says the band drew {wanted:?} and no galley inside its \
              cells carries it. Painted there: {painted:?}"
         );
     }
+    assert!(
+        !painted.contains(&first.count_text),
+        "compact band keeps valid share on hover rather than painting {} at rest",
+        first.count_text
+    );
 }
 
 /// **The band scrolls with its columns and not with its rows.**

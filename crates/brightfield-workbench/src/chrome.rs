@@ -38,7 +38,7 @@
 //!
 //! # Not here yet
 //!
-//! Icon glyphs. [`Icon`] is a name, and the Meridian icon set has not landed
+//! Icon glyphs. [`crate::subject::Icon`] is a name, and the Meridian icon set has not landed
 //! in this workspace; the private `icon_slot` helper therefore reserves the
 //! icon's box from the row's binding without painting into it, so layout is
 //! already correct and adding the set is a paint change rather than a reflow.
@@ -56,8 +56,8 @@ use meridian_design::{control, focus, radius, semantic, spacing, typography, viz
 use crate::arrangement::RegionFrame;
 use crate::item::PaneKey;
 use crate::subject::{
-    Action, Affordance, Crumb, EmptyState, HideAffordance, Icon, StatusEntry, StatusSide, Subject,
-    Tone, ToolbarEntry, ToolbarLocation, Verb,
+    Action, Affordance, Crumb, EmptyState, HideAffordance, StatusEntry, StatusSide, Subject, Tone,
+    ToolbarEntry, ToolbarLocation, Verb,
 };
 use crate::Mode;
 
@@ -66,7 +66,10 @@ use crate::Mode;
 /// menu), and the dense rung's 18px control misses the pointer-target floor.
 const HEADER_ROW: f32 = spacing::ROW_GRID;
 
-/// The height [`pane_frame`] gives a pane's header band, in logical points.
+/// The header band's height, in logical points.
+///
+/// Uses [`spacing::BAND_HEIGHT`] (`36` pt), matching the title and status bands
+/// and fitting an 18 pt screen title beside `CHROME_MD` (`28` pt) controls.
 ///
 /// Public because a shell that sizes a window around a pane's *content* has to
 /// know what the chrome above that content costs, and the alternative — a shell
@@ -74,7 +77,7 @@ const HEADER_ROW: f32 = spacing::ROW_GRID;
 /// to end. [`pane_frame`] reads it too, so there is one declaration.
 #[must_use]
 pub const fn header_band_height() -> f32 {
-    control::binding(HEADER_ROW).row
+    spacing::BAND_HEIGHT
 }
 
 /// The inset [`pane_frame`] leaves between a pane's outer rect and the content
@@ -1441,36 +1444,89 @@ pub struct HeaderDrawn {
 
 impl HeaderDrawn {
     /// Where the header's leading end stops: the right edge of the furthest of
-    /// its title or crumbs, its state note, and its switcher. A note drawn into
-    /// the rest of the band starts right of this, so it lands on none of them.
+    /// its title or crumbs, its size note, and its state note. Controls placed
+    /// between the leading content and the right-aligned activity switcher
+    /// start right of this, so nothing lands on them.
     #[must_use]
     pub fn leading_end(&self) -> Option<f32> {
         self.title
             .into_iter()
+            .chain(self.size_note)
             .chain(self.state_note)
-            .chain(self.switcher)
             .chain(self.crumbs.iter().map(|(_, rect)| *rect))
             .map(|rect| rect.right())
             .reduce(f32::max)
     }
 }
 
-/// The pane header: icon, then the breadcrumb (or the title when there is no
-/// breadcrumb), then the activity switcher, and at the right end the size
-/// note beside the dirty marker.
+/// The font a pane's screen title is drawn in: [`typography::TITLE_SIZE`]
+/// (`18` pt) in Inter SemiBold, falling back to the proportional family when
+/// the design system's fonts are not installed.
+fn screen_title_font(ui: &egui::Ui) -> egui::FontId {
+    let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
+    let family = if ui.fonts(|f| f.families().contains(&semibold)) {
+        semibold
+    } else {
+        egui::FontFamily::Proportional
+    };
+    egui::FontId::new(typography::TITLE_SIZE, family)
+}
+
+/// Choose the screen title font (`18` pt SemiBold) when the full title or crumb
+/// trail fits in `room`, stepping down to UI-sized SemiBold (`13` pt) when a
+/// narrow split pane carries a long chart title or version suffix so the trail
+/// stays readable without dropping crumbs or truncating its ending.
+fn fitted_title_font(ui: &egui::Ui, subject: &Subject, room: f32) -> egui::FontId {
+    let large = screen_title_font(ui);
+    let width = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let needed = if subject.breadcrumb.is_empty() {
+        width(&subject.title, large.clone())
+    } else {
+        let last = subject.breadcrumb.len() - 1;
+        let sep = width("\u{203a}", ui_font()) + 2.0 * spacing::ICON_LABEL_GAP;
+        subject
+            .breadcrumb
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let font = if i == last && c.link.is_none() {
+                    large.clone()
+                } else {
+                    ui_font()
+                };
+                width(&c.label, font)
+            })
+            .sum::<f32>()
+            + sep * subject.breadcrumb.len().saturating_sub(1) as f32
+    };
+    if needed <= room {
+        large
+    } else {
+        egui::FontId::new(typography::UI_SIZE, large.family)
+    }
+}
+
+/// The pane header: the screen's title (preceded by any linked back-crumb),
+/// its quiet size and state notes beside the title, and at the right end the
+/// activity switcher and dirty marker.
 ///
 /// Private, with exactly one call site. Three hand-written variants of this —
 /// one with a leading space and a separator, one strong inside a frame with a
 /// margin the others lacked, one with a trailing explanatory sentence — is
 /// what the workbench exists to collapse.
 ///
-/// When the header is too narrow for all of it, the switcher gives up label
-/// width first (the design system's own rule), and the size note is dropped
-/// before it would touch the switcher, since the note restates what the
-/// spine already says.
+/// When the header is too narrow for all of it, the size note is dropped before
+/// touching the trailing controls, and the title truncates with an ellipsis
+/// while keeping a readable stub.
 fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mode) -> HeaderDrawn {
     let sem = semantic(mode.is_dark());
     let b = control::binding(HEADER_ROW);
+    let pad_x = spacing::PANEL_PADDING;
     let mut drawn = HeaderDrawn::default();
 
     // The head of the pane's sheet, in the sheet's own tone: the divider at
@@ -1478,11 +1534,10 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
     ui.painter()
         .rect_filled(rect, sheet_head_corners(), colour(sem.surfaces.raised));
 
-    let mut x = rect.left() + b.pad_x;
-    x += icon_slot(ui, rect, x, subject.icon, b.icon, mode);
+    let mut x = rect.left() + pad_x;
 
-    // The right end: the dirty marker's slot, then the size note left of it.
-    let mut right_edge = rect.right() - b.pad_x;
+    // The right end: dirty marker, then the activity switcher right-aligned.
+    let mut right_edge = rect.right() - pad_x;
     if subject.dirty == crate::subject::Dirty::Edited {
         let r = egui::pos2(right_edge - b.icon / 2.0, rect.center().y);
         ui.painter()
@@ -1521,64 +1576,14 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         .width()
     });
 
-    let state_galley = subject.state_note.as_ref().map(|(words, tone)| {
-        let color = tone_colour(*tone, mode);
-        let galley = ui.painter().layout_no_wrap(
-            words.clone(),
-            egui::FontId::monospace(typography::UI_SIZE - 1.0),
-            color,
-        );
-        (galley, color)
-    });
-    let state_reserved = state_galley
-        .as_ref()
-        .map_or(0.0, |(g, _)| g.size().x + spacing::SPACE_3);
-
-    // The title or crumbs take what the switcher, state note and any trailing
-    // controls leave: the switcher is measured first, in a pass that paints
-    // and senses nothing, and the title, or the crumb that would run into
-    // them, is cut short with an ellipsis while still keeping a readable stub.
-    let trailing_reserve = f32::from(subject.trailing_reserve);
-    let normal_limit =
-        right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4) - state_reserved;
-    let limit =
-        (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
-    if subject.breadcrumb.is_empty() {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            subject.title.clone(),
-            ui_font(),
-            colour(sem.text.primary),
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((limit - x).max(0.0));
-        let galley = ui.painter().layout_job(job);
-        let size = galley.size();
-        let at = egui::pos2(x, rect.center().y - size.y / 2.0);
-        ui.painter().galley(at, galley, colour(sem.text.primary));
-        drawn.title = Some(egui::Rect::from_min_size(at, size));
-        x += size.x;
-    } else {
-        x = header_crumbs(ui, rect, x, limit, &subject.breadcrumb, mode, &mut drawn);
-    }
-
-    let switcher_reserved = switcher_width.map_or(0.0, |w| w + spacing::SPACE_4);
-    if let Some((galley, color)) = state_galley {
-        let size = galley.size();
-        let start = x + spacing::SPACE_3;
-        if start + size.x <= right_edge - f32::from(subject.trailing_reserve) - switcher_reserved {
-            let at = egui::pos2(start, rect.center().y - size.y / 2.0);
-            ui.painter().galley(at, galley, color);
-            drawn.state_note = Some(egui::Rect::from_min_size(at, size));
-            x = start + size.x;
-        }
-    }
-
-    let right = right_edge;
-    let mut switcher_right = x;
+    // Draw the activity switcher right-aligned at the trailing edge of the header.
+    let mut controls_left = right_edge;
     if let Some((choices, selected)) = &subject.activities {
-        let start = x + spacing::SPACE_4;
+        let sw = switcher_width.unwrap_or(0.0);
+        let start = (right_edge - sw).max(x);
         let room = egui::Rect::from_min_max(
             egui::pos2(start, rect.top()),
-            egui::pos2(right.max(start), rect.bottom()),
+            egui::pos2(right_edge.max(start), rect.bottom()),
         );
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1591,7 +1596,7 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
                 .accessible_name("Activity"),
         );
         let switcher = response.response.rect;
-        switcher_right = switcher.right();
+        controls_left = (switcher.left() - spacing::SPACE_3).max(x);
         drawn.switcher = Some(switcher);
         // The control interacts each option under its box's id with
         // `("segmented", index)`; read back, they are the rects a pointer
@@ -1636,17 +1641,75 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         }
     }
 
-    if let Some(note) = &subject.size_note {
+    let state_galley = subject.state_note.as_ref().map(|(words, tone)| {
+        let color = tone_colour(*tone, mode);
         let galley = ui.painter().layout_no_wrap(
-            note.clone(),
+            words.clone(),
             egui::FontId::monospace(typography::UI_SIZE - 1.0),
-            colour(sem.text.muted),
+            color,
         );
+        (galley, color)
+    });
+    let state_reserved = state_galley
+        .as_ref()
+        .map_or(0.0, |(g, _)| g.size().x + spacing::SPACE_3);
+
+    // The title or crumbs take what the right-aligned switcher, state note and
+    // any trailing controls leave, truncating cleanly with an ellipsis while
+    // keeping a readable stub.
+    let trailing_reserve = f32::from(subject.trailing_reserve);
+    let normal_limit = (controls_left - spacing::SPACE_4 - state_reserved).max(x);
+    let limit =
+        (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
+    let title_font = fitted_title_font(ui, subject, (limit - x).max(0.0));
+    if subject.breadcrumb.is_empty() {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            subject.title.clone(),
+            title_font,
+            colour(sem.text.primary),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((limit - x).max(0.0));
+        let galley = ui.painter().layout_job(job);
         let size = galley.size();
-        let at = egui::pos2(right - size.x, rect.center().y - size.y / 2.0);
-        if at.x >= switcher_right + spacing::SPACE_4 {
-            ui.painter().galley(at, galley, colour(sem.text.muted));
+        let at = egui::pos2(x, rect.center().y - size.y / 2.0);
+        ui.painter().galley(at, galley, colour(sem.text.primary));
+        drawn.title = Some(egui::Rect::from_min_size(at, size));
+        x += size.x;
+    } else {
+        x = header_crumbs(
+            ui,
+            rect,
+            x,
+            limit,
+            &subject.breadcrumb,
+            &title_font,
+            mode,
+            &mut drawn,
+        );
+    }
+
+    let note_limit = (controls_left - trailing_reserve).max(x);
+    if let Some(note) = &subject.size_note {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(note.clone(), ui_font(), colour(sem.text.secondary));
+        let size = galley.size();
+        let start = x + spacing::SPACE_4;
+        if start + size.x <= note_limit {
+            let at = egui::pos2(start, rect.center().y - size.y / 2.0);
+            ui.painter().galley(at, galley, colour(sem.text.secondary));
             drawn.size_note = Some(egui::Rect::from_min_size(at, size));
+            x = start + size.x;
+        }
+    }
+
+    if let Some((galley, color)) = state_galley {
+        let size = galley.size();
+        let start = x + spacing::SPACE_3;
+        if start + size.x <= note_limit {
+            let at = egui::pos2(start, rect.center().y - size.y / 2.0);
+            ui.painter().galley(at, galley, color);
+            drawn.state_note = Some(egui::Rect::from_min_size(at, size));
         }
     }
 
@@ -1657,22 +1720,24 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
     drawn
 }
 
-/// The header's breadcrumb, from `x`: each crumb in the secondary ink and the
-/// last in the primary, joined by a muted `›`, with a linked crumb in the
-/// focus ink and underlined while the pointer is over it. Returns where the
-/// trail ends.
+/// The header's title and any preceding linked back-crumb, from `x`: a
+/// preceding crumb sits in secondary/focus ink joined by a muted `›`, and the
+/// final label is drawn in `title_font` (`18` pt SemiBold) as the screen's
+/// title. Returns where the trail ends.
+#[allow(clippy::too_many_arguments)]
 fn header_crumbs(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     mut x: f32,
     limit: f32,
     crumbs: &[Crumb],
+    title_font: &egui::FontId,
     mode: Mode,
     drawn: &mut HeaderDrawn,
 ) -> f32 {
     let sem = semantic(mode.is_dark());
     let last = crumbs.len() - 1;
-    let budgets = crumb_budgets(ui, crumbs, limit - x);
+    let budgets = crumb_budgets(ui, crumbs, title_font, limit - x);
     let mut first = true;
     for (i, crumb) in crumbs.iter().enumerate() {
         if i < last && budgets[i] <= 0.0 {
@@ -1705,9 +1770,14 @@ fn header_crumbs(
         } else {
             sem.text.secondary
         };
+        let font = if i == last && crumb.link.is_none() {
+            title_font.clone()
+        } else {
+            ui_font()
+        };
         let room = budgets[i].min(limit - x).max(0.0);
         let mut job =
-            egui::text::LayoutJob::simple_singleline(crumb.label.clone(), ui_font(), colour(ink));
+            egui::text::LayoutJob::simple_singleline(crumb.label.clone(), font, colour(ink));
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let galley = ui.painter().layout_job(job);
         let at = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
@@ -1734,6 +1804,9 @@ fn header_crumbs(
         }
         x += galley.size().x;
         ui.painter().galley(at, galley, colour(ink));
+        if i == last && crumbs.len() == 1 {
+            drawn.title = Some(hit);
+        }
         drawn.crumbs.push((crumb.label.clone(), hit));
         first = false;
     }
@@ -1745,18 +1818,34 @@ fn header_crumbs(
 /// most general first, each down to a letter and its ellipsis, then left out
 /// (a budget of zero), and only then is the last one cut: it names what the
 /// pane shows, and its end may say which version.
-fn crumb_budgets(ui: &egui::Ui, crumbs: &[Crumb], room: f32) -> Vec<f32> {
-    let width = |text: &str| {
+fn crumb_budgets(
+    ui: &egui::Ui,
+    crumbs: &[Crumb],
+    title_font: &egui::FontId,
+    room: f32,
+) -> Vec<f32> {
+    let width = |text: &str, font: egui::FontId| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), ui_font(), egui::Color32::PLACEHOLDER)
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
             .size()
             .x
     };
-    let sep = width("\u{203a}") + 2.0 * spacing::ICON_LABEL_GAP;
-    let mut budgets: Vec<f32> = crumbs.iter().map(|c| width(&c.label)).collect();
+    let last = crumbs.len() - 1;
+    let sep = width("\u{203a}", ui_font()) + 2.0 * spacing::ICON_LABEL_GAP;
+    let mut budgets: Vec<f32> = crumbs
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let font = if i == last && c.link.is_none() {
+                title_font.clone()
+            } else {
+                ui_font()
+            };
+            width(&c.label, font)
+        })
+        .collect();
     let seps = sep * crumbs.len().saturating_sub(1) as f32;
     let mut excess = budgets.iter().sum::<f32>() + seps - room;
-    let last = budgets.len() - 1;
     for budget in &mut budgets[..last] {
         if excess <= 0.0 {
             break;
@@ -1778,23 +1867,6 @@ fn crumb_budgets(ui: &egui::Ui, crumbs: &[Crumb], room: f32) -> Vec<f32> {
         budgets[last] -= excess;
     }
     budgets
-}
-
-/// Reserve an icon's box and return the horizontal advance it consumed.
-///
-/// The Meridian icon set has not landed here yet, so this paints nothing and
-/// reserves the space the glyph will occupy. Reserving rather than skipping
-/// means every surface is already laid out for icons and landing the set is a
-/// paint change, not a reflow of every header in the product.
-fn icon_slot(
-    _ui: &egui::Ui,
-    _rect: egui::Rect,
-    _x: f32,
-    _icon: Icon,
-    size: f32,
-    _mode: Mode,
-) -> f32 {
-    size + spacing::ICON_LABEL_GAP
 }
 
 /// A pane whose item is missing — a layout referenced something this build
@@ -2804,7 +2876,7 @@ mod tests {
     use brightfield_keys::BindingContext;
 
     use super::*;
-    use crate::subject::ToolbarEntry;
+    use crate::subject::{Icon, ToolbarEntry};
 
     /// A real registered verb — the entries here must survive `Verb::new`'s
     /// debug assertion, and inventing one would trip it by design.

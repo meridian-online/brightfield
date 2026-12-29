@@ -1534,7 +1534,6 @@ impl MeridianApp {
             let inspector = plan.expect_region(arrangement::INSPECTOR_RAIL);
             let ledger_panes = region_panes(ledger);
             let navigator_panes = region_panes(navigator);
-            let inspector_panes = region_panes(inspector);
             let (projections, graph) = canvas_occupants(canvas);
 
             let projection = self.projection.min(projections.len() - 1);
@@ -1582,7 +1581,6 @@ impl MeridianApp {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
-            let inspector_labels = self.pane_titles(inspector_panes);
             // The right rail's tab, chosen against what the canvas holds now,
             // before anything below reads which tab is shown.
             let tab_seen = self.tab_seen_now();
@@ -1711,9 +1709,7 @@ impl MeridianApp {
             let inspector_stub_label = chrome::StubLabel {
                 name: match rail_tab {
                     RightRailTab::Columns => explorer_rail::COLUMNS_TAB.to_string(),
-                    RightRailTab::Inspector => self
-                        .chart_pane_title(PaneKey::new(CONTROLS))
-                        .unwrap_or_else(|| "Inspector".to_string()),
+                    RightRailTab::Inspector => explorer_rail::DETAILS_TAB.to_string(),
                 },
                 selection: self
                     .charts
@@ -2083,10 +2079,7 @@ impl MeridianApp {
                 && !mini_map_state.collapsed;
             let rail_labels = [
                 explorer_rail::columns_label(explorer_feed.columns()),
-                inspector_labels
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "Inspector".to_string()),
+                explorer_rail::DETAILS_TAB.to_string(),
             ];
             let mut explorer_state = std::mem::take(&mut self.explorer.state);
             let explorer_rebins = std::mem::take(&mut self.explorer.rebins);
@@ -2389,10 +2382,43 @@ impl MeridianApp {
                     // reads the drawn rect back off the frame and finds the
                     // floor.
                     ui.set_min_width(ui.available_width());
-                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
-                    let (strip, body) = chrome::rail_split(ui.max_rect());
-                    // Two tabs: the table's columns, and the inspector's
-                    // sections.
+                    let whole = ui.max_rect();
+                    let (mut top_mini_drawn, mut top_mini_action) = (None, None);
+                    let lower_sheet = if show_mini_map && rail_tab == RightRailTab::Columns {
+                        let gap = chrome::region_gap();
+                        let avail_for_split =
+                            (whole.height() - gap - chrome::rail_selector_height()).max(0.0);
+                        let card_h = crate::mini_map_card::budgeted_card_height(
+                            mini_map_state.collapsed,
+                            avail_for_split,
+                        );
+                        let top_sheet =
+                            egui::Rect::from_min_size(whole.min, egui::vec2(whole.width(), card_h));
+                        let (drawn_card, card_act) = explorer_rail::draw_mini_map_sheet(
+                            ui,
+                            top_sheet,
+                            explorer_rail::MiniMapDraw {
+                                doc: &mut charts.doc,
+                                state: mini_map_state,
+                                expand_opens_split,
+                            },
+                            mode,
+                        );
+                        top_mini_drawn = Some(drawn_card);
+                        top_mini_action = card_act;
+                        egui::Rect::from_min_max(
+                            egui::pos2(
+                                whole.left(),
+                                (top_sheet.bottom() + gap).min(whole.bottom()),
+                            ),
+                            whole.max,
+                        )
+                    } else {
+                        whole
+                    };
+                    chrome::sheet(ui.painter(), lower_sheet, mode);
+                    let (strip, body) = chrome::rail_split(lower_sheet);
+                    // Two tabs: the table's columns, and the details sections.
                     let shown = match rail_tab {
                         RightRailTab::Columns => 0,
                         RightRailTab::Inspector => 1,
@@ -2409,12 +2435,7 @@ impl MeridianApp {
                     match rail_tab {
                         RightRailTab::Columns => {
                             let catalogue = charts.doc.catalogue_arc();
-                            let mini_map = show_mini_map.then_some(explorer_rail::MiniMapDraw {
-                                doc: &mut charts.doc,
-                                state: mini_map_state,
-                                expand_opens_split,
-                            });
-                            columns_drawn = Some(explorer_rail::draw_columns_tab(
+                            let mut tab_drawn = explorer_rail::draw_columns_tab(
                                 ui,
                                 body,
                                 explorer_rail::ColumnsTabInputs {
@@ -2422,12 +2443,19 @@ impl MeridianApp {
                                     catalogue: catalogue.as_deref(),
                                     state: &mut explorer_state,
                                     rebins: &explorer_rebins,
-                                    mini_map,
+                                    mini_map: None,
                                     mode,
                                     takes_keys: explorer_takes_keys,
                                     reference_joins: show_held_ref_joins.then_some(&held_ref_joins),
                                 },
-                            ));
+                            );
+                            if top_mini_drawn.is_some() {
+                                tab_drawn.mini_map = top_mini_drawn.take();
+                            }
+                            if let Some(act) = top_mini_action.take() {
+                                tab_drawn.action = Some(act);
+                            }
+                            columns_drawn = Some(tab_drawn);
                         }
                         RightRailTab::Inspector => {
                             inspector_answer = draw_inspector_sections(

@@ -3151,7 +3151,7 @@ impl MeridianApp {
     /// drift the workbench exists to end.
     fn pane_title_of(&self, item: ItemId) -> String {
         if item == arrangement::INSPECTOR {
-            return "Inspector".to_string();
+            return crate::window::explorer_rail::DETAILS_TAB.to_string();
         }
         let key = PaneKey::new(item);
         if let Some(pane) = self.protocol.items.get(&key) {
@@ -3826,10 +3826,16 @@ impl MeridianApp {
         }
         if let Some(foot) = doc.foot_drawn() {
             if foot.where_rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(foot.where_rect, "where"));
+                controls.push(chrome::NamedControl::labelled(
+                    foot.where_rect,
+                    crate::grid_foot::FootField::Where.word(),
+                ));
             }
             if foot.order_rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
+                controls.push(chrome::NamedControl::labelled(
+                    foot.order_rect,
+                    crate::grid_foot::FootField::OrderBy.word(),
+                ));
             }
         }
         if let Some(mini_map) = &self.explorer.mini_map_drawn {

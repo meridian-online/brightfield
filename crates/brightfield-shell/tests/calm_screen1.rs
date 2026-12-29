@@ -1652,3 +1652,99 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
         "returning from a saved chart to the generated dashboard should restore the default split"
     );
 }
+
+#[test]
+fn file_just_opened_screen_matches_new_look_invariants() {
+    use brightfield_shell::window::Filled;
+
+    let csv = data_path("california_housing_sample.csv");
+    for mode in [Mode::Light, Mode::Dark] {
+        let boot = Boot::data_file_in_mode(csv.to_str().expect("utf-8 path"), mode)
+            .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
+        let mut app = MeridianApp::headless(boot, mode);
+        let _ctx = render_at(&mut app, egui::vec2(1440.0, 900.0));
+
+        // Opening a file fills no button.
+        assert_eq!(
+            app.filled_button(),
+            Filled::None,
+            "{mode:?}: opening a file must fill no button"
+        );
+        // Pane header leads with the table title alone (no step breadcrumb) and
+        // right-aligns the Grid | Chart switcher.
+        assert_eq!(
+            app.header_crumbs(),
+            vec!["california_housing_sample".to_string()],
+            "{mode:?}: file just opened should show table title without breadcrumb"
+        );
+        let header = app.pane_header().expect("pane header drew");
+        let title = header.title.expect("screen title drew");
+        let switcher = header.switcher.expect("activity switcher drew");
+        assert!(
+            title.right() < switcher.left(),
+            "{mode:?}: screen title ({title:?}) must sit left of right-aligned switcher ({switcher:?})"
+        );
+        // Right rail carries Columns and Details tabs with the map/chart card in
+        // a separate sheet above the Columns | Details sheet.
+        let labels = app.right_rail_labels();
+        assert_eq!(
+            labels.get(1).map(String::as_str),
+            Some("Details"),
+            "{mode:?}: right rail second tab must be Details, got {labels:?}"
+        );
+        let mini = app
+            .mini_map_card_drawn()
+            .expect("auto-map card sheet should draw on single-file open");
+        let explorer = app
+            .column_explorer_drawn()
+            .expect("column explorer should draw below map sheet");
+        assert!(
+            mini.rect.bottom() + brightfield_workbench::chrome::region_gap()
+                <= explorer.rect.top() + 0.5,
+            "{mode:?}: map sheet ({:?}) must stand separated from Columns sheet ({:?})",
+            mini.rect,
+            explorer.rect
+        );
+        // Grid footer labels controls in plain language (Filter, Sort).
+        let named = app.named_controls();
+        assert!(
+            named.iter().any(|c| c.name == "Filter") && named.iter().any(|c| c.name == "Sort"),
+            "{mode:?}: grid footer must expose plain Filter and Sort controls"
+        );
+        assert!(
+            !named
+                .iter()
+                .any(|c| c.name == "where" || c.name == "order by"),
+            "{mode:?}: raw SQL footer keywords must not appear in named controls"
+        );
+        // Compact column headers draw bars and put valid share on hover.
+        let grid = app.chart_doc().grid_drawn().expect("grid drew");
+        assert!(!grid.band.is_empty());
+        for col in &grid.band {
+            assert!(
+                !col.bars.is_empty(),
+                "{mode:?}: {} should draw bars",
+                col.name
+            );
+            assert!(
+                col.missing_mark.is_none(),
+                "{mode:?}: 100% valid {} must not draw amber dot",
+                col.name
+            );
+            assert!(
+                col.hover_text.contains("valid"),
+                "{mode:?}: {} hover tooltip must carry valid share",
+                col.name
+            );
+        }
+        // Run log stays collapsed on initial open.
+        assert!(app.rail_is_collapsed(LEDGER_RAIL));
+        // Only one open place exists so open-places strip stays hidden when expanded.
+        app.open_queue().ask_verb("cycle-spine-width");
+        let _ = render_at(&mut app, egui::vec2(1440.0, 900.0));
+        assert!(
+            app.places_drawn().is_empty(),
+            "{mode:?}: open places must stay hidden when only one place is open"
+        );
+    }
+}
