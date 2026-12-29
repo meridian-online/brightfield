@@ -26,7 +26,7 @@ Only Brightfield's main app executable accesses macOS Keychain; `Contents/Helper
 
 ## Share confirmation
 
-Beside excluding `.env` files (`stays here: credentials`), `share_protocol::plan` collects declared secret variable names and `share_dialog.rs` lists each as `stays here: stored in your Keychain (only its name travels, in the Protocol file)` (`docs/share.md`).
+Beside excluding `.env` files (`Stays here: credentials`), `share_protocol::plan` collects declared secret variable names and `share_dialog.rs` lists each as `Stays here: stored in your Keychain (only its name travels, in the Protocol file)` (`docs/share.md`).
 
 ## On open
 

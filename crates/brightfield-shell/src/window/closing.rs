@@ -714,15 +714,38 @@ impl MeridianApp {
         if !self.has_unsaved_work() {
             return true;
         }
+        let has_tests_yaml = self.editor_unsaved_is_tests();
+        let has_versioned_work = self.charts.doc.has_unsaved_work()
+            || self.model_draft_unsaved()
+            || self.has_evictable_editor_work();
         match self.keep_unsaved() {
             Ok(()) => {
+                let (title, body) = if has_tests_yaml && !has_versioned_work {
+                    (
+                        "Unsaved edits to tests.yaml were not saved",
+                        "Save tests.yaml in the Editor before closing to keep changes to it; \
+                         Versions lists chart, panel and Protocol files.",
+                    )
+                } else if has_tests_yaml {
+                    (
+                        KEPT_WHILE_CLOSING_TITLE,
+                        "You can recover chart and Protocol edits later from Versions, where they \
+                         are listed as closed unsaved. Unsaved edits to tests.yaml are not shown \
+                         in Versions.",
+                    )
+                } else {
+                    (
+                        KEPT_WHILE_CLOSING_TITLE,
+                        "You can recover it later from Versions, where it is listed as closed unsaved.",
+                    )
+                };
                 self.notifications.raise(
                     Notification::new(
                         NotificationId::new(KEPT_WHILE_CLOSING_BANNER),
                         Severity::Info,
-                        KEPT_WHILE_CLOSING_TITLE,
+                        title,
                     )
-                    .body("You can recover it later from Versions, where it is listed as closed unsaved."),
+                    .body(body),
                 );
                 true
             }
@@ -1105,7 +1128,10 @@ impl MeridianApp {
     /// Why it could not be kept: a window with no Protocol to keep the
     /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
     pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
-        self.keep_unsaved_inner(true, true)
+        // Versions lists chart, panel, and manifest files rather than tests.yaml,
+        // so skip writing unreachable tests.yaml versions into the store.
+        let include_editor = !self.editor_unsaved_is_tests();
+        self.keep_unsaved_inner(true, include_editor)
     }
 
     /// Keep uncommitted chart and YAML-editor edits in Versions without
@@ -1439,18 +1465,20 @@ impl MeridianApp {
     }
 
     /// Run `swap` (a same-Protocol `adopt_boot` transition such as moving
-    /// between the Model view and a table's grid) while preserving an unsaved
-    /// `tests.yaml` buffer's file override so `EditorPane` does not overwrite it
-    /// with the incoming table's chart file.
-    pub(super) fn keeping_dirty_tests_override<T>(
+    /// between the Model view and a table's grid) while preserving cached test
+    /// results and any unsaved `tests.yaml` file override so neither disappears
+    /// across same-Protocol view switches.
+    pub(super) fn keeping_same_protocol_tests_state<T>(
         &mut self,
         swap: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        let saved_tests = std::mem::take(&mut self.protocol.doc.tests);
         let dirty_tests_override = self
             .editor_unsaved_is_tests()
             .then(|| self.charts.doc.editor_file_override().map(PathBuf::from))
             .flatten();
         let out = swap(self);
+        self.protocol.doc.tests = saved_tests;
         if let Some(path) = dirty_tests_override {
             if self.editor_unsaved_is_tests() {
                 self.charts.doc.set_editor_file_override(Some(path));

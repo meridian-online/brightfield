@@ -19,6 +19,7 @@ pub mod evtx_read;
 pub mod google_sheets_write;
 pub mod html_link_discover;
 pub mod http_fetch;
+pub mod image_embed;
 pub mod opendal_fetch;
 pub mod opendal_list;
 pub mod opendal_put;
@@ -330,6 +331,7 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ),
     ("reconcile", reconcile::slot),
     ("splink", splink::slot),
+    ("image_embed", image_embed::slot),
     ("describe_write", describe_write::slot),
     ("datapackage_describe", datapackage_describe::slot),
 ];
@@ -457,6 +459,18 @@ pub fn by_verb(verb: &str) -> Option<&'static OperatorUi> {
 pub fn by_op_name(op_name: &str) -> Option<&'static OperatorUi> {
     let bare = op_name.split('@').next().unwrap_or(op_name);
     built().into_iter().find(|ui| ui.op_name == bare)
+}
+
+/// Pinned local asset pack ids (`PackPolicy::Pinned`) that `op_ref` requires
+/// under top-level `packs:` in `arcform.yaml` before `arc operator record`
+/// accepts the step.
+#[must_use]
+pub fn pinned_packs(op_ref: &str) -> &'static [&'static str] {
+    let bare = op_ref.split('@').next().unwrap_or(op_ref);
+    match bare {
+        "image_embed" => &[image_embed::CLIP_PACK],
+        _ => &[],
+    }
 }
 
 /// An operator's title from the catalogue (`arc::words::of`), falling back to
@@ -621,6 +635,7 @@ mod tests {
                 "parse_international_address",
                 "reconcile",
                 "splink",
+                "image_embed",
                 "describe_write",
                 "datapackage_describe",
             ]

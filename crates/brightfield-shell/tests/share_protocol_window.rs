@@ -147,12 +147,59 @@ fn saving_a_copy_of_a_fresh_protocol_writes_an_archive_that_opens() {
         "expected travelling source in:\n{text}"
     );
     assert!(text.contains("Results"), "expected Results row in:\n{text}");
+    assert!(
+        text.contains(brightfield_shell::share_dialog::TRUST_STATE_EXPLANATION),
+        "expected plain Trust explanation in:\n{text}"
+    );
 
     let drawn = win
         .app
         .share_dialog_drawn()
         .expect("share dialog drew")
         .clone();
+    let [hdr_item, hdr_size, hdr_status] =
+        drawn.summary_header_rects.expect("summary headers drew");
+    assert_eq!(drawn.summary_rows.len(), 2, "data/measures.csv and Results");
+    assert!(
+        (hdr_item.left() - drawn.summary_rows[0].item_rect.left()).abs() < 1.0,
+        "Item header must align with item column: {hdr_item:?} vs {:?}",
+        drawn.summary_rows[0].item_rect
+    );
+    assert!(
+        (hdr_size.left() - drawn.summary_rows[0].size_rect.left()).abs() < 1.0
+            && (hdr_size.right() - drawn.summary_rows[0].size_rect.right()).abs() < 1.0,
+        "Size header must align with size column: {hdr_size:?} vs {:?}",
+        drawn.summary_rows[0].size_rect
+    );
+    assert!(
+        (hdr_status.left() - drawn.summary_rows[0].status_rect.left()).abs() < 1.0,
+        "Status header must align with status column: {hdr_status:?} vs {:?}",
+        drawn.summary_rows[0].status_rect
+    );
+    for row in &drawn.summary_rows {
+        assert!(
+            !row.item.contains('\u{00b7}')
+                && !row.size.contains('\u{00b7}')
+                && !row.status.contains('\u{00b7}'),
+            "separator dot leaked into summary row: {row:?}"
+        );
+        assert!(
+            row.size_rect.right() <= row.status_rect.left() + 0.5,
+            "size and status must occupy separate columns: {row:?}"
+        );
+    }
+    assert!(
+        (drawn.summary_rows[0].size_rect.left() - drawn.summary_rows[1].size_rect.left()).abs()
+            < 1.0,
+        "size column must align across rows: {:?}",
+        drawn.summary_rows
+    );
+    assert!(
+        (drawn.summary_rows[0].status_rect.left() - drawn.summary_rows[1].status_rect.left()).abs()
+            < 1.0,
+        "status column must align across rows: {:?}",
+        drawn.summary_rows
+    );
     assert_eq!(
         drawn.save_unavailable, None,
         "Save should be available on a fresh Protocol"

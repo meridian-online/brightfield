@@ -408,10 +408,12 @@ fn protocol_stat_changed(watched: &[(PathBuf, Option<SystemTime>, u64)]) -> bool
     })
 }
 
-/// Collect relative file paths referenced by `arcform.yaml` (steps, checks,
-/// measures, scripts, sources) and `tests.yaml` (`fixtures:`), plus files under
-/// `models/` and `fixtures/`, excluding `tests.yaml` itself so editing a single
-/// test only invalidates that test.
+/// Collect relative input file paths that affect `arc test`: `arcform.yaml`,
+/// step SQL/check/measure/script input files named under `steps:` (excluding
+/// `db:`, output keys such as `out:`/`dictionary:`/`schema:`/`lineage:`, and
+/// anything under `build/`), and `fixtures:` / `measure_history:` paths named
+/// in `tests.yaml`, plus files under `models/` and `fixtures/`. `tests.yaml`
+/// itself is excluded because each test carries its own per-entry fingerprint.
 fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
     let mut set = std::collections::BTreeSet::new();
     let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
@@ -419,7 +421,7 @@ fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
         set.insert(manifest_path.clone());
         if let Ok(text) = std::fs::read_to_string(&manifest_path) {
             if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
-                collect_yaml_local_files(dir, &val, &mut set);
+                collect_manifest_input_files(dir, &val, &mut set);
             }
         }
     }
@@ -428,8 +430,10 @@ fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
         if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
             if let Some(seq) = val.as_sequence() {
                 for entry in seq {
-                    if let Some(fixtures) = entry.get("fixtures") {
-                        collect_yaml_local_files(dir, fixtures, &mut set);
+                    for key in ["fixtures", "measure_history"] {
+                        if let Some(val) = entry.get(key) {
+                            collect_yaml_local_files(dir, val, &mut set);
+                        }
                     }
                 }
             }
@@ -440,6 +444,63 @@ fn collect_protocol_input_paths(dir: &Path) -> Vec<PathBuf> {
     }
     set.remove(&tests_path);
     set.into_iter().collect()
+}
+
+/// Whether `rel` names a generated build artefact or working database file that
+/// `arc test` leaves out of its temporary copy and that an ordinary Run writes.
+fn is_generated_or_db_path(rel: &str) -> bool {
+    let trimmed = rel.trim().trim_start_matches("./");
+    let first = trimmed.split(['/', '\\']).next().unwrap_or("");
+    if matches!(first, "build" | ".arc") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".duckdb") || lower.ends_with(".db") || lower.ends_with(".wal")
+}
+
+/// Walk `arcform.yaml`'s `steps:` tree (recursing into nested `steps:` blocks)
+/// and collect only local input files (`sql`, `check`, `measure`, `script`,
+/// `code`, `overrides`, `template`), leaving out `db:`, target `db:`, `build/`,
+/// and output keys written by operators (`out`, `dest`, `dictionary`, `schema`,
+/// `lineage`, etc.).
+fn collect_manifest_input_files(
+    dir: &Path,
+    value: &serde_yaml::Value,
+    out: &mut std::collections::BTreeSet<PathBuf>,
+) {
+    let Some(map) = value.as_mapping() else {
+        return;
+    };
+    let Some(steps) = map
+        .get(serde_yaml::Value::String("steps".to_string()))
+        .and_then(serde_yaml::Value::as_sequence)
+    else {
+        return;
+    };
+    for step in steps {
+        let Some(step_map) = step.as_mapping() else {
+            continue;
+        };
+        for key in ["sql", "check", "measure", "script", "code"] {
+            if let Some(v) = step_map.get(serde_yaml::Value::String(key.to_string())) {
+                collect_yaml_local_files(dir, v, out);
+            }
+        }
+        if let Some(with_map) = step_map
+            .get(serde_yaml::Value::String("with".to_string()))
+            .and_then(serde_yaml::Value::as_mapping)
+        {
+            for key in ["script", "overrides", "template"] {
+                if let Some(v) = with_map.get(serde_yaml::Value::String(key.to_string())) {
+                    collect_yaml_local_files(dir, v, out);
+                }
+            }
+        }
+        // Recurse into block / foreach nested `steps:`.
+        if step_map.contains_key(serde_yaml::Value::String("steps".to_string())) {
+            collect_manifest_input_files(dir, step, out);
+        }
+    }
 }
 
 fn collect_yaml_local_files(
@@ -454,6 +515,7 @@ fn collect_yaml_local_files(
                 && !trimmed.contains('\n')
                 && !trimmed.contains("://")
                 && trimmed.len() <= 260
+                && !is_generated_or_db_path(trimmed)
             {
                 let candidate = dir.join(trimmed);
                 if candidate.is_file() {
@@ -485,7 +547,13 @@ fn collect_dir_files(dir: &Path, depth: usize, out: &mut std::collections::BTree
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() {
-            out.insert(path);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            if !is_generated_or_db_path(&name) {
+                out.insert(path);
+            }
         } else if path.is_dir() {
             collect_dir_files(&path, depth - 1, out);
         }
@@ -1179,6 +1247,60 @@ mod tests {
         state.sync_dir(Some(tmp.path()));
         assert_eq!(state.counts(), (0, 0, 1));
         assert_eq!(state.rows()[0].outcome, TestOutcome::NotRun);
+    }
+
+    #[test]
+    fn writing_db_and_operator_outputs_does_not_invalidate_cached_test_results() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(tmp.path().join("models")).expect("models");
+        std::fs::create_dir_all(tmp.path().join("build")).expect("build");
+        std::fs::create_dir_all(tmp.path().join("exports")).expect("exports");
+        std::fs::write(tmp.path().join("build/x.duckdb"), b"initial-db").expect("db");
+        std::fs::write(tmp.path().join("exports/out.parquet"), b"initial-out").expect("out");
+        std::fs::write(
+            tmp.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: p\nengine: duckdb\ndb: build/x.duckdb\nsteps:\n  - name: s\n    sql: models/s.sql\n  - name: export\n    op: parquet_export@1\n    with:\n      input: s\n      out: exports/out.parquet\n",
+        )
+        .expect("manifest");
+        std::fs::write(tmp.path().join("models/s.sql"), "SELECT 1 AS n;\n").expect("sql");
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n",
+        )
+        .expect("tests");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(tmp.path()));
+        let tested_fingerprints = fingerprints_of(&state);
+        let tested_protocol_fingerprint = state.protocol_fingerprint;
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: None,
+            results: vec![TestCaseResult {
+                name: "a".to_string(),
+                risk: "risk a".to_string(),
+                outcome: TestOutcome::Passed,
+                seconds: Some(0.1),
+            }],
+            tested_fingerprints,
+            tested_protocol_fingerprint,
+            error: None,
+            log: String::new(),
+            succeeded: true,
+        });
+        assert_eq!(state.counts(), (1, 0, 0));
+
+        // Simulate an ordinary Run rewriting `db:` and an operator output file.
+        std::fs::write(tmp.path().join("build/x.duckdb"), b"updated-db-bytes").expect("rewrite db");
+        std::fs::write(tmp.path().join("exports/out.parquet"), b"updated-out-bytes")
+            .expect("rewrite out");
+        state.sync_dir(Some(tmp.path()));
+        assert_eq!(
+            state.counts(),
+            (1, 0, 0),
+            "rewriting db: or operator outputs must not invalidate cached test results"
+        );
+        assert_eq!(state.rows()[0].outcome, TestOutcome::Passed);
     }
 
     #[test]

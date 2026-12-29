@@ -39,12 +39,14 @@ pub mod append_rows;
 pub mod build_features;
 pub mod cast_column;
 pub mod classify_neighbours;
+pub mod classify_text;
 pub mod cluster_values;
 pub mod compare_tables;
 pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
+pub mod embed_text;
 pub mod encode_column;
 pub mod evaluate_model;
 pub mod expand_rows;
@@ -96,6 +98,7 @@ pub mod rollup_rows;
 pub mod sample_rows;
 pub mod scale_column;
 mod scan;
+pub mod search_text;
 pub mod set_column_metadata;
 pub mod set_operation;
 pub mod sort_rows;
@@ -103,6 +106,7 @@ pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
 pub mod tokenise_text;
+pub mod train_text_classifier;
 pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
@@ -666,10 +670,10 @@ pub const OPERATIONS: [(&str, Slot); 98] = [
     ("test-counts", unbuilt),
     ("simulate-rows", unbuilt),
     ("parse-address", parse_address::ui),
-    ("embed-text", unbuilt),
-    ("train-text-classifier", unbuilt),
-    ("classify-text", unbuilt),
-    ("search-text", unbuilt),
+    ("embed-text", embed_text::ui),
+    ("train-text-classifier", train_text_classifier::ui),
+    ("classify-text", classify_text::ui),
+    ("search-text", search_text::ui),
     ("write-file", write_file::ui),
     ("write-delimited", write_delimited::ui),
     ("write-json", write_json::ui),

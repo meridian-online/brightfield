@@ -29,7 +29,28 @@ pub const MANAGED_DATASETS_LABEL: &str = "Managed datasets \u{2197}";
 
 /// Detail copy shown beside each declared secret env var in the Share dialog.
 pub const KEYCHAIN_SECRET_DETAIL: &str =
-    "stays here: stored in your Keychain (only its name travels, in the Protocol file)";
+    "Stays here: stored in your Keychain (only its name travels, in the Protocol file)";
+
+/// Plain-language sentence explaining restricted mode and Trust in the Share dialog.
+pub const TRUST_STATE_EXPLANATION: &str = "Shared Protocols open in restricted mode so your \
+    recipient can inspect steps and charts safely, and nothing runs until they click Trust.";
+
+/// Geometry and text of one summary row in the Share dialog, for layout verification.
+#[derive(Debug, Clone)]
+pub struct ShareSummaryRowDrawn {
+    /// Item name (source path or URL, credential, or `"Results"`).
+    pub item: String,
+    /// Formatted file size, or empty when the item has no local size.
+    pub size: String,
+    /// Status text describing what travels or stays behind.
+    pub status: String,
+    /// Bounding rect of the item column cell.
+    pub item_rect: egui::Rect,
+    /// Bounding rect of the size column cell.
+    pub size_rect: egui::Rect,
+    /// Bounding rect of the status column cell.
+    pub status_rect: egui::Rect,
+}
 
 /// Live state held by the window while the Save a copy to share dialog is open.
 #[derive(Debug, Clone)]
@@ -48,6 +69,10 @@ pub struct ShareDialogState {
 /// for tests to locate buttons and read the Save button's unavailable reason.
 #[derive(Debug, Clone, Default)]
 pub struct ShareDialogDrawn {
+    /// Column header cell rects (`[Item, Size, Status]`) for the summary table.
+    pub summary_header_rects: Option<[egui::Rect; 3]>,
+    /// Summary rows drawn in the aligned Item / Size / Status table.
+    pub summary_rows: Vec<ShareSummaryRowDrawn>,
     /// Bounding rect of the primary Save button.
     pub save_rect: Option<egui::Rect>,
     /// Why Save is unavailable on this frame, if any.
@@ -138,6 +163,65 @@ fn blocker_body(plan: &SharePlan) -> String {
     }
 }
 
+/// One row in the Share dialog's aligned summary table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SummaryRow {
+    item: String,
+    size: String,
+    status: String,
+    warning: bool,
+}
+
+/// Build the summary rows for `plan` with separate Item, Size, and Status columns and no
+/// separator dots.
+fn build_summary_rows(plan: &SharePlan) -> Vec<SummaryRow> {
+    let mut rows = Vec::with_capacity(plan.sources.len() + plan.credentials.len() + 1);
+    for source in &plan.sources {
+        let size = source.bytes.map(human_bytes).unwrap_or_default();
+        let (status, warning) = match source.fate {
+            Fate::Reference => ("Travels as a reference".to_string(), false),
+            Fate::Travels => ("Travels in the folder".to_string(), false),
+            Fate::BringIn => ("Outside the folder; bring in to travel".to_string(), false),
+            Fate::TooLarge => ("Over 10 MB, cannot travel".to_string(), true),
+        };
+        rows.push(SummaryRow {
+            item: source.label.clone(),
+            size,
+            status,
+            warning,
+        });
+    }
+    for cred in &plan.credentials {
+        match cred {
+            Credential::Stays(path) => rows.push(SummaryRow {
+                item: path.clone(),
+                size: String::new(),
+                status: "Stays here: credentials".to_string(),
+                warning: false,
+            }),
+            Credential::Refused(path) => rows.push(SummaryRow {
+                item: path.clone(),
+                size: String::new(),
+                status: "Outside the folder, cannot travel".to_string(),
+                warning: true,
+            }),
+            Credential::KeychainDeclared { env_var } => rows.push(SummaryRow {
+                item: env_var.clone(),
+                size: String::new(),
+                status: KEYCHAIN_SECRET_DETAIL.to_string(),
+                warning: false,
+            }),
+        }
+    }
+    rows.push(SummaryRow {
+        item: "Results".to_string(),
+        size: human_bytes(plan.results_bytes),
+        status: "Last run's results travel".to_string(),
+        warning: false,
+    });
+    rows
+}
+
 /// Draw the body of the Save a copy to share modal card.
 #[must_use]
 pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> ShareDialogOutput {
@@ -147,82 +231,49 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
 
     let primary_ink = chrome::colour(sem.text.primary);
     let secondary_ink = chrome::colour(sem.text.secondary);
+    let muted_ink = chrome::colour(sem.text.muted);
     let warning_ink = chrome::colour(sem.role(Role::Warning).foreground.base);
+    let divider_ink = chrome::colour(sem.borders.divider_overlay);
 
-    // Sources, credentials and results list: everything that travels or stays behind.
-    if !state.plan.sources.is_empty() || !state.plan.credentials.is_empty() {
-        for source in &state.plan.sources {
-            let (detail, detail_ink) = match source.fate {
-                Fate::Reference => ("travels as a reference".to_string(), secondary_ink),
-                Fate::Travels => {
-                    let size = source.bytes.map(human_bytes);
-                    let line = size.map_or_else(
-                        || "travels in the folder".to_string(),
-                        |s| format!("{s} \u{00b7} travels in the folder"),
-                    );
-                    (line, secondary_ink)
-                }
-                Fate::BringIn => {
-                    let size = source.bytes.map(human_bytes);
-                    let line = size.map_or_else(
-                        || "outside the folder \u{00b7} bring in to travel".to_string(),
-                        |s| format!("{s} \u{00b7} outside the folder"),
-                    );
-                    (line, secondary_ink)
-                }
-                Fate::TooLarge => {
-                    let size = source.bytes.map(human_bytes);
-                    let line = size.map_or_else(
-                        || "over 10 MB \u{00b7} cannot travel".to_string(),
-                        |s| format!("{s} \u{00b7} over 10 MB, cannot travel"),
-                    );
-                    (line, warning_ink)
-                }
-            };
-            list_entry_row(ui, &source.label, &detail, primary_ink, detail_ink);
-        }
+    // Sources, credentials and results table: aligned Item, Size, and Status columns without
+    // separator dots.
+    let rows = build_summary_rows(&state.plan);
+    let cols = SummaryColumns::for_width(ui.available_width(), t.space[4]);
 
-        for cred in &state.plan.credentials {
-            match cred {
-                Credential::Stays(path) => {
-                    list_entry_row(
-                        ui,
-                        path,
-                        "stays here: credentials",
-                        primary_ink,
-                        secondary_ink,
-                    );
-                }
-                Credential::Refused(path) => {
-                    list_entry_row(
-                        ui,
-                        path,
-                        "outside the folder, cannot travel",
-                        primary_ink,
-                        warning_ink,
-                    );
-                }
-                Credential::KeychainDeclared { env_var } => {
-                    list_entry_row(
-                        ui,
-                        env_var,
-                        KEYCHAIN_SECRET_DETAIL,
-                        primary_ink,
-                        secondary_ink,
-                    );
-                }
-            }
-        }
+    output.drawn.summary_header_rects = Some(summary_header_row(ui, cols, muted_ink));
+    let (rule_rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    if ui.is_rect_visible(rule_rect) {
+        ui.painter()
+            .rect_filled(rule_rect, meridian_design::radius::NONE, divider_ink);
     }
+    ui.add_space(t.space[2]);
 
-    // Last run's results row.
-    let results_label = format!("Results \u{00b7} {}", human_bytes(state.plan.results_bytes));
-    list_entry_row(
-        ui,
-        &results_label,
-        "last run's results travel, so charts show before the recipient trusts the Protocol",
-        primary_ink,
-        secondary_ink,
+    egui::ScrollArea::vertical()
+        .id_salt("bf-share-dialog-summary")
+        .max_height(240.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for row in &rows {
+                let status_ink = if row.warning {
+                    warning_ink
+                } else {
+                    secondary_ink
+                };
+                let drawn = summary_entry_row(ui, row, cols, [primary_ink, muted_ink, status_ink]);
+                output.drawn.summary_rows.push(drawn);
+            }
+        });
+
+    // Explain restricted mode and Trust in one plain sentence.
+    ui.add_space(t.space[3]);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(TRUST_STATE_EXPLANATION)
+                .small()
+                .color(secondary_ink),
+        )
+        .wrap(),
     );
 
     // Blocker Warning Callout and Managed datasets link.
@@ -271,6 +322,17 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
                 anchor,
                 "Wait for the run to finish.",
                 None,
+            );
+        }
+        if running {
+            ui.add_space(t.space[1]);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Wait for the run to finish.")
+                        .small()
+                        .color(secondary_ink),
+                )
+                .wrap(),
             );
         }
         ui.add_space(t.space[1]);
@@ -334,22 +396,138 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
     output
 }
 
-/// One row in the dialog's travel list: label on the first line, fate/size/reason
-/// beside or beneath it in muted ink.
-fn list_entry_row(
+/// Shared column widths for the Share dialog's aligned summary table.
+#[derive(Debug, Clone, Copy)]
+struct SummaryColumns {
+    item_w: f32,
+    size_w: f32,
+    status_w: f32,
+    col_gap: f32,
+}
+
+impl SummaryColumns {
+    fn for_width(avail: f32, col_gap: f32) -> Self {
+        let size_w = 72.0_f32.min((avail * 0.2).max(56.0));
+        let rest = (avail - size_w - 2.0 * col_gap).max(160.0);
+        let item_w = (rest * 0.44).clamp(110.0, 220.0);
+        let status_w = (avail - item_w - size_w - 2.0 * col_gap).max(110.0);
+        Self {
+            item_w,
+            size_w,
+            status_w,
+            col_gap,
+        }
+    }
+}
+
+/// Column headers for the Share dialog summary table (`Item`, `Size`, `Status`), returning
+/// `[item_rect, size_rect, status_rect]` so tests can verify header-to-column alignment.
+fn summary_header_row(
     ui: &mut egui::Ui,
-    label: &str,
-    detail: &str,
-    primary_ink: egui::Color32,
-    detail_ink: egui::Color32,
-) {
+    cols: SummaryColumns,
+    muted_ink: egui::Color32,
+) -> [egui::Rect; 3] {
     let t = ui.tokens();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = t.control_gap;
-        ui.label(egui::RichText::new(label).color(primary_ink));
-        ui.label(egui::RichText::new(detail).small().color(detail_ink));
+    let header_text = |text: &str| {
+        egui::RichText::new(text)
+            .font(crate::protocol::caption_font())
+            .color(muted_ink)
+    };
+    let mut item_rect = egui::Rect::NOTHING;
+    let mut size_rect = egui::Rect::NOTHING;
+    let mut status_rect = egui::Rect::NOTHING;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let item_resp = ui.allocate_ui_with_layout(
+            egui::vec2(cols.item_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(cols.item_w);
+                ui.label(header_text("Item"));
+            },
+        );
+        item_rect = item_resp.response.rect;
+        ui.add_space(cols.col_gap);
+        let size_resp = ui.allocate_ui_with_layout(
+            egui::vec2(cols.size_w, 0.0),
+            egui::Layout::top_down(egui::Align::Max),
+            |ui| {
+                ui.set_width(cols.size_w);
+                ui.label(header_text("Size"));
+            },
+        );
+        size_rect = size_resp.response.rect;
+        ui.add_space(cols.col_gap);
+        let status_resp = ui.allocate_ui_with_layout(
+            egui::vec2(cols.status_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(cols.status_w);
+                ui.label(header_text("Status"));
+            },
+        );
+        status_rect = status_resp.response.rect;
     });
     ui.add_space(t.space[1]);
+    [item_rect, size_rect, status_rect]
+}
+
+/// One aligned row in the dialog's travel table: item, right-aligned size, and wrapped status.
+fn summary_entry_row(
+    ui: &mut egui::Ui,
+    row: &SummaryRow,
+    cols: SummaryColumns,
+    inks: [egui::Color32; 3],
+) -> ShareSummaryRowDrawn {
+    let t = ui.tokens();
+    let [primary_ink, size_ink, status_ink] = inks;
+    let mut item_rect = egui::Rect::NOTHING;
+    let mut size_rect = egui::Rect::NOTHING;
+    let mut status_rect = egui::Rect::NOTHING;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let item_resp = ui.allocate_ui_with_layout(
+            egui::vec2(cols.item_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(cols.item_w);
+                ui.add(egui::Label::new(egui::RichText::new(&row.item).color(primary_ink)).wrap());
+            },
+        );
+        item_rect = item_resp.response.rect;
+        ui.add_space(cols.col_gap);
+        let size_resp = ui.allocate_ui_with_layout(
+            egui::vec2(cols.size_w, 0.0),
+            egui::Layout::top_down(egui::Align::Max),
+            |ui| {
+                ui.set_width(cols.size_w);
+                ui.label(egui::RichText::new(&row.size).small().color(size_ink));
+            },
+        );
+        size_rect = size_resp.response.rect;
+        ui.add_space(cols.col_gap);
+        let status_resp = ui.allocate_ui_with_layout(
+            egui::vec2(cols.status_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(cols.status_w);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&row.status).small().color(status_ink))
+                        .wrap(),
+                );
+            },
+        );
+        status_rect = status_resp.response.rect;
+    });
+    ui.add_space(t.space[2]);
+    ShareSummaryRowDrawn {
+        item: row.item.clone(),
+        size: row.size.clone(),
+        status: row.status.clone(),
+        item_rect,
+        size_rect,
+        status_rect,
+    }
 }
 
 #[cfg(test)]
@@ -437,6 +615,129 @@ mod tests {
         assert_eq!(
             save_unavailable_reason(&blocked_plan, RunState::NeverRun, false).as_deref(),
             Some("huge.csv cannot travel.")
+        );
+    }
+
+    #[test]
+    fn summary_rows_align_size_and_status_without_separator_dots_and_explain_trust() {
+        let dir = make_temp_protocol(
+            "name: aligned\nengine: duckdb\ndotenv:\n  - .env\nsteps:\n  - name: s\n    sql: models/s.sql\n",
+            &[
+                ("data/a.csv", b"x\n1\n2\n3\n"),
+                (".env", b"API_KEY=demo\n"),
+                (
+                    "models/s.sql",
+                    b"CREATE TABLE s AS SELECT * FROM read_csv('data/a.csv');",
+                ),
+            ],
+        );
+        let share_plan = plan(dir.path()).expect("plan");
+        let state = ShareDialogState {
+            dir: dir.path().to_path_buf(),
+            plan: share_plan,
+            run_state: RunState::Fresh,
+            bring_in_error: None,
+        };
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 520.0),
+            )),
+            ..Default::default()
+        };
+        let mut drawn_out = ShareDialogOutput::default();
+        let full = ctx.run_ui(raw, |ui| {
+            crate::design::apply(ui.ctx(), crate::design::Mode::Light);
+            egui::CentralPanel::default().show(ui, |ui| {
+                drawn_out = show(ui, &state, false);
+            });
+        });
+
+        let [hdr_item, hdr_size, hdr_status] = drawn_out
+            .drawn
+            .summary_header_rects
+            .expect("summary headers drew");
+        let rows = &drawn_out.drawn.summary_rows;
+        assert_eq!(rows.len(), 3, "data/a.csv, .env, and Results");
+        assert!(
+            (hdr_item.left() - rows[0].item_rect.left()).abs() < 1.0,
+            "Item header left edge drifted: {} vs {}",
+            hdr_item.left(),
+            rows[0].item_rect.left()
+        );
+        assert!(
+            (hdr_size.left() - rows[0].size_rect.left()).abs() < 1.0
+                && (hdr_size.right() - rows[0].size_rect.right()).abs() < 1.0,
+            "Size header does not align with size column: {hdr_size:?} vs {:?}",
+            rows[0].size_rect
+        );
+        assert!(
+            (hdr_status.left() - rows[0].status_rect.left()).abs() < 1.0,
+            "Status header left edge drifted: {} vs {}",
+            hdr_status.left(),
+            rows[0].status_rect.left()
+        );
+        for row in rows {
+            assert!(
+                !row.item.contains('\u{00b7}')
+                    && !row.size.contains('\u{00b7}')
+                    && !row.status.contains('\u{00b7}'),
+                "separator dot leaked into summary row: {row:?}"
+            );
+            assert!(
+                row.item_rect.right() <= row.size_rect.left() + 0.5,
+                "item and size columns overlap: {row:?}"
+            );
+            assert!(
+                row.size_rect.right() <= row.status_rect.left() + 0.5,
+                "size and status columns overlap: {row:?}"
+            );
+        }
+        let first_size_left = rows[0].size_rect.left();
+        let first_status_left = rows[0].status_rect.left();
+        for row in &rows[1..] {
+            assert!(
+                (row.size_rect.left() - first_size_left).abs() < 1.0,
+                "size column left edge drifted: {} vs {}",
+                row.size_rect.left(),
+                first_size_left
+            );
+            assert!(
+                (row.status_rect.left() - first_status_left).abs() < 1.0,
+                "status column left edge drifted: {} vs {}",
+                row.status_rect.left(),
+                first_status_left
+            );
+        }
+        assert!(
+            !rows[0].size.is_empty() && !rows[2].size.is_empty(),
+            "local file and Results rows carry sizes"
+        );
+        assert!(
+            rows[1].size.is_empty(),
+            "credentials row leaves size column blank"
+        );
+
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                _ => {}
+            }
+        }
+        for clipped in &full.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains(TRUST_STATE_EXPLANATION),
+            "Trust explanation missing from Share dialog:\n{joined}"
+        );
+        assert!(
+            !joined.contains('\u{00b7}'),
+            "separator dot leaked into Share dialog text:\n{joined}"
         );
     }
 }

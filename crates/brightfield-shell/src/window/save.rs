@@ -757,14 +757,31 @@ impl MeridianApp {
                     // step records through `arc operation record`; a SQL statement records
                     // through `arc sql record`.
                     if let Some(op) = &step.operator {
-                        crate::operation::record_operator(
+                        let manifest_before_pins = ensure_operator_pack_pins(
+                            &runner,
+                            &dir,
+                            &op.op_ref,
+                            self.history.as_ref(),
+                        )?;
+                        if let Err(why) = crate::operation::record_operator(
                             &runner,
                             &dir,
                             &op.op_ref,
                             &step.name,
                             &op.with,
                             op.description.as_deref(),
-                        )?;
+                        ) {
+                            if let Some(before) = manifest_before_pins {
+                                let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
+                                if let Err(restore_err) = std::fs::write(&manifest_path, before) {
+                                    return Err(format!(
+                                        "{why} (also could not restore {} after pinning packs: {restore_err})",
+                                        manifest_path.display()
+                                    ));
+                                }
+                            }
+                            return Err(why);
+                        }
                         self.apply_operator_secret_picks(&dir, &op.secret_picks);
                     } else if let Some(command) = &step.command {
                         self.record_command(&dir, command)?;
@@ -1479,4 +1496,67 @@ impl MeridianApp {
             }
         }
     }
+}
+
+/// Pin any `PackPolicy::Pinned` packs required by `op_ref` under top-level
+/// `packs:` in `dir/arcform.yaml` when not already pinned, reading the latest
+/// revision and digest from the pinned `arc` binary (`arc assets inspect`).
+///
+/// Checkpoints the pre-pin manifest in `history` (when provided) before
+/// writing the pin without adding a separate Save entry, so a successful
+/// `record_operator` keeps the pre-pin manifest reachable via Step back while
+/// a refused `record_operator` that restores `arcform.yaml` leaves no phantom
+/// pinned version in history.
+///
+/// Returns the original `arcform.yaml` bytes when it wrote one or more pins so
+/// the caller can restore the manifest verbatim if `record_operator` refuses
+/// the step; returns `Ok(None)` when no new pins were needed.
+fn ensure_operator_pack_pins(
+    runner: &crate::run::Runner,
+    dir: &std::path::Path,
+    op_ref: &str,
+    history: Option<&brightfield_protocol::HistoryStore>,
+) -> Result<Option<String>, String> {
+    let required = crate::operator_ui::pinned_packs(op_ref);
+    if required.is_empty() {
+        return Ok(None);
+    }
+    let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
+    let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    let missing: Vec<&str> = required
+        .iter()
+        .copied()
+        .filter(|pack_id| !manifest.packs.contains_key(*pack_id))
+        .collect();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let before = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("could not read {}: {e}", manifest_path.display()))?;
+    let mut edits = Vec::with_capacity(missing.len());
+    for pack_id in missing {
+        let report = crate::assets::inspect_pack(runner, pack_id)?;
+        let rev = report
+            .latest_rev
+            .as_deref()
+            .and_then(|latest| report.available_revisions.iter().find(|r| r.rev == latest))
+            .or_else(|| report.available_revisions.first())
+            .ok_or_else(|| format!("pack `{pack_id}` has no revision in arc's catalogue"))?;
+        edits.push(arc::spec::SpecEdit::SetPackPin {
+            pack_id: pack_id.to_string(),
+            rev: rev.rev.clone(),
+            sha256: rev.pack_sha256.clone(),
+        });
+    }
+    let _hold = crate::run::hold_for(dir);
+    if let Some(store) = history {
+        let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(store, dir);
+        let local = store.open().map_err(|e| e.to_string())?;
+        local
+            .record_checkpoint(dir, &before)
+            .map_err(|e| e.to_string())?;
+        snap.finish();
+    }
+    arc::spec::edit_spec(dir, &edits).map_err(|e| e.to_string())?;
+    Ok(Some(before))
 }

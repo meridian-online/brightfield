@@ -320,7 +320,7 @@ fn the_foot_shows_the_keys_for_the_focused_pane() {
         "l Enter open or add",
         "a add",
         "Space mark",
-        "/ find",
+        "/ filter files",
         "s newest first",
     ] {
         assert!(list.contains(&key.to_string()), "the list's foot: {list:?}");
@@ -461,6 +461,118 @@ fn a_folder_preview_draws_dovetails_joins() {
     assert_eq!(
         v.sheet.drawn().preview,
         Shown::Files(vec!["customers.csv".into(), "orders.csv".into()])
+    );
+}
+
+#[test]
+fn columns_show_headers_sort_control_filter_files_and_no_nested_borders() {
+    use brightfield_shell::sources_browser::Order;
+
+    let mut v = View::over(
+        &data().join("quakes.csv"),
+        previews(instant(Vec::new())),
+        Mode::Light,
+    );
+    let (_, out) = v.output(Vec::new(), 1.0);
+    let headers: Vec<&'static str> = v
+        .sheet
+        .drawn()
+        .column_headers
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        headers,
+        ["Places", "Files", "Preview"],
+        "all three columns carry explicit headers"
+    );
+    let first_y = v.sheet.drawn().column_headers[0].1.center().y;
+    for (name, rect) in &v.sheet.drawn().column_headers {
+        assert!(
+            (rect.center().y - first_y).abs() < 2.0,
+            "column header {name} is misaligned vertically: {rect:?} vs y={first_y}"
+        );
+    }
+
+    // No nested bordered column boxes inside the outer modal card.
+    let sheet_rect = v.sheet.drawn().sheet.expect("sheet drew");
+    let shapes = flat(out.shapes);
+    let nested_column_boxes: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r)
+                if r.stroke.width > 0.0
+                    && r.stroke.color.a() > 0
+                    && r.rect.height() > 200.0
+                    && r.rect.width() < sheet_rect.width() - 40.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        nested_column_boxes.is_empty(),
+        "nested column border boxes remain inside Add sources: {nested_column_boxes:?}"
+    );
+
+    // Clicking the Files header sort button toggles Name <-> Newest.
+    assert_eq!(v.sheet.browser.order(), Order::Name);
+    let sort_rect = v
+        .sheet
+        .drawn()
+        .sort_rect
+        .expect("Files header drew no sort button");
+    v.click(sort_rect.center());
+    assert_eq!(v.sheet.browser.order(), Order::Newest);
+    let sort_rect = v
+        .sheet
+        .drawn()
+        .sort_rect
+        .expect("Files header drew no sort button after toggle");
+    v.click(sort_rect.center());
+    assert_eq!(v.sheet.browser.order(), Order::Name);
+
+    // Clicking the header Filter files button opens the filter bar with plain-language copy
+    // (no "glob" jargon), and Clear closes it.
+    let filter_rect = v
+        .sheet
+        .drawn()
+        .filter_rect
+        .expect("header drew no Filter files button");
+    v.click(filter_rect.center());
+    assert!(
+        v.sheet.browser.glob().is_some(),
+        "clicking Filter files opens the filter bar"
+    );
+    let (_, filtered_out) = v.output(Vec::new(), 1.0);
+    let texts: Vec<String> = flat(filtered_out.shapes)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.job.text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "Filter files"),
+        "expected Filter files label in {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.to_ascii_lowercase().contains("glob")),
+        "shell jargon 'glob' leaked into Add sources UI: {texts:?}"
+    );
+    let clear_rect = v
+        .sheet
+        .drawn()
+        .filter_clear_rect
+        .expect("filter bar drew no Clear button");
+    v.click(clear_rect.center());
+    assert_eq!(
+        v.sheet.browser.glob(),
+        None,
+        "Clear closes the Filter files bar"
     );
 }
 

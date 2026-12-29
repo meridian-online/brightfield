@@ -692,6 +692,11 @@ fn dirty_tests_yaml_survives_model_to_grid_table_switches() {
         .open_model_in_grid(&ctx, &Selection::Dataset("customers".to_string())));
     win.settle();
 
+    // Run tests first and verify passed results also survive model-to-grid swaps.
+    assert!(win.app.run_protocol_tests(None, &ctx));
+    win.wait_for_tests();
+    assert_eq!(win.app.protocol_tests().counts(), (1, 0, 0));
+
     open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
     let edit_btn = win
         .text_pos("Edit tests.yaml")
@@ -707,10 +712,20 @@ fn dirty_tests_yaml_survives_model_to_grid_table_switches() {
 
     assert!(win.app.back_to_model());
     win.settle();
+    assert_eq!(
+        win.app.protocol_tests().counts(),
+        (1, 0, 0),
+        "cached test results must survive back_to_model"
+    );
     assert!(win
         .app
         .open_model_in_grid(&ctx, &Selection::Dataset("orders".to_string())));
     win.settle();
+    assert_eq!(
+        win.app.protocol_tests().counts(),
+        (1, 0, 0),
+        "cached test results must survive open_model_in_grid"
+    );
 
     open_console_tab(&mut win, ConsoleTab::Editor, |w| &w.app, |w, e| w.run(e));
     assert_eq!(
