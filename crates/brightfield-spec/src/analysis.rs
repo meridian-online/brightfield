@@ -3552,25 +3552,39 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     };
     enum GroupKey<'a> {
         Column(&'a str),
-        Computed(&'a crate::transform::ComputedChannel),
+        Struct(Vec<String>),
     }
     let group_key = match mark.options.get(group) {
         Some(ValueOrParamRef::Value(SpecValue::String(col))) => GroupKey::Column(col.as_str()),
-        Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
-            if computed.as_bin().is_none() && !computed.expr.aggregates() =>
-        {
-            GroupKey::Computed(computed)
+        Some(ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+            let Some((path, _)) = computed.as_struct_field() else {
+                return false;
+            };
+            GroupKey::Struct(path)
         }
         _ => return false,
+    };
+    let struct_path_of_map = |map: &IndexMap<String, SpecValue>| -> Option<Vec<String>> {
+        let mut sql_text = None;
+        for (k, v) in map {
+            match (k.as_str(), v) {
+                ("sql", SpecValue::String(s)) => sql_text = Some(s.as_str()),
+                ("label", SpecValue::String(_)) => {}
+                _ => return None,
+            }
+        }
+        crate::transform::parse_struct_sql_path(sql_text?)
     };
     let facets = crate::layout::named_mark_facets(mark);
     let matches_group_value = |val: &SpecValue| match (&group_key, val) {
         (GroupKey::Column(g), SpecValue::String(col)) => {
             col == g || facets.columns().contains(&col.as_str())
         }
-        (GroupKey::Computed(g), SpecValue::Transform(other)) => other.expr == g.expr,
-        (GroupKey::Computed(g), SpecValue::Object(map)) => {
-            SpecValue::Object(map.clone()) == g.written
+        (GroupKey::Struct(g), SpecValue::Transform(other)) => {
+            other.as_struct_field().is_some_and(|(path, _)| path == *g)
+        }
+        (GroupKey::Struct(g), SpecValue::Object(map)) => {
+            struct_path_of_map(map).is_some_and(|path| path == *g)
         }
         (_, SpecValue::String(col)) => facets.columns().contains(&col.as_str()),
         _ => false,

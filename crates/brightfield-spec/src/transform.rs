@@ -1858,5 +1858,36 @@ mod tests {
         )
         .expect("reparses");
         assert_eq!(parsed.spec, again.spec);
+
+        // `mark_could_summarise` stays in parity with `banded_aggregate`:
+        // windowed or arbitrary SQL group expressions are refused; matching
+        // struct paths compare parsed segments regardless of `label:`.
+        let parse_mark = |src: &str| {
+            let parsed = parse_spec(src, Format::Yaml).expect("parses");
+            let Some(Component::Mark(mark)) = parsed.spec.root else {
+                panic!("mark");
+            };
+            mark
+        };
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: { lag: a, orderby: b }\ny: margin\n"),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark("mark: barY\nx: { sql: 'upper(name)' }\ny: margin\n"),
+            "y"
+        ));
+        assert!(crate::analysis::mark_could_summarise(
+            &parse_mark(
+                "mark: barY\nx: { sql: '\"category\".\"name\"', label: category.name }\nfill: { sql: '\"category\".\"name\"' }\ny: margin\n"
+            ),
+            "y"
+        ));
+        assert!(!crate::analysis::mark_could_summarise(
+            &parse_mark(
+                "mark: barY\nx: { sql: '\"category\".\"name\"', label: category.name }\ny: { avg: { sql: '\"category\".\"name\"' } }\n"
+            ),
+            "y"
+        ));
     }
 }
