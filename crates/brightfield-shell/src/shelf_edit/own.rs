@@ -89,7 +89,7 @@ pub(super) fn starting_label(mark: &Mark, table: &[ColumnProfile]) -> Option<Spe
             matches!(value, SpecValue::Aggregate { .. })
                 || matches!(
                     value,
-                    SpecValue::Transform(c) if c.as_aggregate_struct_field().is_some()
+                    SpecValue::Transform(c) if c.as_simple_aggregate().is_some()
                 )
         })
     {
@@ -124,7 +124,7 @@ fn label_of(mark: &Mark, column: &str, table: &[ColumnProfile]) -> Result<SpecVa
     }
     let held = match value_of(mark, LABEL_KEY) {
         Some(SpecValue::Aggregate { func, .. }) => Some(*func),
-        Some(SpecValue::Transform(c)) => c.as_aggregate_struct_field().map(|(func, _, _)| func),
+        Some(SpecValue::Transform(c)) => c.as_simple_aggregate().map(|(func, _)| func),
         _ => None,
     };
     Ok(aggregate_value_for(
@@ -254,6 +254,10 @@ pub fn put_size_layer(
                 matches!(
                     value_of(mark, axis),
                     Some(SpecValue::Aggregate { column: None, .. })
+                ) || matches!(
+                    value_of(mark, axis),
+                    Some(SpecValue::Transform(c))
+                        if matches!(c.as_simple_aggregate(), Some((_, None)))
                 )
             });
             return Err(ShelfRefusal::SizeSplitsSummary { counts_rows });
@@ -402,7 +406,7 @@ fn label_after(
         ValueOrParamRef::Value(SpecValue::String(column)) => prints(column, table),
         ValueOrParamRef::Value(SpecValue::Aggregate { .. }) => true,
         ValueOrParamRef::Value(SpecValue::Transform(c)) => {
-            c.as_aggregate_struct_field().is_some()
+            c.as_simple_aggregate().is_some()
                 || c.as_struct_field()
                     .is_some_and(|(_, label)| prints(&label, table))
         }
@@ -423,7 +427,7 @@ fn label_after(
     match (held, figure) {
         (ValueOrParamRef::Value(SpecValue::Aggregate { .. }), Some(_)) => Some(held.clone()),
         (ValueOrParamRef::Value(SpecValue::Transform(c)), Some(_))
-            if c.as_aggregate_struct_field().is_some() =>
+            if c.as_simple_aggregate().is_some() =>
         {
             Some(held.clone())
         }
@@ -432,10 +436,12 @@ fn label_after(
             None => start(),
         },
         (ValueOrParamRef::Value(SpecValue::Transform(c)), None)
-            if c.as_aggregate_struct_field().is_some() =>
+            if c.as_simple_aggregate().is_some() =>
         {
-            let (_, _, label) = c.as_aggregate_struct_field()?;
-            Some(ValueOrParamRef::Value(channel_value_for(&label, table)))
+            match c.as_simple_aggregate()? {
+                (_, Some(label)) => Some(ValueOrParamRef::Value(channel_value_for(&label, table))),
+                (_, None) => start(),
+            }
         }
         (ValueOrParamRef::Value(SpecValue::String(column)), Some((func, group))) => {
             if group.as_deref() == Some(column.as_str()) {

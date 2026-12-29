@@ -766,4 +766,76 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         Some(brightfield_shell::column_record::Negatives::Parentheses)
     );
     assert_eq!(rec.prefer.number_format.as_deref(), Some("$,.2f"));
+
+    // 4. `text` mark summarising a struct field on `y` with a summarised
+    //    top-level label (`text: { avg: unit_price }`): clearing `y`'s summary
+    //    unwraps `text` to `unit_price`, and changing `x` preserves `text`.
+    let text_yaml = format!(
+        "data:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: text\n    data: {{ from: products }}\n    x: sku\n    y: {{ avg: {{ sql: '\"category\".\"margin\"', label: 'category.margin' }} }}\n    text: {{ avg: unit_price }}\n"
+    );
+    let mut cleared = parse_spec(&text_yaml, Format::Yaml)
+        .expect("parse text")
+        .spec;
+    shelf_edit::put_summary(
+        &mut cleared,
+        &plot_path,
+        0,
+        PlotAxis::Y,
+        None,
+        &shelf_edit::RuleWritten::default(),
+        &expanded,
+    )
+    .expect("clear y summary on text mark");
+    let cleared_plot = brightfield_spec::edit::plot_at_path(&cleared, "root").expect("plot");
+    let cleared_mark = cleared_plot
+        .items
+        .iter()
+        .find_map(|c| match c {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .expect("text mark");
+    assert_eq!(
+        cleared_mark.options.get("text"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("unit_price".to_string())
+        )),
+        "clearing y summary must unwrap unlifted aggregate label to plain column"
+    );
+
+    let mut regrouped = parse_spec(&text_yaml, Format::Yaml)
+        .expect("parse text")
+        .spec;
+    shelf_edit::put_column(
+        &mut regrouped,
+        &plot_path,
+        PlotAxis::X,
+        "category.name",
+        &expanded,
+    )
+    .expect("put category.name on x of text mark");
+    let regrouped_plot = brightfield_spec::edit::plot_at_path(&regrouped, "root").expect("plot");
+    let regrouped_mark = regrouped_plot
+        .items
+        .iter()
+        .find_map(|c| match c {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .expect("text mark");
+    let text_agg = match regrouped_mark.options.get("text") {
+        Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Aggregate {
+            func,
+            column,
+        })) => Some((*func, column.clone())),
+        Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(c))) => {
+            c.as_simple_aggregate()
+        }
+        _ => None,
+    };
+    assert_eq!(
+        text_agg,
+        Some((AggregateFunc::Avg, Some("unit_price".to_string()))),
+        "changing x on a summarised text mark must preserve the summarised unit_price label"
+    );
 }
