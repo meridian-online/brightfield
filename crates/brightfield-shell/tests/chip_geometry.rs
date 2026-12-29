@@ -50,6 +50,7 @@ use brightfield_shell::gallery::{catalog, region_catalog, region_row, solo, Comp
 use brightfield_workbench::subject::RunState;
 use egui_kittest::Harness;
 use meridian_design::control::{HEIGHT_XS, ICON_XS, KEYCAP_HEIGHT, KEYCAP_HEIGHT_IN_CONTROL};
+use meridian_design::elevation::SURFACE_RING;
 use meridian_design::spacing::{CHIP_PADDING_X, ICON_LABEL_GAP, SPACE_1, SPACE_2, SPACE_3};
 
 /// The hairline every box in the design system is stroked with. Spelled out
@@ -87,9 +88,9 @@ fn near(a: f32, b: f32) -> bool {
 /// tells the two primitives apart is their recipe.
 ///
 /// The status pill lays its capsule down as two rects over one rectangle: an
-/// opaque fill with no stroke, then a hairline stroke over a transparent fill.
-/// The hairline is part of the recipe: a fill ringed at the focus ring's width
-/// is a focused control, and holds no label.
+/// opaque fill with no stroke, then a `SURFACE_RING` (`0.5 px`) stroke over a
+/// transparent fill. The stroke width is part of the recipe: a fill ringed at
+/// the focus ring's width is a focused control, and holds no label.
 ///
 /// The keycap is one box: a sunken fill ringed by a hairline laid inside its
 /// edge, and then the same box filled again in the foot ink, clipped to a
@@ -164,14 +165,15 @@ fn recognise(rects: &[Boxed]) -> Vec<(egui::Rect, Primitive)> {
     let mut chips = Vec::new();
     for fill in rects.iter().filter(|b| b.filled && b.stroke_width == 0.0) {
         let r = fill.rect;
-        let ringed = |filled: bool| {
-            rects.iter().any(|b| {
-                b.filled == filled && near(b.stroke_width, HAIRLINE) && same_rect(b.rect, r)
-            })
-        };
-        if ringed(false) {
+        let pill_ring = rects
+            .iter()
+            .any(|b| !b.filled && near(b.stroke_width, SURFACE_RING) && same_rect(b.rect, r));
+        let keycap_ring = rects
+            .iter()
+            .any(|b| b.filled && near(b.stroke_width, HAIRLINE) && same_rect(b.rect, r));
+        if pill_ring {
             chips.push((r, Primitive::Pill));
-        } else if ringed(true) {
+        } else if keycap_ring {
             chips.push((r, Primitive::Keycap));
         }
     }
@@ -392,7 +394,7 @@ const CHIP_CENSUS: [(&str, usize, usize); 10] = [
     ("key-tip", 0, 1),
     ("menu-item", 0, 4),
     ("modal-chrome", 0, 1),
-    ("picker", 0, 4),
+    ("picker", 0, 3),
     ("reason-popover", 0, 1),
     ("ribbon-row", 0, 1),
     ("status-pill", 3, 0),
