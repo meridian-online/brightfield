@@ -1263,9 +1263,13 @@ enum SortStorageFamily {
 
 /// Render a simple trailing `ASC`/`DESC` sort direction in plain words beside
 /// a resting column mark chip (`newest first`, `high to low`, `A to Z`) based
-/// on the column's DuckDB storage type, leaving booleans, nested/binary types,
-/// and compound expressions as written.
-fn plain_sort_direction(tail: &str, storage: Option<&str>) -> Option<&'static str> {
+/// on the column's DuckDB storage type, leaving prefixed expressions (such as
+/// `-price DESC`), booleans, nested/binary types, and compound expressions as
+/// written.
+fn plain_sort_direction(prefix: &str, tail: &str, storage: Option<&str>) -> Option<&'static str> {
+    if !prefix.trim().is_empty() {
+        return None;
+    }
     let family = storage.and_then(sort_storage_family)?;
     let trimmed = tail.trim();
     if trimmed.eq_ignore_ascii_case("desc") {
@@ -1778,7 +1782,11 @@ pub fn foot_band(
                                     let storage = band_facts
                                         .get(&idle_col_tokens[0].1.column)
                                         .map(|f| f.storage.as_str());
-                                    plain_sort_direction(tail, storage)
+                                    plain_sort_direction(
+                                        &idle_text[..idle_col_tokens[0].0.start],
+                                        tail,
+                                        storage,
+                                    )
                                 } else {
                                     None
                                 };
@@ -2485,37 +2493,41 @@ mod tests {
         // Numeric latitude (Place colour kind, DOUBLE storage) sorts high to low,
         // never Z to A.
         assert_eq!(
-            plain_sort_direction(" DESC", Some("DOUBLE")),
+            plain_sort_direction("", " DESC", Some("DOUBLE")),
             Some(" high to low")
         );
         assert_eq!(
-            plain_sort_direction(" ASC", Some("DECIMAL(18, 2)")),
+            plain_sort_direction("  ", " ASC", Some("DECIMAL(18, 2)")),
             Some(" low to high")
         );
         assert_eq!(
-            plain_sort_direction(" DESC", Some("TIMESTAMP WITH TIME ZONE")),
+            plain_sort_direction("", " DESC", Some("TIMESTAMP WITH TIME ZONE")),
             Some(" newest first")
         );
         assert_eq!(
-            plain_sort_direction(" ASC", Some("DATE")),
+            plain_sort_direction("", " ASC", Some("DATE")),
             Some(" oldest first")
         );
         assert_eq!(
-            plain_sort_direction(" DESC", Some("VARCHAR")),
+            plain_sort_direction("", " DESC", Some("VARCHAR")),
             Some(" Z to A")
         );
         assert_eq!(
-            plain_sort_direction(" ASC", Some("VARCHAR")),
+            plain_sort_direction("", " ASC", Some("VARCHAR")),
             Some(" A to Z")
         );
+        // Prefixed expressions (such as `-price DESC`) stay verbatim so the
+        // displayed words do not contradict the actual sort order.
+        assert_eq!(plain_sort_direction("-", " DESC", Some("DOUBLE")), None);
+        assert_eq!(plain_sort_direction("ABS(", ") DESC", Some("DOUBLE")), None);
         // Booleans and unknown/binary storage leave SQL direction as written.
-        assert_eq!(plain_sort_direction(" DESC", Some("BOOLEAN")), None);
-        assert_eq!(plain_sort_direction(" ASC", Some("BOOLEAN")), None);
-        assert_eq!(plain_sort_direction(" DESC", Some("BLOB")), None);
-        assert_eq!(plain_sort_direction(" DESC", None), None);
+        assert_eq!(plain_sort_direction("", " DESC", Some("BOOLEAN")), None);
+        assert_eq!(plain_sort_direction("", " ASC", Some("BOOLEAN")), None);
+        assert_eq!(plain_sort_direction("", " DESC", Some("BLOB")), None);
+        assert_eq!(plain_sort_direction("", " DESC", None), None);
         // Compound expressions are untouched.
         assert_eq!(
-            plain_sort_direction(" DESC, mag ASC", Some("TIMESTAMP")),
+            plain_sort_direction("", " DESC, mag ASC", Some("TIMESTAMP")),
             None
         );
     }
@@ -2539,5 +2551,62 @@ mod tests {
         // "time DESC", never at a mis-scaled character offset inside "DESC".
         assert_eq!(caret_from_idle_click(55.0, &segments, total), total);
         assert_eq!(caret_from_idle_click(115.0, &segments, total), total);
+    }
+
+    #[test]
+    fn negated_sort_expression_keeps_sql_direction_verbatim() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        let band_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
+        let mut doc = ChartDoc::empty();
+        doc.apply_grid_view(RowsView {
+            condition: None,
+            order: Some("-price DESC".to_owned()),
+        });
+        let mut state = FootState::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(band_rect),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+                _ => {}
+            }
+        }
+        for c in &out.shapes {
+            collect(&c.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("DESC")),
+            "negated sort expression must keep SQL direction verbatim: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("high to low")),
+            "negated sort expression must not substitute plain high to low: {texts:?}"
+        );
     }
 }

@@ -1478,32 +1478,15 @@ fn screen_title_font(ui: &egui::Ui) -> egui::FontId {
 /// stays readable without dropping crumbs or truncating its ending.
 fn fitted_title_font(ui: &egui::Ui, subject: &Subject, room: f32) -> egui::FontId {
     let large = screen_title_font(ui);
-    let width = |text: &str, font: egui::FontId| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
-    let needed = if subject.breadcrumb.is_empty() {
-        width(&subject.title, large.clone())
-    } else {
-        let last = subject.breadcrumb.len() - 1;
-        let sep = width("\u{203a}", ui_font()) + 2.0 * spacing::ICON_LABEL_GAP;
-        subject
-            .breadcrumb
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let font = if i == last && c.link.is_none() {
-                    large.clone()
-                } else {
-                    ui_font()
-                };
-                width(&c.label, font)
-            })
-            .sum::<f32>()
-            + sep * subject.breadcrumb.len().saturating_sub(1) as f32
-    };
+    let label = subject
+        .breadcrumb
+        .last()
+        .map_or(subject.title.as_str(), |c| c.label.as_str());
+    let needed = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), large.clone(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x;
     if needed <= room {
         large
     } else {
@@ -1695,7 +1678,7 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
                 .layout_no_wrap(note.clone(), ui_font(), colour(sem.text.secondary));
         let size = galley.size();
         let start = x + spacing::SPACE_4;
-        if start + size.x <= note_limit {
+        if start + size.x <= note_limit - state_reserved {
             let at = egui::pos2(start, rect.center().y - size.y / 2.0);
             ui.painter().galley(at, galley, colour(sem.text.secondary));
             drawn.size_note = Some(egui::Rect::from_min_size(at, size));
