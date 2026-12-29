@@ -855,7 +855,14 @@ pub fn body_with_databases(
             ui.separator();
             ui.add_space(t.section_gap);
 
-            draw_saved_credentials_section(ui, sheet, vault, databases, &mut action);
+            draw_saved_credentials_section(
+                ui,
+                sheet,
+                vault,
+                databases,
+                databases_load_error,
+                &mut action,
+            );
             ui.add_space(t.space[2]);
             ui.label(
                 egui::RichText::new(
@@ -1143,6 +1150,7 @@ fn draw_saved_credentials_section(
     sheet: &mut CredentialsSheet,
     vault: &CredentialsVault,
     databases: &crate::databases::SavedDatabases,
+    databases_load_error: Option<&str>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
@@ -1254,6 +1262,7 @@ fn draw_saved_credentials_section(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = t.control_gap;
                     let degraded = sheet.load_error.is_some();
+                    let db_degraded = databases_load_error.is_some();
                     let owned_by_db = databases.owns_credential(&entry.id);
                     let mut delete_btn = Button::new("Delete").weight(Weight::Quiet).dense();
                     let mut rename_btn = Button::new("Rename").weight(Weight::Quiet).dense();
@@ -1262,12 +1271,17 @@ fn draw_saved_credentials_section(
                         delete_btn = delete_btn.unavailable(DEGRADED_VAULT_REASON);
                         rename_btn = rename_btn.unavailable(DEGRADED_VAULT_REASON);
                         edit_btn = edit_btn.unavailable(DEGRADED_VAULT_REASON);
+                    } else if db_degraded {
+                        delete_btn = delete_btn.unavailable(
+                            "Saved databases could not be loaded, so database-owned credentials \
+                             cannot be identified safely.",
+                        );
                     } else if owned_by_db {
                         delete_btn = delete_btn.unavailable(
                             "Delete or edit this credential under Saved databases above.",
                         );
                     }
-                    if button(ui, delete_btn).clicked && !degraded && !owned_by_db {
+                    if button(ui, delete_btn).clicked && !degraded && !db_degraded && !owned_by_db {
                         *action = Some(CredentialsAction::RequestDelete {
                             entry_id: entry.id.clone(),
                         });

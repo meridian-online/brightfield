@@ -544,7 +544,14 @@ impl MeridianApp {
                 }
             }
             CredentialsAction::RequestDelete { entry_id } => {
-                if self.saved_databases.owns_credential(&entry_id) {
+                if self.saved_databases_load_error.is_some() {
+                    self.set_credentials_error(
+                        "Saved databases could not be loaded, so database-owned credentials \
+                         cannot be identified safely. Fix or remove databases.json before \
+                         deleting saved credentials."
+                            .to_string(),
+                    );
+                } else if self.saved_databases.owns_credential(&entry_id) {
                     self.set_credentials_error(
                         "This credential belongs to a saved database. Delete or edit the database \
                          under Saved databases instead."
@@ -576,7 +583,14 @@ impl MeridianApp {
                 }
             }
             CredentialsAction::ConfirmDelete { entry_id } => {
-                if self.saved_databases.owns_credential(&entry_id) {
+                if self.saved_databases_load_error.is_some() {
+                    self.set_credentials_error(
+                        "Saved databases could not be loaded, so database-owned credentials \
+                         cannot be identified safely. Fix or remove databases.json before \
+                         deleting saved credentials."
+                            .to_string(),
+                    );
+                } else if self.saved_databases.owns_credential(&entry_id) {
                     self.set_credentials_error(
                         "This credential belongs to a saved database. Delete or edit the database \
                          under Saved databases instead."

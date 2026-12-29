@@ -133,12 +133,10 @@ fn parse_url_parts(rest: &str) -> Result<UrlParts, String> {
     // Authority ends at the first `/`, `?`, or `#` (valid URLs percent-encode
     // those characters in passwords); the last `@` inside the authority
     // separates userinfo from host and port.
-    let (before_query, raw_query) = match rest.split_once('?') {
-        Some((b, q)) => {
-            let q = q.split('#').next().unwrap_or(q);
-            (b, Some(q))
-        }
-        None => (rest.split('#').next().unwrap_or(rest), None),
+    let without_fragment = rest.split('#').next().unwrap_or(rest);
+    let (before_query, raw_query) = match without_fragment.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (without_fragment, None),
     };
 
     let (authority, raw_path) = match before_query.split_once('/') {

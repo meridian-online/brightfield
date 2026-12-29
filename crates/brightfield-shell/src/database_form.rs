@@ -522,6 +522,7 @@ impl DatabaseForm {
         let conn_name = connection_slug(label, self.kind);
         conn.read_only = Some(true);
 
+        let can_reuse = self.can_reuse_existing_credential(&conn);
         let mut secrets = BTreeMap::new();
         for (slot, val) in creds {
             let env_var = format!("{conn_name}_{slot}").to_ascii_uppercase();
@@ -531,7 +532,11 @@ impl DatabaseForm {
                 Sent {
                     value: val,
                     from: SecretBinding {
-                        entry_id: self.existing_credential.clone().unwrap_or_default(),
+                        entry_id: if can_reuse {
+                            self.existing_credential.clone().unwrap_or_default()
+                        } else {
+                            String::new()
+                        },
                         slot: Some(slot),
                         grant: None,
                     },
@@ -543,7 +548,7 @@ impl DatabaseForm {
         // unfilled slots from Keychain; otherwise keep the opening free of the
         // old credential
         // (`editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change`).
-        if self.can_reuse_existing_credential(&conn) {
+        if can_reuse {
             if let Some(cred_id) = self.existing_credential.as_deref() {
                 if let Some(entry) = vault.entry(cred_id) {
                     for (arc_slot, vault_slot) in

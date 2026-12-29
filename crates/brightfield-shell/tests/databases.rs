@@ -1248,6 +1248,17 @@ fn connection_strings_preserve_stricter_tls_and_handle_scheme_in_password() {
     let bad = connection_string::parse("not_a_real_scheme password=secret://leak")
         .expect_err("invalid string must fail");
     assert!(!bad.contains("secret://leak"), "password leaked: {bad}");
+
+    // 5. A `#fragment` containing `?` terminates authority/path before query parsing.
+    let frag =
+        connection_string::parse_fields("postgres://u:pw@frag.example.com#note?sslmode=disable")
+            .expect("parse url with # before ?");
+    assert_eq!(frag.host.as_deref(), Some("frag.example.com"));
+    assert!(
+        frag.options.is_empty(),
+        "query-like text after # must be ignored as fragment: {:?}",
+        frag.options
+    );
 }
 
 #[test]
@@ -2301,13 +2312,23 @@ fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() 
     );
 
     // 2. Editing `host` to `b.example.com` without pasting must NOT pull `a.example.com`'s
-    // password in `build_test_opening`.
+    // password in `build_test_opening`, and a newly typed password must not tag `entry_id`
+    // with `a.example.com`'s credential.
     let mut moved_host = DatabaseForm::editing(&saved_a, Edition::Full);
     moved_host.host = "b.example.com".to_string();
     let opening_moved = moved_host.build_test_opening(&vault).unwrap();
     assert!(
         opening_moved.secrets.is_empty(),
         "changing host while editing must not send host A's Keychain password to host B"
+    );
+    moved_host.password = zeroize::Zeroizing::new("brand-new-b-pw".to_string());
+    let opening_moved_pw = moved_host.build_test_opening(&vault).unwrap();
+    assert!(
+        opening_moved_pw
+            .secrets
+            .values()
+            .all(|s| s.from.entry_id.is_empty()),
+        "newly typed password for a changed host must not tag host A's entry_id"
     );
 
     // 3. Pasting `postgres://b.example.com:5432/app` while editing `saved_a` detaches
@@ -2350,14 +2371,38 @@ fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() 
     assert_eq!(updated_sqlite.credential, None);
     assert!(vault.entry(&cred_pg2).is_none());
 
-    // 5. Saved credentials section refuses deleting a credential owned by a SavedDatabase, and
-    // if a Keychain entry was somehow removed externally, editing the database still saves cleanly.
+    // 5. Saved credentials section refuses deleting a credential owned by a SavedDatabase
+    // (both RequestDelete and ConfirmDelete) and fails closed when databases.json failed to
+    // load; if a Keychain entry was removed externally, editing the database still saves cleanly.
     let mut pg3 = DatabaseForm::new(Edition::Full);
     pg3.name = "PG Three".to_string();
     pg3.paste_connection_string("postgres://u:pw3@pg3.example.com:5432/app")
         .unwrap();
     let saved_pg3 = pg3.save_into(&mut dbs, &mut vault).unwrap();
     let cred_pg3 = saved_pg3.credential.clone().expect("pg3 cred");
+
+    // Simulate external deletion of the vault entry on an isolated clone and confirm editing
+    // still saves cleanly (clearing or replacing the missing credential without `unknown credential`).
+    let mut ext_vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let mut ext_dbs = SavedDatabases::in_memory();
+    let mut ext_pg = DatabaseForm::new(Edition::Full);
+    ext_pg.name = "Ext PG".to_string();
+    ext_pg
+        .paste_connection_string("postgres://u:ext-pw@ext.example.com:5432/app")
+        .unwrap();
+    let saved_ext = ext_pg.save_into(&mut ext_dbs, &mut ext_vault).unwrap();
+    let ext_cred_id = saved_ext.credential.clone().expect("ext cred");
+    ext_vault.delete(&ext_cred_id).unwrap();
+    let cleared_ext = DatabaseForm::editing(&saved_ext, Edition::Full)
+        .save_into(&mut ext_dbs, &mut ext_vault)
+        .expect("saving after external vault deletion must clear dangling credential");
+    assert_eq!(cleared_ext.credential, None);
+    let mut replaced_form = DatabaseForm::editing(&saved_ext, Edition::Full);
+    replaced_form.password = zeroize::Zeroizing::new("fresh-pw".to_string());
+    let replaced_ext = replaced_form
+        .save_into(&mut ext_dbs, &mut ext_vault)
+        .expect("saving replacement password after external vault deletion must succeed");
+    assert!(replaced_ext.credential.is_some());
 
     let ctx = egui::Context::default();
     let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
@@ -2379,5 +2424,60 @@ fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() 
             .and_then(|s| s.error.as_deref())
             .is_some_and(|e| e.contains("Saved databases")),
         "refusal should direct the user to Saved databases"
+    );
+    app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::ConfirmDelete {
+            entry_id: cred_pg3.clone(),
+        },
+    );
+    assert!(
+        app.credentials_vault().entry(&cred_pg3).is_some(),
+        "ConfirmDelete must also refuse deleting a credential owned by a saved database"
+    );
+
+    // Degraded databases.json fails closed for both RequestDelete and ConfirmDelete.
+    let mut degraded_vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let standalone = degraded_vault
+        .add_single("Token", Some("API_TOKEN".to_string()), "tok-123")
+        .unwrap();
+    let mut degraded_db_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .with_credentials_vault(degraded_vault)
+            .with_saved_databases(SavedDatabases::in_memory())
+            .with_saved_databases_load_error(Some("corrupt databases.json".to_string()));
+    degraded_db_app.open_credentials(&ctx);
+    degraded_db_app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::RequestDelete {
+            entry_id: standalone.id.clone(),
+        },
+    );
+    assert!(
+        degraded_db_app
+            .credentials_vault()
+            .entry(&standalone.id)
+            .is_some(),
+        "RequestDelete must fail closed when databases.json failed to load"
+    );
+    assert!(
+        degraded_db_app
+            .credentials_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("Saved databases could not be loaded")),
+        "RequestDelete refusal should explain databases.json load error"
+    );
+    degraded_db_app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::ConfirmDelete {
+            entry_id: standalone.id.clone(),
+        },
+    );
+    assert!(
+        degraded_db_app
+            .credentials_vault()
+            .entry(&standalone.id)
+            .is_some(),
+        "ConfirmDelete must fail closed when databases.json failed to load"
     );
 }
