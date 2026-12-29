@@ -637,11 +637,22 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ///   `ChannelMap::dx`, `ChannelMap::dy`, `ChannelMap::font_size` and
 ///   `ChannelMap::frame_anchor`, and drawn by
 ///   `brightfield_render::mark::TextRenderer`.
-/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`: `inset` — read by
-///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::inset`, and applied by `BarRenderer`, `RectRenderer` and
-///   `CellRenderer` to shrink each rectangle on four sides
+/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`, `cellX`, `cellY`:
+///   `RECT_BOX_KEYS` (`inset`, `insetTop`, `insetRight`, `insetBottom`,
+///   `insetLeft`, `rx`, `ry`) — read via `ChannelMap::inset` and `MarkStyle`
+///   into `mark_side_insets` and `rect_radii`, and applied by `BarRenderer`,
+///   `RectRenderer` and `CellRenderer`
 ///   (`bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects`).
+/// - `frame`: `FRAME_KEYS` (`RECT_BOX_KEYS` plus `anchor`) — read by
+///   `FrameRenderer` via `mark_side_insets`, `rect_radii` and `MarkStyle::anchor`.
+/// - `tickX`, `tickY`: `TICK_X_KEYS` / `TICK_Y_KEYS` (cross-axis insets) —
+///   read by `TickRenderer` via `mark_side_insets`.
+/// - `ruleX`, `ruleY`: cross-axis insets (`inset` plus `insetTop`/`insetBottom`
+///   or `insetLeft`/`insetRight`) — read by `RuleRenderer` via
+///   `mark_side_insets`.
+/// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
+///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
+///   `ChannelMap::inset` and `MarkStyle`.
 /// - `dot`: `r` — read by `brightfield_render::channel::ChannelMap::from_mark`
 ///   as `Channel::R` (a constant pixel radius or a data column mapped through a
 ///   square-root scale in `brightfield_render::scale`), and drawn by

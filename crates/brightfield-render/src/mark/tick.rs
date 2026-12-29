@@ -65,8 +65,8 @@ pub(super) fn tick_segments(
             return Some(Vec::new());
         }
         // With a band channel bound, repeat the constant position for every
-        // row so each category band gets a tick; without a band, every row
-        // would draw the same frame-spanning line, so emit it once.
+        // row so each category band gets a tick; without a band, emit the
+        // frame-spanning line once (so a translucent line is not overdrawn).
         if has_band {
             (0..batch.num_rows()).map(|row| (row, p)).collect()
         } else {
@@ -185,17 +185,32 @@ impl MarkRenderer for TickRenderer {
             end: style.marker_end,
         };
         let page = scales.ink().background;
+        let (pos_channel, band_channel) = match self.axis {
+            TickAxis::X => (Channel::X, Channel::Y),
+            TickAxis::Y => (Channel::Y, Channel::X),
+        };
+        let collapsed_constant =
+            channel_map.literal(pos_channel).is_some() && channel_map.get(band_channel).is_none();
+        // When a constant tick without a band channel is collapsed to one
+        // segment, keep it undimmed whenever any row in the batch is selected
+        // rather than letting row 0 alone decide its highlight state.
+        let collapsed_row = collapsed_constant.then(|| {
+            highlight
+                .and_then(|hl| (0..batch.num_rows()).find(|&r| (hl.predicate)(r)))
+                .unwrap_or(0)
+        });
 
         for TickSegment { row, path } in segments {
+            let hl_row = collapsed_row.unwrap_or(row);
             let base = by_row
                 .as_ref()
-                .map_or(constant, |stroke| stroke.colour(row));
-            let colour = apply_highlight(base, row, highlight);
-            paint.stroke(scene, row, &path, colour);
+                .map_or(constant, |stroke| stroke.colour(hl_row));
+            let colour = apply_highlight(base, hl_row, highlight);
+            paint.stroke(scene, hl_row, &path, colour);
             if !markers.is_empty() {
-                let width = paint.width(row);
-                let line_ink = paint.marker_colour(colour, row);
-                let page_ink = paint.marker_colour(page, row);
+                let width = paint.width(hl_row);
+                let line_ink = paint.marker_colour(colour, hl_row);
+                let page_ink = paint.marker_colour(page, hl_row);
                 let of = |ink| match ink {
                     MarkerInk::Line => line_ink,
                     MarkerInk::Page => page_ink,
@@ -217,14 +232,16 @@ impl MarkRenderer for TickRenderer {
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{ArrayRef, StringArray};
+    use arrow::array::{ArrayRef, Float64Array, StringArray};
     use arrow::record_batch::RecordBatch;
     use kurbo::Shape;
+    use vello::Scene;
 
     use crate::channel::{Channel, ChannelMap};
+    use crate::mark::{HighlightState, HighlightStyle, MarkRenderer};
     use crate::scale::infer_scales;
 
-    use super::{tick_segments, TickAxis};
+    use super::{tick_segments, TickAxis, TickRenderer};
 
     #[test]
     fn literal_tick_with_band_channel_draws_one_tick_per_row_band() {
@@ -248,5 +265,47 @@ mod tests {
                 "tick {i} centred on {cat}"
             );
         }
+    }
+
+    #[test]
+    fn constant_tick_highlight_stays_lit_when_later_row_is_selected() {
+        let batch = RecordBatch::try_from_iter([(
+            "v",
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])) as ArrayRef,
+        )])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert_literal(Channel::X, 5.0);
+        let mut scales = infer_scales(&batch, &cm, (40.0, 280.0), (170.0, 20.0));
+        scales.set_plot_frame((40.0, 280.0, 20.0, 170.0));
+        let renderer = TickRenderer { axis: TickAxis::X };
+
+        let mut plain = Scene::new();
+        renderer.render(&mut plain, &batch, &cm, &scales, None);
+
+        let hl_last = HighlightState {
+            predicate: Box::new(|row| row == 2),
+            otherwise: HighlightStyle::default(),
+        };
+        let mut lit = Scene::new();
+        renderer.render(&mut lit, &batch, &cm, &scales, Some(&hl_last));
+
+        let hl_none = HighlightState {
+            predicate: Box::new(|_| false),
+            otherwise: HighlightStyle::default(),
+        };
+        let mut dimmed = Scene::new();
+        renderer.render(&mut dimmed, &batch, &cm, &scales, Some(&hl_none));
+
+        assert_eq!(
+            lit.encoding().draw_data,
+            plain.encoding().draw_data,
+            "selecting row 2 should leave the collapsed constant tick undimmed"
+        );
+        assert_ne!(
+            dimmed.encoding().draw_data,
+            plain.encoding().draw_data,
+            "selecting no rows should dim the collapsed constant tick"
+        );
     }
 }

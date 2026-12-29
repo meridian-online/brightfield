@@ -3444,7 +3444,9 @@ mod tests {
             .lower(&mark, &make_ctx())
             .expect("cellX with x alone lowers");
         let sql = crate::render::render_query(&plan, &mut Vec::new());
-        assert!(sql.contains("GROUP BY \"cat\""), "{sql}");
+        assert!(sql.contains("SELECT \"cat\", CAST(COUNT(*)"), "{sql}");
+        assert!(sql.contains("GROUP BY 1"), "{sql}");
+        assert!(sql.contains("ORDER BY \"cat\" ASC"), "{sql}");
     }
 
     #[test]

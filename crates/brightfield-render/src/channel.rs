@@ -716,8 +716,10 @@ impl ChannelMap {
         self.grid_cell_size
     }
 
-    /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
-    /// `RectRenderer` and `CellRenderer`.
+    /// Uniform inset fallback in pixels (`inset:`) for per-side insets, read
+    /// through `mark_side_insets` (by `BarRenderer`, `RectRenderer`,
+    /// `CellRenderer`, `FrameRenderer`, `TickRenderer` and `RuleRenderer`) and
+    /// directly by `ArrowRenderer`.
     #[must_use]
     pub fn inset(&self) -> Option<f64> {
         self.inset
