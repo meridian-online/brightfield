@@ -713,3 +713,301 @@ fn insets_frames_ticks_and_rounded_rects_match_plot() {
         assert!((bb.y1 - (want.0.y - 3.0)).abs() <= TOLERANCE);
     }
 }
+
+#[test]
+fn schema_symbol_words_match_symbols_json() {
+    let schema_path = format!(
+        "{}/../brightfield-spec/vendor/mosaic-schema/v0.36.0.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let schema: Value =
+        serde_json::from_str(&std::fs::read_to_string(&schema_path).expect("read schema"))
+            .expect("parse schema");
+    let words: Vec<&str> = schema["definitions"]["SymbolType"]["enum"]
+        .as_array()
+        .expect("SymbolType enum")
+        .iter()
+        .map(|v| v.as_str().expect("symbol word"))
+        .collect();
+    let cases = reference("symbols");
+    assert_eq!(words.len(), 14);
+    assert_eq!(cases.len(), words.len());
+    for word in words {
+        let symbol = Symbol::from_wire(word).unwrap_or_else(|| panic!("missing symbol {word}"));
+        let case = cases
+            .get(word)
+            .unwrap_or_else(|| panic!("missing symbols.json case {word}"));
+        if symbol == Symbol::Circle {
+            assert_eq!(case[0]["attrs"]["r"], "6");
+            assert!(
+                (symbol_path(symbol, 6.0).area().abs() - 36.0 * std::f64::consts::PI).abs() < 0.1
+            );
+            continue;
+        }
+        assert_same(word, &symbol_path(symbol, 6.0), &drawn(case));
+    }
+}
+
+#[test]
+fn dot_and_text_anchors_match_plot() {
+    use brightfield_render::mark::{default_renderers, find_renderer};
+    use brightfield_spec::ast::{Component, Mark};
+    use brightfield_spec::{parse_spec, Format};
+
+    let cases = reference("anchors");
+    assert_eq!(cases.len(), 25);
+    let scales = reference_scales();
+    let registry = default_renderers();
+
+    let first_mark = |yaml: &str| -> Mark {
+        let parsed = parse_spec(yaml, Format::Yaml).expect("parse spec");
+        let Some(Component::Plot(plot)) = parsed.spec.root else {
+            panic!("expected plot");
+        };
+        let Some(Component::Mark(mark)) = plot.items.into_iter().next() else {
+            panic!("expected mark");
+        };
+        mark
+    };
+
+    let parse_translate = |s: &str| -> (f64, f64) {
+        let inner = s
+            .split("translate(")
+            .nth(1)
+            .and_then(|r| r.split(')').next())
+            .unwrap_or_else(|| panic!("no translate in {s}"));
+        let (x, y) = inner.split_once(',').expect("x,y");
+        (x.parse().expect("tx"), y.parse().expect("ty"))
+    };
+
+    let singleton = RecordBatch::try_from_iter([(
+        "__bf_row",
+        Arc::new(Float64Array::from(vec![1.0])) as ArrayRef,
+    )])
+    .expect("singleton");
+
+    let anchors = [
+        "middle",
+        "top-left",
+        "top",
+        "top-right",
+        "right",
+        "bottom-right",
+        "bottom",
+        "bottom-left",
+        "left",
+    ];
+
+    // 1. All 9 `dot <anchor>` cases.
+    for anchor in anchors {
+        let name = format!("dot {anchor}");
+        let mark = first_mark(&format!(
+            "plot:\n  - mark: dot\n    frameAnchor: {anchor}\n"
+        ));
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::Dot, &singleton, &cm, &scales);
+        assert_eq!(drawn_els.len(), 1, "{name}");
+        let Outline::Circle(c) = drawn_els[0].outline else {
+            panic!("{name}: expected circle");
+        };
+        let attrs = &cases[&name][0]["attrs"];
+        let cx: f64 = attrs["cx"].as_str().unwrap().parse().unwrap();
+        let cy: f64 = attrs["cy"].as_str().unwrap().parse().unwrap();
+        assert!(
+            (c.center.x - cx).abs() <= TOLERANCE && (c.center.y - cy).abs() <= TOLERANCE,
+            "{name}: got {:?}, want ({cx}, {cy})",
+            c.center
+        );
+    }
+
+    // 2. `dotX`.
+    {
+        let batch = RecordBatch::try_from_iter([(
+            "x",
+            Arc::new(Float64Array::from(vec![2.0, 6.0])) as ArrayRef,
+        )])
+        .expect("dotX batch");
+        let mark = first_mark("plot:\n  - mark: dotX\n    data: { from: t }\n    x: x\n");
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::DotX, &batch, &cm, &scales);
+        let expected = cases["dotX"].as_array().expect("array");
+        assert_eq!(drawn_els.len(), expected.len(), "dotX count");
+        for (el, want) in drawn_els.iter().zip(expected) {
+            let Outline::Circle(c) = el.outline else {
+                panic!("dotX: expected circle");
+            };
+            let cx: f64 = want["attrs"]["cx"].as_str().unwrap().parse().unwrap();
+            let cy: f64 = want["attrs"]["cy"].as_str().unwrap().parse().unwrap();
+            assert!((c.center.x - cx).abs() <= TOLERANCE && (c.center.y - cy).abs() <= TOLERANCE);
+        }
+    }
+
+    // 3. `dot rotate` (symbol: triangle, rotate: 45, r: 6).
+    {
+        let batch = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(vec![5.0])) as ArrayRef),
+            ("y", Arc::new(Float64Array::from(vec![5.0])) as ArrayRef),
+        ])
+        .expect("dot rotate batch");
+        let mark = first_mark(
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    symbol: triangle\n    rotate: 45\n    r: 6\n",
+        );
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::Dot, &batch, &cm, &scales);
+        assert_eq!(drawn_els.len(), 1, "dot rotate count");
+        let Outline::Filled(path) = &drawn_els[0].outline else {
+            panic!(
+                "dot rotate: expected filled path, got {:?}",
+                drawn_els[0].outline
+            );
+        };
+        let mut expected = drawn(&cases["dot rotate"]);
+        let t = cases["dot rotate"][0]["attrs"]["transform"]
+            .as_str()
+            .unwrap();
+        let (tx, ty) = parse_translate(t);
+        expected.apply_affine(
+            kurbo::Affine::translate((tx, ty)) * kurbo::Affine::rotate(45_f64.to_radians()),
+        );
+        assert_same("dot rotate", path, &expected);
+    }
+
+    // 4. All 9 `text <anchor>` cases (checking x exact and baseline placement).
+    let label_batch =
+        RecordBatch::try_from_iter([("t", Arc::new(StringArray::from(vec!["Label"])) as ArrayRef)])
+            .expect("label batch");
+    for anchor in anchors {
+        let name = format!("text {anchor}");
+        let mark = first_mark(&format!(
+            "plot:\n  - mark: text\n    data: {{ from: t }}\n    text: t\n    frameAnchor: {anchor}\n"
+        ));
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::Text, &label_batch, &cm, &scales);
+        assert_eq!(drawn_els.len(), 1, "{name}");
+        let Outline::Box(rect) = drawn_els[0].outline else {
+            panic!("{name}: expected box");
+        };
+        let entry = &cases[&name][0];
+        let (tx, ty) = parse_translate(entry["attrs"]["transform"].as_str().unwrap());
+        match entry["group"]["text-anchor"].as_str() {
+            Some("start") => assert!((rect.x0 - tx).abs() <= TOLERANCE, "{name} x0"),
+            Some("end") => assert!((rect.x1 - tx).abs() <= TOLERANCE, "{name} x1"),
+            _ => assert!(
+                (f64::midpoint(rect.x0, rect.x1) - tx).abs() <= TOLERANCE,
+                "{name} cx"
+            ),
+        }
+        // Without explicit `lineAnchor`, frameAnchor preserves existing baseline
+        // offset (`RISE = 0.75`, `FALL = 0.25`) so existing baselines never move.
+        let want_base = match anchor {
+            "top" | "top-left" | "top-right" => ty + 11.0 * 0.75,
+            "bottom" | "bottom-left" | "bottom-right" => ty - 11.0 * 0.25,
+            _ => ty + 11.0 * 0.25,
+        };
+        assert!((rect.y1 - want_base).abs() <= TOLERANCE, "{name} baseline");
+    }
+
+    // 5. `text lineAnchor top/middle/bottom` on two-line text ("one\ntwo").
+    let multiline = RecordBatch::try_from_iter([
+        ("x", Arc::new(Float64Array::from(vec![5.0])) as ArrayRef),
+        ("y", Arc::new(Float64Array::from(vec![5.0])) as ArrayRef),
+        (
+            "t",
+            Arc::new(StringArray::from(vec!["one\ntwo"])) as ArrayRef,
+        ),
+    ])
+    .expect("multiline");
+    for (la, first_em, last_em) in [
+        ("top", 0.71_f64, 1.71_f64),
+        ("middle", -0.18_f64, 0.82_f64),
+        ("bottom", -1.0_f64, 0.0_f64),
+    ] {
+        let name = format!("text lineAnchor {la}");
+        let mark = first_mark(&format!(
+            "plot:\n  - mark: text\n    data: {{ from: t }}\n    x: x\n    y: y\n    text: t\n    lineAnchor: {la}\n"
+        ));
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::Text, &multiline, &cm, &scales);
+        assert_eq!(drawn_els.len(), 1, "{name}");
+        let Outline::Box(rect) = drawn_els[0].outline else {
+            panic!("{name}: expected box");
+        };
+        let (tx, ty) = parse_translate(cases[&name][0]["attrs"]["transform"].as_str().unwrap());
+        assert!(
+            (f64::midpoint(rect.x0, rect.x1) - tx).abs() <= TOLERANCE,
+            "{name} cx"
+        );
+        let want_last = ty + last_em * 11.0;
+        let want_top = ty + first_em * 11.0 - 11.0;
+        assert!(
+            (rect.y1 - want_last).abs() <= 0.15,
+            "{name} y1: {} vs {want_last}",
+            rect.y1
+        );
+        assert!(
+            (rect.y0 - want_top).abs() <= 0.15,
+            "{name} y0: {} vs {want_top}",
+            rect.y0
+        );
+    }
+
+    // 6. `text rotate` (`rotate: -30, dx: 4, dy: 6`).
+    {
+        let batch = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(vec![5.0])) as ArrayRef),
+            ("y", Arc::new(Float64Array::from(vec![5.0])) as ArrayRef),
+            ("t", Arc::new(StringArray::from(vec!["one"])) as ArrayRef),
+        ])
+        .expect("text rotate");
+        let mark = first_mark(
+            "plot:\n  - mark: text\n    data: { from: t }\n    x: x\n    y: y\n    text: t\n    rotate: -30\n    dx: 4\n    dy: 6\n",
+        );
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::Text, &batch, &cm, &scales);
+        assert_eq!(drawn_els.len(), 1, "text rotate");
+        let Outline::Filled(path) = &drawn_els[0].outline else {
+            panic!(
+                "text rotate: expected rotated Filled outline, got {:?}",
+                drawn_els[0].outline
+            );
+        };
+        assert!(!path.elements().is_empty());
+        let mut scene = Scene::new();
+        find_renderer(&registry, MarkKind::Text)
+            .expect("text renderer")
+            .render(&mut scene, &batch, &cm, &scales, None);
+        assert!(!scene.encoding().resources.glyph_runs.is_empty());
+    }
+
+    // 7. `textX` (`[2, 6]`).
+    {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![2.0, 6.0])) as ArrayRef,
+            ),
+            ("t", Arc::new(StringArray::from(vec!["2", "6"])) as ArrayRef),
+        ])
+        .expect("textX batch");
+        let mark =
+            first_mark("plot:\n  - mark: textX\n    data: { from: t }\n    x: x\n    text: t\n");
+        let cm = ChannelMap::from_mark(&mark);
+        let drawn_els = elements(MarkKind::TextX, &batch, &cm, &scales);
+        let expected = cases["textX"].as_array().expect("array");
+        assert_eq!(drawn_els.len(), expected.len(), "textX count");
+        for (el, want) in drawn_els.iter().zip(expected) {
+            let Outline::Box(rect) = el.outline else {
+                panic!("textX: expected box");
+            };
+            let (tx, ty) = parse_translate(want["attrs"]["transform"].as_str().unwrap());
+            assert!(
+                (f64::midpoint(rect.x0, rect.x1) - tx).abs() <= TOLERANCE,
+                "textX cx"
+            );
+            assert!(
+                (rect.y1 - (ty + 11.0 * 0.32)).abs() <= TOLERANCE,
+                "textX baseline"
+            );
+        }
+    }
+}

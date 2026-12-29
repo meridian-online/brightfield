@@ -120,9 +120,9 @@ vocab_enum! {
         CellY => ("cellY", Implemented),
         // Dots / circles
         Dot => ("dot", Implemented),
-        DotX => ("dotX", Unimplemented),
-        DotY => ("dotY", Unimplemented),
-        Circle => ("circle", Unimplemented),
+        DotX => ("dotX", Implemented),
+        DotY => ("dotY", Implemented),
+        Circle => ("circle", Implemented),
         Hexagon => ("hexagon", Implemented),
         // Lines
         Line => ("line", Implemented),
@@ -143,8 +143,8 @@ vocab_enum! {
         TickY => ("tickY", Implemented),
         // Text
         Text => ("text", Implemented),
-        TextX => ("textX", Unimplemented),
-        TextY => ("textY", Unimplemented),
+        TextX => ("textX", Implemented),
+        TextY => ("textY", Implemented),
         // Links / vectors / arrows
         Link => ("link", Implemented),
         Vector => ("vector", Implemented),
@@ -323,7 +323,9 @@ impl MarkKind {
                 &[("y", "x")]
             }
             Self::BarX | Self::WaffleX | Self::LineX | Self::AreaX => &[("x", "y")],
-            Self::Dot | Self::Text => &[("y", "x"), ("x", "y")],
+            Self::Dot | Self::Circle | Self::Text => &[("y", "x"), ("x", "y")],
+            Self::DotX | Self::TextX => &[("x", "y")],
+            Self::DotY | Self::TextY => &[("y", "x")],
             _ => &[],
         }
     }
@@ -352,6 +354,9 @@ impl MarkKind {
         matches!(
             self,
             Self::Dot
+                | Self::DotX
+                | Self::DotY
+                | Self::Circle
                 | Self::Geo
                 | Self::Hexagon
                 | Self::Image
@@ -634,11 +639,12 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
 ///   shown by the window as the hovered shape's name and value. No other mark
 ///   draws a tip, so on them the key is still reported.
-/// - `text`: `dx`, `dy`, `fontSize`, `frameAnchor` — read by
-///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::dx`, `ChannelMap::dy`, `ChannelMap::font_size` and
-///   `ChannelMap::frame_anchor`, and drawn by
-///   `brightfield_render::mark::TextRenderer`.
+/// - `text`, `textX`, `textY`: `TEXT_KEYS` (`dx`, `dy`, `fontSize`,
+///   `frameAnchor`, `lineAnchor`, `textAnchor`, `lineHeight`, `lineWidth`,
+///   `textOverflow`, `monospace`, `fontWeight`, `fontStyle`, `rotate`, `z`,
+///   plus `interval` on `textX`/`textY`) — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
+///   drawn by `brightfield_render::mark::TextRenderer`.
 /// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`, `cellX`, `cellY`:
 ///   `RECT_BOX_KEYS` (`inset`, `insetTop`, `insetRight`, `insetBottom`,
 ///   `insetLeft`, `rx`, `ry`) — read via `ChannelMap::inset` and `MarkStyle`
@@ -673,7 +679,9 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["tip"]),
-    ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
+    ("text", TEXT_KEYS),
+    ("textX", TEXT_XY_KEYS),
+    ("textY", TEXT_XY_KEYS),
     ("area", AREA_KEYS),
     ("areaX", AREA_KEYS),
     ("areaY", AREA_KEYS),
@@ -694,7 +702,10 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("ruleX", RULE_X_KEYS),
     ("ruleY", RULE_Y_KEYS),
     ("arrow", ARROW_KEYS),
-    ("dot", &["r", "channels"]),
+    ("dot", DOT_KEYS),
+    ("dotX", DOT_XY_KEYS),
+    ("dotY", DOT_XY_KEYS),
+    ("circle", CIRCLE_KEYS),
     ("hexagon", HEXAGON_KEYS),
     ("vector", VECTOR_KEYS),
     ("vectorX", VECTOR_KEYS),
@@ -710,6 +721,52 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("delaunayMesh", DELAUNAY_KEYS),
     ("delaunayLink", DELAUNAY_KEYS),
     ("hull", DELAUNAY_KEYS),
+];
+
+/// Read by `DotRenderer` for `dot`.
+const DOT_KEYS: &[&str] = &["r", "channels", "symbol", "rotate", "frameAnchor", "z"];
+
+/// Read by `DotRenderer` for `dotX` and `dotY`.
+const DOT_XY_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z", "interval"];
+
+/// Read by `DotRenderer` for `circle`.
+const CIRCLE_KEYS: &[&str] = &["r", "rotate", "frameAnchor", "z"];
+
+/// Read by `TextRenderer` for `text`.
+const TEXT_KEYS: &[&str] = &[
+    "dx",
+    "dy",
+    "fontSize",
+    "frameAnchor",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "monospace",
+    "fontWeight",
+    "fontStyle",
+    "rotate",
+    "z",
+];
+
+/// Read by `TextRenderer` for `textX` and `textY`.
+const TEXT_XY_KEYS: &[&str] = &[
+    "dx",
+    "dy",
+    "fontSize",
+    "frameAnchor",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "monospace",
+    "fontWeight",
+    "fontStyle",
+    "rotate",
+    "z",
+    "interval",
 ];
 
 /// Read by `BarRenderer` and `RectRenderer`: per-side insets, corner radii,
@@ -905,7 +962,7 @@ fn mark_reads_style(kind: MarkKind, key: &str) -> bool {
         return false;
     }
     if PAINT_OPTION_KEYS.contains(&key) {
-        return kind != MarkKind::Text;
+        return true;
     }
     match kind {
         MarkKind::Line | MarkKind::LineX | MarkKind::LineY => LINE_OPTION_KEYS.contains(&key),
@@ -959,9 +1016,9 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
             mark,
             "barX" | "barY" | "area" | "areaX" | "areaY" | "line" | "lineX" | "lineY"
         ),
-        "text" => mark != "text",
+        "text" => !matches!(mark, "text" | "textX" | "textY"),
         "type" => !matches!(mark, "regressionX" | "regressionY"),
-        "stroke" => mark == "text" || PICTURES.contains(&mark),
+        "stroke" => PICTURES.contains(&mark),
         // A mesh is lines, and takes no fill.
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
         // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
@@ -1452,7 +1509,14 @@ mod tests {
     fn an_option_is_read_only_on_the_marks_that_draw_it() {
         assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
         assert!(mark_option_is_consumed_by("dot", "strokeWidth"));
-        assert!(!mark_option_is_consumed_by("text", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("text", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("text", "stroke"));
+        assert!(mark_option_is_consumed_by("textX", "text"));
+        assert!(mark_option_is_consumed_by("textY", "interval"));
+        assert!(mark_option_is_consumed_by("dotX", "symbol"));
+        assert!(mark_option_is_consumed_by("dotY", "interval"));
+        assert!(!mark_option_is_consumed_by("circle", "symbol"));
+        assert!(mark_option_is_consumed_by("circle", "rotate"));
         assert!(mark_option_is_consumed_by("voronoi", "strokeWidth"));
         assert!(!mark_option_is_consumed_by("image", "strokeWidth"));
         assert!(mark_option_is_consumed_by("lineY", "curve"));

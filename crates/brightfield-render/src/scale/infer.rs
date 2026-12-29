@@ -256,7 +256,7 @@ pub fn infer_scales_in(
     ));
 
     for (channel, col_name) in channel_map.iter() {
-        if *channel == Channel::R {
+        if matches!(*channel, Channel::R | Channel::Symbol) {
             continue;
         }
         if normalized_stack_value(channel_map, *channel) {
@@ -292,6 +292,9 @@ pub fn infer_scales_in(
 
     if let Some(r_scale) = infer_radius_scale(&[(batch, channel_map)]) {
         set.insert(Channel::R, r_scale);
+    }
+    if let Some(symbol_scale) = infer_symbol_scale(&[(batch, channel_map)], ink) {
+        set.insert(Channel::Symbol, symbol_scale);
     }
 
     extend_scales_with_literals(&mut set, channel_map.literals_iter(), x_range, y_range);
@@ -390,6 +393,72 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
     })
 }
 
+/// Infer the categorical symbol scale for `Channel::Symbol` across all layers
+/// on a plot, matching `symbol_legend` in the shell crate: explicit
+/// `symbolDomain` wins over inferred distinct categories, explicit
+/// `symbolRange` wins over `Symbol::FILLED` / `Symbol::OUTLINED`, and `filled`
+/// comes from the first mark that sets `symbol:`.
+fn infer_symbol_scale(entries: &[(&RecordBatch, &ChannelMap)], ink: ChartInk) -> Option<Scale> {
+    let mut written_domain: Option<Vec<String>> = None;
+    let mut written_range: Option<Vec<brightfield_spec::layout::Symbol>> = None;
+    let mut filled: Option<bool> = None;
+    let mut has_symbol_channel = false;
+    let mut categories: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+
+    for (batch, cm) in entries {
+        if written_domain.is_none() {
+            written_domain = cm.symbol_domain().map(<[String]>::to_vec);
+        }
+        if written_range.is_none() {
+            written_range = cm
+                .symbol_range()
+                .map(<[brightfield_spec::layout::Symbol]>::to_vec);
+        }
+        if filled.is_none() {
+            filled = cm.symbol_filled();
+        }
+        let Some(col_name) = cm.get(Channel::Symbol) else {
+            continue;
+        };
+        has_symbol_channel = true;
+        if filled.is_none() {
+            filled = Some(crate::mark::mark_is_filled(cm, ink));
+        }
+        if let Some(values) = crate::mark::distinct_categories(batch, col_name) {
+            for value in values {
+                if seen.insert(value.clone()) {
+                    categories.push(value);
+                }
+            }
+        }
+    }
+
+    if !has_symbol_channel && written_domain.is_none() {
+        return None;
+    }
+
+    let filled = filled.unwrap_or(false);
+    let categories = if let Some(domain) = written_domain {
+        domain
+    } else {
+        order_categories(&mut categories);
+        categories
+    };
+    let range = written_range.unwrap_or_else(|| {
+        if filled {
+            brightfield_spec::layout::Symbol::FILLED.to_vec()
+        } else {
+            brightfield_spec::layout::Symbol::OUTLINED.to_vec()
+        }
+    });
+    Some(Scale::Symbol {
+        categories,
+        range,
+        filled,
+    })
+}
+
 /// Infer scales from multiple (RecordBatch, ChannelMap) pairs with unioned domains.
 ///
 /// For each channel that appears in any channel map, collects domain values from
@@ -442,7 +511,7 @@ pub fn infer_scales_multi_in(
     ));
 
     for channel in &all_channels {
-        if *channel == Channel::R {
+        if matches!(*channel, Channel::R | Channel::Symbol) {
             continue;
         }
         let (range_start, range_end) = match channel {
@@ -569,6 +638,9 @@ pub fn infer_scales_multi_in(
 
     if let Some(r_scale) = infer_radius_scale(entries) {
         set.insert(Channel::R, r_scale);
+    }
+    if let Some(symbol_scale) = infer_symbol_scale(entries, ink) {
+        set.insert(Channel::Symbol, symbol_scale);
     }
 
     for (_, cm) in entries {
@@ -967,7 +1039,8 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
         Scale::Quantized { .. }
         | Scale::Quantile { .. }
         | Scale::LogSequential { .. }
-        | Scale::Sqrt { .. } => Some(scales[0].clone()),
+        | Scale::Sqrt { .. }
+        | Scale::Symbol { .. } => Some(scales[0].clone()),
     }
 }
 

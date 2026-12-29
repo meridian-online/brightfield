@@ -198,14 +198,15 @@ pub(super) fn banded_aggregate(
     {
         return None;
     }
+    let is_text = matches!(kind, MarkKind::Text | MarkKind::TextX | MarkKind::TextY);
     if kind.band_aggregate_axes().is_none()
         && PER_ROW_FIELDS
             .iter()
-            .any(|f| !(kind == MarkKind::Text && *f == "text") && per_row(parent, f))
+            .any(|f| !(is_text && *f == "text") && per_row(parent, f))
     {
         return None;
     }
-    let label = (kind == MarkKind::Text)
+    let label = is_text
         .then(|| channel_map_at(parent, "text"))
         .flatten()
         .and_then(aggregate_transform);
@@ -218,11 +219,7 @@ pub(super) fn banded_aggregate(
             }
             let names_the_group =
                 || plain_column_at(parent, "text").is_some_and(|c| c == group_column);
-            if kind == MarkKind::Text
-                && per_row(parent, "text")
-                && label.is_none()
-                && !names_the_group()
-            {
+            if is_text && per_row(parent, "text") && label.is_none() && !names_the_group() {
                 return None;
             }
             let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
@@ -735,7 +732,7 @@ pub(super) fn consumed_option_shape_is_readable(
             key,
             "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
         );
-        if names_a_transform(val) && (takes_a_column || key == "z") {
+        if names_a_transform(val) && (takes_a_column || matches!(key, "z" | "symbol" | "rotate")) {
             return key == "z" || !summarises;
         }
         if summarises
@@ -755,12 +752,12 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot", "r") => {
+        ("dot" | "dotX" | "dotY" | "circle", "r") => {
             is_finite_number(val)
                 || matches!(val, serde_yaml::Value::String(_))
                 || names_a_transform(val)
         }
-        ("text", "dx" | "dy")
+        ("text" | "textX" | "textY", "dx" | "dy")
         | (
             "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame"
             | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow",
@@ -805,10 +802,10 @@ pub(super) fn consumed_option_shape_is_readable(
         // A hexbin is coloured by a summary of each hexagon's rows, and not by
         // one colour or by a column that splits them.
         ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
-        ("text", "frameAnchor") => val
+        ("dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY", "frameAnchor") => val
             .as_str()
             .is_some_and(|s| crate::layout::FrameAnchor::from_wire(s).is_some()),
-        ("text", "fontSize") => match val {
+        ("text" | "textX" | "textY", "fontSize") => match val {
             serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
             serde_yaml::Value::String(s) => {
                 let trimmed = s.trim();

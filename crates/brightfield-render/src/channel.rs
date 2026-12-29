@@ -14,6 +14,7 @@ use brightfield_spec::layout::{
     plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
     resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
     MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
+    Symbol,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -56,9 +57,15 @@ pub(crate) const STACK_HI_X_COL: &str = "__bf_stack_x2";
 pub(crate) const STACK_LO_Y_COL: &str = "__bf_stack_y1";
 pub(crate) const STACK_HI_Y_COL: &str = "__bf_stack_y2";
 
-/// Reserved output column emitted for `ruleX`/`ruleY` marks with inline scalar
-/// array data (`data: [0]`). Must match `brightfield-sql`'s `RULE_VALUE_COL`.
+/// Reserved output column emitted for `ruleX`/`ruleY` (and inline scalar
+/// `dotX`/`dotY`/`textX`/`textY`) marks with inline scalar array data
+/// (`data: [0]`). Must match `brightfield-sql`'s `RULE_VALUE_COL`.
 pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
+
+/// Reserved output column emitted when a `text`/`textX`/`textY` mark binds
+/// `text:` to a `$param` reference. Must match `brightfield-sql`'s
+/// `TEXT_VALUE_COL`.
+pub(crate) const TEXT_VALUE_COL: &str = "__bf_text";
 
 /// Visual encoding channels recognised by the rendering pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +83,8 @@ pub enum Channel {
     Text,
     /// Radius channel (`r` on `dot` marks — constant pixel radius or data column).
     R,
+    /// Categorical symbol channel (`symbol` on `dot`, `dotX`, `dotY`).
+    Symbol,
 }
 
 impl Channel {
@@ -93,6 +102,7 @@ impl Channel {
             Self::Y2 => "y2",
             Self::Text => "text",
             Self::R => "r",
+            Self::Symbol => "symbol",
         }
     }
 
@@ -110,6 +120,7 @@ impl Channel {
             Self::Y2,
             Self::Text,
             Self::R,
+            Self::Symbol,
         ]
     }
 
@@ -127,6 +138,7 @@ impl Channel {
             "y2" => Some(Self::Y2),
             "text" => Some(Self::Text),
             "r" => Some(Self::R),
+            "symbol" => Some(Self::Symbol),
             _ => None,
         }
     }
@@ -231,6 +243,10 @@ pub struct ChannelMap {
     filter_column: Option<String>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
+    literal_texts: Option<Vec<Option<String>>>,
+    symbol_domain: Option<Vec<String>>,
+    symbol_range: Option<Vec<Symbol>>,
+    symbol_filled: Option<bool>,
     projection: MarkProjection,
     fixed_domains: FixedDomains,
     beside_cartesian_layers: bool,
@@ -393,6 +409,86 @@ fn apply_opacity_option(cm: &mut ChannelMap, kind: MarkKind, v: &SpecValue) {
     } else if matches!(v, SpecValue::Transform(_)) && !kind.draws_a_summary() {
         cm.set_opacity_column(computed_column("opacity"));
     }
+}
+
+/// Format a literal spec value inside an inline `text: [...]` array as a label.
+fn spec_value_as_label(value: &SpecValue) -> Option<String> {
+    match value {
+        SpecValue::String(s) => Some(s.clone()),
+        SpecValue::Integer(n) => Some(n.to_string()),
+        SpecValue::Float(f) => f.is_finite().then(|| (f + 0.0).to_string()),
+        SpecValue::Bool(b) => Some(b.to_string()),
+        SpecValue::Object(map) if map.len() == 1 => match map.get("date") {
+            Some(SpecValue::String(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Resolve a plot attribute as a list of domain strings (`symbolDomain`).
+fn string_list_attr(
+    plot: &PlotNode,
+    key: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> Option<Vec<String>> {
+    let val = match plot.attributes.get(key)? {
+        SpecValue::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => v,
+            _ => return None,
+        },
+        v => v,
+    };
+    let SpecValue::Array(items) = val else {
+        return None;
+    };
+    items.iter().map(spec_value_as_label).collect()
+}
+
+/// Resolve a plot attribute as a non-empty list of symbol shapes (`symbolRange`).
+fn symbol_list_attr(
+    plot: &PlotNode,
+    key: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> Option<Vec<Symbol>> {
+    let val = match plot.attributes.get(key)? {
+        SpecValue::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => v,
+            _ => return None,
+        },
+        v => v,
+    };
+    let SpecValue::Array(items) = val else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            SpecValue::String(name) => Symbol::from_wire(name),
+            _ => None,
+        })
+        .collect::<Option<Vec<Symbol>>>()
+        .filter(|shapes| !shapes.is_empty())
+}
+
+/// Whether the first mark in `plot` that sets `symbol:` fills its shapes,
+/// matching the symbol legend's filled/outlined default.
+fn plot_symbols_filled(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Option<bool> {
+    plot.items.iter().find_map(|item| match item {
+        Component::Mark(mark) if mark.options.contains_key("symbol") => {
+            let mut cm = ChannelMap::from_mark(mark);
+            if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("opacity") {
+                if let Some(v) = resolve_option_value(opt, params) {
+                    apply_opacity_option(&mut cm, mark.kind, v);
+                }
+            }
+            Some(crate::mark::mark_is_filled(
+                &cm,
+                crate::ink::ChartInk::LIGHT,
+            ))
+        }
+        _ => None,
+    })
 }
 
 /// Read a two-number plot attribute (`rDomain`, `rRange`), resolving a `$param`
@@ -836,6 +932,50 @@ impl ChannelMap {
         self.r_range
     }
 
+    /// Set inline literal text values (`text: ['2019']` or dataless literal text).
+    pub fn set_literal_texts(&mut self, texts: Vec<Option<String>>) {
+        self.literal_texts = Some(texts);
+    }
+
+    /// Inline literal text values bound to `text:`, if any.
+    #[must_use]
+    pub fn literal_texts(&self) -> Option<&[Option<String>]> {
+        self.literal_texts.as_deref()
+    }
+
+    /// Set the owning plot's explicit `symbolDomain` category order.
+    pub fn set_symbol_domain(&mut self, domain: Vec<String>) {
+        self.symbol_domain = Some(domain);
+    }
+
+    /// The owning plot's explicit `symbolDomain`, if set.
+    #[must_use]
+    pub fn symbol_domain(&self) -> Option<&[String]> {
+        self.symbol_domain.as_deref()
+    }
+
+    /// Set the owning plot's explicit `symbolRange` shape cycle.
+    pub fn set_symbol_range(&mut self, range: Vec<Symbol>) {
+        self.symbol_range = Some(range);
+    }
+
+    /// The owning plot's explicit `symbolRange`, if set.
+    #[must_use]
+    pub fn symbol_range(&self) -> Option<&[Symbol]> {
+        self.symbol_range.as_deref()
+    }
+
+    /// Record whether the plot's symbol scale defaults to filled shapes.
+    pub fn set_symbol_filled(&mut self, filled: bool) {
+        self.symbol_filled = Some(filled);
+    }
+
+    /// Whether the plot's symbol scale defaults to filled shapes, when known.
+    #[must_use]
+    pub fn symbol_filled(&self) -> Option<bool> {
+        self.symbol_filled
+    }
+
     /// Set the transform each positional axis of this mark's plot asked for.
     /// Called by [`ChannelMap::from_mark_in`] and by tests that build a map
     /// without a spec behind it.
@@ -1021,8 +1161,28 @@ impl ChannelMap {
                             cm.insert_colour(*ch, colour);
                         }
                     }
+                    ValueOrParamRef::Value(SpecValue::String(col))
+                        if *ch == Channel::Symbol && Symbol::from_wire(col.trim()).is_some() =>
+                    {
+                        // Constant symbol words live on `MarkStyle::symbol`, not
+                        // as a data column in the symbol scale.
+                    }
+                    ValueOrParamRef::Value(SpecValue::String(s))
+                        if *ch == Channel::Text
+                            && mark.data.is_none()
+                            && matches!(
+                                mark.kind,
+                                MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                            ) =>
+                    {
+                        cm.set_literal_texts(vec![Some(s.clone())]);
+                    }
                     ValueOrParamRef::Value(SpecValue::String(col)) => {
                         cm.insert(*ch, col.clone());
+                    }
+                    ValueOrParamRef::Value(SpecValue::Array(items)) if *ch == Channel::Text => {
+                        let texts = items.iter().map(spec_value_as_label).collect();
+                        cm.set_literal_texts(texts);
                     }
                     // Numeric literals bind the channel to a constant for all
                     // rows (e.g. `y: 0` for a baseline rule).
@@ -1123,9 +1283,16 @@ impl ChannelMap {
                                 | Channel::Y2
                         ) {
                             cm.insert(*ch, param_ref.0.clone());
-                        } else if *ch == Channel::R {
+                        } else if matches!(*ch, Channel::R | Channel::Symbol) {
                             // Resolved against `params` in `from_mark_in_spec`; do not
                             // emit a false unsupported-param warning on stderr here.
+                        } else if *ch == Channel::Text
+                            && matches!(
+                                mark.kind,
+                                MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                            )
+                        {
+                            cm.insert(Channel::Text, TEXT_VALUE_COL.to_string());
                         } else {
                             cm.param_bound.push(*ch);
                             eprintln!(
@@ -1261,11 +1428,20 @@ impl ChannelMap {
             value,
             whole: false,
         });
-        // A `ruleX`/`ruleY` with inline scalar array data (`data: [0]`) reads
-        // its position from the reserved column emitted by `SimpleLowerer`.
-        if matches!(mark.kind, MarkKind::RuleX | MarkKind::RuleY) {
+        // Inline scalar array data (`data: [0]` or `data: [2, 6]`) on oriented
+        // rule, dot, and text marks reads its primary position from the
+        // reserved column emitted by `SimpleLowerer`.
+        if matches!(
+            mark.kind,
+            MarkKind::RuleX
+                | MarkKind::RuleY
+                | MarkKind::DotX
+                | MarkKind::DotY
+                | MarkKind::TextX
+                | MarkKind::TextY
+        ) {
             let pos = match mark.kind {
-                MarkKind::RuleX => Channel::X,
+                MarkKind::RuleX | MarkKind::DotX | MarkKind::TextX => Channel::X,
                 _ => Channel::Y,
             };
             if !mark.options.contains_key(pos.wire_name()) {
@@ -1509,6 +1685,13 @@ impl ChannelMap {
                 }
             }
         }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("symbol") {
+            if let Some(SpecValue::String(s)) = resolve_option_value(opt, params) {
+                if Symbol::from_wire(s.trim()).is_none() {
+                    cm.insert(Channel::Symbol, s.clone());
+                }
+            }
+        }
         if is_specialist(mark.kind) {
             cm.specialist = SpecialistOptions::of(mark, params);
             cm.specialist.set_plot_has_scheme(
@@ -1614,6 +1797,15 @@ impl ChannelMap {
             }
             if let Some(range) = numeric_pair_attr(plot, "rRange", params) {
                 cm.set_r_range(range);
+            }
+            if let Some(domain) = string_list_attr(plot, "symbolDomain", params) {
+                cm.set_symbol_domain(domain);
+            }
+            if let Some(range) = symbol_list_attr(plot, "symbolRange", params) {
+                cm.set_symbol_range(range);
+            }
+            if let Some(filled) = plot_symbols_filled(plot, params) {
+                cm.set_symbol_filled(filled);
             }
             for axis in [PlotAxis::X, PlotAxis::Y] {
                 if written_continuous(plot, axis, params) {

@@ -2936,8 +2936,8 @@ plot:
                 .iter()
                 .any(|w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "z"))
         };
-        assert!(unread_on("dot", "x"));
-        assert!(!unread_on("dot", "z"));
+        assert!(unread_on("tickX", "x"));
+        assert!(!unread_on("tickX", "z"));
         // A cell coloured by a count keeps no `shop` for a region to read.
         assert!(unread_on("cell, fill: { count: }", "z"));
     }

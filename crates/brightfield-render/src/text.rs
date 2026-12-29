@@ -9,9 +9,11 @@
 
 use std::sync::{Arc, OnceLock};
 
-use kurbo::Affine;
+use brightfield_spec::layout::{FontStyle, FontWeight, TextOverflow};
+use kurbo::{Affine, BezPath, Rect, Stroke};
 use peniko::{Blob, Color, Fill, FontData};
 use skrifa::metrics::GlyphMetrics;
+use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::*;
 use vello::{Glyph, Scene};
 
@@ -45,6 +47,414 @@ pub enum TextAnchor {
     Middle,
     /// Anchor is the right edge of the text.
     End,
+}
+
+/// Face selection for styled text marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FontSpec {
+    /// Switch to the bundled monospace face (`JetBrains Mono`).
+    pub monospace: bool,
+    /// Closest bundled weight.
+    pub weight: FontWeight,
+    /// Upright vs italic/oblique skew.
+    pub style: FontStyle,
+}
+
+/// Forward slant factor (`tan(12 deg)`) applied to italic/oblique text runs.
+const ITALIC_SKEW_X: f64 = -0.21;
+
+fn font_face(spec: FontSpec) -> (&'static [u8], &'static FontData) {
+    macro_rules! cached_font {
+        ($bytes:expr) => {{
+            static FONT: OnceLock<FontData> = OnceLock::new();
+            let bytes: &'static [u8] = $bytes;
+            (
+                bytes,
+                FONT.get_or_init(|| FontData::new(Blob::new(Arc::new(bytes)), 0)),
+            )
+        }};
+    }
+    if spec.monospace {
+        match spec.weight {
+            FontWeight::Normal => cached_font!(meridian_design::fonts::JBM_REGULAR),
+            FontWeight::Medium => cached_font!(meridian_design::fonts::JBM_MEDIUM),
+            FontWeight::SemiBold | FontWeight::Bold => {
+                cached_font!(meridian_design::fonts::JBM_BOLD)
+            }
+        }
+    } else {
+        match spec.weight {
+            FontWeight::Normal => (FONT_DATA, ui_font()),
+            FontWeight::Medium => cached_font!(meridian_design::fonts::INTER_MEDIUM),
+            FontWeight::SemiBold => (HEADING_FONT_DATA, heading_font()),
+            FontWeight::Bold => cached_font!(meridian_design::fonts::INTER_BOLD),
+        }
+    }
+}
+
+/// Pixel width of `text` rendered at `size` in `spec`'s bundled font face.
+#[must_use]
+pub fn measure_width_styled(text: &str, size: f32, spec: FontSpec) -> f64 {
+    let (bytes, _) = font_face(spec);
+    let Ok(font_ref) = FontRef::new(bytes) else {
+        return 0.0;
+    };
+    let metrics = font_ref.glyph_metrics(Size::new(size), LocationRef::default());
+    measure(&font_ref.charmap(), &metrics, text)
+}
+
+/// Break `text` on explicit newlines and apply `line_width` (in ems) wrapping
+/// or `overflow` truncation using `spec`'s glyph metrics.
+#[must_use]
+pub fn layout_lines(
+    text: &str,
+    size: f32,
+    spec: FontSpec,
+    line_width_em: Option<f64>,
+    overflow: Option<TextOverflow>,
+) -> Vec<String> {
+    let raw_lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let Some(max_em) = line_width_em.filter(|w| w.is_finite() && *w > 0.0) else {
+        return raw_lines.into_iter().map(str::to_string).collect();
+    };
+    let max_px = max_em * f64::from(size);
+    let (bytes, _) = font_face(spec);
+    let Ok(font_ref) = FontRef::new(bytes) else {
+        return raw_lines.into_iter().map(str::to_string).collect();
+    };
+    let metrics = font_ref.glyph_metrics(Size::new(size), LocationRef::default());
+    let charmap = font_ref.charmap();
+    let width_of = |s: &str| measure(&charmap, &metrics, s);
+
+    if let Some(mode) = overflow {
+        return raw_lines
+            .into_iter()
+            .map(|line| truncate_line(line, max_px, mode, &width_of))
+            .collect();
+    }
+
+    let mut out = Vec::new();
+    for line in raw_lines {
+        if line.is_empty() || width_of(line) <= max_px {
+            out.push(line.to_string());
+            continue;
+        }
+        let mut current = String::new();
+        for word in line.split_whitespace() {
+            if current.is_empty() {
+                current.push_str(word);
+                continue;
+            }
+            let candidate = format!("{current} {word}");
+            if width_of(&candidate) <= max_px {
+                current = candidate;
+            } else {
+                out.push(std::mem::take(&mut current));
+                current.push_str(word);
+            }
+        }
+        out.push(current);
+    }
+    out
+}
+
+fn truncate_line(
+    line: &str,
+    max_px: f64,
+    mode: TextOverflow,
+    width_of: &dyn Fn(&str) -> f64,
+) -> String {
+    if width_of(line) <= max_px {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let ellipsis = '…';
+    let collect_prefix = |n: usize| chars[..n].iter().collect::<String>();
+    let collect_suffix = |n: usize| chars[chars.len() - n..].iter().collect::<String>();
+    match mode {
+        TextOverflow::ClipEnd => {
+            let mut n = chars.len();
+            while n > 0 && width_of(&collect_prefix(n)) > max_px {
+                n -= 1;
+            }
+            collect_prefix(n)
+        }
+        TextOverflow::ClipStart => {
+            let mut n = chars.len();
+            while n > 0 && width_of(&collect_suffix(n)) > max_px {
+                n -= 1;
+            }
+            collect_suffix(n)
+        }
+        TextOverflow::EllipsisEnd => {
+            let mut n = chars.len();
+            while n > 0 {
+                let candidate = format!("{}{ellipsis}", collect_prefix(n));
+                if width_of(&candidate) <= max_px {
+                    return candidate;
+                }
+                n -= 1;
+            }
+            ellipsis.to_string()
+        }
+        TextOverflow::EllipsisStart => {
+            let mut n = chars.len();
+            while n > 0 {
+                let candidate = format!("{ellipsis}{}", collect_suffix(n));
+                if width_of(&candidate) <= max_px {
+                    return candidate;
+                }
+                n -= 1;
+            }
+            ellipsis.to_string()
+        }
+        TextOverflow::EllipsisMiddle => {
+            let mut keep = chars.len().saturating_sub(1);
+            while keep > 0 {
+                let head = keep.div_ceil(2);
+                let tail = keep / 2;
+                let candidate = format!(
+                    "{}{ellipsis}{}",
+                    chars[..head].iter().collect::<String>(),
+                    chars[chars.len() - tail..].iter().collect::<String>()
+                );
+                if width_of(&candidate) <= max_px {
+                    return candidate;
+                }
+                keep -= 1;
+            }
+            ellipsis.to_string()
+        }
+    }
+}
+
+/// Parameters for drawing a styled, multi-line, optionally rotated and stroked
+/// text label.
+pub struct StyledText<'a> {
+    /// Pre-wrapped or truncated lines.
+    pub lines: &'a [String],
+    /// Baseline offset of each line relative to the pivot `y`.
+    pub line_offsets: &'a [f64],
+    /// Anchor pivot x in plot pixels.
+    pub x: f64,
+    /// Anchor pivot y in plot pixels.
+    pub y: f64,
+    /// Font size in logical pixels.
+    pub size: f32,
+    /// Horizontal anchor relative to `x`.
+    pub anchor: TextAnchor,
+    /// Font face and slant.
+    pub font: FontSpec,
+    /// Clockwise rotation in degrees around `(x, y)`.
+    pub rotate_deg: f64,
+    /// Optional fill brush colour.
+    pub fill: Option<Color>,
+    /// Optional outline stroke `(colour, stroke_def)`.
+    pub stroke: Option<(Color, &'a Stroke)>,
+    /// Draw stroke behind fill when `true`.
+    pub stroke_first: bool,
+    /// Optional blend mode wrapping the label.
+    pub blend: Option<peniko::BlendMode>,
+}
+
+struct BezPathPen {
+    path: BezPath,
+    offset_x: f64,
+}
+
+impl OutlinePen for BezPathPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path
+            .move_to((self.offset_x + f64::from(x), -f64::from(y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path
+            .line_to((self.offset_x + f64::from(x), -f64::from(y)));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.path.quad_to(
+            (self.offset_x + f64::from(cx0), -f64::from(cy0)),
+            (self.offset_x + f64::from(x), -f64::from(y)),
+        );
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.path.curve_to(
+            (self.offset_x + f64::from(cx0), -f64::from(cy0)),
+            (self.offset_x + f64::from(cx1), -f64::from(cy1)),
+            (self.offset_x + f64::from(x), -f64::from(y)),
+        );
+    }
+
+    fn close(&mut self) {
+        self.path.close_path();
+    }
+}
+
+/// Draw a styled, multi-line, optionally rotated, slanted, blended, or stroked
+/// text label into `scene`.
+pub fn draw_text_styled(scene: &mut Scene, opts: &StyledText<'_>) {
+    if opts.lines.is_empty() {
+        return;
+    }
+    let fill = opts.fill.filter(|c| c.components[3] > 0.0);
+    let stroke = opts
+        .stroke
+        .filter(|(c, s)| s.width > 0.0 && c.components[3] > 0.0);
+    if fill.is_none() && stroke.is_none() {
+        return;
+    }
+    // Single-line plain labels keep the exact `draw_in_face` path so existing
+    // pixel baselines stay byte-identical.
+    if opts.lines.len() == 1
+        && opts.font == FontSpec::default()
+        && opts.rotate_deg == 0.0
+        && stroke.is_none()
+        && opts.blend.is_none()
+    {
+        if let Some(colour) = fill {
+            draw_in_face(
+                scene,
+                (FONT_DATA, ui_font()),
+                &opts.lines[0],
+                (
+                    opts.x,
+                    opts.y + opts.line_offsets.first().copied().unwrap_or(0.0),
+                ),
+                opts.size,
+                colour,
+                opts.anchor,
+            );
+        }
+        return;
+    }
+
+    let face = font_face(opts.font);
+    let Ok(font_ref) = FontRef::new(face.0) else {
+        return;
+    };
+    let metrics = font_ref.glyph_metrics(Size::new(opts.size), LocationRef::default());
+    let charmap = font_ref.charmap();
+    let outlines = font_ref.outline_glyphs();
+    let pivot = if opts.rotate_deg != 0.0 {
+        Affine::translate((opts.x, opts.y)) * Affine::rotate(opts.rotate_deg.to_radians())
+    } else {
+        Affine::translate((opts.x, opts.y))
+    };
+    let slant = if matches!(opts.font.style, FontStyle::Italic | FontStyle::Oblique) {
+        Affine::skew(ITALIC_SKEW_X, 0.0)
+    } else {
+        Affine::IDENTITY
+    };
+
+    if let Some(blend) = opts.blend {
+        let max_w = opts
+            .lines
+            .iter()
+            .map(|l| measure(&charmap, &metrics, l))
+            .fold(0.0_f64, f64::max);
+        let min_y =
+            opts.line_offsets.iter().copied().fold(0.0_f64, f64::min) - f64::from(opts.size);
+        let max_y =
+            opts.line_offsets.iter().copied().fold(0.0_f64, f64::max) + f64::from(opts.size) * 0.5;
+        let pad = stroke.map_or(2.0, |(_, s)| s.width * s.miter_limit.max(1.0) + 4.0);
+        let (x0, x1) = match opts.anchor {
+            TextAnchor::Start => (0.0, max_w),
+            TextAnchor::Middle => (-max_w / 2.0, max_w / 2.0),
+            TextAnchor::End => (-max_w, 0.0),
+        };
+        let local = Rect::new(x0 - pad, min_y - pad, x1 + pad, max_y + pad);
+        let corners: [kurbo::Point; 4] = [
+            pivot * kurbo::Point::new(local.x0, local.y0),
+            pivot * kurbo::Point::new(local.x1, local.y0),
+            pivot * kurbo::Point::new(local.x1, local.y1),
+            pivot * kurbo::Point::new(local.x0, local.y1),
+        ];
+        let bx0 = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let bx1 = corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let by0 = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let by1 = corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        scene.push_layer(
+            Fill::NonZero,
+            blend,
+            1.0,
+            Affine::IDENTITY,
+            &Rect::new(bx0, by0, bx1, by1),
+        );
+    }
+
+    for (line, &offset_y) in opts.lines.iter().zip(opts.line_offsets) {
+        if line.is_empty() {
+            continue;
+        }
+        let line_w = measure(&charmap, &metrics, line);
+        let start_x = match opts.anchor {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => -line_w / 2.0,
+            TextAnchor::End => -line_w,
+        };
+        let xform = pivot * Affine::translate((start_x, offset_y)) * slant;
+        let mut pen_x = 0.0_f32;
+        let mut glyphs = Vec::with_capacity(line.len());
+        let mut outline_pen = stroke.is_some().then(|| BezPathPen {
+            path: BezPath::new(),
+            offset_x: 0.0,
+        });
+        for c in line.chars() {
+            let gid = charmap.map(c).unwrap_or_default();
+            glyphs.push(Glyph {
+                id: gid.to_u32(),
+                x: pen_x,
+                y: 0.0,
+            });
+            if let Some(pen) = outline_pen.as_mut() {
+                pen.offset_x = f64::from(pen_x);
+                if let Some(glyph_outline) = outlines.get(gid) {
+                    let _ = glyph_outline.draw(
+                        DrawSettings::unhinted(Size::new(opts.size), LocationRef::default()),
+                        pen,
+                    );
+                }
+            }
+            pen_x += metrics.advance_width(gid).unwrap_or(0.0);
+        }
+        let draw_fill = |scene: &mut Scene| {
+            if let Some(colour) = fill {
+                scene
+                    .draw_glyphs(face.1)
+                    .font_size(opts.size)
+                    .transform(xform)
+                    .brush(colour)
+                    .draw(Fill::NonZero, glyphs.iter().copied());
+            }
+        };
+        let draw_stroke = |scene: &mut Scene| {
+            if let (Some((colour, line_stroke)), Some(pen)) = (stroke, outline_pen.as_ref()) {
+                if !pen.path.elements().is_empty() {
+                    scene.stroke(line_stroke, xform, colour, None, &pen.path);
+                }
+            }
+        };
+        if opts.stroke_first {
+            draw_stroke(scene);
+            draw_fill(scene);
+        } else {
+            draw_fill(scene);
+            draw_stroke(scene);
+        }
+    }
+
+    if opts.blend.is_some() {
+        scene.pop_layer();
+    }
 }
 
 /// The bundled font, parsed once and reused across draws.

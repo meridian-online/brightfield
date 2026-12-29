@@ -466,3 +466,256 @@ pub enum SortSpec {
         descending: bool,
     },
 }
+
+/// Vertical anchor of a single- or multi-line text block (`lineAnchor:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineAnchor {
+    /// Anchor sits at the top edge of the text block.
+    Top,
+    /// Anchor sits at the vertical centre of the text block.
+    Middle,
+    /// Anchor sits at the baseline of the last line.
+    Bottom,
+}
+
+impl LineAnchor {
+    /// Parse a `lineAnchor` word (`top`, `middle`, `bottom`), case-insensitively.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "top" => Self::Top,
+            "middle" => Self::Middle,
+            "bottom" => Self::Bottom,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Middle => "middle",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// Horizontal alignment of a text label (`textAnchor:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAnchorWord {
+    /// Left edge of the text sits at the anchor x.
+    Start,
+    /// Horizontal centre of the text sits at the anchor x.
+    Middle,
+    /// Right edge of the text sits at the anchor x.
+    End,
+}
+
+impl TextAnchorWord {
+    /// Parse a `textAnchor` word (`start`, `middle`, `end`), case-insensitively.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "start" => Self::Start,
+            "middle" => Self::Middle,
+            "end" => Self::End,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Middle => "middle",
+            Self::End => "end",
+        }
+    }
+}
+
+/// How text exceeding `lineWidth` is truncated (`textOverflow:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextOverflow {
+    /// Clip from the start (left).
+    ClipStart,
+    /// Clip from the end (right).
+    ClipEnd,
+    /// Truncate from the start and prepend an ellipsis (`…`).
+    EllipsisStart,
+    /// Truncate from the middle and insert an ellipsis (`…`).
+    EllipsisMiddle,
+    /// Truncate from the end and append an ellipsis (`…`).
+    EllipsisEnd,
+}
+
+impl TextOverflow {
+    /// Parse a `textOverflow` word (`clip`, `ellipsis`, `clip-start`,
+    /// `clip-end`, `ellipsis-start`, `ellipsis-middle`, `ellipsis-end`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "clip" | "clip-end" => Self::ClipEnd,
+            "clip-start" => Self::ClipStart,
+            "ellipsis" | "ellipsis-end" => Self::EllipsisEnd,
+            "ellipsis-start" => Self::EllipsisStart,
+            "ellipsis-middle" => Self::EllipsisMiddle,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::ClipStart => "clip-start",
+            Self::ClipEnd => "clip-end",
+            Self::EllipsisStart => "ellipsis-start",
+            Self::EllipsisMiddle => "ellipsis-middle",
+            Self::EllipsisEnd => "ellipsis-end",
+        }
+    }
+}
+
+/// Font weight mapped onto the bundled typeface weights (`fontWeight:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontWeight {
+    /// Regular weight (400).
+    #[default]
+    Normal,
+    /// Medium weight (500).
+    Medium,
+    /// Semi-bold weight (600).
+    SemiBold,
+    /// Bold weight (700).
+    Bold,
+}
+
+impl FontWeight {
+    /// Parse a CSS `fontWeight` keyword (`normal`, `lighter`, `medium`,
+    /// `semibold`, `bold`, `bolder`) or numeric string (`"100"` to `"900"`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "normal" | "regular" | "lighter" => Some(Self::Normal),
+            "medium" => Some(Self::Medium),
+            "semibold" | "semi-bold" | "demibold" => Some(Self::SemiBold),
+            "bold" | "bolder" => Some(Self::Bold),
+            other => other.parse::<f64>().ok().and_then(Self::from_number),
+        }
+    }
+
+    /// Map a numeric CSS font weight in `1..=1000` to the closest bundled weight.
+    #[must_use]
+    pub fn from_number(weight: f64) -> Option<Self> {
+        if !weight.is_finite() || !(1.0..=1000.0).contains(&weight) {
+            return None;
+        }
+        Some(if weight < 450.0 {
+            Self::Normal
+        } else if weight < 550.0 {
+            Self::Medium
+        } else if weight < 650.0 {
+            Self::SemiBold
+        } else {
+            Self::Bold
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Medium => "medium",
+            Self::SemiBold => "semibold",
+            Self::Bold => "bold",
+        }
+    }
+}
+
+/// Font slant (`fontStyle:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontStyle {
+    /// Upright glyphs.
+    #[default]
+    Normal,
+    /// Italic slant.
+    Italic,
+    /// Oblique slant.
+    Oblique,
+}
+
+impl FontStyle {
+    /// Parse a CSS `fontStyle` keyword (`normal`, `italic`, `oblique`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "normal" => Self::Normal,
+            "italic" => Self::Italic,
+            "oblique" => Self::Oblique,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Italic => "italic",
+            Self::Oblique => "oblique",
+        }
+    }
+}
+
+/// A dot's `symbol:` option: either a fixed built-in shape or a column name
+/// mapped through the plot's symbol scale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SymbolOrColumn {
+    /// A constant built-in shape name (`star`, `triangle`, ...).
+    Constant(Symbol),
+    /// A column whose distinct values map through the symbol scale.
+    Column(String),
+}
+
+impl SymbolOrColumn {
+    /// Parse a `symbol` spec value: known symbol keywords become
+    /// [`Self::Constant`], any other non-empty string becomes [`Self::Column`].
+    #[must_use]
+    pub fn read(value: &crate::ast::SpecValue) -> Option<Self> {
+        match value {
+            crate::ast::SpecValue::String(name) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                Some(match Symbol::from_wire(trimmed) {
+                    Some(symbol) => Self::Constant(symbol),
+                    None => Self::Column(name.clone()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The constant symbol, when written as a shape name.
+    #[must_use]
+    pub const fn constant(&self) -> Option<Symbol> {
+        match self {
+            Self::Constant(symbol) => Some(*symbol),
+            Self::Column(_) => None,
+        }
+    }
+
+    /// The column name, when mapped from data.
+    #[must_use]
+    pub fn column(&self) -> Option<&str> {
+        match self {
+            Self::Constant(_) => None,
+            Self::Column(name) => Some(name.as_str()),
+        }
+    }
+}

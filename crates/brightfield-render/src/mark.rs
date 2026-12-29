@@ -64,7 +64,7 @@ pub use cell::{CellAxis, CellRenderer};
 pub use contour::ContourRenderer;
 pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
-pub use dot::DotRenderer;
+pub use dot::{DotAxis, DotRenderer};
 pub use drawn::{band_keys, elements, row_points};
 pub use frame::FrameRenderer;
 pub use geo::{
@@ -87,7 +87,7 @@ pub use rect::{RectKind, RectRenderer};
 pub use regression::RegressionRenderer;
 pub use rule::{RuleAxis, RuleRenderer};
 pub use specialist::{is_specialist, Colouring, SpecialistOptions};
-pub use text::TextRenderer;
+pub use text::{TextAxis, TextAxisRenderer, TextRenderer};
 pub use tick::{TickAxis, TickRenderer};
 pub use vector::{
     hexagon, length_unit, vector_placement, HexagonRenderer, VectorRenderer, VectorShape,
@@ -931,7 +931,8 @@ fn resolve_position(scale: &Scale, value_f64: Option<f64>, value_str: Option<&st
         | Scale::Quantized { .. }
         | Scale::LogSequential { .. }
         | Scale::Quantile { .. }
-        | Scale::Sqrt { .. } => None,
+        | Scale::Sqrt { .. }
+        | Scale::Symbol { .. } => None,
     }
 }
 
@@ -1816,9 +1817,27 @@ impl<'a> StrokeColour<'a> {
 pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
     let mut renderers: Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> = vec![
         (MarkKind::Dot, Box::new(DotRenderer::default())),
-        (MarkKind::DotX, Box::new(DotRenderer::default())),
-        (MarkKind::DotY, Box::new(DotRenderer::default())),
-        (MarkKind::Circle, Box::new(DotRenderer::default())),
+        (
+            MarkKind::DotX,
+            Box::new(DotRenderer {
+                axis: DotAxis::X,
+                ..DotRenderer::default()
+            }),
+        ),
+        (
+            MarkKind::DotY,
+            Box::new(DotRenderer {
+                axis: DotAxis::Y,
+                ..DotRenderer::default()
+            }),
+        ),
+        (
+            MarkKind::Circle,
+            Box::new(DotRenderer {
+                circle_only: true,
+                ..DotRenderer::default()
+            }),
+        ),
         (
             MarkKind::Line,
             Box::new(LineRenderer {
@@ -1841,6 +1860,14 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
             }),
         ),
         (MarkKind::Text, Box::new(TextRenderer)),
+        (
+            MarkKind::TextX,
+            Box::new(TextAxisRenderer { axis: TextAxis::X }),
+        ),
+        (
+            MarkKind::TextY,
+            Box::new(TextAxisRenderer { axis: TextAxis::Y }),
+        ),
         (
             MarkKind::DensityX,
             Box::new(Density1DRenderer {
@@ -2023,12 +2050,30 @@ pub fn configured_renderer(
     bin_width: Option<f64>,
 ) -> Option<Box<dyn MarkRenderer + Send + Sync>> {
     match kind {
-        MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle => {
-            Some(Box::new(DotRenderer {
-                scheme,
-                colour_scale: ColourScale::default(),
-            }))
-        }
+        MarkKind::Dot => Some(Box::new(DotRenderer {
+            scheme,
+            colour_scale: ColourScale::default(),
+            axis: DotAxis::Xy,
+            circle_only: false,
+        })),
+        MarkKind::DotX => Some(Box::new(DotRenderer {
+            scheme,
+            colour_scale: ColourScale::default(),
+            axis: DotAxis::X,
+            circle_only: false,
+        })),
+        MarkKind::DotY => Some(Box::new(DotRenderer {
+            scheme,
+            colour_scale: ColourScale::default(),
+            axis: DotAxis::Y,
+            circle_only: false,
+        })),
+        MarkKind::Circle => Some(Box::new(DotRenderer {
+            scheme,
+            colour_scale: ColourScale::default(),
+            axis: DotAxis::Xy,
+            circle_only: true,
+        })),
         MarkKind::Line | MarkKind::LineY => Some(Box::new(LineRenderer {
             axis: LineAxis::Y,
             scheme,
@@ -2114,12 +2159,30 @@ pub fn default_renderers_scaled(
         .into_iter()
         .map(|(kind, default)| {
             let renderer: Box<dyn MarkRenderer + Send + Sync> = match kind {
-                MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle => {
-                    Box::new(DotRenderer {
-                        scheme,
-                        colour_scale,
-                    })
-                }
+                MarkKind::Dot => Box::new(DotRenderer {
+                    scheme,
+                    colour_scale,
+                    axis: DotAxis::Xy,
+                    circle_only: false,
+                }),
+                MarkKind::DotX => Box::new(DotRenderer {
+                    scheme,
+                    colour_scale,
+                    axis: DotAxis::X,
+                    circle_only: false,
+                }),
+                MarkKind::DotY => Box::new(DotRenderer {
+                    scheme,
+                    colour_scale,
+                    axis: DotAxis::Y,
+                    circle_only: false,
+                }),
+                MarkKind::Circle => Box::new(DotRenderer {
+                    scheme,
+                    colour_scale,
+                    axis: DotAxis::Xy,
+                    circle_only: true,
+                }),
                 // A choropleth reads the two scales built from its rows, and
                 // keeps its own ramp under the rest.
                 MarkKind::Geo => Box::new(GeoRenderer {

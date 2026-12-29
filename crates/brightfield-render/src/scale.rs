@@ -239,6 +239,12 @@ pub enum Scale {
         /// (true unless both `rDomain` and `rRange` were written explicitly).
         anchored_to_data: bool,
     },
+    /// Categorical symbol scale mapping discrete values to dot shapes.
+    Symbol {
+        categories: Vec<String>,
+        range: Vec<brightfield_spec::layout::Symbol>,
+        filled: bool,
+    },
 }
 
 /// How many sorted values a [`Scale::Quantile`] keeps to be cut again over
@@ -886,7 +892,8 @@ impl Scale {
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
             | Self::Quantile { .. }
-            | Self::Sqrt { .. } => None,
+            | Self::Sqrt { .. }
+            | Self::Symbol { .. } => None,
         }
     }
 
@@ -947,6 +954,21 @@ impl Scale {
                     return None;
                 }
                 Some((range_end - range_start).abs() / n)
+            }
+            _ => None,
+        }
+    }
+
+    /// Map a category name to its shape on a [`Scale::Symbol`], cycling
+    /// through `range` when categories outnumber shapes.
+    #[must_use]
+    pub fn map_symbol(&self, category: &str) -> Option<brightfield_spec::layout::Symbol> {
+        match self {
+            Self::Symbol {
+                categories, range, ..
+            } if !range.is_empty() => {
+                let idx = categories.iter().position(|c| c == category)?;
+                Some(range[idx % range.len()])
             }
             _ => None,
         }
@@ -1103,7 +1125,8 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
-            | Self::Quantile { .. } => 0.0,
+            | Self::Quantile { .. }
+            | Self::Symbol { .. } => 0.0,
         }
     }
 
@@ -1122,7 +1145,8 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
-            | Self::Quantile { .. } => 0.0,
+            | Self::Quantile { .. }
+            | Self::Symbol { .. } => 0.0,
         }
     }
 
@@ -1205,7 +1229,8 @@ impl Scale {
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
             | Self::Quantile { .. }
-            | Self::Sqrt { .. }) => other,
+            | Self::Sqrt { .. }
+            | Self::Symbol { .. }) => other,
         }
     }
 
@@ -1302,7 +1327,8 @@ impl Scale {
             | Self::Symlog { .. }
             | Self::Band { .. }
             | Self::Time { .. }
-            | Self::Sqrt { .. }) => other,
+            | Self::Sqrt { .. }
+            | Self::Symbol { .. }) => other,
         }
     }
 }

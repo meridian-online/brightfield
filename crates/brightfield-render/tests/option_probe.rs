@@ -69,6 +69,13 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
     // Lines, the least of which cross at their ends and not at corners.
     let mesh = matches!(mark, "voronoiMesh" | "delaunayMesh" | "delaunayLink");
     match key {
+        // A circle is rotationally symmetric, so `rotate` has no visible effect.
+        "rotate" => mark == "circle",
+        // Series/grouping metadata with no visual effect on ungrouped points or labels.
+        "z" => matches!(
+            mark,
+            "dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY"
+        ),
         // Which way a browser fetches tiles ahead of a pan.
         "dim" => true,
         "fill" | "fillOpacity" if strokes_only => true,
@@ -133,7 +140,7 @@ fn channels(mark: &str) -> &'static str {
         "tickY" => "x: c, y: b",
         "link" | "arrow" => "x1: a, y1: b, x2: n, y2: m",
         "frame" => "",
-        "text" => "x: a, y: b, text: c",
+        "text" | "textX" | "textY" => "x: a, y: b, text: lbl",
         "densityX" => "x: a",
         "densityY" => "y: a",
         "geo" => "geometry: outline",
@@ -159,6 +166,7 @@ fn beside(key: &str) -> &'static str {
         "preserveAspectRatio" => "width: 40, height: 10",
         "weight" => "pixelSize: 20",
         "round" => "unit: 1.5",
+        "lineHeight" | "textOverflow" => "lineWidth: 3",
         _ => "",
     }
 }
@@ -221,6 +229,15 @@ fn values(key: &str) -> &'static [&'static str] {
         "multiple" => &["2", "5"],
         "normalize" => &["false"],
         "origin" => &["[5, 5]"],
+        "symbol" => &["star", "c"],
+        "lineAnchor" => &["bottom", "top"],
+        "textAnchor" => &["start", "end"],
+        "lineHeight" => &["2"],
+        "lineWidth" => &["3"],
+        "textOverflow" => &["ellipsis", "clip"],
+        "monospace" => &["true"],
+        "fontWeight" => &["bold"],
+        "fontStyle" => &["italic"],
         _ => &["3", "n", "true"],
     }
 }
@@ -378,6 +395,18 @@ const STACK_DATA: &str = "data:
     - { a: 3, b: 3, c: q, d: v, n: 6, m: 0.3 }
 ";
 
+/// Multi-word text fixtures so `lineWidth`, `lineHeight`, and `textOverflow`
+/// visibly wrap, space, and truncate labels.
+const TEXT_DATA: &str = "data:
+  t:
+    - { a: 1, b: 4, c: p, d: u, n: 1, m: 0.2, lbl: 'alpha beta gamma' }
+    - { a: 2, b: 7, c: q, d: u, n: 2, m: 0.9, lbl: 'delta epsilon' }
+    - { a: 3, b: 5, c: p, d: v, n: 3, m: 0.4, lbl: 'zeta eta theta' }
+    - { a: 5, b: 9, c: q, d: v, n: 4, m: 0.6, lbl: 'iota kappa' }
+    - { a: 6, b: 2, c: p, d: w, n: 5, m: 0.8, lbl: 'lambda mu nu' }
+    - { a: 8, b: 6, c: q, d: w, n: 6, m: 0.3, lbl: 'xi omicron pi' }
+";
+
 /// A chart of one `mark` with `options`, each written as `key: value`. A later
 /// one takes the place of an earlier one with its key.
 fn chart(mark: &str, options: &[(&str, &str)]) -> String {
@@ -398,6 +427,8 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
             .any(|(k, _)| matches!(*k, "offset" | "order" | "reverse"));
     let data = if mark == "geo" {
         SHAPES
+    } else if matches!(mark, "text" | "textX" | "textY") {
+        TEXT_DATA
     } else if uses_stack_data {
         STACK_DATA
     } else {
@@ -520,6 +551,11 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if mark == "link" && matches!(key, "strokeLinejoin" | "strokeMiterlimit" | "markerMid")
             {
                 with.push(("curve", "step"));
+            }
+            // A default dot is a circle, which is rotationally symmetric; use a
+            // triangle so `rotate` visibly turns the symbol.
+            if matches!(mark, "dot" | "dotX" | "dotY") && key == "rotate" {
+                with.push(("symbol", "triangle"));
             }
             with.extend(pairs(beside(key)));
             // The plot drops the rows a `filter` leaves out before the mark

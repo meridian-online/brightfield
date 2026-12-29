@@ -409,7 +409,8 @@ pub fn axis_kind(scale: &Scale) -> Option<AxisKind> {
         | Scale::Quantized { .. }
         | Scale::LogSequential { .. }
         | Scale::Quantile { .. }
-        | Scale::Sqrt { .. } => None,
+        | Scale::Sqrt { .. }
+        | Scale::Symbol { .. } => None,
     }
 }
 
@@ -439,7 +440,8 @@ pub fn axis_scale_word(scale: &Scale) -> Option<&'static str> {
         | Scale::Quantized { .. }
         | Scale::LogSequential { .. }
         | Scale::Quantile { .. }
-        | Scale::Sqrt { .. } => axis_kind(scale).map(AxisKind::word),
+        | Scale::Sqrt { .. }
+        | Scale::Symbol { .. } => axis_kind(scale).map(AxisKind::word),
     }
 }
 
@@ -605,7 +607,8 @@ pub fn compute_ticks_formatted(
         | Scale::Quantized { .. }
         | Scale::LogSequential { .. }
         | Scale::Quantile { .. }
-        | Scale::Sqrt { .. } => Vec::new(),
+        | Scale::Sqrt { .. }
+        | Scale::Symbol { .. } => Vec::new(),
     }
 }
 

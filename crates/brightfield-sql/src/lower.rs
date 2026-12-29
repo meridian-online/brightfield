@@ -254,10 +254,15 @@ fn is_constant_rule(mark: &Mark, ctx: &LowerCtx<'_>) -> bool {
     })
 }
 
-/// Reserved output column emitted for `ruleX`/`ruleY` marks with inline scalar
-/// array data (`data: [0]`). Must match `brightfield-render::channel`'s
-/// `RULE_VALUE_COL`.
+/// Reserved output column emitted for `ruleX`/`ruleY` (and inline scalar
+/// `dotX`/`dotY`/`textX`/`textY`) marks with inline scalar array data
+/// (`data: [0]`). Must match `brightfield-render::channel`'s `RULE_VALUE_COL`.
 pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
+
+/// Reserved output column emitted when a `text`/`textX`/`textY` mark binds
+/// `text:` to a `$param` reference. Must match `brightfield-render::channel`'s
+/// `TEXT_VALUE_COL`.
+pub(crate) const TEXT_VALUE_COL: &str = "__bf_text";
 
 /// Maximum number of inline rows/scalars accepted on a mark (`source.rs` limit).
 const MAX_INLINE_RULE_ITEMS: usize = 1000;
@@ -293,20 +298,26 @@ fn is_rule_scalar(item: &SpecValue) -> bool {
     }
 }
 
-/// Lower a `ruleX`/`ruleY` with inline scalar array data (`data: [0]`) or no
-/// `data:` block (`x: $point`, `y: 0`). Returns `None` for any other mark or
-/// data shape.
-fn lower_rule_without_table(
+/// Lower a `ruleX`/`ruleY`, inline-scalar `dotX`/`dotY`/`textX`/`textY`, or
+/// dataless `text`/`textX`/`textY`/`dot`/`dotX`/`dotY`/`circle` mark without a
+/// table source. Returns `None` for any other mark or data shape.
+fn lower_mark_without_table(
     mark: &Mark,
     ctx: &LowerCtx<'_>,
 ) -> Option<Result<QueryPlan, EmitError>> {
-    let pos_key = match mark.kind {
-        MarkKind::RuleX => "x",
-        MarkKind::RuleY => "y",
-        _ => return None,
-    };
     match &mark.data {
-        Some(MarkData::Inline(items)) if !items.is_empty() && items.iter().all(is_rule_scalar) => {
+        Some(MarkData::Inline(items))
+            if matches!(
+                mark.kind,
+                MarkKind::RuleX
+                    | MarkKind::RuleY
+                    | MarkKind::DotX
+                    | MarkKind::DotY
+                    | MarkKind::TextX
+                    | MarkKind::TextY
+            ) && !items.is_empty()
+                && items.iter().all(is_rule_scalar) =>
+        {
             if items.len() > MAX_INLINE_RULE_ITEMS {
                 return Some(Err(EmitError::InlineRowLimit { count: items.len() }));
             }
@@ -320,17 +331,12 @@ fn lower_rule_without_table(
             };
             Some(Ok(project_param_channels(mark, base, ctx.params)))
         }
-        None => {
-            let mut seen: Vec<String> = Vec::new();
-            let mut columns: Vec<String> = Vec::new();
-            for key in POSITIONAL_CHANNEL_KEYS {
-                if let Some(ValueOrParamRef::Param(pr)) = mark.options.get(*key) {
-                    if !seen.iter().any(|s| s == &pr.0) {
-                        seen.push(pr.0.clone());
-                        columns.push(param_channel_expr(&pr.0, ctx.params));
-                    }
-                }
-            }
+        None if matches!(mark.kind, MarkKind::RuleX | MarkKind::RuleY) => {
+            let pos_key = match mark.kind {
+                MarkKind::RuleX => "x",
+                _ => "y",
+            };
+            let mut columns = collect_param_singleton_columns(mark, ctx.params);
             if columns.is_empty() {
                 if matches!(
                     mark.options.get(pos_key),
@@ -345,8 +351,80 @@ fn lower_rule_without_table(
             }
             Some(Ok(QueryPlan::Singleton { columns }))
         }
+        None if matches!(
+            mark.kind,
+            MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+        ) =>
+        {
+            let mut columns = collect_param_singleton_columns(mark, ctx.params);
+            if let Some(ValueOrParamRef::Param(pr)) = mark.options.get("text") {
+                columns.push(format!(
+                    "CAST(${} AS VARCHAR) AS {}",
+                    pr.0,
+                    quoted_name(TEXT_VALUE_COL)
+                ));
+            }
+            if columns.is_empty() {
+                columns.push("1 AS __bf_text_row".to_string());
+            }
+            Some(Ok(QueryPlan::Singleton { columns }))
+        }
+        None if matches!(
+            mark.kind,
+            MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle
+        ) =>
+        {
+            let has_column_pos = ["x", "y"].iter().any(|k| {
+                matches!(
+                    mark.options.get(*k),
+                    Some(ValueOrParamRef::Value(SpecValue::String(_)))
+                )
+            });
+            if has_column_pos {
+                return None;
+            }
+            let has_constant_or_anchor = mark.options.contains_key("frameAnchor")
+                || ["x", "y"].iter().any(|k| {
+                    matches!(
+                        mark.options.get(*k),
+                        Some(
+                            ValueOrParamRef::Param(_)
+                                | ValueOrParamRef::Value(
+                                    SpecValue::Integer(_) | SpecValue::Float(_)
+                                )
+                        )
+                    )
+                });
+            if !has_constant_or_anchor {
+                return None;
+            }
+            let mut columns = collect_param_singleton_columns(mark, ctx.params);
+            if columns.is_empty() {
+                columns.push("1 AS __bf_row".to_string());
+            }
+            Some(Ok(QueryPlan::Singleton { columns }))
+        }
         _ => None,
     }
+}
+
+/// Collect deduplicated positional `$param` projection columns for a singleton
+/// mark plan.
+fn collect_param_singleton_columns(
+    mark: &Mark,
+    params: &IndexMap<String, ParamNode>,
+) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut columns: Vec<String> = Vec::new();
+    for key in POSITIONAL_CHANNEL_KEYS {
+        if let Some(ValueOrParamRef::Param(pr)) = mark.options.get(*key) {
+            if !seen.iter().any(|s| s == &pr.0) {
+                seen.push(pr.0.clone());
+                columns.push(param_channel_expr(&pr.0, params));
+            }
+        }
+    }
+    columns
 }
 
 impl MarkLower for SimpleLowerer {
@@ -356,7 +434,7 @@ impl MarkLower for SimpleLowerer {
                 columns: vec!["1 AS __bf_rule".to_string()],
             });
         }
-        if let Some(plan) = lower_rule_without_table(mark, ctx) {
+        if let Some(plan) = lower_mark_without_table(mark, ctx) {
             return plan;
         }
         match &mark.data {
@@ -720,6 +798,18 @@ fn project_param_channels(
                 // `{ date: ... }` params typed as `DATE`/`TIMESTAMP`.
                 cols.push(param_channel_expr(&pr.0, params));
             }
+        }
+    }
+    if matches!(
+        mark.kind,
+        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+    ) {
+        if let Some(ValueOrParamRef::Param(pr)) = mark.options.get("text") {
+            cols.push(format!(
+                "CAST(${} AS VARCHAR) AS {}",
+                pr.0,
+                quoted_name(TEXT_VALUE_COL)
+            ));
         }
     }
     if let Some(filter_col) = mark_filter_projection(mark) {
@@ -2371,7 +2461,10 @@ pub(crate) fn label_aggregate(mark: &Mark) -> Option<AggregateExpr> {
     else {
         return None;
     };
-    if mark.kind != MarkKind::Text {
+    if !matches!(
+        mark.kind,
+        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+    ) {
         return None;
     }
     Some(match hex_aggregate_expr(&(*func, column.clone())) {
@@ -2808,6 +2901,9 @@ fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
 pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
     vec![
         (MarkKind::Dot, Box::new(SummaryLowerer)),
+        (MarkKind::DotX, Box::new(SummaryLowerer)),
+        (MarkKind::DotY, Box::new(SummaryLowerer)),
+        (MarkKind::Circle, Box::new(SummaryLowerer)),
         (MarkKind::Line, Box::new(SummaryLowerer)),
         (MarkKind::LineY, Box::new(SummaryLowerer)),
         (MarkKind::LineX, Box::new(SummaryLowerer)),
@@ -2821,6 +2917,8 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::Link, Box::new(SimpleLowerer)),
         (MarkKind::Arrow, Box::new(SimpleLowerer)),
         (MarkKind::Text, Box::new(SummaryLowerer)),
+        (MarkKind::TextX, Box::new(SummaryLowerer)),
+        (MarkKind::TextY, Box::new(SummaryLowerer)),
         // Bar family — a pre-aggregated bar delegates to SimpleLowerer; a
         // positional aggregate on the value axis with a column on the band
         // axis becomes a GROUP BY on the band. Registered for exactly the
@@ -3618,10 +3716,15 @@ mod tests {
             MarkKind::CellX,
             MarkKind::CellY,
             MarkKind::Area,
+            MarkKind::DotX,
+            MarkKind::DotY,
+            MarkKind::Circle,
+            MarkKind::TextX,
+            MarkKind::TextY,
         ] {
             assert!(kinds.contains(&kind), "{kind:?}");
         }
-        assert_eq!(kinds.len(), 51);
+        assert_eq!(kinds.len(), 56);
     }
 
     #[test]
@@ -5125,6 +5228,65 @@ mod tests {
                 columns: vec!["$point AS \"point\"".into()],
             }
         );
+
+        // Dataless `textX` with `$point` on both `x` and `text` (as in normalize.yaml).
+        let mut text_opts = IndexMap::new();
+        text_opts.insert(
+            "x".into(),
+            ValueOrParamRef::Param(brightfield_spec::ast::ParamRef::new("point")),
+        );
+        text_opts.insert(
+            "text".into(),
+            ValueOrParamRef::Param(brightfield_spec::ast::ParamRef::new("point")),
+        );
+        let dataless_text = Mark {
+            kind: MarkKind::TextX,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: None,
+            options: text_opts,
+        };
+        let plan = SimpleLowerer
+            .lower(&dataless_text, &ctx)
+            .expect("dataless textX lowers");
+        assert_eq!(
+            plan,
+            QueryPlan::Singleton {
+                columns: vec![
+                    "$point AS \"point\"".into(),
+                    "CAST($point AS VARCHAR) AS \"__bf_text\"".into(),
+                ],
+            }
+        );
+
+        // Inline scalar `dotX` and `textX`.
+        let inline_dot = Mark {
+            kind: MarkKind::DotX,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: Some(MarkData::Inline(vec![
+                SpecValue::Integer(2),
+                SpecValue::Integer(6),
+            ])),
+            options: IndexMap::new(),
+        };
+        assert_eq!(
+            SimpleLowerer.lower(&inline_dot, &ctx).expect("dotX lowers"),
+            QueryPlan::InlineRows {
+                columns: vec![RULE_VALUE_COL.into()],
+                rows: vec![vec!["2".into()], vec!["6".into()]],
+            }
+        );
+
+        // All new dot and text kinds are registered in default_lowerers.
+        let kinds: Vec<_> = default_lowerers().into_iter().map(|(k, _)| k).collect();
+        for kind in [
+            MarkKind::DotX,
+            MarkKind::DotY,
+            MarkKind::Circle,
+            MarkKind::TextX,
+            MarkKind::TextY,
+        ] {
+            assert!(kinds.contains(&kind), "{kind:?} not registered");
+        }
     }
 
     #[test]

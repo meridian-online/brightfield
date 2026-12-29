@@ -3359,12 +3359,17 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
     matches!(
         kind,
         MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
             | MarkKind::BarX
             | MarkKind::BarY
             | MarkKind::Rect
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
             | MarkKind::TickX
             | MarkKind::TickY
             | MarkKind::Link
@@ -3611,12 +3616,19 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
                 // A `text` mark's label has one value a group where it is the
                 // group's own name or an aggregate.
                 Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
-                    if mark.kind == MarkKind::Text && *key == "text" =>
+                    if matches!(
+                        mark.kind,
+                        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                    ) && *key == "text" =>
                 {
                     false
                 }
                 Some(ValueOrParamRef::Value(SpecValue::String(s)))
-                    if mark.kind == MarkKind::Text && *key == "text" && s == group_column =>
+                    if matches!(
+                        mark.kind,
+                        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                    ) && *key == "text"
+                        && s == group_column =>
                 {
                     false
                 }

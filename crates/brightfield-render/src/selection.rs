@@ -119,7 +119,8 @@ fn spans(scale: &Scale, selected: &Selected) -> Vec<(f64, f64)> {
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
             | Scale::Quantile { .. }
-            | Scale::Sqrt { .. } => Vec::new(),
+            | Scale::Sqrt { .. }
+            | Scale::Symbol { .. } => Vec::new(),
         },
         Selected::Categories(names) => {
             let Some(width) = scale.band_width() else {

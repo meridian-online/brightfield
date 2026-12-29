@@ -8,7 +8,8 @@
 use indexmap::IndexMap;
 
 use super::shape_words::{
-    ArrowSweep, Curve, FrameEdge, Interval, MarkStackOffset, Marker, SortSpec, StackOrder,
+    ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
+    Marker, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
 };
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
@@ -179,10 +180,30 @@ pub struct MarkStyle {
     pub order: Option<StackOrder>,
     /// `reverse:` on stacked marks (`area*`, `bar*`, `rect*`) and lines.
     pub reverse: bool,
-    /// `interval:` on bars, rects, and rules.
+    /// `interval:` on bars, rects, rules, oriented dots, and oriented text.
     pub interval: Option<Interval>,
     /// `sort:` on `area*` and `line*` marks.
     pub sort: Option<SortSpec>,
+    /// `symbol:` on `dot`, `dotX`, and `dotY`.
+    pub symbol: Option<SymbolOrColumn>,
+    /// `rotate:` in clockwise degrees (constant or column) on dots and text.
+    pub rotate: Option<NumberOrColumn>,
+    /// `lineAnchor:` on `text`, `textX`, and `textY`.
+    pub line_anchor: Option<LineAnchor>,
+    /// `textAnchor:` on `text`, `textX`, and `textY`.
+    pub text_anchor: Option<TextAnchorWord>,
+    /// `lineHeight:` multiplier on `text`, `textX`, and `textY` (default 1.0).
+    pub line_height: Option<f64>,
+    /// `lineWidth:` maximum line width in ems on `text`, `textX`, and `textY`.
+    pub line_width: Option<f64>,
+    /// `textOverflow:` truncation mode on `text`, `textX`, and `textY`.
+    pub text_overflow: Option<TextOverflow>,
+    /// `monospace:` flag switching text labels to the bundled monospace face.
+    pub monospace: bool,
+    /// `fontWeight:` on `text`, `textX`, and `textY`.
+    pub font_weight: Option<FontWeight>,
+    /// `fontStyle:` on `text`, `textX`, and `textY`.
+    pub font_style: Option<FontStyle>,
 }
 
 /// What `z:` says about which rows make one line or one area.
@@ -290,6 +311,19 @@ impl MarkStyle {
             reverse: matches!(value("reverse"), Some(SpecValue::Bool(true))),
             interval: value("interval").and_then(read_interval),
             sort: value("sort").and_then(read_sort_spec),
+            symbol: computed("symbol")
+                .map(SymbolOrColumn::Column)
+                .or_else(|| value("symbol").and_then(SymbolOrColumn::read))
+                .filter(|read| !summary || read.column().is_none()),
+            rotate: either("rotate"),
+            line_anchor: word("lineAnchor").and_then(|w| LineAnchor::from_wire(&w)),
+            text_anchor: word("textAnchor").and_then(|w| TextAnchorWord::from_wire(&w)),
+            line_height: plain("lineHeight").filter(|h| *h > 0.0),
+            line_width: plain("lineWidth").filter(|w| *w > 0.0),
+            text_overflow: word("textOverflow").and_then(|w| TextOverflow::from_wire(&w)),
+            monospace: matches!(value("monospace"), Some(SpecValue::Bool(true))),
+            font_weight: value("fontWeight").and_then(read_font_weight),
+            font_style: word("fontStyle").and_then(|w| FontStyle::from_wire(&w)),
         }
     }
 
@@ -356,6 +390,16 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         "order" => read_stack_order(value).is_some(),
         "reverse" => matches!(value, SpecValue::Bool(_)),
         "interval" => read_interval(value).is_some(),
+        "symbol" => SymbolOrColumn::read(value).is_some(),
+        "rotate" => NumberOrColumn::read(value).is_some(),
+        "lineAnchor" => LineAnchor::from_wire(&word()).is_some(),
+        "textAnchor" => TextAnchorWord::from_wire(&word()).is_some(),
+        "lineHeight" => number(value).is_some_and(|h| h > 0.0),
+        "lineWidth" => number(value).is_some_and(|w| w > 0.0),
+        "textOverflow" => TextOverflow::from_wire(&word()).is_some(),
+        "monospace" => matches!(value, SpecValue::Bool(_)),
+        "fontWeight" => read_font_weight(value).is_some(),
+        "fontStyle" => FontStyle::from_wire(&word()).is_some(),
         _ => return None,
     })
 }
@@ -385,6 +429,16 @@ fn read_interval(value: &SpecValue) -> Option<Interval> {
         SpecValue::Integer(n) if *n > 0 => Some(Interval::Number(*n as f64)),
         SpecValue::Float(f) if f.is_finite() && *f > 0.0 => Some(Interval::Number(*f)),
         SpecValue::String(text) => Interval::from_time_wire(text),
+        _ => None,
+    }
+}
+
+/// Parse a `fontWeight:` option from a keyword string or numeric weight.
+fn read_font_weight(value: &SpecValue) -> Option<FontWeight> {
+    match value {
+        SpecValue::Integer(n) => FontWeight::from_number(*n as f64),
+        SpecValue::Float(f) => FontWeight::from_number(*f),
+        SpecValue::String(text) => FontWeight::from_wire(text),
         _ => None,
     }
 }

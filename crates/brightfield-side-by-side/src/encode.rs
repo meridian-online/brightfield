@@ -12,7 +12,9 @@ use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{paint_option_reads, MarkStyle, NumberOrColumn, Series};
+use brightfield_spec::layout::{
+    paint_option_reads, MarkStyle, NumberOrColumn, Series, SymbolOrColumn,
+};
 use brightfield_spec::vocab::{
     mark_option_is_consumed_by, MarkKind, LINE_OPTION_KEYS, PAINT_OPTION_KEYS,
 };
@@ -288,6 +290,9 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
             Value::String(anchor.wire_name().to_string()),
         );
     }
+    if let Some(texts) = map.literal_texts() {
+        out.constants.insert("text".to_string(), json!(texts));
+    }
 }
 
 /// Shape, inset, stack and arrow options resolved through `MarkStyle`.
@@ -306,6 +311,16 @@ const SHAPE_OPTION_KEYS: &[&str] = &[
     "order",
     "reverse",
     "interval",
+    "symbol",
+    "rotate",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "monospace",
+    "fontWeight",
+    "fontStyle",
 ];
 
 /// The paint, line and shape options `mark` sets to one value, where its
@@ -334,10 +349,20 @@ fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded)
         {
             continue;
         }
-        let takes_a_column = matches!(*key, "fillOpacity" | "strokeOpacity" | "strokeWidth");
+        let takes_a_column = matches!(
+            *key,
+            "fillOpacity" | "strokeOpacity" | "strokeWidth" | "rotate"
+        );
         let value = match written {
             _ if takes_a_column => match NumberOrColumn::read(written) {
                 Some(NumberOrColumn::Number(number)) => json!(number),
+                _ => continue,
+            },
+            _ if *key == "symbol" => match SymbolOrColumn::read(written) {
+                Some(SymbolOrColumn::Constant(_)) => match written {
+                    SpecValue::String(s) => json!(s),
+                    _ => continue,
+                },
                 _ => continue,
             },
             SpecValue::Null => Value::Null,
@@ -401,6 +426,14 @@ fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str
         ),
         ("z", series),
         ("order", order_col),
+        (
+            "rotate",
+            style.rotate.as_ref().and_then(NumberOrColumn::column),
+        ),
+        (
+            "symbol",
+            style.symbol.as_ref().and_then(SymbolOrColumn::column),
+        ),
     ]
     .into_iter()
     .filter(|(option, _)| mark_option_is_consumed_by(kind.wire_name(), option))
@@ -587,6 +620,7 @@ pub fn scales(plot: &PlotHandle) -> BTreeMap<String, Scale> {
         ("r", Channel::R),
         ("color", Channel::Fill),
         ("color", Channel::Stroke),
+        ("symbol", Channel::Symbol),
     ];
     for (name, channel) in named {
         if (name == "x" || name == "y") && plot.scales.projection().is_some() {
@@ -634,7 +668,9 @@ fn scale(s: &Drawn) -> Scale {
             ..
         } => ("pow", ends(*domain_min, *domain_max)),
         Drawn::Band { categories, .. } => ("band", names(categories)),
-        Drawn::Colour { categories, .. } => ("ordinal", names(categories)),
+        Drawn::Colour { categories, .. } | Drawn::Symbol { categories, .. } => {
+            ("ordinal", names(categories))
+        }
         Drawn::Time {
             domain_min_us,
             domain_max_us,
