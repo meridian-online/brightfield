@@ -1,7 +1,6 @@
-//! `route-network` in the window: opens with no start/end guessed (leaving
-//! arc's refusal on the status band and keeping nothing), then previews the
-//! cheapest path over a four-link network and `reach` with `start` alone,
-//! keeps on Enter, saves, reopens, and runs.
+//! `route-network` in the window: opens with `start` and `end` left unset
+//! until typed, then previews the cheapest path over a four-link network and
+//! `reach` with `start` alone, keeps on Enter, saves, reopens, and runs.
 
 use crate::support::operations::OpWindow;
 
@@ -58,8 +57,8 @@ fn route_network_waits_for_start_and_end_then_previews_path_and_reach() {
     assert_eq!(draft.value("start"), None);
     assert_eq!(draft.value("end"), None);
 
-    // Before `start` and `end` are typed: status band names the missing value
-    // in arc's words and Enter keeps nothing.
+    // Before `start` and `end` are typed, the status band names the missing
+    // argument in arc's words and Enter does not keep a step.
     let said = win
         .said()
         .expect("missing start should be reported on the status band");

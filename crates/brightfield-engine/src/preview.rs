@@ -737,9 +737,9 @@ fn is_geometry_type(column_type: &str) -> bool {
         .is_some_and(|base| base.trim() == "GEOMETRY")
 }
 
-/// Build the `SELECT … FROM <table>` query for a preview page, casting any
-/// `GEOMETRY` column to `VARCHAR` (well-known text) for display only while
-/// leaving the step's table untouched.
+/// Build the `SELECT … FROM <table>` query for a preview page, casting
+/// `GEOMETRY` columns to `VARCHAR` (well-known text) for display while leaving
+/// the step's table untouched.
 fn display_select_for_columns(table: &str, columns: &[(String, String)]) -> String {
     if !columns.iter().any(|(_, ty)| is_geometry_type(ty)) {
         return format!("SELECT * FROM {}", quote(table));

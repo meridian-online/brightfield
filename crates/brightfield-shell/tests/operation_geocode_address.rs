@@ -1,7 +1,7 @@
 //! `geocode-address` in the window: opens through the spine's pick with
-//! `address_columns` and `address_geometry` unguessed (keeping nothing until
-//! chosen), then previews a forward match on a written address and a postcode
-//! fallback, keeps on Enter, saves, reopens, and runs.
+//! `address_columns` and `address_geometry` left unset until chosen, then
+//! previews a forward match on a written address and a postcode fallback,
+//! keeps on Enter, saves, reopens, and runs.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -119,8 +119,8 @@ fn geocode_address_waits_for_reference_columns_then_matches_address_and_postcode
     until_picking(&mut win, |w| w.palette("geocode-address"));
     pick_table(&mut win, "known");
 
-    // Before `address_columns` and `address_geometry` are picked: status band
-    // names what is missing and Enter keeps nothing.
+    // Before `address_columns` and `address_geometry` are picked, the status
+    // band reports the missing reference columns and Enter does not keep a step.
     let draft = win.making().expect("geocode-address draft");
     assert_eq!(draft.value("address"), Some("raw_address"));
     assert_eq!(draft.value("address_columns"), None);
