@@ -5,15 +5,18 @@
 //! Trained linear model tables in arc carry nine columns (`algorithm`,
 //! `target`, `target_type`, `class`, `feature`, `parameter`, `value`,
 //! `library`, `library_version`). When the inspected table holds those columns,
-//! this module reads the model's header facts, full class and feature lists,
-//! and up to [`MAX_DISPLAY_PARAMETERS`] fitted parameters either directly from
-//! an active step preview [`crate::data_grid::GridPage`] or read-only from the
-//! Protocol's DuckDB database on a background worker behind a one-entry
-//! metadata-stamped cache.
+//! this module reads the model's header facts, bounded class and feature lists
+//! with exact totals, and up to [`MAX_DISPLAY_PARAMETERS`] fitted parameters
+//! either directly from an active step preview [`crate::data_grid::GridPage`]
+//! or read-only from the Protocol's DuckDB database on a hardened,
+//! interruptible background worker behind a one-entry metadata-stamped cache.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc, Condvar, Mutex,
+};
 use std::time::{Duration, Instant, SystemTime};
 
 use brightfield_engine::{PreviewStop, ProtocolDbGate};
@@ -26,9 +29,24 @@ use crate::operator_ui::model_store::is_model_table_columns;
 /// so a wide multi-class model stays fast and bounded.
 pub const MAX_DISPLAY_PARAMETERS: usize = 200;
 
-/// Delay before retrying a background DuckDB read that deferred on a busy lock
-/// or active run.
+/// Maximum number of class or feature labels kept in memory and drawn in the
+/// Inspector header lines so high-cardinality targets stay bounded.
+pub const MAX_DISPLAY_LABELS: usize = 20;
+
+/// Maximum time a background DuckDB model-summary query may run before its
+/// watchdog interrupts the connection and yields.
+const READ_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Delay before retrying a background DuckDB read that deferred on a short-lived
+/// condition (active run, busy in-process database lock, or interrupted query).
 const DEFERRED_RETRY_DELAY: Duration = Duration::from_millis(150);
+
+/// Maximum number of retries for a DuckDB open error on the same file stamp
+/// before giving up and letting the window go idle.
+const MAX_OPEN_RETRIES: u8 = 3;
+
+/// Base backoff for retrying a DuckDB open error on the same file stamp.
+const OPEN_RETRY_BASE: Duration = Duration::from_millis(250);
 
 /// One row of a trained linear model's parameter table.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,12 +75,16 @@ pub struct ModelSummary {
     pub library: String,
     /// Exact library version recorded on the model table.
     pub library_version: String,
-    /// Distinct non-null class labels (complete from DuckDB; first-page when
-    /// [`Self::partial_preview`] is true).
+    /// Up to [`MAX_DISPLAY_LABELS`] distinct non-null class labels.
     pub classes: Vec<String>,
-    /// Distinct non-null feature names (complete from DuckDB; first-page when
-    /// [`Self::partial_preview`] is true).
+    /// Exact count of distinct non-null class labels in the model table, or
+    /// `None` when read from a capped preview page.
+    pub total_classes: Option<usize>,
+    /// Up to [`MAX_DISPLAY_LABELS`] distinct non-null feature names.
     pub features: Vec<String>,
+    /// Exact count of distinct non-null feature names in the model table, or
+    /// `None` when read from a capped preview page.
+    pub total_features: Option<usize>,
     /// Up to [`MAX_DISPLAY_PARAMETERS`] fitted parameter rows.
     pub parameters: Vec<ModelParameter>,
     /// Exact parameter row count in the model table, or `None` when read from a
@@ -76,8 +98,71 @@ pub struct ModelSummary {
 
 #[derive(Clone, Debug, PartialEq)]
 enum ReadOutcome {
-    Ready(Option<Box<ModelSummary>>),
+    Ready(Option<Arc<ModelSummary>>),
     Deferred,
+    OpenFailed,
+}
+
+/// Watchdog interrupting a running DuckDB query on `conn` as soon as `stop`
+/// flips or `deadline` elapses, keeping `ProtocolDbGate::begin_run_guard`
+/// responsive when Run starts during a slow read.
+struct QueryWatchdog {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    interrupted: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl QueryWatchdog {
+    fn start(conn: &Connection, stop: PreviewStop, deadline: Duration) -> Self {
+        let interrupt = conn.interrupt_handle();
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let done_bg = Arc::clone(&done);
+        let interrupted_bg = Arc::clone(&interrupted);
+        let started = Instant::now();
+        let handle = std::thread::Builder::new()
+            .name("brightfield-model-summary-watch".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*done_bg;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*guard {
+                    if stop.is_stopped() || started.elapsed() >= deadline {
+                        interrupted_bg.store(true, Ordering::SeqCst);
+                        interrupt.interrupt();
+                        break;
+                    }
+                    let remaining = deadline.saturating_sub(started.elapsed());
+                    let step = remaining.min(Duration::from_millis(20));
+                    let (g, _) = cvar
+                        .wait_timeout(guard, step)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+            })
+            .ok();
+        Self {
+            done,
+            interrupted,
+            handle,
+        }
+    }
+
+    fn was_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for QueryWatchdog {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.done;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = true;
+        cvar.notify_all();
+        drop(guard);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl ModelSummary {
@@ -122,7 +207,7 @@ impl ModelSummary {
     ///
     /// When `page.rows.len()` reaches [`crate::data_grid::PREVIEW_ROWS`], the
     /// preview page may be truncated, so `partial_preview` is set to `true` and
-    /// `total_parameters` is `None`.
+    /// `total_parameters`, `total_classes`, and `total_features` are `None`.
     #[must_use]
     pub fn from_grid_page(page: &GridPage) -> Option<Self> {
         let names: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
@@ -181,7 +266,11 @@ impl ModelSummary {
         let preview_cap = usize::try_from(crate::data_grid::PREVIEW_ROWS).unwrap_or(128);
         let partial_preview = page.rows.len() >= preview_cap;
         let total_parameters = (!partial_preview).then_some(page.rows.len());
-        let (classes, features) = distinct_from_parameters(&rows);
+        let (all_classes, all_features) = distinct_from_parameters(&rows);
+        let total_classes = (!partial_preview).then_some(all_classes.len());
+        let total_features = (!partial_preview).then_some(all_features.len());
+        let classes = all_classes.into_iter().take(MAX_DISPLAY_LABELS).collect();
+        let features = all_features.into_iter().take(MAX_DISPLAY_LABELS).collect();
         Some(ModelSummary {
             algorithm,
             target,
@@ -189,7 +278,9 @@ impl ModelSummary {
             library,
             library_version,
             classes,
+            total_classes,
             features,
+            total_features,
             parameters: rows,
             total_parameters,
             partial_preview,
@@ -198,28 +289,35 @@ impl ModelSummary {
 
     /// Read a [`ModelSummary`] read-only from `table` in the DuckDB database at
     /// `db_path`, hardening the connection against external access and
-    /// extension loading before running any query. Distinct classes and
-    /// features are read over the full table, while the displayed parameter
-    /// list is capped at [`MAX_DISPLAY_PARAMETERS`].
+    /// extension loading before running any query. Class and feature lists are
+    /// bounded to [`MAX_DISPLAY_LABELS`] with exact totals, and the displayed
+    /// parameter list is capped at [`MAX_DISPLAY_PARAMETERS`].
     #[must_use]
     pub fn read_from_duckdb(db_path: &Path, table: &str) -> Option<Self> {
-        match read_from_duckdb_outcome(db_path, table) {
-            ReadOutcome::Ready(summary) => summary.map(|s| *s),
-            ReadOutcome::Deferred => None,
+        match read_from_duckdb_outcome(db_path, table, &PreviewStop::default()) {
+            ReadOutcome::Ready(summary) => summary.map(|s| (*s).clone()),
+            ReadOutcome::Deferred | ReadOutcome::OpenFailed => None,
         }
     }
 }
 
-fn read_from_duckdb_outcome(db_path: &Path, table: &str) -> ReadOutcome {
+fn read_from_duckdb_outcome(db_path: &Path, table: &str, stop: &PreviewStop) -> ReadOutcome {
     if !db_path.is_file() || table.trim().is_empty() {
         return ReadOutcome::Ready(None);
     }
-    let Ok(config) = Config::default().access_mode(AccessMode::ReadOnly) else {
+    if stop.is_stopped() {
         return ReadOutcome::Deferred;
+    }
+    let Ok(config) = Config::default().access_mode(AccessMode::ReadOnly) else {
+        return ReadOutcome::OpenFailed;
     };
     let Ok(conn) = Connection::open_with_flags(db_path, config) else {
-        return ReadOutcome::Deferred;
+        return ReadOutcome::OpenFailed;
     };
+    if stop.is_stopped() {
+        return ReadOutcome::Deferred;
+    }
+    let watchdog = QueryWatchdog::start(&conn, stop.clone(), READ_DEADLINE);
     if conn
         .execute_batch(
             "SET autoinstall_known_extensions = false; \
@@ -229,9 +327,17 @@ fn read_from_duckdb_outcome(db_path: &Path, table: &str) -> ReadOutcome {
         )
         .is_err()
     {
-        return ReadOutcome::Ready(None);
+        return if stop.is_stopped() || watchdog.was_interrupted() {
+            ReadOutcome::Deferred
+        } else {
+            ReadOutcome::Ready(None)
+        };
     }
-    ReadOutcome::Ready(query_model_summary(&conn, table).map(Box::new))
+    let summary = query_model_summary(&conn, table);
+    if stop.is_stopped() || watchdog.was_interrupted() {
+        return ReadOutcome::Deferred;
+    }
+    ReadOutcome::Ready(summary.map(Arc::new))
 }
 
 fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
@@ -256,8 +362,8 @@ fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
         return None;
     }
 
-    let classes = distinct_non_null_strings(conn, &quoted, "class")?;
-    let features = distinct_non_null_strings(conn, &quoted, "feature")?;
+    let (classes, total_classes) = distinct_non_null_strings(conn, &quoted, "class")?;
+    let (features, total_features) = distinct_non_null_strings(conn, &quoted, "feature")?;
 
     let mut stmt = conn
         .prepare(&format!(
@@ -317,7 +423,9 @@ fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
         library,
         library_version,
         classes,
+        total_classes: Some(total_classes),
         features,
+        total_features: Some(total_features),
         parameters,
         total_parameters,
         partial_preview: false,
@@ -328,13 +436,29 @@ fn distinct_non_null_strings(
     conn: &Connection,
     quoted_table: &str,
     column: &str,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, usize)> {
+    let count: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT count(DISTINCT CAST({column} AS VARCHAR)) \
+                 FROM {quoted_table} \
+                 WHERE {column} IS NOT NULL"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let total = usize::try_from(count).unwrap_or(0);
+    if total == 0 {
+        return Some((Vec::new(), 0));
+    }
     let mut stmt = conn
         .prepare(&format!(
             "SELECT DISTINCT CAST({column} AS VARCHAR) \
              FROM {quoted_table} \
              WHERE {column} IS NOT NULL \
-             ORDER BY 1"
+             ORDER BY 1 \
+             LIMIT {MAX_DISPLAY_LABELS}"
         ))
         .ok()?;
     let rows = stmt
@@ -342,7 +466,7 @@ fn distinct_non_null_strings(
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    Some(rows)
+    Some((rows, total))
 }
 
 fn distinct_from_parameters(parameters: &[ModelParameter]) -> (Vec<String>, Vec<String>) {
@@ -412,16 +536,23 @@ impl Drop for InFlightRead {
     }
 }
 
+struct RetryState {
+    key: CacheKey,
+    until: Instant,
+    open_attempts: u8,
+}
+
 /// One-entry cache mapping `(protocol_dir, manifest_stamp) -> db_path` and
-/// `(db_path, mtime, len, wal_stamp, table) -> Option<ModelSummary>`, running
-/// DuckDB reads on a background worker coordinated with [`ProtocolDbGate`] so
-/// cache misses stay off the UI thread and yield to Protocol runs.
+/// `(db_path, mtime, len, wal_stamp, table) -> Option<Arc<ModelSummary>>`,
+/// running interruptible DuckDB reads on a background worker coordinated with
+/// [`ProtocolDbGate`] so cache misses stay off the UI thread and yield promptly
+/// to Protocol runs.
 #[derive(Default)]
 pub struct ModelSummaryCache {
     db_cache: Option<DbPathCache>,
-    entry: Option<(CacheKey, Option<ModelSummary>)>,
+    entry: Option<(CacheKey, Option<Arc<ModelSummary>>)>,
     in_flight: Option<InFlightRead>,
-    retry_after: Option<(CacheKey, Instant)>,
+    retry: Option<RetryState>,
 }
 
 impl std::fmt::Debug for ModelSummaryCache {
@@ -440,13 +571,13 @@ fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 impl ModelSummaryCache {
-    /// Drop any cached entry and stop any in-flight background read (on
-    /// document swap, Save, trust change, or Run completion).
+    /// Drop any cached entry and interrupt any in-flight background read (on
+    /// document swap, Save, trust change, or Run start/completion).
     pub fn clear(&mut self) {
         self.db_cache = None;
         self.entry = None;
         self.in_flight = None;
-        self.retry_after = None;
+        self.retry = None;
     }
 
     fn resolve_db_path(&mut self, dir: &Path) -> Option<PathBuf> {
@@ -466,9 +597,11 @@ impl ModelSummaryCache {
     }
 
     /// Return the cached [`ModelSummary`] for `table` in the Protocol folder
-    /// `dir`, or poll/start a background read on a cache miss so steady frames
-    /// and cache misses keep DuckDB I/O off the UI thread. Deferred reads (busy
-    /// lock or active run) are not cached and retry after a short delay.
+    /// `dir`, or poll/start an interruptible background read on a cache miss so
+    /// steady frames and cache misses keep DuckDB I/O off the UI thread.
+    /// Short-lived deferrals (active run, busy lock, interrupted query) retry
+    /// after [`DEFERRED_RETRY_DELAY`]; repeated open failures back off and then
+    /// settle on `None` for the current file stamp so corrupt files go idle.
     pub fn poll_or_start_in(
         &mut self,
         dir: &Path,
@@ -489,23 +622,48 @@ impl ModelSummaryCache {
         };
         if let Some((cached_key, cached_val)) = &self.entry {
             if cached_key == &key {
-                return cached_val.clone();
+                return cached_val.as_deref().cloned();
             }
         }
         if let Some(in_flight) = &self.in_flight {
             if in_flight.key == key {
                 match in_flight.rx.try_recv() {
                     Ok(ReadOutcome::Ready(value)) => {
-                        let value = value.map(|s| *s);
                         self.in_flight = None;
-                        self.retry_after = None;
+                        self.retry = None;
                         self.entry = Some((key, value.clone()));
-                        return value;
+                        return value.as_deref().cloned();
                     }
                     Ok(ReadOutcome::Deferred) => {
                         self.in_flight = None;
-                        self.retry_after = Some((key, Instant::now() + DEFERRED_RETRY_DELAY));
+                        self.retry = Some(RetryState {
+                            key,
+                            until: Instant::now() + DEFERRED_RETRY_DELAY,
+                            open_attempts: 0,
+                        });
                         ctx.request_repaint_after(DEFERRED_RETRY_DELAY);
+                        return None;
+                    }
+                    Ok(ReadOutcome::OpenFailed) => {
+                        self.in_flight = None;
+                        let prev_attempts = self
+                            .retry
+                            .as_ref()
+                            .filter(|r| r.key == key)
+                            .map_or(0, |r| r.open_attempts);
+                        let attempts = prev_attempts.saturating_add(1);
+                        if attempts >= MAX_OPEN_RETRIES {
+                            self.retry = None;
+                            self.entry = Some((key, None));
+                        } else {
+                            let delay = OPEN_RETRY_BASE * (1_u32 << (attempts - 1));
+                            self.retry = Some(RetryState {
+                                key,
+                                until: Instant::now() + delay,
+                                open_attempts: attempts,
+                            });
+                            ctx.request_repaint_after(delay);
+                        }
                         return None;
                     }
                     Err(mpsc::TryRecvError::Empty) => {
@@ -519,15 +677,29 @@ impl ModelSummaryCache {
                 }
             }
         }
-        if let Some((retry_key, when)) = &self.retry_after {
-            if retry_key == &key {
+        let open_attempts = if let Some(retry) = &self.retry {
+            if retry.key == key {
                 let now = Instant::now();
-                if now < *when {
-                    ctx.request_repaint_after(*when - now);
+                if now < retry.until {
+                    ctx.request_repaint_after(retry.until - now);
                     return None;
                 }
+                retry.open_attempts
+            } else {
+                self.retry = None;
+                0
             }
-            self.retry_after = None;
+        } else {
+            0
+        };
+        if open_attempts > 0 {
+            self.retry = Some(RetryState {
+                key: key.clone(),
+                until: Instant::now(),
+                open_attempts,
+            });
+        } else {
+            self.retry = None;
         }
         let (tx, rx) = mpsc::channel();
         let stop = PreviewStop::default();
@@ -546,7 +718,7 @@ impl ModelSummaryCache {
                     ReadOutcome::Deferred
                 } else if let Some(_lock) = crate::own_files::try_protocol_database_lock(&dir_owned)
                 {
-                    read_from_duckdb_outcome(&db_owned, &table_owned)
+                    read_from_duckdb_outcome(&db_owned, &table_owned, &worker_stop)
                 } else {
                     ReadOutcome::Deferred
                 };
@@ -579,12 +751,12 @@ impl ModelSummaryCache {
         };
         if let Some((cached_key, cached_val)) = &self.entry {
             if cached_key == &key {
-                return cached_val.clone();
+                return cached_val.as_deref().cloned();
             }
         }
-        let value = ModelSummary::read_from_duckdb(db_path, table);
+        let value = ModelSummary::read_from_duckdb(db_path, table).map(Arc::new);
         self.entry = Some((key, value.clone()));
-        value
+        value.as_deref().cloned()
     }
 }
 
@@ -659,7 +831,9 @@ mod tests {
         assert_eq!(summary.library, "stats_duck");
         assert_eq!(summary.library_version, "v0.9.1");
         assert!(summary.classes.is_empty());
+        assert_eq!(summary.total_classes, Some(0));
         assert_eq!(summary.features, vec!["rooms"]);
+        assert_eq!(summary.total_features, Some(1));
         assert_eq!(summary.parameters.len(), 2);
         assert_eq!(summary.total_parameters, Some(2));
         assert!(!summary.partial_preview);
@@ -694,6 +868,9 @@ mod tests {
             summary.total_parameters, None,
             "capped preview must not report page length as full total"
         );
+        assert_eq!(summary.total_classes, None);
+        assert_eq!(summary.total_features, None);
+        assert_eq!(summary.features.len(), MAX_DISPLAY_LABELS);
         assert_eq!(summary.parameters.len(), cap);
     }
 
@@ -719,14 +896,16 @@ mod tests {
         let summary = cache.get_or_read(&db, "iris_model").expect("reads model");
         assert_eq!(summary.algorithm_label(), "Naive Bayes");
         assert_eq!(summary.classes, vec!["setosa", "versicolor"]);
+        assert_eq!(summary.total_classes, Some(2));
         assert_eq!(summary.features, vec!["petal_len"]);
+        assert_eq!(summary.total_features, Some(1));
         assert_eq!(summary.parameters.len(), 4);
         assert_eq!(summary.total_parameters, Some(4));
         assert!(!summary.partial_preview);
     }
 
     #[test]
-    fn reads_all_classes_and_features_beyond_display_parameter_cap() {
+    fn reads_all_classes_and_bounded_features_with_exact_counts_beyond_parameter_cap() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("wide.duckdb");
         {
@@ -790,7 +969,9 @@ mod tests {
             vec!["c0", "c1", "c2", "c3", "c4"],
             "all five classes must be reported even when later classes start past row 200"
         );
-        assert_eq!(summary.features.len(), 50);
+        assert_eq!(summary.total_classes, Some(5));
+        assert_eq!(summary.features.len(), MAX_DISPLAY_LABELS);
+        assert_eq!(summary.total_features, Some(50));
         assert_eq!(summary.parameters.len(), MAX_DISPLAY_PARAMETERS);
         assert_eq!(summary.total_parameters, Some(505));
         assert!(!summary.partial_preview);
@@ -842,7 +1023,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cache = ModelSummaryCache::default();
 
-        // Hold the protocol database lock during the first poll.
         let guard = crate::own_files::protocol_database_lock(dir.path());
         assert!(cache.poll_or_start_in(dir.path(), "m", &ctx).is_none());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -856,8 +1036,6 @@ mod tests {
         }
         drop(guard);
 
-        // Once the lock is free and the retry delay elapses, the same unchanged
-        // file stamp must retry and return the model summary.
         let retry_deadline = Instant::now() + Duration::from_secs(5);
         let summary = loop {
             if let Some(s) = cache.poll_or_start_in(dir.path(), "m", &ctx) {
@@ -871,5 +1049,35 @@ mod tests {
         };
         assert_eq!(summary.algorithm, "linear_regression");
         assert_eq!(summary.target, "y");
+    }
+
+    #[test]
+    fn corrupt_database_stops_retrying_and_goes_idle_for_same_stamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: corrupt_test\ndb: broken.duckdb\nsteps: []\n",
+        )
+        .expect("write manifest");
+        std::fs::write(dir.path().join("broken.duckdb"), b"not a duckdb database")
+            .expect("write corrupt db");
+        let ctx = egui::Context::default();
+        let mut cache = ModelSummaryCache::default();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(cache.poll_or_start_in(dir.path(), "m", &ctx).is_none());
+            if cache.entry.is_some() && !cache.is_loading() && cache.retry.is_none() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "corrupt database did not stop retrying within 5s"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Further polls on the same file stamp must stay cached and spawn no worker.
+        assert!(cache.poll_or_start_in(dir.path(), "m", &ctx).is_none());
+        assert!(!cache.is_loading());
     }
 }

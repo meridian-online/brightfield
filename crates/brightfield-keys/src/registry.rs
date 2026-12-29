@@ -2842,7 +2842,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Go up a folder, or clear the glob typed; on a folder's canvas, go back to the list",
+            help: "Go up a folder, or clear the file filter; on a folder's canvas, go back to the list",
             scores: Some(Scores { frequency: 5, mnemonic: 4, convention: 5, motor_note: "h = left, the parent column (yazi, ranger, miller columns)" }),
         },
         VerbEntry {
@@ -2899,7 +2899,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "type-glob",
-            label: "Find in the folder",
+            label: "Filter files",
             needs: &[],
             tier: CommandTier::View,
             binding_specs: vec![browser("/")],
@@ -2907,7 +2907,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Find a name in this folder, or type a glob, such as *.csv, to list the files under it that match",
+            help: "Filter files in this folder by name, or match across subfolders with patterns such as *.csv",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "/ = search and filter (vim, less, yazi's filter)" }),
         },
         VerbEntry {

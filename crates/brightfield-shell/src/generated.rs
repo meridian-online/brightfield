@@ -431,13 +431,15 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// header and arc's optional `-- operation:` record line, the model opens with
 /// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
 /// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
-/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` and
-/// `read-html-table` write), and its sole `CREATE OR REPLACE TABLE` line makes
-/// `step_name`
-/// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`).
-/// `read-google-sheet` alone opens with one `SELECT CASE WHEN …;` pre-check
-/// ahead of its `CREATE`
-/// (`parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`).
+/// `encode-column` write), `SET VARIABLE …` (as `promote-headers` and
+/// `read-html-table` write), or a `SELECT CASE WHEN …;` guard ahead of
+/// `BEGIN TRANSACTION;` or `CREATE` (as `read-google-sheet`, `classify-text`,
+/// and `search-text` write — with `search-text`'s own temporary FTS scratch
+/// table and `PRAGMA create_fts_index` ahead of its transaction), and its sole
+/// `CREATE OR REPLACE TABLE` line makes `step_name`
+/// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`,
+/// `parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`,
+/// `parse_generated_reads_the_text_and_vector_models_arc_writes`).
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -543,7 +545,49 @@ pub fn parse_any_generated(
         break;
     }
     let mut makes_it = false;
-    if all_sql.get(idx).copied().is_some_and(is_target_create) {
+    // `classify-text` and `search-text` emit a `SELECT CASE WHEN …;` working-column
+    // guard ahead of their transaction or scratch table, and `read-google-sheet`
+    // emits one ahead of its `CREATE`.
+    if matches!(
+        long_name,
+        "read-google-sheet" | "classify-text" | "search-text"
+    ) && all_sql
+        .get(idx)
+        .is_some_and(|line| line.starts_with("SELECT CASE WHEN "))
+    {
+        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+            idx += 1;
+        }
+        idx += 1;
+    }
+    if long_name == "search-text" {
+        let want_temp = format!(
+            "CREATE OR REPLACE TEMP TABLE {} AS",
+            quoted(&format!("__arc_search_{step_name}"))
+        );
+        if all_sql.get(idx).copied() == Some(want_temp.as_str()) {
+            while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+                idx += 1;
+            }
+            idx += 1;
+            if all_sql
+                .get(idx)
+                .is_some_and(|line| line.starts_with("PRAGMA create_fts_index("))
+            {
+                while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+                    idx += 1;
+                }
+                idx += 1;
+                if all_sql.get(idx).copied() == Some("BEGIN TRANSACTION;") {
+                    idx += 1;
+                    if all_sql.get(idx).copied().is_some_and(is_target_create) {
+                        makes_it = true;
+                        idx += 1;
+                    }
+                }
+            }
+        }
+    } else if all_sql.get(idx).copied().is_some_and(is_target_create) {
         makes_it = true;
         idx += 1;
     } else if all_sql.get(idx).is_some_and(|line| {
@@ -586,22 +630,6 @@ pub fn parse_any_generated(
                 idx += 1;
             }
             break;
-        }
-    } else if long_name == "read-google-sheet"
-        && all_sql
-            .get(idx)
-            .is_some_and(|line| line.starts_with("SELECT CASE WHEN "))
-    {
-        // The one pre-check arc writes ahead of the read: it refuses the
-        // sign-in page Google answers with in place of a sheet it will not
-        // serve. The step's `CREATE` must be the statement straight after it.
-        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
-            idx += 1;
-        }
-        idx += 1;
-        if all_sql.get(idx).copied().is_some_and(is_target_create) {
-            makes_it = true;
-            idx += 1;
         }
     }
     if makes_it {
@@ -3613,6 +3641,78 @@ steps:
             Some("a".repeat(64))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_generated_reads_the_text_and_vector_models_arc_writes() {
+        let empty_reads = serde_json::Map::new();
+        let mut model_reads = serde_json::Map::new();
+        model_reads.insert("model".to_string(), serde_json::json!("topic_model"));
+
+        let cases = [
+            (
+                "embed-text",
+                "docs_embedded_body",
+                &empty_reads,
+                serde_json::json!({ "column": "body", "model_column": "embed_model" }),
+                vec!["docs"],
+            ),
+            (
+                "train-text-classifier",
+                "docs_classifier_topic",
+                &empty_reads,
+                serde_json::json!({ "column": "body", "label_column": "topic" }),
+                vec!["docs"],
+            ),
+            (
+                "classify-text",
+                "docs_classified_body",
+                &empty_reads,
+                serde_json::json!({ "column": "body", "categories": ["sport", "finance"] }),
+                vec!["docs"],
+            ),
+            (
+                "classify-text",
+                "docs_classified_model",
+                &model_reads,
+                serde_json::json!({ "column": "body" }),
+                vec!["docs", "topic_model"],
+            ),
+            (
+                "search-text",
+                "docs_searched",
+                &empty_reads,
+                serde_json::json!({ "columns": ["body"], "query": "climate policy", "limit": 10 }),
+                vec!["docs"],
+            ),
+        ];
+
+        for (long_name, step_name, reads, args, expected_reads) in cases {
+            let args_map = args.as_object().expect("arguments object");
+            let rendered = arc::spec::operation_model(&arc::spec::OperationRequest {
+                long_name,
+                name: step_name,
+                on: Some("docs"),
+                reads,
+                arguments: args_map,
+                description: None,
+                stage: None,
+                group: None,
+                tags: &[],
+                secrets: &[],
+                connection: None,
+            })
+            .unwrap_or_else(|e| panic!("arc renders {long_name}: {e}"));
+            let parsed = parse_generated(step_name, &rendered.model).unwrap_or_else(|e| {
+                panic!(
+                    "parse_generated accepts {long_name}: {e}\n{}",
+                    rendered.model
+                )
+            });
+            assert_eq!(parsed.name, step_name);
+            assert_eq!(parsed.effect, StepEffect::Generated(long_name.to_string()));
+            assert_eq!(parsed.reads, expected_reads);
+        }
     }
 
     #[test]

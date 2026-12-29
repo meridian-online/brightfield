@@ -15,6 +15,48 @@ use crate::protocol::ui_font;
 /// wide table keeps the fields below it in reach at narrow viewports.
 pub(super) const COLUMN_LIST_MAX_HEIGHT: f32 = 132.0;
 
+/// The 37 Snowball stemmer names arc accepts for `tokenise-text` and
+/// `search-text` (`TEXT_STEMMERS` in arc).
+pub(super) const SNOWBALL_STEMMERS: [&str; 37] = [
+    "none",
+    "arabic",
+    "armenian",
+    "basque",
+    "catalan",
+    "czech",
+    "danish",
+    "dutch",
+    "dutch_porter",
+    "english",
+    "esperanto",
+    "estonian",
+    "finnish",
+    "french",
+    "german",
+    "greek",
+    "hindi",
+    "hungarian",
+    "indonesian",
+    "irish",
+    "italian",
+    "lithuanian",
+    "nepali",
+    "norwegian",
+    "persian",
+    "polish",
+    "porter",
+    "portuguese",
+    "romanian",
+    "russian",
+    "serbian",
+    "sesotho",
+    "spanish",
+    "swedish",
+    "tamil",
+    "turkish",
+    "yiddish",
+];
+
 /// Parse a `ValueShape::Columns` draft value as `arc`'s command line reads it:
 /// a JSON list of strings when it opens with `[` after leading whitespace, and
 /// otherwise comma-separated trimmed items with empties dropped.

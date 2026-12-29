@@ -820,9 +820,29 @@ pub const MODEL_SUMMARY_LABEL: &str = "Model";
 /// wide models stay bounded inside narrow inspector rails.
 const MODEL_PARAMS_MAX_HEIGHT: f32 = 160.0;
 
+/// Format a bounded label list (`Classes` or `Features`) with an exact
+/// overflow suffix when the model carries more labels than were loaded, or a
+/// preview-page qualifier when read from a capped grid preview.
+fn format_bounded_labels(
+    heading: &str,
+    labels: &[String],
+    total: Option<usize>,
+    partial_preview: bool,
+) -> String {
+    let joined = labels.join(", ");
+    if partial_preview {
+        format!("{heading} (preview page): {joined}")
+    } else if let Some(total) = total.filter(|&t| t > labels.len()) {
+        let extra = total - labels.len();
+        format!("{heading}: {joined}, and {extra} more")
+    } else {
+        format!("{heading}: {joined}")
+    }
+}
+
 /// Draw a read-only summary of what a trained linear model table holds:
 /// algorithm, target column and storage type, training library and version,
-/// classes (for classifiers), features, and fitted parameters.
+/// bounded class and feature lists, and fitted parameters.
 fn model_summary_ui(
     ui: &mut egui::Ui,
     summary: Option<&crate::model_summary::ModelSummary>,
@@ -854,13 +874,27 @@ fn model_summary_ui(
             .color(chrome::colour(sem.text.muted)),
     );
     if !summary.classes.is_empty() {
-        let classes_label = if summary.partial_preview {
-            format!("Classes (preview page): {}", summary.classes.join(", "))
-        } else {
-            format!("Classes: {}", summary.classes.join(", "))
-        };
+        let classes_label = format_bounded_labels(
+            "Classes",
+            &summary.classes,
+            summary.total_classes,
+            summary.partial_preview,
+        );
         ui.label(
             egui::RichText::new(classes_label)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.secondary)),
+        );
+    }
+    if !summary.features.is_empty() {
+        let features_label = format_bounded_labels(
+            "Features",
+            &summary.features,
+            summary.total_features,
+            summary.partial_preview,
+        );
+        ui.label(
+            egui::RichText::new(features_label)
                 .font(ui_font())
                 .color(chrome::colour(sem.text.secondary)),
         );
@@ -1654,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn model_summary_wraps_values_inside_narrow_rail_and_marks_partial_preview() {
+    fn model_summary_wraps_values_inside_narrow_rail_and_bounds_high_cardinality_classes() {
         let ctx = egui::Context::default();
         let summary = crate::model_summary::ModelSummary {
             algorithm: "naive_bayes".to_string(),
@@ -1663,7 +1697,9 @@ mod tests {
             library: "duckdb".to_string(),
             library_version: "v2.0.1".to_string(),
             classes: vec!["versicolor".to_string(), "virginica".to_string()],
+            total_classes: None,
             features: vec!["very_long_petal_length_measurement_mm".to_string()],
+            total_features: None,
             parameters: vec![crate::model_summary::ModelParameter {
                 class: Some("versicolor".to_string()),
                 feature: Some("very_long_petal_length_measurement_mm".to_string()),
@@ -1680,7 +1716,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| {
+        let out = ctx.run_ui(input.clone(), |ui| {
             ui.set_max_width(240.0);
             super::model_summary_ui(ui, Some(&summary), Mode::Light);
         });
@@ -1690,6 +1726,12 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("Classes (preview page):")),
             "partial preview labels class list as preview page: {painted:?}"
+        );
+        assert!(
+            painted
+                .iter()
+                .any(|t| t.contains("Features (preview page):")),
+            "partial preview labels feature list as preview page: {painted:?}"
         );
         assert!(
             painted
@@ -1711,6 +1753,59 @@ mod tests {
         assert!(
             value_rect.right() <= 240.0,
             "wrapped value must stay inside 240 pt rail: {value_rect:?}"
+        );
+
+        // High-cardinality classifier (5,000 classes, 50 features): only the
+        // bounded prefix is drawn with an exact overflow count, keeping the
+        // parameter list within a fixed vertical budget at 240 pt width.
+        let wide = crate::model_summary::ModelSummary {
+            algorithm: "naive_bayes".to_string(),
+            target: "customer_id".to_string(),
+            target_type: "VARCHAR".to_string(),
+            library: "duckdb".to_string(),
+            library_version: "v2.0.1".to_string(),
+            classes: (0..crate::model_summary::MAX_DISPLAY_LABELS)
+                .map(|i| format!("c{i:04}"))
+                .collect(),
+            total_classes: Some(5000),
+            features: (0..crate::model_summary::MAX_DISPLAY_LABELS)
+                .map(|i| format!("f{i:02}"))
+                .collect(),
+            total_features: Some(50),
+            parameters: vec![crate::model_summary::ModelParameter {
+                class: Some("c0000".to_string()),
+                feature: Some("f00".to_string()),
+                parameter: "mean".to_string(),
+                value: 3.14,
+            }],
+            total_parameters: Some(505000),
+            partial_preview: false,
+        };
+        let wide_out = ctx.run_ui(input, |ui| {
+            ui.set_max_width(240.0);
+            super::model_summary_ui(ui, Some(&wide), Mode::Light);
+        });
+        let wide_painted = painted_text(&wide_out.shapes);
+        assert!(
+            wide_painted.iter().any(|t| t.contains("and 4980 more")),
+            "bounded classes report overflow count: {wide_painted:?}"
+        );
+        assert!(
+            wide_painted.iter().any(|t| t.contains("and 30 more")),
+            "bounded features report overflow count: {wide_painted:?}"
+        );
+        let param_top = wide_out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "3.14" => Some(t.pos.y),
+                _ => None,
+            })
+            .next()
+            .expect("parameter row value 3.14 is painted");
+        assert!(
+            param_top < 360.0,
+            "bounded class and feature lines must keep parameter list above 360 pt (got {param_top})"
         );
     }
 }

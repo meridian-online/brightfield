@@ -105,8 +105,9 @@ pub enum AxisBound {
     Number,
     /// A temporal axis whose bounds are microseconds: naive
     /// (`make_timestamp(us)`) when `zoned` is `false` (`DATE`, `TIMESTAMP`),
-    /// or UTC (`make_timestamp(us) AT TIME ZONE 'UTC'`) when `zoned` is `true`
-    /// (`TIMESTAMPTZ`).
+    /// or UTC (`ScalarValue::TimestampTzMicros`, written as text with its
+    /// `+00` offset rather than `AT TIME ZONE`, which needs the `icu`
+    /// extension) when `zoned` is `true` (`TIMESTAMPTZ`).
     Time {
         /// Whether the column carries a time zone (`TIMESTAMPTZ`).
         zoned: bool,

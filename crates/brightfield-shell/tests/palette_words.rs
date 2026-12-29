@@ -998,6 +998,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "parse_international_address",
             "reconcile",
             "splink",
+            "image_embed",
             "ydf",
             "ydf_apply",
             "sklearn_linear",

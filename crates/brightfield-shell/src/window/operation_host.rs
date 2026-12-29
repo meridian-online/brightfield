@@ -682,7 +682,20 @@ impl MeridianApp {
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {
             if let Some(table) = crate::generated::step_produced_table(step) {
                 if !tables.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
-                    tables.push((table, None));
+                    let known_cols = match &step.effect {
+                        crate::generated::StepEffect::Generated(op)
+                            if op == "train-text-classifier" =>
+                        {
+                            Some(
+                                crate::operation_ui::classify_text::CLASSIFIER_MODEL_COLUMNS
+                                    .iter()
+                                    .map(|c| (*c).to_string())
+                                    .collect(),
+                            )
+                        }
+                        _ => None,
+                    };
+                    tables.push((table, known_cols));
                 }
             }
         }
@@ -1031,13 +1044,14 @@ impl MeridianApp {
             .and_then(|step| step.operation.as_ref())
             .map(|request| request.reads.iter().map(|(_, table)| table.clone()));
         names.extend(kept_reads.into_iter().flatten());
+        let facts = self.facts_for_front(&front);
         let mut with = BegunWith {
             start,
             table: Some(front.table.clone()).filter(|t| !t.is_empty()),
             column: column.clone(),
             spelled: self.quoted_columns(&names),
             columns: front.columns.clone(),
-            facts: front.facts.clone(),
+            facts,
             description,
             taken: taken.unwrap_or_default(),
             model,
@@ -1199,6 +1213,46 @@ impl MeridianApp {
             }
         }
         taken
+    }
+
+    /// Column facts for the table in front: real profiled facts when loaded,
+    /// or storage-only facts derived from the drawn preview page's Arrow schema
+    /// when starting an operation or operator over an unrun kept/recorded step.
+    fn facts_for_front(&mut self, front: &InFront) -> Vec<crate::one_step::ColumnFacts> {
+        if !front.facts.is_empty() {
+            return front.facts.clone();
+        }
+        let storage_by_col = self.column_storage_types_for_patch(front);
+        front
+            .columns
+            .iter()
+            .filter_map(|col| {
+                let storage = storage_by_col.get(col)?;
+                Some(crate::one_step::ColumnFacts {
+                    column: col.clone(),
+                    label: None,
+                    leaf: storage.clone(),
+                    storage: storage.clone(),
+                    tile: None,
+                    because: String::new(),
+                    paired: None,
+                    coordinate: false,
+                    rows: 0,
+                    nulls: 0,
+                    invalid: 0,
+                    min: None,
+                    max: None,
+                    moments: None,
+                    distinct: 0,
+                    distinct_approximate: false,
+                    top_values: Vec::new(),
+                    temporal: None,
+                    title: None,
+                    icon: None,
+                    representation: crate::representation::Representation::default(),
+                })
+            })
+            .collect()
     }
 
     /// DuckDB storage types for the table in front, read from `front.facts`
@@ -4623,41 +4677,7 @@ impl MeridianApp {
                 op.secret_picks.clone(),
             )
         } else {
-            let operator_facts: Vec<crate::one_step::ColumnFacts> = if !front.facts.is_empty() {
-                front.facts.clone()
-            } else {
-                let storage_by_col = self.column_storage_types_for_patch(&front);
-                front
-                    .columns
-                    .iter()
-                    .filter_map(|col| {
-                        let storage = storage_by_col.get(col)?;
-                        Some(crate::one_step::ColumnFacts {
-                            column: col.clone(),
-                            label: None,
-                            leaf: storage.clone(),
-                            storage: storage.clone(),
-                            tile: None,
-                            because: String::new(),
-                            paired: None,
-                            coordinate: false,
-                            rows: 0,
-                            nulls: 0,
-                            invalid: 0,
-                            min: None,
-                            max: None,
-                            moments: None,
-                            distinct: 0,
-                            distinct_approximate: false,
-                            top_values: Vec::new(),
-                            temporal: None,
-                            title: None,
-                            icon: None,
-                            representation: crate::representation::Representation::default(),
-                        })
-                    })
-                    .collect()
-            };
+            let operator_facts = self.facts_for_front(&front);
             let begin = crate::operator_ui::OperatorBegin {
                 table: (!front.table.is_empty()).then_some(front.table.as_str()),
                 column: front.cursor_column.as_deref(),

@@ -30,7 +30,7 @@ enum Reads {
 /// The words of a column's name in lower case, split at a character that is not a
 /// letter or digit and at a change from lower to upper case, so `homeTel` and
 /// `home_tel` both hold `tel` and `hotel` does not.
-fn words(column: &str) -> Vec<String> {
+pub(super) fn words(column: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut previous_lower = false;
