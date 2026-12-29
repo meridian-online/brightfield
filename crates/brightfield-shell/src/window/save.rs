@@ -756,8 +756,12 @@ impl MeridianApp {
                     // step records through `arc operation record`; a SQL statement records
                     // through `arc sql record`.
                     if let Some(op) = &step.operator {
-                        let manifest_before_pins =
-                            ensure_operator_pack_pins(&runner, &dir, &op.op_ref)?;
+                        let manifest_before_pins = ensure_operator_pack_pins(
+                            &runner,
+                            &dir,
+                            &op.op_ref,
+                            self.history.as_ref(),
+                        )?;
                         if let Err(why) = crate::operation::record_operator(
                             &runner,
                             &dir,
@@ -767,8 +771,13 @@ impl MeridianApp {
                             op.description.as_deref(),
                         ) {
                             if let Some(before) = manifest_before_pins {
-                                let _ =
-                                    std::fs::write(dir.join(arc::spec::MANIFEST_FILENAME), before);
+                                let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
+                                if let Err(restore_err) = std::fs::write(&manifest_path, before) {
+                                    return Err(format!(
+                                        "{why} (also could not restore {} after pinning packs: {restore_err})",
+                                        manifest_path.display()
+                                    ));
+                                }
                             }
                             return Err(why);
                         }
@@ -1490,7 +1499,9 @@ impl MeridianApp {
 
 /// Pin any `PackPolicy::Pinned` packs required by `op_ref` under top-level
 /// `packs:` in `dir/arcform.yaml` when not already pinned, reading the latest
-/// revision and digest from the pinned `arc` binary (`arc assets inspect`).
+/// revision and digest from the pinned `arc` binary (`arc assets inspect`) and
+/// writing through [`crate::manifest_edit::write`] so the pre-pin manifest is
+/// kept in the Protocol's history.
 ///
 /// Returns the original `arcform.yaml` bytes when it wrote one or more pins so
 /// the caller can restore the manifest verbatim if `record_operator` refuses
@@ -1499,6 +1510,7 @@ fn ensure_operator_pack_pins(
     runner: &crate::run::Runner,
     dir: &std::path::Path,
     op_ref: &str,
+    history: Option<&brightfield_protocol::HistoryStore>,
 ) -> Result<Option<String>, String> {
     let required = crate::operator_ui::pinned_packs(op_ref);
     if required.is_empty() {
@@ -1531,7 +1543,6 @@ fn ensure_operator_pack_pins(
             sha256: rev.pack_sha256.clone(),
         });
     }
-    let _hold = crate::run::hold_for(dir);
-    arc::spec::edit_spec(dir, &edits).map_err(|e| e.to_string())?;
+    crate::manifest_edit::write(dir, &edits, history)?;
     Ok(Some(before))
 }

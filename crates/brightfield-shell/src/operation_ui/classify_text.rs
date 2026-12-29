@@ -45,6 +45,7 @@ fn looks_like_classifier_model(columns: &[String]) -> bool {
 /// Attach `table` under arc's optional `model` role and clear `categories`,
 /// which arc forbids alongside a `model` table.
 pub(crate) fn set_model_table(draft: &mut Draft, table: &str) {
+    draft.form_mode = Some("model");
     draft.reads.retain(|(role, _)| role != "model");
     draft.reads.push(("model".to_string(), table.to_string()));
     draft.set("categories", String::new());
@@ -52,7 +53,17 @@ pub(crate) fn set_model_table(draft: &mut Draft, table: &str) {
 
 /// Remove arc's optional `model` role so `categories` can be used instead.
 pub(crate) fn clear_model_table(draft: &mut Draft) {
+    draft.form_mode = Some("categories");
     draft.reads.retain(|(role, _)| role != "model");
+}
+
+fn active_mode(draft: &Draft) -> &'static str {
+    match draft.form_mode {
+        Some("model") => "model",
+        Some("categories") => "categories",
+        _ if model_table_of(draft).is_some() => "model",
+        _ => "categories",
+    }
 }
 
 fn candidate_models(draft: &Draft, cx: &FormCx<'_>) -> Vec<String> {
@@ -100,19 +111,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
     let mut changed = false;
     let columns = available_columns(cx);
     let candidates = candidate_models(draft, cx);
-    let mode_flag_id = egui::Id::new("classify-text-wants-model");
-    let wants_model = if model_table_of(draft).is_some() {
-        true
-    } else if draft
-        .value("categories")
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        ui.data_mut(|d| d.insert_temp(mode_flag_id, false));
-        false
-    } else {
-        ui.data(|d| d.get_temp::<bool>(mode_flag_id).unwrap_or(false))
-    };
-    let active_mode = if wants_model { "model" } else { "categories" };
+    let mode_now = active_mode(draft);
 
     scroll_form(ui, "classify-text-form", |ui| {
         ui.add_space(spacing::SPACE_4);
@@ -132,9 +131,9 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
 
         ui.add_space(spacing::SPACE_4);
         caption(ui, cx, "CLASSIFY WITH");
-        if let Some(chosen) = choice_row(ui, &MODES, active_mode) {
+        if let Some(chosen) = choice_row(ui, &MODES, mode_now) {
             if chosen == "model" {
-                ui.data_mut(|d| d.insert_temp(mode_flag_id, true));
+                draft.form_mode = Some("model");
                 draft.set("categories", String::new());
                 if model_table_of(draft).is_none() {
                     if let Some(first) = candidates.first() {
@@ -142,15 +141,12 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                     }
                 }
             } else {
-                ui.data_mut(|d| d.insert_temp(mode_flag_id, false));
                 clear_model_table(draft);
             }
             changed = true;
         }
 
-        let in_model_mode = model_table_of(draft).is_some()
-            || ui.data(|d| d.get_temp::<bool>(mode_flag_id).unwrap_or(false));
-        if in_model_mode {
+        if active_mode(draft) == "model" {
             ui.add_space(spacing::SPACE_4);
             caption(ui, cx, "MODEL TABLE");
             if candidates.is_empty() {

@@ -355,3 +355,36 @@ fn search_text_is_found_previewed_kept_saved_reopened_and_run() {
         .collect();
     assert_eq!(ids, vec![5]);
 }
+
+#[test]
+fn classify_text_reopens_in_category_mode_after_cancelling_model_mode() {
+    let mut win = articles();
+    win.cursor_on("body");
+    until_making(&mut win, |win| win.palette("Classify text"));
+    win.settle_reads();
+
+    // Switch to Trained model mode (with no other table yet), then cancel with Esc.
+    win.click_text("Trained model");
+    win.settle();
+    assert!(
+        win.ctx
+            .read_response(egui::Id::new(CATEGORIES_FIELD))
+            .is_none(),
+        "categories field is hidden in Trained model mode"
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(win.making().is_none(), "Esc closes the draft");
+
+    // Reopen Classify text: it must start fresh in Category names mode with the
+    // categories field visible, not stuck in Trained model mode.
+    win.cursor_on("body");
+    until_making(&mut win, |win| win.palette("Classify text"));
+    win.settle_reads();
+    assert!(
+        win.ctx
+            .read_response(egui::Id::new(CATEGORIES_FIELD))
+            .is_some(),
+        "a fresh Classify text form must open in Category names mode"
+    );
+}

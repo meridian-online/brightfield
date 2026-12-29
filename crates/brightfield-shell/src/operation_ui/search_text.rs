@@ -10,7 +10,7 @@ use meridian_design::spacing;
 use super::form::{
     available_columns, bool_toggle, caption, choice_row, column_checklist, format_column_list,
     free_column_name, is_numeric_column, list_contains, note, parse_column_list, scroll_form,
-    stepped_int_field, text_field, toggle_in_table_order, SteppedIntField,
+    stepped_int_field, text_field, toggle_in_table_order, SteppedIntField, SNOWBALL_STEMMERS,
 };
 use super::{
     Begin, By, Draft, FormCx, FormEvent, HeaderPart, Keeps, NameRule, OperationUi, Stage, Start,
@@ -25,46 +25,6 @@ pub const LIMIT_FIELD: &str = "search-text-limit";
 pub const SCORE_COLUMN_FIELD: &str = "search-text-score-column";
 
 const STOP_WORDS: [(&str, &str); 2] = [("english", "English"), ("none", "None")];
-
-const STEMMERS: [&str; 37] = [
-    "none",
-    "arabic",
-    "armenian",
-    "basque",
-    "catalan",
-    "czech",
-    "danish",
-    "dutch",
-    "dutch_porter",
-    "english",
-    "esperanto",
-    "estonian",
-    "finnish",
-    "french",
-    "german",
-    "greek",
-    "hindi",
-    "hungarian",
-    "indonesian",
-    "irish",
-    "italian",
-    "lithuanian",
-    "nepali",
-    "norwegian",
-    "persian",
-    "polish",
-    "porter",
-    "portuguese",
-    "romanian",
-    "russian",
-    "serbian",
-    "sesotho",
-    "spanish",
-    "swedish",
-    "tamil",
-    "turkish",
-    "yiddish",
-];
 
 fn active_stemmer(draft: &Draft) -> &str {
     draft
@@ -109,7 +69,7 @@ fn draw_stemmer_combo(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
         .selected_text(egui::RichText::new(&current).font(font.clone()))
         .width(ui.available_width())
         .show_ui(ui, |ui| {
-            for &lang in &STEMMERS {
+            for &lang in &SNOWBALL_STEMMERS {
                 if ui
                     .selectable_label(
                         current == lang,

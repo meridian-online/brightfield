@@ -318,6 +318,21 @@ fn image_vectors_pin_clip_pack_and_ask_before_downloading() {
         manifest.packs.contains_key("clip-vit-b32"),
         "Save pinned clip-vit-b32 under packs:\n{manifest_text}"
     );
+    // The pre-pin manifest is recorded in Protocol history so Step back can reach it.
+    let history = brightfield_protocol::HistoryStore::At(root.join("history"))
+        .open()
+        .expect("history store opens");
+    let entries = history.entries(&folder).expect("history lists");
+    assert!(
+        entries.iter().any(|entry| {
+            history
+                .read(&folder, &entry.id)
+                .ok()
+                .is_some_and(|text| !text.contains("packs:"))
+        }),
+        "history must keep the pre-pin manifest without packs: ({} entries)",
+        entries.len()
+    );
 
     // Once saved, the band over the canvas names the CLIP pack and its size.
     win.until("the saved step's pack check", |app| {
@@ -462,5 +477,74 @@ fn image_vectors_download_fixture_model_and_run_end_to_end() {
             "2|FLOAT[]|-".to_string(),
             "3|FLOAT[]|3".to_string(),
         ]
+    );
+}
+
+#[test]
+fn image_vectors_rollback_pack_pin_when_record_is_refused() {
+    let (_held, root) = isolate("image_embed_rollback");
+    let (folder, csv) = data_file(
+        &root,
+        "photos.csv",
+        "id,image_path\n1,img/red.png\n2,img/blue.png\n",
+    );
+    let mut win = Window::over(&csv, &root.join("history"), 1);
+
+    // Save the initial data-file Protocol first (no `packs:` entry yet), then
+    // keep an image_embed@1 step (`photos_vectors_image_path`).
+    win.run(vec![press(egui::Key::S, egui::Modifiers::COMMAND)]);
+    win.settle();
+    let manifest_path = folder.join(arc::spec::MANIFEST_FILENAME);
+    assert!(manifest_path.is_file(), "initial Save wrote arcform.yaml");
+
+    win.open_form_from_palette("CLIP", "image_embed@1");
+    let step_name = win
+        .app
+        .making_operator()
+        .expect("form open")
+        .draft
+        .step_name
+        .clone();
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert!(win.app.making_operator().is_none(), "Enter keeps the step");
+
+    // Append a colliding step of the same name directly to `arcform.yaml` (still
+    // with no `packs:` entry) so `arc operator record` refuses the duplicate step
+    // *after* `ensure_operator_pack_pins` has written the `clip-vit-b32` pin.
+    std::fs::create_dir_all(folder.join("models")).expect("models dir");
+    std::fs::write(
+        folder.join("models/02_collide.sql"),
+        format!("CREATE OR REPLACE TABLE \"{step_name}\" AS SELECT 1 AS x;\n"),
+    )
+    .expect("write colliding sql");
+    let base_manifest = std::fs::read_to_string(&manifest_path).expect("read initial manifest");
+    assert!(
+        !base_manifest.contains("packs:"),
+        "initial manifest has no packs: pin:\n{base_manifest}"
+    );
+    let colliding =
+        format!("{base_manifest}  - name: {step_name}\n    sql: models/02_collide.sql\n");
+    std::fs::write(&manifest_path, &colliding).expect("write colliding manifest");
+    arc::spec::Manifest::load(&folder).expect("colliding manifest is valid before Save");
+
+    // Trigger Save: `ensure_operator_pack_pins` pins `clip-vit-b32`, then
+    // `arc operator record` refuses the duplicate step name, so Save must
+    // restore `arcform.yaml` verbatim and leave the kept step pending.
+    win.run(vec![press(egui::Key::S, egui::Modifiers::COMMAND)]);
+    win.settle();
+
+    let after = std::fs::read_to_string(&manifest_path).expect("read manifest after refused save");
+    assert_eq!(
+        after, colliding,
+        "refused Save must restore arcform.yaml verbatim with no leftover packs: pin"
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .typed_steps()
+            .iter()
+            .any(|s| s.name == step_name),
+        "refused Save must leave the kept step pending"
     );
 }
