@@ -395,17 +395,16 @@ fn with_unit(mut text: String, unit: &str) -> String {
     text
 }
 
-/// Whether `expr` is a simple division of `column` by `divisor`, such as
-/// `"revenue" / 1e9` or `revenue / 1000000000` (with optional outer parentheses).
+/// The positive finite divisor when `expr` is a simple division of `column`
+/// (plain identifier, double-quoted identifier, or dotted double-quoted struct
+/// path), such as `"revenue" / 1e9`, `revenue / 1000000000`, or
+/// `"category"."revenue" / 1e9`, with optional outer parentheses.
 #[must_use]
-pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool {
-    if !divisor.is_finite() || divisor == 0.0 {
-        return false;
-    }
+pub fn scale_expression_divisor(expr: &str, column: &str) -> Option<f64> {
     let mut s = expr.trim();
     while s.starts_with('(') && s.ends_with(')') {
         let inner = &s[1..s.len() - 1];
-        // Only strip outer parentheses if they actually match each other.
+        // Strip outer parentheses when they balance each other.
         let mut depth = 0i32;
         let mut balanced = true;
         for c in inner.chars() {
@@ -428,15 +427,13 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
         }
     }
     let rest = if s.starts_with('"') {
-        // Parse one double-quoted SQL identifier, or a dotted sequence of
+        // Parse a double-quoted SQL identifier, or a dotted sequence of
         // double-quoted identifiers for a struct leaf (`"category"."revenue"`),
         // unescaping `""` in each segment.
         let mut cursor = s;
         let mut segments = Vec::new();
         loop {
-            let Some(after_open) = cursor.strip_prefix('"') else {
-                return false;
-            };
+            let after_open = cursor.strip_prefix('"')?;
             let mut ident = String::new();
             let mut chars = after_open.char_indices().peekable();
             let mut end = None;
@@ -453,11 +450,9 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
                     ident.push(c);
                 }
             }
-            let Some(end) = end else {
-                return false;
-            };
+            let end = end?;
             if ident.is_empty() {
-                return false;
+                return None;
             }
             segments.push(ident);
             cursor = &after_open[end..];
@@ -465,14 +460,14 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
             if let Some(after_dot) = trimmed.strip_prefix('.') {
                 cursor = after_dot.trim_start();
                 if !cursor.starts_with('"') {
-                    return false;
+                    return None;
                 }
             } else {
                 break;
             }
         }
         if segments.join(".") != column {
-            return false;
+            return None;
         }
         cursor
     } else if let Some(after) = s.strip_prefix(column) {
@@ -481,19 +476,26 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
             .next()
             .is_some_and(|c| c.is_alphanumeric() || c == '_')
         {
-            return false;
+            return None;
         }
         after
     } else {
-        return false;
+        return None;
     };
-    let Some(rhs) = rest.trim_start().strip_prefix('/') else {
+    let rhs = rest.trim_start().strip_prefix('/')?;
+    let parsed = rhs.trim().parse::<f64>().ok()?;
+    (parsed.is_finite() && parsed > 0.0).then_some(parsed)
+}
+
+/// Whether `expr` is a simple division of `column` by `divisor`, such as
+/// `"revenue" / 1e9` or `revenue / 1000000000` (with optional outer parentheses).
+#[must_use]
+pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool {
+    if !divisor.is_finite() || divisor <= 0.0 {
         return false;
-    };
-    let Ok(parsed) = rhs.trim().parse::<f64>() else {
-        return false;
-    };
-    parsed.is_finite() && (parsed - divisor).abs() <= divisor.abs() * 1e-9
+    }
+    scale_expression_divisor(expr, column)
+        .is_some_and(|parsed| (parsed - divisor).abs() <= divisor.abs() * 1e-9)
 }
 
 /// Format a histogram bin's `[low, high)` range at the bin `step`'s precision,

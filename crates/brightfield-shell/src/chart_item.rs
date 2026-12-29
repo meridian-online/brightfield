@@ -3180,6 +3180,7 @@ pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
         actual == column
             || brightfield_spec::transform::parse_struct_sql_path(actual)
                 .is_some_and(|path| path.join(".") == column)
+            || crate::representation::scale_expression_divisor(actual, column).is_some()
     };
     if matches(plot.x_column.as_deref()) {
         Some(PlotAxis::X)
@@ -6808,6 +6809,45 @@ height: 240
         let plot = &composed.plots[0];
         assert_eq!(binned_axis(plot, "category.margin"), Some(PlotAxis::X));
         assert_eq!(binned_axis(plot, "margin"), None);
+
+        let scaled_struct_yaml = r#"
+data:
+  t:
+    query: "SELECT struct_pack(revenue := (i + 1) * 1e9) AS category FROM range(10) r(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: '"category"."revenue" / 1e9' } }
+    y: { count: }
+width: 400
+height: 240
+"#;
+        let scaled_struct_composed =
+            crate::pipeline::compose_spec_str(scaled_struct_yaml, None).expect("spec composes");
+        let scaled_struct_plot = &scaled_struct_composed.plots[0];
+        assert_eq!(
+            binned_axis(scaled_struct_plot, "category.revenue"),
+            Some(PlotAxis::X)
+        );
+        assert_eq!(binned_axis(scaled_struct_plot, "revenue"), None);
+
+        let scaled_top_yaml = r#"
+data:
+  t:
+    query: "SELECT (i + 1) * 1e9 AS revenue FROM range(10) r(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: '"revenue" / 1e9' } }
+    y: { count: }
+width: 400
+height: 240
+"#;
+        let scaled_top_composed =
+            crate::pipeline::compose_spec_str(scaled_top_yaml, None).expect("spec composes");
+        let scaled_top_plot = &scaled_top_composed.plots[0];
+        assert_eq!(binned_axis(scaled_top_plot, "revenue"), Some(PlotAxis::X));
+        assert_eq!(binned_axis(scaled_top_plot, "other"), None);
 
         let currency = crate::representation::Representation {
             symbol: Some("$".to_string()),
