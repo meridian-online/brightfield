@@ -712,6 +712,11 @@ pub fn withheld(
                 granted_connection_reads_it = true;
                 continue;
             }
+            // Another connection cannot share a saved database credential via
+            // name-only `allowed_steps`, because its address is not pinned by
+            // this grant.
+            first_unallowed.get_or_insert_with(|| consumer.step_name.clone());
+            continue;
         }
         let reader = consumer.step_name.as_str();
         if !grant.allowed_steps.contains(reader) {
@@ -749,13 +754,8 @@ pub fn unallowed_readers(
     let mut out = Vec::new();
     for consumer in &entry.consumers {
         if consumer.kind == "connection" {
-            let conn_name = consumer
-                .step_name
-                .strip_prefix("connections.")
-                .unwrap_or(&consumer.step_name);
-            if conn_name == grant.connection {
-                continue;
-            }
+            // Secondary connections are not approvable via `allowed_steps`.
+            continue;
         }
         let reader = consumer.step_name.as_str();
         if !grant.allowed_steps.contains(reader) && seen.insert(reader.to_string()) {
@@ -1513,6 +1513,12 @@ impl CredentialsVault {
         env_var: &str,
         reader: &str,
     ) -> Result<(), SecretStoreError> {
+        if reader.starts_with("connections.") {
+            return Err(SecretStoreError::InvalidArgument(
+                "Another database connection cannot share a saved database password by name."
+                    .to_string(),
+            ));
+        }
         let canon = canonical_protocol_key(protocol_dir);
         let target_key = if self.index.protocol_bindings.contains_key(&canon) {
             canon

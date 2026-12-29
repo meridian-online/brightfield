@@ -143,6 +143,9 @@ pub struct DatabaseForm {
     pub service_account_json: Zeroizing<String>,
     pub require_encryption: bool,
     pub encryption_touched: bool,
+    /// Tracks whether `host` was local on the previous edit so moving from a
+    /// local host to a remote host re-enables encryption by default.
+    last_host_local: bool,
     pub allow_writing: bool,
     pub error: Option<String>,
     pub test_status: TestStatus,
@@ -194,6 +197,7 @@ impl DatabaseForm {
             service_account_json: Zeroizing::new(String::new()),
             require_encryption: true,
             encryption_touched: false,
+            last_host_local: false,
             allow_writing: false,
             error: None,
             test_status: TestStatus::Idle,
@@ -251,13 +255,19 @@ impl DatabaseForm {
             }),
             _ => false,
         };
-        form.encryption_touched = true;
+        form.encryption_touched = match saved.connection.r#type {
+            ConnectionType::Postgres => saved.connection.options.contains_key("sslmode"),
+            ConnectionType::Mysql => saved.connection.options.contains_key("ssl_mode"),
+            _ => false,
+        };
+        form.last_host_local = is_local_host(&form.host);
         form.allow_writing = saved.allow_writing;
         form
     }
 
-    /// Change the selected database type, updating the default port and clearing
-    /// any previous test result.
+    /// Change the selected database type, updating the default port, clearing
+    /// newly entered type-specific credential inputs, recomputing encryption
+    /// defaults, and clearing any previous test result.
     pub fn set_kind(&mut self, kind: ConnectionType) {
         if !type_available(kind, self.edition) {
             return;
@@ -266,21 +276,30 @@ impl DatabaseForm {
             self.kind = kind;
             self.port = default_port_str(kind).to_string();
             self.options.clear();
-            self.existing_credential = None;
+            self.user.clear();
+            self.password = Zeroizing::new(String::new());
+            self.password_revealed = false;
+            self.service_account_json = Zeroizing::new(String::new());
+            self.encryption_touched = false;
+            self.sync_encryption_default();
             self.error = None;
             self.clear_test();
         }
     }
 
     /// Parse `text` as a connection string, fill the form's fields, move any
-    /// password into the Keychain field, and wipe the paste buffer.
+    /// password into the Keychain field, and wipe the paste buffer before
+    /// parsing so a malformed string leaves no password visible
+    /// (`security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules`).
     ///
     /// # Errors
     ///
     /// Returns a password-free error message if the string cannot be parsed or
     /// names a database type unavailable in this edition.
     pub fn paste_connection_string(&mut self, text: &str) -> Result<(), String> {
-        let (conn, mut creds) = connection_string::parse(text)?;
+        let raw = Zeroizing::new(text.to_string());
+        self.connection_string_input = Zeroizing::new(String::new());
+        let (conn, mut creds) = connection_string::parse(raw.as_str())?;
         if !type_available(conn.r#type, self.edition) {
             for val in creds.values_mut() {
                 val.zeroize();
@@ -293,6 +312,7 @@ impl DatabaseForm {
 
         self.kind = conn.r#type;
         self.host = conn.host.clone().unwrap_or_default();
+        self.last_host_local = is_local_host(&self.host);
         self.port = conn
             .port
             .map(|p| p.to_string())
@@ -337,6 +357,7 @@ impl DatabaseForm {
         self.existing_credential = None;
         self.user.clear();
         self.password = Zeroizing::new(String::new());
+        self.password_revealed = false;
         self.service_account_json = Zeroizing::new(String::new());
         if let Some(u) = creds.remove("user") {
             self.user = u;
@@ -347,19 +368,24 @@ impl DatabaseForm {
         for val in creds.values_mut() {
             val.zeroize();
         }
-        self.connection_string_input = Zeroizing::new(String::new());
         self.error = None;
         self.clear_test();
         Ok(())
     }
 
-    /// Update `require_encryption` from `host` locality unless the explorer has
-    /// manually toggled the encryption checkbox.
+    /// Update `require_encryption` from `host` locality, re-enabling encryption
+    /// when moving from a local host to a remote host unless the explorer
+    /// explicitly chose a setting for that remote target.
     pub fn sync_encryption_default(&mut self) {
+        let now_local = is_local_host(&self.host);
+        if self.last_host_local && !now_local {
+            self.encryption_touched = false;
+        }
+        self.last_host_local = now_local;
         if !self.encryption_touched
             && matches!(self.kind, ConnectionType::Postgres | ConnectionType::Mysql)
         {
-            self.require_encryption = !is_local_host(&self.host);
+            self.require_encryption = !now_local;
         }
     }
 
@@ -425,7 +451,21 @@ impl DatabaseForm {
                 if p.is_empty() {
                     return Err("Choose or enter the database file path.".to_string());
                 }
-                path = Some(p.to_string());
+                let expanded = if let Some(rest) = p.strip_prefix("~/") {
+                    std::env::var_os("HOME")
+                        .map(|h| std::path::PathBuf::from(h).join(rest))
+                        .map(|pb| pb.display().to_string())
+                        .unwrap_or_else(|| p.to_string())
+                } else {
+                    p.to_string()
+                };
+                if !std::path::Path::new(&expanded).is_absolute() {
+                    return Err("Enter a full file path starting with / (for example, \
+                         /path/to/database.sqlite) so this saved database points to the same file \
+                         in every Protocol."
+                        .to_string());
+                }
+                path = Some(expanded);
             }
             ConnectionType::Bigquery => {
                 let proj = self.database.trim();
@@ -955,6 +995,7 @@ pub fn body(ui: &mut egui::Ui, form: &mut DatabaseForm) -> Option<DatabaseFormAc
                     ui.label("Connection string");
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut *form.connection_string_input)
+                            .password(true)
                             .hint_text("Paste a connection string to fill these fields")
                             .desired_width(240.0),
                     );
@@ -963,7 +1004,10 @@ pub fn body(ui: &mut egui::Ui, form: &mut DatabaseForm) -> Option<DatabaseFormAc
                     if apply_clicked
                         || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
-                        let pasted = Zeroizing::new(form.connection_string_input.as_str().to_string());
+                        let pasted = std::mem::replace(
+                            &mut form.connection_string_input,
+                            Zeroizing::new(String::new()),
+                        );
                         if !pasted.trim().is_empty() {
                             if let Err(err) = form.paste_connection_string(pasted.as_str()) {
                                 form.error = Some(err);

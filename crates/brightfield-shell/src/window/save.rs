@@ -1076,6 +1076,16 @@ impl MeridianApp {
                 "your saved credentials could not be read on this computer ({why})."
             ));
         }
+        if self.saved_databases_load_error.is_some() || self.saved_databases.is_degraded() {
+            return Err(
+                "saved databases could not be read on this computer, so database-owned \
+                 credentials cannot be distinguished safely."
+                    .to_string(),
+            );
+        }
+        if self.saved_databases.owns_credential(entry) {
+            return Err("database passwords cannot be bound to a remote destination.".to_string());
+        }
         let declared = crate::sink_secret::ensure_remote_sink_secret_binding(
             dir,
             &mut self.credentials_vault,

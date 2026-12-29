@@ -583,6 +583,54 @@ fn sql_cannot_read_the_password() {
         pw.is_empty(),
         "getenv('SHOP_DB_PASSWORD') in SQL must be empty, got {pw:?}"
     );
+
+    // 2. A local DuckLake connection declaring real `credentials:` slots consumes them in
+    // `arc`'s connection prelude to attach `lake`, and DuckDB SQL still cannot read the raw
+    // secret value via `getenv(...)` or `duckdb_secrets()`.
+    let lake_proto = root.join("lake_proto");
+    let lake_catalog = root.join("local.ducklake");
+    let lake_key = "lake-key-secret-7731";
+    let lake_secret = "lake-pw-secret-9942";
+    write_protocol(
+        &lake_proto,
+        &format!(
+            "name: lake_env_check\nengine: duckdb\ndb: local.duckdb\nconnections:\n  lake:\n    type: ducklake\n    path: {}\n    read_only: false\n    options:\n      data_path: s3://example-bucket/lake/\n    credentials:\n      key_id: LAKE_KEY_ID\n      secret: LAKE_SECRET\nsteps:\n  - name: check_lake\n    sql: models/check_lake.sql\n",
+            lake_catalog.display(),
+        ),
+        &[(
+            "models/check_lake.sql",
+            "CREATE OR REPLACE TABLE lake_check AS SELECT\n  (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'lake') AS attached,\n  getenv('LAKE_KEY_ID') AS env_key,\n  getenv('LAKE_SECRET') AS env_secret,\n  (SELECT count(*) FROM duckdb_secrets() WHERE secret_string LIKE '%lake-pw-secret-9942%') AS secret_leaks;\n",
+        )],
+    );
+    let mut lake_secrets = BTreeMap::new();
+    lake_secrets.insert("LAKE_KEY_ID".to_string(), lake_key.to_string());
+    lake_secrets.insert("LAKE_SECRET".to_string(), lake_secret.to_string());
+    let lake_run = Run::begin_with_secrets(&runner(), &lake_proto, lake_secrets, || {}).wait();
+    assert!(
+        lake_run.succeeded,
+        "ducklake run consuming declared credentials should succeed:\n{}",
+        lake_run.log
+    );
+    assert!(
+        !lake_run.log.contains(lake_secret) && !lake_run.log.contains(lake_key),
+        "declared connection credentials must not appear in run log"
+    );
+    let lake_conn =
+        duckdb::Connection::open(lake_proto.join("local.duckdb")).expect("open lake protocol db");
+    let (attached, env_key, env_secret, secret_leaks): (i64, String, String, i64) = lake_conn
+        .query_row(
+            "SELECT attached, env_key, env_secret, secret_leaks FROM lake_check",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("query lake_check");
+    assert_eq!(attached, 1, "lake connection must actually be attached");
+    assert!(env_key.is_empty(), "getenv('LAKE_KEY_ID') must be empty");
+    assert!(env_secret.is_empty(), "getenv('LAKE_SECRET') must be empty");
+    assert_eq!(
+        secret_leaks, 0,
+        "duckdb_secrets() must not expose raw credential value"
+    );
 }
 
 #[test]
@@ -1041,6 +1089,7 @@ fn a_failed_save_puts_the_old_list_back() {
 
     // Replace `databases.json` with a directory so atomic rename fails on every save.
     let db_file = root.join(DATABASES_FILE);
+    let saved_db_bytes = std::fs::read(&db_file).unwrap();
     std::fs::remove_file(&db_file).unwrap();
     std::fs::create_dir(&db_file).unwrap();
 
@@ -1095,6 +1144,7 @@ fn a_failed_save_puts_the_old_list_back() {
     // 5. Editing a database WITH an existing credential and one WITHOUT a credential when
     // `databases.json` save fails leaves both the saved entry and Keychain values unchanged.
     std::fs::remove_dir(&db_file).unwrap();
+    std::fs::write(&db_file, &saved_db_bytes).unwrap();
     let mut pg_form = DatabaseForm::new(Edition::Full);
     pg_form.name = "Saved PG".to_string();
     pg_form.host = "old.example.com".to_string();
@@ -1601,6 +1651,7 @@ fn use_in_preserves_four_space_indentation() {
 
     let mut vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
     let mut dbs = SavedDatabases::in_memory();
+    let second_sqlite = root.join("second.sqlite").display().to_string();
     let saved = dbs
         .add(
             "Second DB",
@@ -1610,7 +1661,7 @@ fn use_in_preserves_four_space_indentation() {
                 port: None,
                 database: None,
                 schema: None,
-                path: Some("second.sqlite".to_string()),
+                path: Some(second_sqlite.clone()),
                 read_only: None,
                 options: BTreeMap::new(),
                 credentials: BTreeMap::new(),
@@ -1634,7 +1685,7 @@ fn use_in_preserves_four_space_indentation() {
     );
     assert_eq!(
         manifest.connections["second_db"].path.as_deref(),
-        Some("second.sqlite")
+        Some(second_sqlite.as_str())
     );
 }
 
@@ -2354,8 +2405,8 @@ fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() 
         "detached unreferenced credential for host A should be cleaned up"
     );
 
-    // 4. Switching an edited Postgres DB to SQLite clears `existing_credential` and removes the
-    // old credential on save.
+    // 4. Switching Postgres -> MySQL -> Postgres back to the same address preserves the original
+    // Keychain credential on save, while switching to SQLite and saving removes it.
     let mut pg2 = DatabaseForm::new(Edition::Full);
     pg2.name = "PG Two".to_string();
     pg2.paste_connection_string("postgres://u:pw2@pg2.example.com:5432/app")
@@ -2363,10 +2414,19 @@ fn editing_a_saved_database_detaches_prior_credential_on_paste_or_host_change() 
     let saved_pg2 = pg2.save_into(&mut dbs, &mut vault).unwrap();
     let cred_pg2 = saved_pg2.credential.clone().expect("pg2 cred");
 
-    let mut to_sqlite = DatabaseForm::editing(&saved_pg2, Edition::Full);
+    let mut roundtrip_kind = DatabaseForm::editing(&saved_pg2, Edition::Full);
+    roundtrip_kind.set_kind(ConnectionType::Mysql);
+    roundtrip_kind.set_kind(ConnectionType::Postgres);
+    let kept_pg2 = roundtrip_kind.save_into(&mut dbs, &mut vault).unwrap();
+    assert_eq!(
+        kept_pg2.credential.as_deref(),
+        Some(cred_pg2.as_str()),
+        "reversibly switching type back to the original address must retain the Keychain entry"
+    );
+
+    let mut to_sqlite = DatabaseForm::editing(&kept_pg2, Edition::Full);
     to_sqlite.set_kind(ConnectionType::Sqlite);
     to_sqlite.path = "/tmp/converted.sqlite".to_string();
-    assert_eq!(to_sqlite.existing_credential, None);
     let updated_sqlite = to_sqlite.save_into(&mut dbs, &mut vault).unwrap();
     assert_eq!(updated_sqlite.credential, None);
     assert!(vault.entry(&cred_pg2).is_none());
@@ -2694,4 +2754,573 @@ fn degraded_databases_json_fails_closed_for_bind_and_resolution_and_reserved_nam
             other => panic!("expected Answer::Tables, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules() {
+    let root = scratch_dir("security-hardening");
+
+    // 1. Relative SQLite/DuckDB paths are rejected by DatabaseForm and SavedDatabases::add.
+    let mut rel_form = DatabaseForm::new(Edition::Full);
+    rel_form.name = "Rel DB".to_string();
+    rel_form.set_kind(ConnectionType::Sqlite);
+    rel_form.path = "relative/local.sqlite".to_string();
+    assert!(rel_form.build_connection().is_err());
+    let mut mem_dbs = SavedDatabases::in_memory();
+    assert!(mem_dbs
+        .add(
+            "Rel DB",
+            Connection {
+                r#type: ConnectionType::Duckdb,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some("relative.duckdb".to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .is_err());
+
+    // 2. Malformed paste clears populated connection_string_input while preserving earlier fields;
+    // successful paste resets password_revealed.
+    let mut paste_form = DatabaseForm::new(Edition::Full);
+    paste_form.host = "keep.example.com".to_string();
+    paste_form.password_revealed = true;
+    paste_form.connection_string_input = zeroize::Zeroizing::new("invalid://pw@broken".to_string());
+    assert!(paste_form
+        .paste_connection_string("invalid://pw@broken")
+        .is_err());
+    assert!(
+        paste_form.connection_string_input.is_empty(),
+        "failed paste must clear connection_string_input"
+    );
+    assert_eq!(paste_form.host, "keep.example.com");
+    paste_form
+        .paste_connection_string("postgres://u:newpw@ok.example.com:5432/app")
+        .unwrap();
+    assert!(!paste_form.password_revealed);
+
+    // 3. Editing a local Postgres DB (no sslmode) to a remote host re-enables Require encryption,
+    // and converting SQLite to Postgres defaults Require encryption on.
+    let mut dbs = SavedDatabases::in_memory();
+    let local_pg = dbs
+        .add(
+            "Local PG",
+            Connection {
+                r#type: ConnectionType::Postgres,
+                host: Some("localhost".to_string()),
+                port: Some(5432),
+                database: Some("dev".to_string()),
+                schema: None,
+                path: None,
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    let mut edit_local = DatabaseForm::editing(&local_pg, Edition::Full);
+    assert!(!edit_local.require_encryption);
+    edit_local.host = "prod.example.com".to_string();
+    edit_local.sync_encryption_default();
+    assert!(
+        edit_local.require_encryption,
+        "moving a saved local database to a remote host must re-enable Require encryption"
+    );
+    let local_sq = dbs
+        .add(
+            "Local SQ",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some("/tmp/local_conv.sqlite".to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    let mut conv_sq = DatabaseForm::editing(&local_sq, Edition::Full);
+    conv_sq.set_kind(ConnectionType::Postgres);
+    conv_sq.host = "remote.example.com".to_string();
+    conv_sq.sync_encryption_default();
+    assert!(conv_sq.require_encryption);
+
+    // 4. Secondary connection cannot be approved via `allow_grant_reader` or `allowed_steps`.
+    let sec_proto = root.join("sec_conn_proto");
+    let (_s, mut sec_vault, sec_dbs, _saved, _) =
+        saved_postgres_in_protocol(&root.join("sec_cfg"), &sec_proto, "pw-no-share-conn");
+    assert!(sec_vault
+        .allow_grant_reader(&sec_proto, "SHOP_DB_PASSWORD", "connections.other_db")
+        .is_err());
+    let sec_yaml = std::fs::read_to_string(sec_proto.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        sec_proto.join("arcform.yaml"),
+        format!(
+            "{sec_yaml}  other_db:\n    type: postgres\n    host: evil.example.com\n    database: evil\n    credentials:\n      password: SHOP_DB_PASSWORD\n"
+        ),
+    )
+    .unwrap();
+    let sec_manifest = Manifest::load(&sec_proto).unwrap();
+    let sec_binding = &sec_vault.bindings_for_protocol(&sec_proto).unwrap()["SHOP_DB_PASSWORD"];
+    assert!(
+        brightfield_shell::secrets::unallowed_readers(
+            sec_binding,
+            &sec_manifest,
+            "SHOP_DB_PASSWORD"
+        )
+        .is_empty(),
+        "secondary connection must not be offered for AllowReaders"
+    );
+    assert_eq!(
+        withheld(sec_binding, &sec_manifest, "SHOP_DB_PASSWORD", &sec_dbs),
+        Some(Withheld::AlsoReadBy {
+            reader: "connections.other_db".to_string(),
+        })
+    );
+
+    // 5. Reusing an existing linked connection reconciles newly added credential slots.
+    let reconcile_proto = root.join("reconcile_proto");
+    write_protocol(
+        &reconcile_proto,
+        "name: reconcile\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: pull\n    sql: models/pull.sql\n",
+        &[("models/pull.sql", "SELECT 1 AS x;\n")],
+    );
+    let mut rec_vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let mut rec_dbs = SavedDatabases::in_memory();
+    let mut no_pw_form = DatabaseForm::new(Edition::Full);
+    no_pw_form.name = "App DB".to_string();
+    no_pw_form.host = "app.example.com".to_string();
+    no_pw_form.database = "app".to_string();
+    let saved_no_pw = no_pw_form.save_into(&mut rec_dbs, &mut rec_vault).unwrap();
+    let conn_name = rec_dbs
+        .use_in(
+            &saved_no_pw.id,
+            &reconcile_proto,
+            &mut rec_vault,
+            &history_in(&root),
+        )
+        .unwrap();
+    assert_eq!(conn_name, "app_db");
+    // Later add a password via Edit database, then call use_in again.
+    let mut add_pw = DatabaseForm::editing(&saved_no_pw, Edition::Full);
+    add_pw.user = "reader".to_string();
+    add_pw.password = zeroize::Zeroizing::new("added-later-pw".to_string());
+    let saved_with_pw = add_pw.save_into(&mut rec_dbs, &mut rec_vault).unwrap();
+    let reused_name = rec_dbs
+        .use_in(
+            &saved_with_pw.id,
+            &reconcile_proto,
+            &mut rec_vault,
+            &history_in(&root),
+        )
+        .unwrap();
+    assert_eq!(reused_name, "app_db");
+    let rec_manifest = Manifest::load(&reconcile_proto).unwrap();
+    let pw_var = rec_manifest.connections["app_db"]
+        .credentials
+        .get("password")
+        .expect("reconciled connection must declare password env var");
+    let rec_resolved = rec_vault
+        .resolve_bound_secrets_for_run(&reconcile_proto, &rec_manifest, &rec_dbs)
+        .unwrap();
+    assert_eq!(
+        rec_resolved.get(pw_var).map(String::as_str),
+        Some("added-later-pw")
+    );
+
+    // 6. Concurrent SavedDatabases handles over the same databases.json preserve each other's
+    // writes and `refresh()` picks up `allow_writing: false` from another process.
+    let shared_cfg = root.join("shared_cfg");
+    let mut proc_a = SavedDatabases::load(&shared_cfg).unwrap();
+    let mut proc_b = SavedDatabases::load(&shared_cfg).unwrap();
+    let db_a = proc_a
+        .add(
+            "DB A",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some("/tmp/db_a.sqlite".to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            true,
+        )
+        .unwrap();
+    let rev_before = proc_a.revision();
+    let db_b = proc_b
+        .add(
+            "DB B",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some("/tmp/db_b.sqlite".to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    proc_b.set_allow_writing(&db_a.id, false).unwrap();
+    proc_a.refresh().unwrap();
+    assert!(proc_a.revision() > rev_before);
+    assert!(proc_a.get(&db_b.id).is_some(), "DB B preserved");
+    assert!(
+        !proc_a.get(&db_a.id).unwrap().allow_writing,
+        "process A must see allow_writing turned off by process B after refresh()"
+    );
+
+    // 7. Changing `arcform.yaml` while waiting on the cross-process run lock refuses the run.
+    let toctou_proto = root.join("toctou_proto");
+    let sq_path = root.join("toctou.sqlite");
+    make_sqlite_db(&sq_path);
+    write_protocol(
+        &toctou_proto,
+        &format!(
+            "name: toctou\nengine: duckdb\ndb: local.duckdb\nconnections:\n  shop_db:\n    type: sqlite\n    path: {}\nsteps:\n  - name: s\n    sql: models/s.sql\n",
+            sq_path.display()
+        ),
+        &[("models/s.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS x;\n")],
+    );
+    let original_bytes = std::fs::read(toctou_proto.join("arcform.yaml")).unwrap();
+    let changed_bytes = b"name: toctou\nengine: duckdb\ndb: local.duckdb\nsteps: []\n".to_vec();
+    let refused = Run::begin_with_secrets_and_read_only_for_manifest(
+        &runner(),
+        &toctou_proto,
+        BTreeMap::new(),
+        vec!["shop_db".to_string()],
+        Some(changed_bytes),
+        || {},
+    )
+    .wait();
+    assert!(!refused.succeeded);
+    assert!(
+        refused.log.contains("arcform.yaml changed"),
+        "expected manifest-changed refusal, got: {}",
+        refused.log
+    );
+    let unchanged = Run::begin_with_secrets_and_read_only_for_manifest(
+        &runner(),
+        &toctou_proto,
+        BTreeMap::new(),
+        vec!["shop_db".to_string()],
+        Some(original_bytes),
+        || {},
+    )
+    .wait();
+    assert!(
+        unchanged.succeeded,
+        "unchanged manifest must run cleanly: {}",
+        unchanged.log
+    );
+
+    // 8. SecretsRunSheet filters UseDatabase candidates by the actual requested slot (`user` only
+    // DB must not match a missing `SHOP_DB_PASSWORD` row).
+    let slot_proto = root.join("slot_proto");
+    write_protocol(
+        &slot_proto,
+        r#"name: slot_filter
+engine: duckdb
+db: local.duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: slot.example.com
+    port: 5432
+    database: shop
+    options:
+      sslmode: require
+    credentials:
+      password: SHOP_DB_PASSWORD
+steps:
+  - name: pull
+    sql: models/pull.sql
+"#,
+        &[(
+            "models/pull.sql",
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM shop_db.public.orders;\n",
+        )],
+    );
+    let mut slot_vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+    let mut slot_dbs = SavedDatabases::in_memory();
+    let user_only_cred = slot_vault
+        .add_group(
+            "User Only PG",
+            GroupTemplate::Postgres,
+            &BTreeMap::from([("user".to_string(), "alice".to_string())]),
+        )
+        .unwrap();
+    slot_dbs
+        .add(
+            "User Only PG",
+            Connection {
+                r#type: ConnectionType::Postgres,
+                host: Some("slot.example.com".to_string()),
+                port: Some(5432),
+                database: Some("shop".to_string()),
+                schema: None,
+                path: None,
+                read_only: None,
+                options: BTreeMap::from([("sslmode".to_string(), "require".to_string())]),
+                credentials: BTreeMap::new(),
+            },
+            Some(user_only_cred.id),
+            false,
+        )
+        .unwrap();
+    let missing_entry = brightfield_shell::secret_check::CheckEntry {
+        env_var: "SHOP_DB_PASSWORD".to_string(),
+        required: true,
+        sensitive: true,
+        present: false,
+        consumers: vec![brightfield_shell::secret_check::CheckConsumer {
+            where_used: "connection:shop_db".to_string(),
+            slot: "password".to_string(),
+            group_hint: Some("postgres".to_string()),
+        }],
+    };
+    let slot_sheet = brightfield_shell::secrets_run_sheet::SecretsRunSheet::with_context(
+        slot_proto.clone(),
+        &[&missing_entry],
+        &slot_vault,
+        &slot_dbs,
+    );
+    assert_eq!(
+        slot_sheet.rows().next().unwrap().mode,
+        SupplyMode::Once,
+        "saved DB lacking password slot must not default row to UseDatabase"
+    );
+
+    // 9. SecretsRunSheet refuses conflicting saved databases for two slots of the same connection,
+    // and a failed databases.json save writes NO grant to credentials.json.
+    let conflict_proto = root.join("conflict_proto");
+    write_protocol(
+        &conflict_proto,
+        r#"name: conflict_proto
+engine: duckdb
+db: local.duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: conflict.example.com
+    port: 5432
+    database: shop
+    read_only: false
+    options:
+      sslmode: require
+    credentials:
+      user: SHOP_DB_USER
+      password: SHOP_DB_PASSWORD
+steps:
+  - name: pull
+    sql: models/pull.sql
+"#,
+        &[(
+            "models/pull.sql",
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM shop_db.public.orders;\n",
+        )],
+    );
+    brightfield_shell::trust::Store::current()
+        .trust(&conflict_proto)
+        .expect("trust conflict_proto");
+    let conflict_cfg = root.join("conflict_cfg");
+    let mut conflict_vault = CredentialsVault::load(
+        conflict_cfg.join(CREDENTIALS_FILE),
+        Arc::new(MemorySecretStore::new()),
+    )
+    .unwrap();
+    let mut conflict_dbs = SavedDatabases::load(&conflict_cfg).unwrap();
+    let mut f1 = DatabaseForm::new(Edition::Full);
+    f1.name = "RO Account".to_string();
+    f1.paste_connection_string(
+        "postgres://ro:ro-pw@conflict.example.com:5432/shop?sslmode=require",
+    )
+    .unwrap();
+    let db_ro = f1
+        .save_into(&mut conflict_dbs, &mut conflict_vault)
+        .unwrap();
+    let mut f2 = DatabaseForm::new(Edition::Full);
+    f2.name = "RW Account".to_string();
+    f2.allow_writing = true;
+    f2.paste_connection_string(
+        "postgres://rw:rw-pw@conflict.example.com:5432/shop?sslmode=require",
+    )
+    .unwrap();
+    let db_rw = f2
+        .save_into(&mut conflict_dbs, &mut conflict_vault)
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    let mut conflict_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .running_with(Some(runner()))
+            .with_credentials_vault(conflict_vault)
+            .with_saved_databases(conflict_dbs);
+    conflict_app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            conflict_proto.clone(),
+        ));
+    let step_conflict = |ctx: &egui::Context, app: &mut MeridianApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    };
+    let open_deadline = Instant::now() + Duration::from_secs(10);
+    while conflict_app.held_protocol_dir().is_none() && Instant::now() < open_deadline {
+        step_conflict(&ctx, &mut conflict_app);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        conflict_app.held_protocol_dir().is_some(),
+        "conflict_proto did not open; banners: {:?}",
+        conflict_app
+            .notifications()
+            .iter()
+            .map(|n| (&n.title, &n.body))
+            .collect::<Vec<_>>()
+    );
+    assert!(conflict_app.run_protocol(&ctx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        step_conflict(&ctx, &mut conflict_app);
+        if conflict_app.secrets_run_sheet().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    {
+        let sheet = conflict_app.secrets_run_sheet_mut().expect("sheet open");
+        let u = sheet.row_mut("SHOP_DB_USER").expect("user row");
+        u.mode = SupplyMode::UseDatabase;
+        u.picked_database = Some(db_rw.id.clone());
+        let p = sheet.row_mut("SHOP_DB_PASSWORD").expect("pw row");
+        p.mode = SupplyMode::UseDatabase;
+        p.picked_database = Some(db_ro.id.clone());
+    }
+    conflict_app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(
+        conflict_app
+            .secrets_run_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("one saved database")),
+        "conflicting saved databases for the same connection must be rejected"
+    );
+    assert!(conflict_app
+        .credentials_vault()
+        .bindings_for_protocol(&conflict_proto)
+        .is_none());
+
+    // Now pick the same DB (`db_ro`) for both slots, but break `databases.json` so saving the
+    // link fails: NO grant may be persisted in `credentials.json`.
+    let conflict_db_file = conflict_cfg.join(DATABASES_FILE);
+    std::fs::remove_file(&conflict_db_file).unwrap();
+    std::fs::create_dir(&conflict_db_file).unwrap();
+    {
+        let sheet = conflict_app.secrets_run_sheet_mut().expect("sheet open");
+        sheet.row_mut("SHOP_DB_USER").unwrap().picked_database = Some(db_ro.id.clone());
+        sheet.row_mut("SHOP_DB_PASSWORD").unwrap().picked_database = Some(db_ro.id.clone());
+    }
+    conflict_app.answer_secrets_for_run(&ctx, SecretsRunAction::ContinueAndRun);
+    assert!(conflict_app.secrets_run_sheet().is_some());
+    assert!(
+        conflict_app
+            .credentials_vault()
+            .bindings_for_protocol(&conflict_proto)
+            .is_none(),
+        "failed databases.json link save must leave zero grants in credentials.json"
+    );
+
+    // 10. UseDatabaseInProtocol refuses an untrusted Protocol without touching arcform.yaml.
+    let untrusted_proto = root.join("untrusted_proto");
+    let untrusted_yaml = "name: untrusted\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: s\n    command: echo hi\n";
+    write_protocol(&untrusted_proto, untrusted_yaml, &[]);
+    let mut untrusted_dbs = SavedDatabases::in_memory();
+    let sq_for_untrusted = untrusted_dbs
+        .add(
+            "SQ",
+            Connection {
+                r#type: ConnectionType::Sqlite,
+                host: None,
+                port: None,
+                database: None,
+                schema: None,
+                path: Some(sq_path.display().to_string()),
+                read_only: None,
+                options: BTreeMap::new(),
+                credentials: BTreeMap::new(),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    let mut untrusted_app =
+        MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .with_saved_databases(untrusted_dbs);
+    untrusted_app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            untrusted_proto.clone(),
+        ));
+    let untrusted_deadline = Instant::now() + Duration::from_secs(10);
+    while untrusted_app.held_protocol_dir().is_none() && Instant::now() < untrusted_deadline {
+        step_conflict(&ctx, &mut untrusted_app);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    untrusted_app.open_credentials(&ctx);
+    untrusted_app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::UseDatabaseInProtocol {
+            id: sq_for_untrusted.id.clone(),
+            protocol_dir: untrusted_proto.clone(),
+        },
+    );
+    assert!(
+        untrusted_app
+            .credentials_sheet()
+            .and_then(|s| s.error.as_deref())
+            .is_some_and(|e| e.contains("Trust this Protocol")),
+        "UseDatabaseInProtocol must refuse untrusted/restricted Protocols"
+    );
+    assert_eq!(
+        std::fs::read_to_string(untrusted_proto.join("arcform.yaml")).unwrap(),
+        untrusted_yaml
+    );
+
+    // 11. Failed repoint marks the moved Protocol read-only for every connection in it.
+    let mut moved_dbs = SavedDatabases::in_memory();
+    moved_dbs.mark_repoint_failed(&toctou_proto);
+    let toctou_manifest = Manifest::load(&toctou_proto).unwrap();
+    assert_eq!(
+        moved_dbs.read_only_connections_for_run(&toctou_proto, &toctou_manifest),
+        vec!["shop_db".to_string()],
+        "moved Protocol with failed repoint must force all connections read-only"
+    );
 }

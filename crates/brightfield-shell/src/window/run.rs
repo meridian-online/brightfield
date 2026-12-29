@@ -478,9 +478,20 @@ impl MeridianApp {
         // opens it for writing.
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
-        // Load the manifest once so both secret resolution (including database grant checks) and
-        // `--read-only` enforcement read the exact `arcform.yaml` `arc run` is about to execute.
-        let loaded_manifest = arc::spec::Manifest::load(&dir).ok();
+        // Refresh saved databases from disk under lock so another Brightfield
+        // process turning off `allow_writing` takes effect immediately; fail
+        // closed if the refreshed index cannot be read.
+        if let Err(err) = self.saved_databases.refresh() {
+            self.saved_databases_load_error = Some(err);
+        }
+        // Snapshot `arcform.yaml` bytes once, parse the manifest from those exact
+        // bytes, and pass them to `Run` so the worker rejects the run if the file
+        // changes while waiting on the cross-process run lock or DuckDB reads.
+        let manifest_bytes = std::fs::read(dir.join(arc::spec::MANIFEST_FILENAME)).ok();
+        let loaded_manifest = manifest_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| arc::spec::Manifest::from_yaml_str(s).ok());
         let read_only_connections = loaded_manifest
             .as_ref()
             .map(|manifest| self.read_only_connections_for(&dir, manifest))
@@ -569,19 +580,23 @@ impl MeridianApp {
         let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
         let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
         let run = match kind {
-            asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first_with_read_only(
-                runner,
-                &dir,
-                bound_secrets,
-                read_only_connections,
-                move || wake.request_repaint(),
-            ),
-            asset_gate::RunKind::Document | asset_gate::RunKind::Panel => {
-                crate::run::Run::begin_with_secrets_and_read_only(
+            asset_gate::RunKind::FirstPanel => {
+                crate::run::Run::begin_first_with_read_only_for_manifest(
                     runner,
                     &dir,
                     bound_secrets,
                     read_only_connections,
+                    manifest_bytes,
+                    move || wake.request_repaint(),
+                )
+            }
+            asset_gate::RunKind::Document | asset_gate::RunKind::Panel => {
+                crate::run::Run::begin_with_secrets_and_read_only_for_manifest(
+                    runner,
+                    &dir,
+                    bound_secrets,
+                    read_only_connections,
+                    manifest_bytes,
                     move || wake.request_repaint(),
                 )
             }

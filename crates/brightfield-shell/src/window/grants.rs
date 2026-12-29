@@ -137,6 +137,11 @@ pub(super) enum GrantThen {
         /// How it was asked for.
         kind: super::asset_gate::RunKind,
     },
+    /// The Add / Edit database form waiting for access to a local SQLite or DuckDB folder
+    /// before testing or saving.
+    DatabaseForm(crate::database_form::DatabaseFormAction),
+    /// Adding a saved local SQLite or DuckDB database to the open Protocol after folder consent.
+    UseDatabaseInProtocol { id: String, protocol_dir: PathBuf },
 }
 
 impl MeridianApp {
@@ -564,7 +569,9 @@ impl MeridianApp {
                 GrantThen::Move(_)
                 | GrantThen::Browse
                 | GrantThen::Destination
-                | GrantThen::Run { .. } => None,
+                | GrantThen::Run { .. }
+                | GrantThen::DatabaseForm(_)
+                | GrantThen::UseDatabaseInProtocol { .. } => None,
             };
             match request {
                 Some(entry) => self.held_for_question.push(entry),
@@ -766,6 +773,12 @@ impl MeridianApp {
                         &crate::sources_browser::Disk,
                     );
                 }
+            }
+            GrantThen::DatabaseForm(action) => {
+                self.resume_database_form_after_grant(ctx, action);
+            }
+            GrantThen::UseDatabaseInProtocol { id, protocol_dir } => {
+                self.resume_use_database_after_grant(ctx, id, protocol_dir);
             }
         }
         self.grant_round = None;

@@ -81,6 +81,7 @@ pub(super) fn draw_credentials_overlay(
 /// values from Keychain or storing `.env` values in UI state.
 fn build_protocol_context(
     dir: &Path,
+    editable: bool,
     vault: &CredentialsVault,
     databases: &crate::databases::SavedDatabases,
 ) -> ProtocolSecretsContext {
@@ -92,6 +93,7 @@ fn build_protocol_context(
                 protocol_name: display_name(dir),
                 rows: Vec::new(),
                 manifest_error: Some(err.to_string()),
+                editable,
             };
         }
     };
@@ -103,6 +105,7 @@ fn build_protocol_context(
                 protocol_name: manifest.name,
                 rows: Vec::new(),
                 manifest_error: Some(err.to_string()),
+                editable,
             };
         }
     };
@@ -157,6 +160,7 @@ fn build_protocol_context(
         protocol_name: manifest.name,
         rows,
         manifest_error: None,
+        editable,
     }
 }
 
@@ -252,10 +256,65 @@ impl MeridianApp {
         ctx: &egui::Context,
         action: crate::database_form::DatabaseFormAction,
     ) {
+        self.answer_database_form_inner(ctx, action, true);
+    }
+
+    /// Resume a database-form Test connection or Save once the managed-edition
+    /// folder grant prompt has completed.
+    pub(super) fn resume_database_form_after_grant(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::database_form::DatabaseFormAction,
+    ) {
+        self.answer_database_form_inner(ctx, action, false);
+    }
+
+    fn answer_database_form_inner(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::database_form::DatabaseFormAction,
+        may_ask_grant: bool,
+    ) {
         let Some(Overlay::AddDatabase(mut form)) = self.overlay.take() else {
             return;
         };
         ctx.request_repaint();
+        // In the managed edition, request access to ungranted local SQLite / DuckDB
+        // folders before testing or saving so DatabaseSession can open the file.
+        if matches!(
+            action,
+            crate::database_form::DatabaseFormAction::TestConnection
+                | crate::database_form::DatabaseFormAction::Save
+        ) && matches!(
+            form.kind,
+            arc::spec::ConnectionType::Sqlite | arc::spec::ConnectionType::Duckdb
+        ) {
+            if let Ok((conn, _)) = form.build_connection() {
+                if let Some(local_path) = conn.path.as_deref() {
+                    let needed =
+                        crate::grants::store().needs(&[std::path::PathBuf::from(local_path)]);
+                    if !needed.is_empty() {
+                        if may_ask_grant {
+                            self.overlay = Some(Overlay::AddDatabase(form));
+                            self.hold_for_grants(
+                                ctx,
+                                needed,
+                                crate::ask_grant::why_open,
+                                super::grants::GrantThen::DatabaseForm(action),
+                            );
+                            return;
+                        }
+                        form.error = Some(
+                            "Brightfield still needs access to that database's folder. Allow \
+                             access to the folder and try again."
+                                .to_string(),
+                        );
+                        self.overlay = Some(Overlay::AddDatabase(form));
+                        return;
+                    }
+                }
+            }
+        }
         match action {
             crate::database_form::DatabaseFormAction::Cancel => {
                 // Dropping `form` closes any in-flight Test connection session.
@@ -301,11 +360,44 @@ impl MeridianApp {
         }
     }
 
+    /// Trusted, writable Protocol directory that may receive a saved database
+    /// connection via **Use in this Protocol**: extends [`Self::editable_protocol_dir`]
+    /// to cover an empty New Protocol or own-files model Protocol while refusing
+    /// restricted, untrusted, front-door, and read-only Protocol folders.
+    pub(super) fn database_target_protocol_dir(&self) -> Option<std::path::PathBuf> {
+        if self.front_door_is_live() || self.restricted.is_some() || self.held_untrusted().is_some()
+        {
+            return None;
+        }
+        self.editable_protocol_dir().or_else(|| {
+            let dir = self
+                .empty_protocol
+                .as_ref()
+                .map(|p| p.dir.clone())
+                .or_else(|| self.model.as_ref().map(|m| m.doc.protocol.dir.clone()))
+                .or_else(|| self.own_protocol.as_ref().map(|p| p.dir.clone()))?;
+            std::fs::metadata(&dir)
+                .ok()
+                .is_some_and(|m| m.is_dir() && !m.permissions().readonly())
+                .then_some(dir)
+        })
+    }
+
     /// Open the Credentials sheet modal, populating **This Protocol** from the currently held
     /// Protocol (if any) without reading Keychain values.
     pub fn open_credentials(&mut self, ctx: &egui::Context) {
+        if let Err(err) = self.saved_databases.refresh() {
+            self.saved_databases_load_error = Some(err);
+        }
+        let editable_dir = self.database_target_protocol_dir();
         let protocol = self.held_protocol_dir().map(|dir| {
-            build_protocol_context(&dir, &self.credentials_vault, &self.saved_databases)
+            let editable = editable_dir.as_deref() == Some(dir.as_path());
+            build_protocol_context(
+                &dir,
+                editable,
+                &self.credentials_vault,
+                &self.saved_databases,
+            )
         });
         let mut sheet = CredentialsSheet::opening(protocol);
         sheet.load_error.clone_from(&self.credentials_load_error);
@@ -395,8 +487,15 @@ impl MeridianApp {
         if !matches!(self.overlay, Some(Overlay::Credentials(_))) {
             return;
         }
+        let editable_dir = self.database_target_protocol_dir();
         let protocol = self.held_protocol_dir().map(|dir| {
-            build_protocol_context(&dir, &self.credentials_vault, &self.saved_databases)
+            let editable = editable_dir.as_deref() == Some(dir.as_path());
+            build_protocol_context(
+                &dir,
+                editable,
+                &self.credentials_vault,
+                &self.saved_databases,
+            )
         });
         if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
             let prev_dir = sheet.protocol.as_ref().map(|p| p.protocol_dir.clone());
@@ -722,40 +821,103 @@ impl MeridianApp {
             }
             CredentialsAction::SetDatabaseAllowWriting { .. } => unreachable!(),
             CredentialsAction::UseDatabaseInProtocol { id, protocol_dir } => {
-                if let Some(err) = self.saved_databases_load_error.clone() {
-                    self.set_credentials_error(err);
-                } else {
-                    match self.saved_databases.use_in_with_history_store(
-                        &id,
-                        &protocol_dir,
-                        &mut self.credentials_vault,
-                        self.history.as_ref(),
-                    ) {
-                        Ok(conn_name) => {
-                            self.invalidate_open_secrets();
-                            self.refresh_credentials_protocol_context();
-                            self.toasts.push(meridian_egui::Toast::new(
-                                meridian_egui::Severity::Info,
-                                format!("Added {conn_name} to this Protocol"),
-                            ));
-                        }
-                        Err(err) => self.set_credentials_error(err),
-                    }
-                }
+                self.use_database_in_protocol_inner(ctx, id, protocol_dir, true);
             }
         }
         ctx.request_repaint();
     }
 
+    /// Resume attaching a saved local database to `protocol_dir` after the
+    /// managed-edition folder grant prompt finishes.
+    pub(super) fn resume_use_database_after_grant(
+        &mut self,
+        ctx: &egui::Context,
+        id: String,
+        protocol_dir: std::path::PathBuf,
+    ) {
+        self.use_database_in_protocol_inner(ctx, id, protocol_dir, false);
+        ctx.request_repaint();
+    }
+
+    fn use_database_in_protocol_inner(
+        &mut self,
+        ctx: &egui::Context,
+        id: String,
+        protocol_dir: std::path::PathBuf,
+        may_ask_grant: bool,
+    ) {
+        if let Some(err) = self.saved_databases_load_error.clone() {
+            self.set_credentials_error(err);
+            return;
+        }
+        if self.database_target_protocol_dir().as_deref() != Some(protocol_dir.as_path()) {
+            self.set_credentials_error(
+                "Trust this Protocol before adding a database to it.".to_string(),
+            );
+            return;
+        }
+        if let Some(saved) = self.saved_databases.get(&id) {
+            if matches!(
+                saved.connection.r#type,
+                arc::spec::ConnectionType::Sqlite | arc::spec::ConnectionType::Duckdb
+            ) {
+                if let Some(local_path) = saved.connection.path.as_deref() {
+                    let needed =
+                        crate::grants::store().needs(&[std::path::PathBuf::from(local_path)]);
+                    if !needed.is_empty() {
+                        if may_ask_grant {
+                            self.hold_for_grants(
+                                ctx,
+                                needed,
+                                crate::ask_grant::why_open,
+                                super::grants::GrantThen::UseDatabaseInProtocol {
+                                    id,
+                                    protocol_dir,
+                                },
+                            );
+                            return;
+                        }
+                        self.set_credentials_error(
+                            "Brightfield still needs access to that database's folder. Allow \
+                             access to the folder and try again."
+                                .to_string(),
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        match self.saved_databases.use_in_with_history_store(
+            &id,
+            &protocol_dir,
+            &mut self.credentials_vault,
+            self.history.as_ref(),
+        ) {
+            Ok(conn_name) => {
+                self.invalidate_open_secrets();
+                self.refresh_credentials_protocol_context();
+                self.toasts.push(meridian_egui::Toast::new(
+                    meridian_egui::Severity::Info,
+                    format!("Added {conn_name} to this Protocol"),
+                ));
+            }
+            Err(err) => self.set_credentials_error(err),
+        }
+    }
+
     /// Relocate explicit local-secrets bindings and saved-database links from
     /// `from_dirs` (a Protocol's previous path and pre-move canonical path) to
     /// `to_dir`, surfacing any persistence error as a warning banner rather
-    /// than failing silently.
+    /// than failing silently. If moving saved-database links fails, marks
+    /// `to_dir` read-only and skips migrating credential bindings so no
+    /// connection runs writable or with an unlinked grant.
     pub(super) fn repoint_protocol_secret_bindings(&mut self, from_dirs: &[&Path], to_dir: &Path) {
         if let Err(err) = self
             .saved_databases
             .repoint_protocol_uses(from_dirs, to_dir)
         {
+            self.saved_databases.mark_repoint_failed(to_dir);
+            self.invalidate_open_secrets();
             self.notifications.raise(
                 meridian_egui::Notification::new(
                     meridian_egui::NotificationId::new("database-link-repoint"),
@@ -764,10 +926,12 @@ impl MeridianApp {
                 )
                 .body(format!(
                     "The saved database links for the Protocol now in {} could not be pointed at \
-                     it: {err}. Choose them again in Credentials before the next run.",
+                     it: {err}. Its connections will stay read-only and its saved credentials \
+                     were not moved; choose them again in Credentials before the next run.",
                     to_dir.display()
                 )),
             );
+            return;
         }
         match self
             .credentials_vault

@@ -294,12 +294,10 @@ impl SecretsRunSheet {
                 row.mode = Mode::Once;
             } else if row.connection_name.is_some() {
                 let has_matching_db = row.connection_address.as_ref().is_some_and(|addr| {
-                    databases.entries().iter().any(|db| {
-                        db.credential
-                            .as_deref()
-                            .is_some_and(|cid| vault.entry(cid).is_some())
-                            && Address::of(&db.connection) == *addr
-                    })
+                    databases
+                        .entries()
+                        .iter()
+                        .any(|db| db_matches_row_slot(db, row, vault, Some(addr)))
                 });
                 row.mode = if matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
                     && !row.unallowed_readers.is_empty()
@@ -495,13 +493,39 @@ pub fn body_with_databases(
                         }
                         ui.add_space(t.space[1]);
                     }
+                    let mut synced_db_pick: Option<(String, String)> = None;
                     for (ri, row) in group.rows.iter_mut().enumerate() {
+                        let prev_pick = row.picked_database.clone();
                         ui.push_id(ri, |ui| {
                             if let Some(row_action) = row_ui(ui, row, vault, databases, secondary) {
                                 action = Some(row_action);
                             }
                         });
+                        if row.picked_database != prev_pick {
+                            if let (Some(conn), Some(db_id)) =
+                                (row.connection_name.as_ref(), row.picked_database.as_ref())
+                            {
+                                synced_db_pick = Some((conn.clone(), db_id.clone()));
+                            }
+                        }
                         ui.add_space(t.space[2]);
+                    }
+                    if let Some((conn_name, db_id)) = synced_db_pick {
+                        if let Some(db) = databases.get(&db_id) {
+                            for row in &mut group.rows {
+                                if row.mode == Mode::UseDatabase
+                                    && row.connection_name.as_deref() == Some(conn_name.as_str())
+                                    && db_matches_row_slot(
+                                        db,
+                                        row,
+                                        vault,
+                                        row.connection_address.as_ref(),
+                                    )
+                                {
+                                    row.picked_database = Some(db_id.clone());
+                                }
+                            }
+                        }
                     }
                 });
                 ui.separator();
@@ -562,12 +586,14 @@ fn row_ui(
             );
         }
     });
-    if let Some(reason) = &row.withheld {
-        Callout::new(CalloutTone::Warning, "Saved password withheld")
-            .body(&reason.description())
-            .show(ui);
-    }
     let db_degraded = databases.is_degraded();
+    if !db_degraded {
+        if let Some(reason) = &row.withheld {
+            Callout::new(CalloutTone::Warning, "Saved password withheld")
+                .body(&reason.description())
+                .show(ui);
+        }
+    }
     let can_allow_readers = !db_degraded
         && matches!(row.withheld, Some(Withheld::AlsoReadBy { .. }))
         && !row.unallowed_readers.is_empty();
@@ -624,15 +650,7 @@ fn row_ui(
             let matching: Vec<_> = databases
                 .entries()
                 .iter()
-                .filter(|db| {
-                    db.credential
-                        .as_deref()
-                        .is_some_and(|cid| vault.entry(cid).is_some())
-                        && row
-                            .connection_address
-                            .as_ref()
-                            .is_none_or(|addr| Address::of(&db.connection) == *addr)
-                })
+                .filter(|db| db_matches_row_slot(db, row, vault, row.connection_address.as_ref()))
                 .collect();
             if matching.is_empty() {
                 ui.label(
@@ -705,6 +723,29 @@ fn row_ui(
         Mode::Once => value_field(ui, row, "Value for this run only"),
     }
     row_action
+}
+
+/// Whether saved database `db` matches `expected_addr` (when known) and holds
+/// the Keychain slot required by `row`.
+fn db_matches_row_slot(
+    db: &crate::databases::SavedDatabase,
+    row: &SecretRow,
+    vault: &CredentialsVault,
+    expected_addr: Option<&Address>,
+) -> bool {
+    if expected_addr.is_some_and(|addr| Address::of(&db.connection) != *addr) {
+        return false;
+    }
+    let Some(cid) = db.credential.as_deref() else {
+        return false;
+    };
+    let Some(entry) = vault.entry(cid) else {
+        return false;
+    };
+    let target_slot = row.slot.as_deref().unwrap_or("password");
+    crate::databases::credential_slots_for_type(db.connection.r#type, entry)
+        .into_iter()
+        .any(|(arc_slot, _)| arc_slot == target_slot)
 }
 
 /// A masked value field with its Reveal switch.

@@ -813,11 +813,35 @@ impl Run {
         read_only_connections: Vec<String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        let expected_manifest = std::fs::read(dir.join(arc::spec::MANIFEST_FILENAME)).ok();
+        Self::begin_with_secrets_and_read_only_for_manifest(
+            runner,
+            dir,
+            secrets,
+            read_only_connections,
+            expected_manifest,
+            wake,
+        )
+    }
+
+    /// Like [`Self::begin_with_secrets_and_read_only`], refusing to execute if
+    /// `arcform.yaml` changed from `expected_manifest` while waiting for the
+    /// cross-process run lock or outstanding DuckDB reads.
+    #[must_use]
+    pub fn begin_with_secrets_and_read_only_for_manifest(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        read_only_connections: Vec<String>,
+        expected_manifest: Option<Vec<u8>>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         Self::start(
             runner,
             dir,
             secrets,
             read_only_connections,
+            expected_manifest,
             Turn::Wait,
             wake,
         )
@@ -849,11 +873,34 @@ impl Run {
         read_only_connections: Vec<String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        let expected_manifest = std::fs::read(dir.join(arc::spec::MANIFEST_FILENAME)).ok();
+        Self::begin_first_with_read_only_for_manifest(
+            runner,
+            dir,
+            secrets,
+            read_only_connections,
+            expected_manifest,
+            wake,
+        )
+    }
+
+    /// Like [`Self::begin_first_with_read_only`], refusing to execute if
+    /// `arcform.yaml` changed from `expected_manifest` before starting.
+    #[must_use]
+    pub fn begin_first_with_read_only_for_manifest(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        read_only_connections: Vec<String>,
+        expected_manifest: Option<Vec<u8>>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         Self::start(
             runner,
             dir,
             secrets,
             read_only_connections,
+            expected_manifest,
             Turn::WaitForFirst,
             wake,
         )
@@ -868,7 +915,16 @@ impl Run {
         runner: &Runner,
         dir: &Path,
     ) -> Finished {
-        Self::start(runner, dir, BTreeMap::new(), Vec::new(), Turn::Held, || {}).wait()
+        Self::start(
+            runner,
+            dir,
+            BTreeMap::new(),
+            Vec::new(),
+            None,
+            Turn::Held,
+            || {},
+        )
+        .wait()
     }
 
     /// Run `runner` on `dir` synchronously on the caller's thread, returning
@@ -919,6 +975,7 @@ impl Run {
         dir: &Path,
         secrets: BTreeMap<String, String>,
         read_only_connections: Vec<String>,
+        expected_manifest: Option<Vec<u8>>,
         turn: Turn,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
@@ -972,6 +1029,26 @@ impl Run {
             // finish releasing this Protocol's database before `arc run` opens
             // it for writing.
             crate::protocol_panels::wait_for_db_reads(&worker_dir);
+            if let Some(expected) = expected_manifest {
+                let unchanged = std::fs::read(worker_dir.join(arc::spec::MANIFEST_FILENAME))
+                    .ok()
+                    .is_some_and(|now| now == expected);
+                if !unchanged {
+                    drop(secrets);
+                    drop(lock);
+                    tx.send(Finished {
+                        record: None,
+                        log: "arcform.yaml changed while this run was waiting to start. Run again \
+                              so Brightfield checks secrets and write permissions against the \
+                              updated Protocol."
+                            .to_string(),
+                        succeeded: false,
+                    })
+                    .ok();
+                    wake();
+                    return;
+                }
+            }
             let finished =
                 run_to_completion(&program, &worker_dir, secrets, &read_only_connections);
             // Let go before the window hears, which may take it to remove a failed run's database.

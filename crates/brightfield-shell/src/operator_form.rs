@@ -978,9 +978,25 @@ impl MakingOperator {
         vault: &crate::secrets::CredentialsVault,
         protocol_dir: Option<&std::path::Path>,
     ) {
+        self.sync_vault_with_databases(
+            vault,
+            &crate::databases::SavedDatabases::in_memory(),
+            protocol_dir,
+        );
+    }
+
+    /// Like [`Self::sync_vault`], also excluding credentials owned by a saved
+    /// database (or saved credentials when `databases.json` failed to load).
+    pub fn sync_vault_with_databases(
+        &mut self,
+        vault: &crate::secrets::CredentialsVault,
+        databases: &crate::databases::SavedDatabases,
+        protocol_dir: Option<&std::path::Path>,
+    ) {
         self.secret_candidates = vault
             .entries()
             .iter()
+            .filter(|entry| !databases.owns_credential(&entry.id))
             .filter_map(|entry| match &entry.kind {
                 crate::secrets::CredentialKind::Single { suggested_env, .. } => {
                     Some(operator_ui::SecretCandidate {
@@ -995,6 +1011,7 @@ impl MakingOperator {
         self.group_candidates = vault
             .entries()
             .iter()
+            .filter(|entry| !databases.owns_credential(&entry.id))
             .filter_map(|entry| match &entry.kind {
                 crate::secrets::CredentialKind::Group { template, slots } => {
                     Some(operator_ui::GroupCandidate {
@@ -1011,6 +1028,9 @@ impl MakingOperator {
         if let Some(dir) = protocol_dir {
             if let Some(bindings) = vault.bindings_for_protocol(dir) {
                 for (env_var, binding) in bindings {
+                    if databases.owns_credential(&binding.entry_id) {
+                        continue;
+                    }
                     if let Some(entry) = vault.entry(&binding.entry_id) {
                         if entry.item_id_for_slot(binding.slot.as_deref()).is_some() {
                             let label = match binding.slot.as_deref() {

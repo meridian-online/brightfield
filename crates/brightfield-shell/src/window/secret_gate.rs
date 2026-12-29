@@ -57,7 +57,7 @@ struct OpenKey {
     manifest: Option<(SystemTime, u64)>,
     bindings: Option<BTreeMap<String, SecretBinding>>,
     entries: usize,
-    databases: Vec<crate::databases::SavedDatabase>,
+    databases_revision: u64,
     databases_degraded: bool,
     restricted: bool,
     /// The modification time and length of each `.env` file the manifest names, as the last
@@ -422,6 +422,140 @@ impl MeridianApp {
         }
         let dir = sheet.protocol_dir.clone();
         let dir = dir.as_path();
+
+        // Pre-validate all `Mode::UseDatabase` rows together before mutating
+        // `databases.json` or `credentials.json`: one saved database per
+        // connection (rejecting conflicting selections across rows or with
+        // existing grants on other slots of the same connection), and every
+        // requested slot must exist on that saved database.
+        #[derive(Clone)]
+        struct PlannedUseDb {
+            saved_id: String,
+            conn_name: String,
+            conn_addr: crate::secrets::Address,
+            cred_id: String,
+            vault_slot: Option<String>,
+        }
+        let use_db_rows_present = sheet.rows().any(|r| r.mode == Mode::UseDatabase);
+        let mut planned_use_db: BTreeMap<String, PlannedUseDb> = BTreeMap::new();
+        let mut planned_links: BTreeMap<String, (String, crate::secrets::Address)> =
+            BTreeMap::new();
+        if use_db_rows_present {
+            let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+            let existing_bindings = self
+                .credentials_vault
+                .bindings_for_protocol(dir)
+                .cloned()
+                .unwrap_or_default();
+            let updating_vars: std::collections::BTreeSet<String> = sheet
+                .rows()
+                .filter(|r| r.mode == Mode::UseDatabase)
+                .map(|r| r.env_var.clone())
+                .collect();
+
+            for row in sheet.rows().filter(|r| r.mode == Mode::UseDatabase) {
+                let db_id = row
+                    .picked_database
+                    .as_deref()
+                    .ok_or("Choose a saved database first.")?;
+                let conn_name = row
+                    .connection_name
+                    .as_deref()
+                    .ok_or("This secret does not belong to a database connection.")?;
+                let conn = manifest
+                    .connections
+                    .get(conn_name)
+                    .ok_or_else(|| format!("Unknown connection '{conn_name}'."))?;
+                let saved = self
+                    .saved_databases
+                    .get(db_id)
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown saved database '{db_id}'."))?;
+                let conn_addr = crate::secrets::Address::of(conn);
+                let saved_addr = crate::secrets::Address::of(&saved.connection);
+                if conn_addr != saved_addr {
+                    return Err(format!(
+                        "Saved database '{}' is for {}, not {}. Choose a saved database that \
+                         matches this address, or enter a value for this run.",
+                        saved.name,
+                        saved_addr.summary(),
+                        conn_addr.summary()
+                    ));
+                }
+                if let Some((prev_db_id, _)) = planned_links.get(conn_name) {
+                    if prev_db_id != &saved.id {
+                        return Err(format!(
+                            "Connection '{conn_name}' can use only one saved database at a time. \
+                             Choose the same saved database for all of its credentials."
+                        ));
+                    }
+                }
+                // Reject conflicting with an existing valid grant on another slot of the same
+                // connection that is not being updated in this sheet.
+                for (other_var, other_binding) in &existing_bindings {
+                    if updating_vars.contains(other_var) {
+                        continue;
+                    }
+                    if let Some(other_grant) = other_binding.grant.as_ref() {
+                        if other_grant.connection == conn_name
+                            && other_grant.address == conn_addr
+                            && other_grant.database != saved.id
+                            && self.saved_databases.get(&other_grant.database).is_some()
+                        {
+                            return Err(format!(
+                                "Connection '{conn_name}' already uses another saved database for \
+                                 {other_var}. Choose that saved database or update all of its \
+                                 credentials together."
+                            ));
+                        }
+                    }
+                }
+                let cred_id = saved
+                    .credential
+                    .as_deref()
+                    .ok_or("That saved database has no saved credentials.")?;
+                let entry = self
+                    .credentials_vault
+                    .entry(cred_id)
+                    .ok_or("Saved credentials for that database could not be found.")?;
+                let target_slot = row.slot.as_deref().unwrap_or("password");
+                let vault_slot = crate::databases::credential_slots_for_type(conn.r#type, entry)
+                    .into_iter()
+                    .find(|(arc_slot, _)| *arc_slot == target_slot)
+                    .map(|(_, vs)| vs)
+                    .ok_or_else(|| {
+                        format!(
+                            "Saved database '{}' does not hold a '{target_slot}' value.",
+                            saved.name
+                        )
+                    })?;
+                planned_links.insert(conn_name.to_string(), (saved.id.clone(), conn_addr.clone()));
+                planned_use_db.insert(
+                    row.env_var.clone(),
+                    PlannedUseDb {
+                        saved_id: saved.id.clone(),
+                        conn_name: conn_name.to_string(),
+                        conn_addr,
+                        cred_id: cred_id.to_string(),
+                        vault_slot,
+                    },
+                );
+            }
+
+            // Persist `databases.json` links BEFORE writing any grants to `credentials.json`,
+            // so a failed `databases.json` save never leaves an unlinked grant behind.
+            for (conn_name, (db_id, addr)) in &planned_links {
+                self.saved_databases
+                    .record_protocol_use(dir, conn_name, db_id, addr.clone())?;
+            }
+        }
+
+        let existing_bindings_snapshot = self
+            .credentials_vault
+            .bindings_for_protocol(dir)
+            .cloned()
+            .unwrap_or_default();
+        let mut bound_use_db_vars: Vec<String> = Vec::new();
         for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
             match row.mode {
                 Mode::Bind => {
@@ -488,66 +622,40 @@ impl MeridianApp {
                     }
                 }
                 Mode::UseDatabase => {
-                    let db_id = row
-                        .picked_database
-                        .as_deref()
-                        .ok_or("Choose a saved database first.")?;
-                    let conn_name = row
-                        .connection_name
-                        .as_deref()
-                        .ok_or("This secret does not belong to a database connection.")?;
-                    let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
-                    let conn = manifest
-                        .connections
-                        .get(conn_name)
-                        .ok_or_else(|| format!("Unknown connection '{conn_name}'."))?;
-                    let saved = self
-                        .saved_databases
-                        .get(db_id)
+                    let PlannedUseDb {
+                        saved_id,
+                        conn_name,
+                        conn_addr,
+                        cred_id,
+                        vault_slot,
+                    } = planned_use_db
+                        .get(&row.env_var)
                         .cloned()
-                        .ok_or_else(|| format!("Unknown saved database '{db_id}'."))?;
-                    let conn_addr = crate::secrets::Address::of(conn);
-                    let saved_addr = crate::secrets::Address::of(&saved.connection);
-                    if conn_addr != saved_addr {
-                        return Err(format!(
-                            "Saved database '{}' is for {}, not {}. Choose a saved database that \
-                             matches this address, or enter a value for this run.",
-                            saved.name,
-                            saved_addr.summary(),
-                            conn_addr.summary()
-                        ));
-                    }
-                    let cred_id = saved
-                        .credential
-                        .as_deref()
-                        .ok_or("That saved database has no saved credentials.")?;
-                    let entry = self
-                        .credentials_vault
-                        .entry(cred_id)
-                        .ok_or("Saved credentials for that database could not be found.")?;
-                    let target_slot = row.slot.as_deref().unwrap_or("password");
-                    let vault_slot =
-                        crate::databases::credential_slots_for_type(conn.r#type, entry)
-                            .into_iter()
-                            .find(|(arc_slot, _)| *arc_slot == target_slot)
-                            .map(|(_, vs)| vs)
-                            .ok_or_else(|| {
-                                format!(
-                                    "Saved database '{}' does not hold a '{target_slot}' value.",
-                                    saved.name
-                                )
-                            })?;
+                        .ok_or("Choose a saved database first.")?;
+                    let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
                     let grant = crate::secrets::Grant {
-                        database: saved.id.clone(),
-                        connection: conn_name.to_string(),
-                        address: conn_addr.clone(),
+                        database: saved_id,
+                        connection: conn_name,
+                        address: conn_addr,
                         allowed_steps: std::collections::BTreeSet::new(),
                     };
-                    self.credentials_vault
-                        .bind_protocol_var_with_grant(dir, &row.env_var, cred_id, vault_slot, grant)
-                        .map_err(|e| e.to_string())?;
-                    self.saved_databases
-                        .record_protocol_use(dir, conn_name, &saved.id, conn_addr)?;
+                    if let Err(err) = self.credentials_vault.bind_protocol_var_with_grant(
+                        dir,
+                        &row.env_var,
+                        cred_id,
+                        vault_slot,
+                        grant,
+                    ) {
+                        for prev_var in &bound_use_db_vars {
+                            self.credentials_vault.restore_protocol_binding(
+                                dir,
+                                prev_var,
+                                existing_bindings_snapshot.get(prev_var).cloned(),
+                            );
+                        }
+                        return Err(err.to_string());
+                    }
+                    bound_use_db_vars.push(row.env_var.clone());
                     if let Some(binding) = self
                         .credentials_vault
                         .bindings_for_protocol(dir)
@@ -565,7 +673,10 @@ impl MeridianApp {
                                     &manifest,
                                     &row.env_var,
                                 );
-                                row.withheld = Some(reason);
+                                row.withheld = Some(reason.clone());
+                                if readers.is_empty() {
+                                    return Err(reason.description());
+                                }
                                 row.unallowed_readers.clone_from(&readers);
                                 row.mode = Mode::AllowReaders;
                                 row.allow_confirmed = false;
@@ -681,7 +792,7 @@ impl MeridianApp {
             manifest,
             bindings: self.credentials_vault.bindings_for_protocol(&dir).cloned(),
             entries: self.credentials_vault.entries().len(),
-            databases: self.saved_databases.entries().to_vec(),
+            databases_revision: self.saved_databases.revision(),
             databases_degraded: self.saved_databases.is_degraded(),
             restricted: self.restricted.is_some(),
             dotenv: self

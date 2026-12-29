@@ -1026,9 +1026,10 @@ impl MeridianApp {
         // with the Credentials vault before the Inspector draws (zero Keychain
         // value reads).
         let vault = &self.credentials_vault;
+        let databases = &self.saved_databases;
         if let Some(making) = self.charts.doc.making_operator_mut() {
             let dir = making.protocol_dir.clone();
-            making.sync_vault(vault, dir.as_deref());
+            making.sync_vault_with_databases(vault, databases, dir.as_deref());
         }
         let Some(hand) = self.charts.doc.operation_in_hand() else {
             // No operation is in hand, however the asking ended (Esc, Enter

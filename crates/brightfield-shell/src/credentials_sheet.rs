@@ -164,6 +164,9 @@ pub struct ProtocolSecretsContext {
     pub protocol_name: String,
     pub rows: Vec<ProtocolSecretRow>,
     pub manifest_error: Option<String>,
+    /// Whether the held Protocol is trusted and writable (matching
+    /// `MeridianApp::editable_protocol_dir`).
+    pub editable: bool,
 }
 
 /// Inline confirmation state when deleting a credential bound by one or more Protocols.
@@ -842,13 +845,16 @@ pub fn body_with_databases(
                 ui.add_space(t.section_gap);
             }
 
-            let open_protocol_dir = sheet.protocol.as_ref().map(|p| p.protocol_dir.as_path());
+            let open_protocol = sheet
+                .protocol
+                .as_ref()
+                .map(|p| (p.protocol_dir.as_path(), p.editable));
             draw_saved_databases_section(
                 ui,
                 databases,
                 databases_load_error,
                 sheet.load_error.as_deref(),
-                open_protocol_dir,
+                open_protocol,
                 &mut action,
             );
             ui.add_space(t.section_gap);
@@ -1056,7 +1062,7 @@ fn draw_saved_databases_section(
     databases: &crate::databases::SavedDatabases,
     databases_load_error: Option<&str>,
     vault_load_error: Option<&str>,
-    protocol_dir: Option<&Path>,
+    open_protocol: Option<(&Path, bool)>,
     action: &mut Option<CredentialsAction>,
 ) {
     let t = ui.tokens();
@@ -1125,12 +1131,19 @@ fn draw_saved_databases_section(
                     if button(ui, edit_btn).clicked && !vault_degraded {
                         *action = Some(CredentialsAction::EditDatabase { id: db.id.clone() });
                     }
-                    if let Some(dir) = protocol_dir {
+                    if let Some((dir, editable)) = open_protocol {
+                        let use_reason = if vault_degraded {
+                            Some(DEGRADED_VAULT_REASON)
+                        } else if !editable {
+                            Some("Trust this Protocol before adding a database to it.")
+                        } else {
+                            None
+                        };
                         let mut use_btn = Button::new("Use in this Protocol").dense();
-                        if vault_degraded {
-                            use_btn = use_btn.unavailable(DEGRADED_VAULT_REASON);
+                        if let Some(reason) = use_reason {
+                            use_btn = use_btn.unavailable(reason);
                         }
-                        if button(ui, use_btn).clicked && !vault_degraded {
+                        if button(ui, use_btn).clicked && use_reason.is_none() {
                             *action = Some(CredentialsAction::UseDatabaseInProtocol {
                                 id: db.id.clone(),
                                 protocol_dir: dir.to_path_buf(),

@@ -81,9 +81,16 @@ impl Default for DatabasesIndex {
 pub struct SavedDatabases {
     path: Option<PathBuf>,
     index: DatabasesIndex,
-    /// True when `databases.json` failed to load at startup so callers fail
+    /// True when `databases.json` failed to load or refresh so callers fail
     /// closed rather than treating the unreadable file as an empty store.
     degraded: bool,
+    /// Monotonic revision bumped on every mutation, refresh change, or
+    /// degraded-state change so per-frame caches avoid cloning the full list.
+    revision: u64,
+    /// Protocol directories whose links failed to follow a move; every
+    /// connection in these directories is forced read-only until links are
+    /// durably saved for them again.
+    repoint_failed_dirs: BTreeSet<PathBuf>,
 }
 
 impl Default for SavedDatabases {
@@ -127,36 +134,13 @@ impl SavedDatabases {
     /// parse as JSON, or carries an unsupported schema version.
     pub fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join(DATABASES_FILE);
-        let index = match std::fs::read_to_string(&path) {
-            Ok(raw) => {
-                let parsed: DatabasesIndex = serde_json::from_str(&raw).map_err(|e| {
-                    format!(
-                        "Could not read saved databases from {}: {e}",
-                        path.display()
-                    )
-                })?;
-                if parsed.version != DATABASES_SCHEMA_VERSION {
-                    return Err(format!(
-                        "Unsupported saved databases version {} in {} (expected {}).",
-                        parsed.version,
-                        path.display(),
-                        DATABASES_SCHEMA_VERSION
-                    ));
-                }
-                parsed
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => DatabasesIndex::default(),
-            Err(e) => {
-                return Err(format!(
-                    "Could not read saved databases from {}: {e}",
-                    path.display()
-                ));
-            }
-        };
+        let index = read_index_from_path(&path)?;
         Ok(Self {
             path: Some(path),
             index,
             degraded: false,
+            revision: 1,
+            repoint_failed_dirs: BTreeSet::new(),
         })
     }
 
@@ -168,6 +152,8 @@ impl SavedDatabases {
             path: None,
             index: DatabasesIndex::default(),
             degraded: false,
+            revision: 1,
+            repoint_failed_dirs: BTreeSet::new(),
         }
     }
 
@@ -180,19 +166,109 @@ impl SavedDatabases {
             path: None,
             index: DatabasesIndex::default(),
             degraded: true,
+            revision: 1,
+            repoint_failed_dirs: BTreeSet::new(),
         }
     }
 
     /// Mark whether this store is in a degraded (unreadable `databases.json`)
     /// state.
     pub fn set_degraded(&mut self, degraded: bool) {
-        self.degraded = degraded;
+        if self.degraded != degraded {
+            self.degraded = degraded;
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// Whether `databases.json` failed to load at startup.
     #[must_use]
     pub const fn is_degraded(&self) -> bool {
         self.degraded
+    }
+
+    /// Monotonic revision bumped whenever this store changes.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Mark `dir` as having failed a post-move link repoint so connections
+    /// in `dir` are attached read-only until links are durably written for it
+    /// (`security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules`).
+    pub fn mark_repoint_failed(&mut self, dir: &Path) {
+        if self.repoint_failed_dirs.insert(canonical_protocol_key(dir)) {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Reload `databases.json` from disk under its cross-process lock so
+    /// changes made by another Brightfield process (such as turning off
+    /// `allow_writing`) take effect before Run or UI actions.
+    ///
+    /// Fails closed (setting `degraded = true`) if an existing `databases.json`
+    /// cannot be read or parsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if locking or reading `databases.json` fails.
+    pub fn refresh(&mut self) -> Result<(), String> {
+        let Some(ref path) = self.path else {
+            return Ok(());
+        };
+        let _lock = lock_databases_file(path)?;
+        match read_index_from_path(path) {
+            Ok(fresh) => {
+                if fresh != self.index || self.degraded {
+                    self.index = fresh;
+                    self.degraded = false;
+                    self.revision = self.revision.wrapping_add(1);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.degraded = true;
+                self.revision = self.revision.wrapping_add(1);
+                Err(err)
+            }
+        }
+    }
+
+    /// Acquire the cross-process lock, reload the latest on-disk index, apply
+    /// `mutate`, and save atomically, rolling back `self.index` if saving fails.
+    fn mutate_locked<T>(
+        &mut self,
+        mutate: impl FnOnce(&mut DatabasesIndex) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(ref path) = self.path else {
+            let prev = self.index.clone();
+            let val = match mutate(&mut self.index) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.index = prev;
+                    return Err(err);
+                }
+            };
+            self.revision = self.revision.wrapping_add(1);
+            return Ok(val);
+        };
+        let _lock = lock_databases_file(path)?;
+        let disk_index = read_index_from_path(path)?;
+        let prev = self.index.clone();
+        self.index = disk_index;
+        let val = match mutate(&mut self.index) {
+            Ok(v) => v,
+            Err(err) => {
+                self.index = prev;
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.save() {
+            self.index = prev;
+            return Err(err);
+        }
+        self.degraded = false;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(val)
     }
 
     /// Persist `databases.json` atomically with mode `0600` on Unix.
@@ -257,6 +333,7 @@ impl SavedDatabases {
         let mut cleaned = connection;
         cleaned.credentials.clear();
         cleaned.read_only = None;
+        validate_local_file_path(&cleaned)?;
         let entry = SavedDatabase {
             id: uuid::Uuid::new_v4().to_string(),
             name,
@@ -264,13 +341,10 @@ impl SavedDatabases {
             credential,
             allow_writing,
         };
-        let prev = self.index.clone();
-        self.index.entries.push(entry.clone());
-        if let Err(err) = self.save() {
-            self.index = prev;
-            return Err(err);
-        }
-        Ok(entry)
+        self.mutate_locked(|index| {
+            index.entries.push(entry.clone());
+            Ok(entry)
+        })
     }
 
     /// Update an existing saved database by `id` and persist `databases.json`,
@@ -289,17 +363,10 @@ impl SavedDatabases {
         allow_writing: bool,
     ) -> Result<SavedDatabase, String> {
         let name = validate_db_name(&name.into())?;
-        let pos = self
-            .index
-            .entries
-            .iter()
-            .position(|d| d.id == id)
-            .ok_or_else(|| format!("Unknown saved database '{id}'."))?;
         let mut cleaned = connection;
         cleaned.credentials.clear();
         cleaned.read_only = None;
-
-        let prev = self.index.clone();
+        validate_local_file_path(&cleaned)?;
         let updated = SavedDatabase {
             id: id.to_string(),
             name,
@@ -307,12 +374,15 @@ impl SavedDatabases {
             credential,
             allow_writing,
         };
-        self.index.entries[pos] = updated.clone();
-        if let Err(err) = self.save() {
-            self.index = prev;
-            return Err(err);
-        }
-        Ok(updated)
+        self.mutate_locked(|index| {
+            let pos = index
+                .entries
+                .iter()
+                .position(|d| d.id == id)
+                .ok_or_else(|| format!("Unknown saved database '{id}'."))?;
+            index.entries[pos] = updated.clone();
+            Ok(updated)
+        })
     }
 
     /// Toggle `allow_writing` for saved database `id`, rolling back if saving
@@ -322,19 +392,15 @@ impl SavedDatabases {
     ///
     /// Returns an error if `id` is unknown or persisting `databases.json` fails.
     pub fn set_allow_writing(&mut self, id: &str, allow_writing: bool) -> Result<(), String> {
-        let pos = self
-            .index
-            .entries
-            .iter()
-            .position(|d| d.id == id)
-            .ok_or_else(|| format!("Unknown saved database '{id}'."))?;
-        let prev = self.index.clone();
-        self.index.entries[pos].allow_writing = allow_writing;
-        if let Err(err) = self.save() {
-            self.index = prev;
-            return Err(err);
-        }
-        Ok(())
+        self.mutate_locked(|index| {
+            let pos = index
+                .entries
+                .iter()
+                .position(|d| d.id == id)
+                .ok_or_else(|| format!("Unknown saved database '{id}'."))?;
+            index.entries[pos].allow_writing = allow_writing;
+            Ok(())
+        })
     }
 
     /// Remove saved database `id`, rolling back if saving fails.
@@ -347,16 +413,13 @@ impl SavedDatabases {
     ///
     /// Returns an error if persisting `databases.json` fails.
     pub fn remove(&mut self, id: &str) -> Result<bool, String> {
-        let Some(pos) = self.index.entries.iter().position(|d| d.id == id) else {
-            return Ok(false);
-        };
-        let prev = self.index.clone();
-        self.index.entries.remove(pos);
-        if let Err(err) = self.save() {
-            self.index = prev;
-            return Err(err);
-        }
-        Ok(true)
+        self.mutate_locked(|index| {
+            let Some(pos) = index.entries.iter().position(|d| d.id == id) else {
+                return Ok(false);
+            };
+            index.entries.remove(pos);
+            Ok(true)
+        })
     }
 
     /// Writes the `connections:` entry into `dir/arcform.yaml` and records the
@@ -454,10 +517,33 @@ impl SavedDatabases {
             .cloned()
             .unwrap_or_default();
 
-        let (conn_name, written_conn, slot_bindings) = if let Some(name) = existing_conn_name {
-            let existing = manifest.connections[&name].clone();
-            let bindings = plan_credential_bindings_for_existing(&saved, &existing, vault)?;
-            (name, existing, bindings)
+        let (conn_name, written_conn, slot_bindings, wrote_manifest) = if let Some(name) =
+            existing_conn_name
+        {
+            let mut existing = manifest.connections[&name].clone();
+            let used_env_vars = declared_env_vars(&manifest);
+            let ReconciledBindings {
+                bindings,
+                added_slots,
+            } = reconcile_credential_bindings_for_existing(
+                &saved,
+                &name,
+                &mut existing,
+                vault,
+                &used_env_vars,
+            )?;
+            let mut wrote = false;
+            if !added_slots.is_empty() {
+                let edits = connection_credentials_add_edits(
+                    &name,
+                    manifest.connections[&name].credentials.is_empty(),
+                    &added_slots,
+                );
+                write_edits(&edits)
+                    .map_err(|e| format!("Could not update connection '{name}': {e}"))?;
+                wrote = true;
+            }
+            (name, existing, bindings, wrote)
         } else {
             let conn_name = unique_connection_name(&saved.name, saved.connection.r#type, &manifest);
             let used_env_vars = declared_env_vars(&manifest);
@@ -468,7 +554,7 @@ impl SavedDatabases {
             write_edits(&edits)
                 .map_err(|e| format!("Could not add connection '{conn_name}': {e}"))?;
 
-            (conn_name, conn, bindings)
+            (conn_name, conn, bindings, true)
         };
 
         let conn_address = Address::of(&written_conn);
@@ -510,7 +596,7 @@ impl SavedDatabases {
                         existing_bindings.get(bound_var).cloned(),
                     );
                 }
-                if !reused_connection {
+                if wrote_manifest {
                     let _ = std::fs::write(&manifest_path, &original_yaml);
                 }
                 return Err(format!(
@@ -520,22 +606,23 @@ impl SavedDatabases {
             newly_bound.push(env_var.clone());
         }
 
-        // Record the database link in `databases.json` so even passwordless
-        // databases get `--read-only` when `allow_writing` is off.
-        let prev = self.index.clone();
-        self.index
-            .protocol_uses
-            .entry(canon_dir)
-            .or_default()
-            .insert(
-                conn_name.clone(),
-                ProtocolDatabaseUse {
-                    database_id: saved.id.clone(),
-                    address: conn_address,
-                },
-            );
-        if let Err(err) = self.save() {
-            self.index = prev;
+        // Record the database link in `databases.json` under the cross-process lock
+        // so even passwordless databases get `--read-only` when `allow_writing` is off.
+        let link_res = self.mutate_locked(|index| {
+            index
+                .protocol_uses
+                .entry(canon_dir.clone())
+                .or_default()
+                .insert(
+                    conn_name.clone(),
+                    ProtocolDatabaseUse {
+                        database_id: saved.id.clone(),
+                        address: conn_address,
+                    },
+                );
+            Ok(())
+        });
+        if let Err(err) = link_res {
             for bound_var in &newly_bound {
                 vault.restore_protocol_binding(
                     dir,
@@ -543,11 +630,12 @@ impl SavedDatabases {
                     existing_bindings.get(bound_var).cloned(),
                 );
             }
-            if !reused_connection {
+            if wrote_manifest {
                 let _ = std::fs::write(&manifest_path, &original_yaml);
             }
             return Err(err);
         }
+        self.repoint_failed_dirs.remove(&canon_dir);
 
         Ok(conn_name)
     }
@@ -566,26 +654,25 @@ impl SavedDatabases {
         id: &str,
         address: Address,
     ) -> Result<(), String> {
-        if self.get(id).is_none() {
-            return Err(format!("Unknown saved database '{id}'."));
-        }
         let canon_dir = canonical_protocol_key(dir);
-        let prev = self.index.clone();
-        self.index
-            .protocol_uses
-            .entry(canon_dir)
-            .or_default()
-            .insert(
-                connection.to_string(),
-                ProtocolDatabaseUse {
-                    database_id: id.to_string(),
-                    address,
-                },
-            );
-        if let Err(err) = self.save() {
-            self.index = prev;
-            return Err(err);
-        }
+        self.mutate_locked(|index| {
+            if !index.entries.iter().any(|d| d.id == id) {
+                return Err(format!("Unknown saved database '{id}'."));
+            }
+            index
+                .protocol_uses
+                .entry(canon_dir.clone())
+                .or_default()
+                .insert(
+                    connection.to_string(),
+                    ProtocolDatabaseUse {
+                        database_id: id.to_string(),
+                        address,
+                    },
+                );
+            Ok(())
+        })?;
+        self.repoint_failed_dirs.remove(&canon_dir);
         Ok(())
     }
 
@@ -602,37 +689,35 @@ impl SavedDatabases {
         to_dir: &Path,
     ) -> Result<bool, String> {
         let to_key = canonical_protocol_key(to_dir);
-        let mut keys_to_move: Vec<PathBuf> = Vec::new();
-        for &dir in from_dirs {
-            for candidate in [canonical_protocol_key(dir), dir.to_path_buf()] {
-                if candidate != to_key
-                    && self.index.protocol_uses.contains_key(&candidate)
-                    && !keys_to_move.contains(&candidate)
+        let from_candidates: Vec<PathBuf> = from_dirs
+            .iter()
+            .flat_map(|&dir| [canonical_protocol_key(dir), dir.to_path_buf()])
+            .filter(|cand| *cand != to_key)
+            .collect();
+        self.mutate_locked(|index| {
+            let mut keys_to_move: Vec<PathBuf> = Vec::new();
+            for candidate in &from_candidates {
+                if index.protocol_uses.contains_key(candidate) && !keys_to_move.contains(candidate)
                 {
-                    keys_to_move.push(candidate);
+                    keys_to_move.push(candidate.clone());
                 }
             }
-        }
-        if keys_to_move.is_empty() {
-            return Ok(false);
-        }
-        let prev = self.index.clone();
-        let mut moved = BTreeMap::new();
-        for old_key in keys_to_move {
-            if let Some(uses) = self.index.protocol_uses.remove(&old_key) {
-                moved.extend(uses);
+            if keys_to_move.is_empty() {
+                return Ok(false);
             }
-        }
-        self.index
-            .protocol_uses
-            .entry(to_key)
-            .or_default()
-            .extend(moved);
-        if let Err(err) = self.save() {
-            self.index = prev;
-            return Err(err);
-        }
-        Ok(true)
+            let mut moved = BTreeMap::new();
+            for old_key in keys_to_move {
+                if let Some(uses) = index.protocol_uses.remove(&old_key) {
+                    moved.extend(uses);
+                }
+            }
+            index
+                .protocol_uses
+                .entry(to_key.clone())
+                .or_default()
+                .extend(moved);
+            Ok(true)
+        })
     }
 
     /// The saved database behind a Protocol's connection, with a password or
@@ -651,10 +736,18 @@ impl SavedDatabases {
     /// - the connection's address in `arcform.yaml` changed from the address
     ///   it was linked at (or differs from the saved database's current address).
     ///
-    /// A hand-written connection with no saved database behind it is never
-    /// added here, keeping `arcform.yaml`'s own `read_only:` rule.
+    /// If `databases.json` is degraded or moving this Protocol failed to
+    /// persist its links, connections in `manifest` are attached read-only
+    /// (`corrupt_databases_json_fails_closed_and_model_pane_enforces_read_only`,
+    /// `security_hardening_atomic_sheet_links_concurrent_index_manifest_toctou_and_form_rules`).
+    /// Otherwise a hand-written connection with no saved database behind it is
+    /// left to `arcform.yaml`'s own `read_only:` rule.
     #[must_use]
     pub fn read_only_connections_for_run(&self, dir: &Path, manifest: &Manifest) -> Vec<String> {
+        let canon = canonical_protocol_key(dir);
+        if self.degraded || self.repoint_failed_dirs.contains(&canon) {
+            return manifest.connections.keys().cloned().collect();
+        }
         let Some(uses) = self.protocol_uses_for(dir) else {
             return Vec::new();
         };
@@ -988,13 +1081,85 @@ fn build_protocol_connection(
     Ok((conn, bindings))
 }
 
-fn plan_credential_bindings_for_existing(
+fn read_index_from_path(path: &Path) -> Result<DatabasesIndex, String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let parsed: DatabasesIndex = serde_json::from_str(&raw).map_err(|e| {
+                format!(
+                    "Could not read saved databases from {}: {e}",
+                    path.display()
+                )
+            })?;
+            if parsed.version != DATABASES_SCHEMA_VERSION {
+                return Err(format!(
+                    "Unsupported saved databases version {} in {} (expected {}).",
+                    parsed.version,
+                    path.display(),
+                    DATABASES_SCHEMA_VERSION
+                ));
+            }
+            Ok(parsed)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DatabasesIndex::default()),
+        Err(e) => Err(format!(
+            "Could not read saved databases from {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+fn lock_databases_file(path: &Path) -> Result<std::fs::File, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let lock_path = path.with_extension("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("Could not open {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("Could not lock {}: {e}", lock_path.display()))?;
+    Ok(file)
+}
+
+fn validate_local_file_path(conn: &Connection) -> Result<(), String> {
+    if matches!(conn.r#type, ConnectionType::Sqlite | ConnectionType::Duckdb) {
+        let raw = conn.path.as_deref().unwrap_or("").trim();
+        if raw.is_empty() {
+            return Err("Choose a database file path.".to_string());
+        }
+        if !Path::new(raw).is_absolute() {
+            return Err(
+                "Enter a full file path starting with / so this saved database points to the same \
+                 file in every Protocol."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+struct ReconciledBindings {
+    bindings: Vec<PlannedBinding>,
+    added_slots: Vec<(String, String)>,
+}
+
+fn reconcile_credential_bindings_for_existing(
     saved: &SavedDatabase,
-    existing: &Connection,
+    conn_name: &str,
+    existing: &mut Connection,
     vault: &CredentialsVault,
-) -> Result<Vec<PlannedBinding>, String> {
+    used_env_vars: &BTreeSet<String>,
+) -> Result<ReconciledBindings, String> {
     let Some(cred_id) = saved.credential.as_deref() else {
-        return Ok(Vec::new());
+        return Ok(ReconciledBindings {
+            bindings: Vec::new(),
+            added_slots: Vec::new(),
+        });
     };
     let entry = vault.entry(cred_id).ok_or_else(|| {
         format!(
@@ -1002,17 +1167,71 @@ fn plan_credential_bindings_for_existing(
             saved.name
         )
     })?;
-    let slot_map: BTreeMap<&'static str, Option<String>> =
-        credential_slots_for_type(saved.connection.r#type, entry)
-            .into_iter()
-            .collect();
+    let mut used = used_env_vars.clone();
     let mut out = Vec::new();
-    for (arc_slot, env_var) in &existing.credentials {
-        if let Some(vault_slot) = slot_map.get(arc_slot.as_str()) {
-            out.push((env_var.clone(), cred_id.to_string(), vault_slot.clone()));
+    let mut added_slots = Vec::new();
+    for (arc_slot, vault_slot) in credential_slots_for_type(saved.connection.r#type, entry) {
+        if let Some(env_var) = existing.credentials.get(arc_slot) {
+            out.push((env_var.clone(), cred_id.to_string(), vault_slot));
+        } else {
+            let base_var = format!("{conn_name}_{arc_slot}").to_ascii_uppercase();
+            let env_var = if !used.contains(&base_var) {
+                base_var
+            } else {
+                let mut chosen = base_var.clone();
+                for n in 2.. {
+                    let cand = format!("{base_var}_{n}");
+                    if !used.contains(&cand) {
+                        chosen = cand;
+                        break;
+                    }
+                }
+                chosen
+            };
+            used.insert(env_var.clone());
+            existing
+                .credentials
+                .insert(arc_slot.to_string(), env_var.clone());
+            added_slots.push((arc_slot.to_string(), env_var.clone()));
+            out.push((env_var, cred_id.to_string(), vault_slot));
         }
     }
-    Ok(out)
+    Ok(ReconciledBindings {
+        bindings: out,
+        added_slots,
+    })
+}
+
+fn connection_credentials_add_edits(
+    conn_name: &str,
+    add_credentials_key: bool,
+    added_slots: &[(String, String)],
+) -> Vec<SpecEdit> {
+    let conn_path = vec![
+        PathPart::Key("connections".to_string()),
+        PathPart::Key(conn_name.to_string()),
+    ];
+    let creds_path = vec![
+        PathPart::Key("connections".to_string()),
+        PathPart::Key(conn_name.to_string()),
+        PathPart::Key("credentials".to_string()),
+    ];
+    let mut edits = Vec::new();
+    if add_credentials_key {
+        edits.push(SpecEdit::Add {
+            path: conn_path,
+            key: "credentials".to_string(),
+            value: String::new(),
+        });
+    }
+    for (slot, env_var) in added_slots {
+        edits.push(SpecEdit::Add {
+            path: creds_path.clone(),
+            key: slot.clone(),
+            value: env_var.clone(),
+        });
+    }
+    edits
 }
 
 fn format_connection_block(conn: &Connection, indent: usize) -> Result<String, String> {

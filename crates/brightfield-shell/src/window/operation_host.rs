@@ -4734,7 +4734,11 @@ impl MeridianApp {
                 existing_step_names,
             });
         making.secret_picks = restored_picks;
-        making.sync_vault(&self.credentials_vault, protocol_dir.as_deref());
+        making.sync_vault_with_databases(
+            &self.credentials_vault,
+            &self.saved_databases,
+            protocol_dir.as_deref(),
+        );
         self.operation.said = None;
         self.charts.doc.set_making_operator(making);
         self.open_rail_on_form();
@@ -5014,7 +5018,11 @@ impl MeridianApp {
                 assets,
                 existing_step_names,
             });
-        making.sync_vault(&self.credentials_vault, Some(&dir));
+        making.sync_vault_with_databases(
+            &self.credentials_vault,
+            &self.saved_databases,
+            Some(&dir),
+        );
         self.operation.said = None;
         self.charts.doc.set_making_operator(making);
         self.open_rail_on_form();
@@ -5246,11 +5254,32 @@ impl MeridianApp {
             );
             return;
         }
+        if self.saved_databases_load_error.is_some() || self.saved_databases.is_degraded() {
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("operator-secret-bind"),
+                    meridian_egui::Severity::Warning,
+                    "Saved the step, but not its secret",
+                )
+                .body(
+                    "The step is in the Protocol file, but saved databases could not be loaded so \
+                     database-owned credentials cannot be distinguished safely.",
+                ),
+            );
+            return;
+        }
         let mut errors = Vec::new();
         for pick in picks.values() {
             if !crate::secrets::is_valid_env_var_name(&pick.env_var) {
                 errors.push(format!(
                     "'{}' is not a valid environment variable name",
+                    pick.env_var
+                ));
+                continue;
+            }
+            if self.saved_databases.owns_credential(&pick.entry_id) {
+                errors.push(format!(
+                    "{}: database passwords cannot be bound to an operator step",
                     pick.env_var
                 ));
                 continue;
