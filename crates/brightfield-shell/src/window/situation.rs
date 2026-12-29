@@ -855,6 +855,13 @@ impl MeridianApp {
                 return;
             }
         };
+        // For Protocol `.grid/` files, merge folded dataset `written` metadata
+        // (such as `currency_symbol` and `negatives`) with the newly saved
+        // preference before rebuilding the live representation.
+        let record = crate::data_file::settled(&file)
+            .fields
+            .remove(&offer.column)
+            .unwrap_or(record);
         let existing_facts = self.charts.doc.column_facts().get(&offer.column).cloned();
         let label = existing_facts.as_ref().and_then(|f| f.label.as_deref());
         let rep = crate::dashboard::representation_with_record(&profile, label, &record, false);

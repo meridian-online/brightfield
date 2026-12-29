@@ -288,11 +288,20 @@ impl Facts<'_> {
     /// The table's columns a chart is offered, which are those the shelf lists:
     /// where a staged row came from is not among them.
     fn offered(&self) -> impl Iterator<Item = &ColumnProfile> {
-        self.table.iter().filter(|p| {
-            !brightfield_ossie::LINEAGE
-                .iter()
-                .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
-        })
+        self.table
+            .iter()
+            .flat_map(|p| {
+                if p.struct_fields.is_empty() {
+                    std::slice::from_ref(p).iter()
+                } else {
+                    p.struct_fields.iter()
+                }
+            })
+            .filter(|p| {
+                !brightfield_ossie::LINEAGE
+                    .iter()
+                    .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
+            })
     }
 
     fn plot(&self) -> Option<&PlotNode> {
@@ -329,7 +338,7 @@ impl Facts<'_> {
             ShelfChannel::Mark | ShelfChannel::Label | ShelfChannel::Size => return None,
         };
         let name = binding.column()?;
-        self.table.iter().find(|p| p.name == name)
+        shelf_edit::find_column(self.table, name)
     }
 
     /// Whether a number can be read off `channel`'s axis, so a line can stand
@@ -446,6 +455,10 @@ fn order(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         matches!(
             m.options.get(value),
             Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+        ) || matches!(
+            m.options.get(value),
+            Some(ValueOrParamRef::Value(SpecValue::Transform(c)))
+                if c.as_simple_aggregate().is_some()
         )
     }) {
         return;

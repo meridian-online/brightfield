@@ -766,8 +766,53 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
         Some(brightfield_shell::column_record::Negatives::Parentheses)
     );
     assert_eq!(rec.prefer.number_format.as_deref(), Some("$,.2f"));
+    let margin_profile = expanded
+        .iter()
+        .find(|p| p.name == "category.margin")
+        .expect("category.margin profile");
+    let money_display = brightfield_protocol::display::Display {
+        number_format: Some("$,.2f".to_string()),
+        money: true,
+        ..Default::default()
+    };
+    let rep = brightfield_shell::representation::representation_of(
+        margin_profile,
+        Some(&money_display),
+        Some(rec),
+        false,
+    );
+    assert_eq!(rep.symbol.as_deref(), Some("$"));
+    assert_eq!(rep.tick_format.as_deref(), Some("$,.2f"));
 
-    // 4. `text` mark summarising a struct field on `y` with a summarised
+    // 4. Bar-ordering outcomes are offered for a bar summarising a struct leaf
+    //    field on `y` (`y: { avg: { sql: '"category"."margin"', ... } }`).
+    let struct_bar_yaml = format!(
+        "data:\n  products: {{ file: '{pq}' }}\nplot:\n  - mark: barY\n    data: {{ from: products }}\n    x: {{ sql: '\"category\".\"name\"', label: 'category.name' }}\n    y: {{ avg: {{ sql: '\"category\".\"margin\"', label: 'category.margin' }} }}\n"
+    );
+    let struct_bar_spec = parse_spec(&struct_bar_yaml, Format::Yaml)
+        .expect("parse struct barY")
+        .spec;
+    let struct_bar_plot =
+        brightfield_spec::edit::plot_at_path(&struct_bar_spec, "root").expect("plot");
+    let struct_bar_channels = ShelfChannels::of_plot(struct_bar_plot).expect("channels");
+    let order_outcomes = brightfield_shell::outcomes::outcomes(
+        &brightfield_shell::outcomes::Facts {
+            spec: &struct_bar_spec,
+            path: &plot_path,
+            layer: 0,
+            channels: &struct_bar_channels,
+            settings: &brightfield_shell::shelf::ChannelSettings::default(),
+            table: &raw_profiles,
+        },
+        brightfield_shell::outcomes::Part::Marks,
+    );
+    let ids: Vec<&str> = order_outcomes.iter().map(|o| o.id.as_str()).collect();
+    assert!(
+        ids.contains(&"sort-biggest") && ids.contains(&"sort-smallest"),
+        "bar summarising a struct leaf must offer sort-biggest and sort-smallest: {ids:?}"
+    );
+
+    // 5. `text` mark summarising a struct field on `y` with a summarised
     //    top-level label (`text: { avg: unit_price }`): clearing `y`'s summary
     //    unwraps `text` to `unit_price`, and changing `x` preserves `text`.
     let text_yaml = format!(
