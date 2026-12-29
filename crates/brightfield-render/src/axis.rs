@@ -986,6 +986,21 @@ fn default_time_format(step: TimeStep, domain_min_us: i64, domain_max_us: i64) -
     }
 }
 
+/// Format a single microsecond timestamp using the same default time format
+/// [`compute_time_ticks`] chooses for `[domain_min_us, domain_max_us]`.
+pub(crate) fn format_default_time_tick(
+    value_us: i64,
+    domain_min_us: i64,
+    domain_max_us: i64,
+    target_count: usize,
+) -> String {
+    let span_us = (i128::from(domain_max_us) - i128::from(domain_min_us)).max(1) as f64;
+    let step = choose_time_step(span_us, target_count.max(1));
+    DateFormat::parse(default_time_format(step, domain_min_us, domain_max_us))
+        .expect("built-in default time format parses")
+        .format(value_us)
+}
+
 fn compute_time_ticks(
     domain_min_us: i64,
     domain_max_us: i64,

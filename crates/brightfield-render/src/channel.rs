@@ -1891,6 +1891,8 @@ impl ChannelMap {
         // Inline scalar array data (`data: [0]` or `data: [2, 6]`) on oriented
         // rule, dot, text, axis, and grid marks reads its primary position from
         // the reserved column emitted by `SimpleLowerer` / `AxisGridLowerer`.
+        // Facet axis/grid marks (`axisFx`, `axisFy`, `gridFx`, `gridFy`) are
+        // excluded so their inline facet filters never populate panel X/Y scales.
         if matches!(
             mark.kind,
             MarkKind::RuleX
@@ -1901,21 +1903,15 @@ impl ChannelMap {
                 | MarkKind::TextY
                 | MarkKind::AxisX
                 | MarkKind::AxisY
-                | MarkKind::AxisFx
-                | MarkKind::AxisFy
                 | MarkKind::GridX
                 | MarkKind::GridY
-                | MarkKind::GridFx
-                | MarkKind::GridFy
         ) {
             let pos = match mark.kind {
                 MarkKind::RuleX
                 | MarkKind::DotX
                 | MarkKind::TextX
                 | MarkKind::AxisX
-                | MarkKind::AxisFx
-                | MarkKind::GridX
-                | MarkKind::GridFx => Channel::X,
+                | MarkKind::GridX => Channel::X,
                 _ => Channel::Y,
             };
             if !mark.options.contains_key(pos.wire_name()) {

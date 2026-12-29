@@ -778,3 +778,177 @@ fn axis_x_wide_left_margin_keeps_rightmost_label_on_tick() {
         "rightmost axisX label x={rightmost} was detached from tick at fx1=620"
     );
 }
+
+#[test]
+fn facet_grid_fx_inline_data_preserves_numeric_x_scale() {
+    let src = "\
+data:
+  t:
+    - { x: 10, y: 1, col: '2000' }
+    - { x: 20, y: 2, col: '2010' }
+plot:
+  - { mark: gridFx, data: ['2000'], stroke: '#ff0000' }
+  - { mark: dot, data: { from: t }, x: x, y: y, fx: col }
+";
+    let equivalent = "\
+data:
+  t:
+    - { x: 10, y: 1, col: '2000' }
+    - { x: 20, y: 2, col: '2010' }
+plot:
+  - { mark: gridFx, ticks: ['2000'], stroke: '#ff0000' }
+  - { mark: dot, data: { from: t }, x: x, y: y, fx: col }
+";
+    let zero = "\
+data:
+  t:
+    - { x: 10, y: 1, col: '2000' }
+    - { x: 20, y: 2, col: '2010' }
+plot:
+  - { mark: gridFx, ticks: 0, stroke: '#ff0000' }
+  - { mark: dot, data: { from: t }, x: x, y: y, fx: col }
+";
+    let (drawn, _, _) = render_spec(src);
+    let (equiv, _, _) = render_spec(equivalent);
+    let (none, _, _) = render_spec(zero);
+    assert!(
+        matches!(
+            drawn.scales.get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Linear { .. })
+        ),
+        "inline facet filter on gridFx must not turn panel X scale into a band scale"
+    );
+    assert_eq!(
+        scene_fingerprint(&drawn.scene),
+        scene_fingerprint(&equiv.scene),
+        "gridFx data: ['2000'] must match gridFx ticks: ['2000']"
+    );
+    assert_ne!(
+        scene_fingerprint(&drawn.scene),
+        scene_fingerprint(&none.scene),
+        "gridFx data: ['2000'] must draw the matching column gridline"
+    );
+}
+
+#[test]
+fn explicit_axis_x_time_scale_formats_dates_without_tick_format() {
+    let src = "\
+data:
+  t:
+    - { dt: { date: '2020-01-01' }, y: 1 }
+    - { dt: { date: '2022-01-01' }, y: 2 }
+plot:
+  - { mark: dot, data: { from: t }, x: dt, y: y }
+  - { mark: axisX, data: [{ date: '2020-01-01' }, { date: '2021-01-01' }, { date: '2022-01-01' }] }
+";
+    let with_fmt = "\
+data:
+  t:
+    - { dt: { date: '2020-01-01' }, y: 1 }
+    - { dt: { date: '2022-01-01' }, y: 2 }
+plot:
+  - { mark: dot, data: { from: t }, x: dt, y: y }
+  - { mark: axisX, tickFormat: '%b %Y', data: [{ date: '2020-01-01' }, { date: '2021-01-01' }, { date: '2022-01-01' }] }
+";
+    let zero = "\
+data:
+  t:
+    - { dt: { date: '2020-01-01' }, y: 1 }
+    - { dt: { date: '2022-01-01' }, y: 2 }
+plot:
+  - { mark: dot, data: { from: t }, x: dt, y: y }
+  - { mark: axisX, ticks: 0 }
+";
+    let (drawn, _, _) = render_spec(src);
+    let (formatted, _, _) = render_spec(with_fmt);
+    let (none, _, _) = render_spec(zero);
+    assert!(
+        matches!(
+            drawn.scales.get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Time { .. })
+        ),
+        "expected Scale::Time on date axis"
+    );
+    assert_eq!(
+        drawn.scene.encoding().resources.glyph_runs.len()
+            - none.scene.encoding().resources.glyph_runs.len(),
+        3,
+        "expected 3 explicit date ticks"
+    );
+    assert_eq!(
+        scene_fingerprint(&drawn.scene),
+        scene_fingerprint(&formatted.scene),
+        "explicit axisX on Scale::Time without tickFormat must match the default date formatter"
+    );
+}
+
+#[test]
+fn facet_grid_fx_with_y_bounds_repeats_in_every_row() {
+    let data = "\
+data:
+  t:
+    - { x: 1, y: 0, col: '2000', row: R1 }
+    - { x: 2, y: 100, col: '2010', row: R1 }
+    - { x: 3, y: 0, col: '2000', row: R2 }
+    - { x: 4, y: 100, col: '2010', row: R2 }
+";
+    let bounded = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx, data: {{ from: t }}, y1: 20, y2: 30, stroke: '#ff0000' }}\n"
+    );
+    let unbounded = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx, stroke: '#ff0000' }}\n"
+    );
+    let none = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: col, fy: row }}\n  - {{ mark: gridFx, ticks: 0, stroke: '#ff0000' }}\n"
+    );
+    let (bounded_drawn, _, _) = render_spec(&bounded);
+    let (unbounded_drawn, _, _) = render_spec(&unbounded);
+    let (none_drawn, _, _) = render_spec(&none);
+    let inserted_points = |scene: &Scene, base: &Scene| -> Vec<(f32, f32)> {
+        let a = &scene.encoding().path_data;
+        let b = &base.encoding().path_data;
+        let prefix = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+        let suffix = a[prefix..]
+            .iter()
+            .rev()
+            .zip(b[prefix..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        a[prefix..a.len() - suffix]
+            .chunks_exact(2)
+            .map(|p| (f32::from_bits(p[0]), f32::from_bits(p[1])))
+            .collect()
+    };
+    let bounded_pts = inserted_points(&bounded_drawn.scene, &none_drawn.scene);
+    let unbounded_pts = inserted_points(&unbounded_drawn.scene, &none_drawn.scene);
+    assert_eq!(
+        bounded_pts.len(),
+        unbounded_pts.len() * 2,
+        "2x2 gridFx with y1/y2 must emit twice as many vertices as full-height gridFx"
+    );
+    // Vello encodes each `Line` in `path_data` as 4 points: `(p0, p1)` followed
+    // by the internal `(p0, p0 + (p1 - p0)/3)` pair.
+    let mut y_spans: Vec<(f32, f32)> = bounded_pts
+        .chunks_exact(4)
+        .map(|seg| (seg[0].1.min(seg[1].1), seg[0].1.max(seg[1].1)))
+        .collect();
+    y_spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        y_spans.len(),
+        4,
+        "expected 4 vertical segments (2 cols x 2 rows): {y_spans:?}"
+    );
+    // Row 0's two segments share one short y-span and row 1's share a lower one.
+    assert!(
+        (y_spans[0].0 - y_spans[1].0).abs() < 0.5 && (y_spans[2].0 - y_spans[3].0).abs() < 0.5,
+        "segments in the same row must share the same y-bounds: {y_spans:?}"
+    );
+    assert!(
+        y_spans[2].0 > y_spans[0].1 + 50.0,
+        "row 1 gridFx segments must sit in a distinct row below row 0: {y_spans:?}"
+    );
+    assert!(
+        y_spans[0].1 - y_spans[0].0 < 40.0,
+        "y1: 20, y2: 30 must span a fraction of panel height: {y_spans:?}"
+    );
+}

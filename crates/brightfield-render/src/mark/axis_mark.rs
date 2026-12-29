@@ -21,8 +21,9 @@ use kurbo::{Line, Stroke};
 use vello::Scene;
 
 use crate::axis::{
-    compute_ticks_formatted, format_number, plan_x_axis_labels, plan_y_axis_labels_at,
-    stroke_axis_and_ticks, Tick, XTickLayout, DESCENT, TICK_LENGTH, TITLE_GAP,
+    compute_ticks_formatted, format_default_time_tick, format_number, plan_x_axis_labels,
+    plan_y_axis_labels_at, stroke_axis_and_ticks, Tick, XTickLayout, DESCENT, TICK_LENGTH,
+    TITLE_GAP,
 };
 use crate::channel::{
     AxisMarkKind, AxisMarkOptions, Channel, ChannelMap, TickValue, RULE_VALUE_COL,
@@ -232,7 +233,7 @@ pub(crate) fn render_facet_axis_mark(
                 .collect();
             (names, pos, (last.y1 - first.y0).abs())
         };
-    let ticks = filter_and_format_facet_ticks(&raw_names, &positions, axis_len, opts);
+    let ticks = filter_and_format_facet_ticks(&raw_names, &positions, axis_len, batch, opts);
     if ticks.is_empty() && opts.label.is_none() {
         return;
     }
@@ -289,58 +290,130 @@ pub(crate) fn render_facet_grid_mark(
         let positions: Vec<f64> = (0..columns)
             .map(|col| grid.panel_rect(col, 0).center().x)
             .collect();
-        let ticks =
-            filter_and_format_facet_ticks(&names, &positions, (last.x1 - first.x0).abs(), opts);
+        let ticks = filter_and_format_facet_ticks(
+            &names,
+            &positions,
+            (last.x1 - first.x0).abs(),
+            batch,
+            opts,
+        );
         if ticks.is_empty() {
             return;
         }
-        let Some((y0, y1)) = clamped_grid_span(
-            (first.y0 + it, last.y1 - ib),
-            scales.get(Channel::Y),
-            (Channel::Y1, Channel::Y2, Channel::Y),
-            (FrameEdge::Top, FrameEdge::Bottom),
-            batch,
-            channel_map,
-            style.anchor,
-        ) else {
-            return;
-        };
-        render_x_grid_span(scene, &ticks, (y0, y1), |s, line| {
-            paint.stroke(s, 0, line, stroke_colour);
-        });
+        let y_scale = scales.get(Channel::Y);
+        if rows > 1
+            && has_opposite_grid_bound(
+                batch,
+                channel_map,
+                y_scale,
+                (Channel::Y1, Channel::Y2, Channel::Y),
+                (FrameEdge::Top, FrameEdge::Bottom),
+                style.anchor,
+            )
+        {
+            let Some((y0, y1)) = clamped_grid_span(
+                (first.y0 + it, first.y1 - ib),
+                y_scale,
+                (Channel::Y1, Channel::Y2, Channel::Y),
+                (FrameEdge::Top, FrameEdge::Bottom),
+                batch,
+                channel_map,
+                style.anchor,
+            ) else {
+                return;
+            };
+            for row in 0..rows {
+                let dy = grid.offset(0, row).y;
+                render_x_grid_span(scene, &ticks, (y0 + dy, y1 + dy), |s, line| {
+                    paint.stroke(s, 0, line, stroke_colour);
+                });
+            }
+        } else {
+            let Some((y0, y1)) = clamped_grid_span(
+                (first.y0 + it, last.y1 - ib),
+                y_scale,
+                (Channel::Y1, Channel::Y2, Channel::Y),
+                (FrameEdge::Top, FrameEdge::Bottom),
+                batch,
+                channel_map,
+                style.anchor,
+            ) else {
+                return;
+            };
+            render_x_grid_span(scene, &ticks, (y0, y1), |s, line| {
+                paint.stroke(s, 0, line, stroke_colour);
+            });
+        }
     } else {
         let names = grid.row_names();
         let positions: Vec<f64> = (0..rows)
             .map(|row| grid.panel_rect(0, row).center().y)
             .collect();
-        let ticks =
-            filter_and_format_facet_ticks(&names, &positions, (last.y1 - first.y0).abs(), opts);
+        let ticks = filter_and_format_facet_ticks(
+            &names,
+            &positions,
+            (last.y1 - first.y0).abs(),
+            batch,
+            opts,
+        );
         if ticks.is_empty() {
             return;
         }
-        let Some((x0, x1)) = clamped_grid_span(
-            (first.x0 + il, last.x1 - ir),
-            scales.get(Channel::X),
-            (Channel::X1, Channel::X2, Channel::X),
-            (FrameEdge::Left, FrameEdge::Right),
-            batch,
-            channel_map,
-            style.anchor,
-        ) else {
-            return;
-        };
-        render_y_grid_span(scene, &ticks, (x0, x1), |s, line| {
-            paint.stroke(s, 0, line, stroke_colour);
-        });
+        let x_scale = scales.get(Channel::X);
+        if columns > 1
+            && has_opposite_grid_bound(
+                batch,
+                channel_map,
+                x_scale,
+                (Channel::X1, Channel::X2, Channel::X),
+                (FrameEdge::Left, FrameEdge::Right),
+                style.anchor,
+            )
+        {
+            let Some((x0, x1)) = clamped_grid_span(
+                (first.x0 + il, first.x1 - ir),
+                x_scale,
+                (Channel::X1, Channel::X2, Channel::X),
+                (FrameEdge::Left, FrameEdge::Right),
+                batch,
+                channel_map,
+                style.anchor,
+            ) else {
+                return;
+            };
+            for col in 0..columns {
+                let dx = grid.offset(col, 0).x;
+                render_y_grid_span(scene, &ticks, (x0 + dx, x1 + dx), |s, line| {
+                    paint.stroke(s, 0, line, stroke_colour);
+                });
+            }
+        } else {
+            let Some((x0, x1)) = clamped_grid_span(
+                (first.x0 + il, last.x1 - ir),
+                x_scale,
+                (Channel::X1, Channel::X2, Channel::X),
+                (FrameEdge::Left, FrameEdge::Right),
+                batch,
+                channel_map,
+                style.anchor,
+            ) else {
+                return;
+            };
+            render_y_grid_span(scene, &ticks, (x0, x1), |s, line| {
+                paint.stroke(s, 0, line, stroke_colour);
+            });
+        }
     }
 }
 
-/// Filter and format facet panel ticks according to `ticks`, `tickSpacing`, and
-/// `tickFormat`, matching the band formatter used by `compute_band_ticks`.
+/// Filter and format facet panel ticks according to `ticks`, inline `data:`,
+/// `tickSpacing`, and `tickFormat`, matching the band formatter used by
+/// `compute_band_ticks`.
 fn filter_and_format_facet_ticks(
     raw_names: &[&str],
     positions: &[f64],
     axis_len_px: f64,
+    batch: &RecordBatch,
     opts: &AxisMarkOptions,
 ) -> Vec<Tick> {
     let format_label = |raw: &str| match &opts.tick_format {
@@ -369,7 +442,28 @@ fn filter_and_format_facet_ticks(
             )
         })
         .collect();
-    if let Some(values) = &opts.ticks_values {
+    let data_values: Option<Vec<TickValue>> = if opts.ticks_values.is_some() {
+        None
+    } else {
+        batch.column_by_name(RULE_VALUE_COL).and_then(|col| {
+            if matches!(
+                col.data_type(),
+                arrow::datatypes::DataType::Float64 | arrow::datatypes::DataType::Float32
+            ) {
+                column_as_f64(batch, RULE_VALUE_COL).map(|vals| {
+                    vals.into_iter()
+                        .flatten()
+                        .filter(|v| v.is_finite())
+                        .map(TickValue::Number)
+                        .collect()
+                })
+            } else {
+                column_as_labels(batch, RULE_VALUE_COL)
+                    .map(|vals| vals.into_iter().flatten().map(TickValue::Text).collect())
+            }
+        })
+    };
+    if let Some(values) = opts.ticks_values.as_deref().or(data_values.as_deref()) {
         return all
             .into_iter()
             .filter_map(|(raw, tick)| {
@@ -492,11 +586,23 @@ pub(crate) fn resolve_axis_anchor(kind: AxisMarkKind, channel_map: &ChannelMap) 
     }
 }
 
-fn format_numeric_tick(value: f64, opts: &AxisMarkOptions) -> String {
+fn format_numeric_tick(scale: &Scale, value: f64, opts: &AxisMarkOptions) -> String {
     match &opts.tick_format {
         Some(AxisFormat::Number(fmt)) => fmt.format(value),
         Some(AxisFormat::Date(fmt)) => fmt.format(value as i64),
-        None => format_number(value),
+        None => match scale {
+            Scale::Time {
+                domain_min_us,
+                domain_max_us,
+                ..
+            } => format_default_time_tick(
+                value as i64,
+                *domain_min_us,
+                *domain_max_us,
+                DEFAULT_TICK_COUNT,
+            ),
+            _ => format_number(value),
+        },
     }
 }
 
@@ -520,7 +626,7 @@ fn tick_for_number(scale: &Scale, value: f64, opts: &AxisMarkOptions) -> Option<
     let position = scale.map_f64(value);
     position.is_finite().then(|| Tick {
         value,
-        label: format_numeric_tick(value, opts),
+        label: format_numeric_tick(scale, value, opts),
         position,
     })
 }
@@ -734,6 +840,23 @@ fn render_grid_geometry(
             paint.stroke(s, 0, line, stroke_colour);
         });
     }
+}
+
+fn has_opposite_grid_bound(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scale: Option<&Scale>,
+    (lo_ch, hi_ch, single_ch): (Channel, Channel, Channel),
+    (lo_edge, hi_edge): (FrameEdge, FrameEdge),
+    anchor: Option<FrameEdge>,
+) -> bool {
+    let Some(scale) = scale else {
+        return false;
+    };
+    grid_bound(batch, channel_map, lo_ch, scale).is_some()
+        || grid_bound(batch, channel_map, hi_ch, scale).is_some()
+        || (matches!(anchor, Some(e) if e == lo_edge || e == hi_edge)
+            && grid_bound(batch, channel_map, single_ch, scale).is_some())
 }
 
 fn grid_bound(
