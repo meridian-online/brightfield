@@ -470,7 +470,8 @@ pub trait MarkRenderer {
 
     /// Plot-wide series rank for a stacked mark on a faceted plot, computed
     /// once from the full batch before `Layer::draw` splits rows per panel so
-    /// every panel stacks series in the same order as scale inference.
+    /// each panel stacks series in the same order as scale inference
+    /// (`faceted_draw_plot_shares_plot_wide_series_order_and_matches_wiggle_domain`).
     fn plot_stack_series_rank(
         &self,
         _batch: &RecordBatch,
