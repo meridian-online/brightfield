@@ -22,6 +22,7 @@ use crate::scale::{
 };
 
 mod area;
+mod arrow_mark;
 mod bar;
 mod cell;
 mod contour;
@@ -29,6 +30,7 @@ mod delaunay;
 mod density;
 mod dot;
 mod drawn;
+mod frame;
 mod geo;
 mod globe;
 mod heatmap;
@@ -36,6 +38,7 @@ mod hexbin;
 mod hexgrid;
 mod image;
 mod line;
+mod link;
 mod outline;
 mod pixel_grid;
 mod projection;
@@ -46,20 +49,23 @@ mod rule;
 mod series;
 mod specialist;
 mod text;
+mod tick;
 mod vector;
 mod waffle;
 
 pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
+pub use arrow_mark::ArrowRenderer;
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use brightfield_spec::vocab::is_picture_address;
-pub use cell::CellRenderer;
+pub use cell::{CellAxis, CellRenderer};
 pub use contour::ContourRenderer;
 pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::DotRenderer;
 pub use drawn::{band_keys, elements, row_points};
+pub use frame::FrameRenderer;
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
@@ -71,6 +77,7 @@ pub use hexbin::HexbinRenderer;
 pub use hexgrid::HexgridRenderer;
 pub use image::{picture_sources, Fit, ImageRenderer, Picture, Pictures};
 pub use line::{LineAxis, LineRenderer};
+pub use link::LinkRenderer;
 pub(crate) use pixel_grid::grid_end_field;
 pub use pixel_grid::{density_grids, DensityGrid, PixelGridRenderer};
 pub use projection::{Projection, MERCATOR_CLIP_LAT};
@@ -80,6 +87,7 @@ pub use regression::RegressionRenderer;
 pub use rule::{RuleAxis, RuleRenderer};
 pub use specialist::{is_specialist, Colouring, SpecialistOptions};
 pub use text::TextRenderer;
+pub use tick::{TickAxis, TickRenderer};
 pub use vector::{
     hexagon, length_unit, vector_placement, HexagonRenderer, VectorRenderer, VectorShape,
 };
@@ -498,6 +506,13 @@ pub trait MarkRenderer {
     /// them — `a_projected_dot_mark_draws_no_axis_labels` drives both cases.
     fn suppresses_frame(&self, _channel_map: &ChannelMap) -> bool {
         false
+    }
+
+    /// Whether this mark's geometry is clipped to the plot's inner area.
+    /// Defaults to `true`. `FrameRenderer` returns `false` so its border along
+    /// the plot edges is not cut in half by the mark clip.
+    fn clips_to_plot(&self) -> bool {
+        true
     }
 
     /// Which part of the globe this mark draws, for the two that draw one. The
@@ -1595,17 +1610,126 @@ impl MarkOpacity {
     }
 }
 
-/// Order a rectangle's edges and apply `inset` pixels on every side (shrinking
-/// for positive inset, expanding for negative). Returns `None` when either
-/// dimension collapses to non-positive extent.
+/// Resolve `(left, top, right, bottom)` pixel insets from `channel_map`.
+pub(super) fn mark_side_insets(channel_map: &ChannelMap) -> (f64, f64, f64, f64) {
+    channel_map
+        .style()
+        .side_insets(channel_map.inset().unwrap_or(0.0))
+}
+
+/// Resolve `(rx, ry)` corner radii from `channel_map`.
+pub(super) fn rect_radii(channel_map: &ChannelMap) -> (Option<f64>, Option<f64>) {
+    let style = channel_map.style();
+    (style.rx, style.ry)
+}
+
+/// Order a rectangle's edges and apply `(left, top, right, bottom)` pixel
+/// insets (shrinking for positive inset, expanding for negative). Returns
+/// `None` when either dimension collapses to non-positive extent.
 #[allow(clippy::float_equality_without_abs)]
-fn inset_rect(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64) -> Option<Rect> {
-    let (left, right) = (x0.min(x1) + inset, x0.max(x1) - inset);
-    let (top, bottom) = (y0.min(y1) + inset, y0.max(y1) - inset);
+pub(super) fn inset_rect_sides(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    (left_in, top_in, right_in, bottom_in): (f64, f64, f64, f64),
+) -> Option<Rect> {
+    let (left, right) = (x0.min(x1) + left_in, x0.max(x1) - right_in);
+    let (top, bottom) = (y0.min(y1) + top_in, y0.max(y1) - bottom_in);
     if (right - left) < f64::EPSILON || (bottom - top) < f64::EPSILON {
         return None;
     }
     Some(Rect::new(left, top, right, bottom))
+}
+
+/// Resolve SVG-style `(rx, ry)` corner radii clamped to `rect`'s half-extents.
+/// Returns `None` when no positive rounding applies.
+fn resolved_radii(rect: Rect, rx: Option<f64>, ry: Option<f64>) -> Option<(f64, f64)> {
+    let (rx, ry) = match (rx, ry) {
+        (None, None) => return None,
+        (Some(r), None) | (None, Some(r)) => (r, r),
+        (Some(rx), Some(ry)) => (rx, ry),
+    };
+    let rx = rx.clamp(0.0, rect.width() / 2.0);
+    let ry = ry.clamp(0.0, rect.height() / 2.0);
+    (rx > 0.0 && ry > 0.0).then_some((rx, ry))
+}
+
+/// Build an elliptical rounded-rectangle path when `rx != ry`.
+fn elliptical_rounded_rect(rect: Rect, rx: f64, ry: f64) -> kurbo::BezPath {
+    use kurbo::{Affine, RoundedRect, RoundedRectRadii, Shape};
+    let stretch = ry / rx;
+    let flat = Rect::new(rect.x0, rect.y0 / stretch, rect.x1, rect.y1 / stretch);
+    let round = RoundedRect::from_rect(flat, RoundedRectRadii::from_single_radius(rx));
+    Affine::scale_non_uniform(1.0, stretch) * round.to_path(0.05)
+}
+
+/// Paint `rect` through `paint.draw`, applying corner rounding when `rx`/`ry`
+/// are positive and painting `rect` directly otherwise.
+pub(super) fn draw_rect_shape(
+    paint: &crate::paint::Paint,
+    scene: &mut Scene,
+    row: usize,
+    rect: Rect,
+    (rx, ry): (Option<f64>, Option<f64>),
+    (fill, stroke): (Option<Color>, Option<Color>),
+) {
+    match resolved_radii(rect, rx, ry) {
+        None => paint.draw(scene, row, &rect, fill, stroke),
+        Some((rx, ry)) if (rx - ry).abs() < 1e-9 => {
+            let round = kurbo::RoundedRect::from_rect(
+                rect,
+                kurbo::RoundedRectRadii::from_single_radius(rx),
+            );
+            paint.draw(scene, row, &round, fill, stroke);
+        }
+        Some((rx, ry)) => {
+            let path = elliptical_rounded_rect(rect, rx, ry);
+            paint.draw(scene, row, &path, fill, stroke);
+        }
+    }
+}
+
+/// Paint `rect` through `paint.draw_inked`, applying corner rounding when
+/// `rx`/`ry` are positive and painting `rect` directly otherwise.
+pub(super) fn draw_rect_inked(
+    paint: &crate::paint::Paint,
+    scene: &mut Scene,
+    rect: Rect,
+    (rx, ry): (Option<f64>, Option<f64>),
+    fill: Option<Color>,
+    stroke: Option<(Color, f64)>,
+) {
+    match resolved_radii(rect, rx, ry) {
+        None => paint.draw_inked(scene, &rect, fill, stroke),
+        Some((rx, ry)) if (rx - ry).abs() < 1e-9 => {
+            let round = kurbo::RoundedRect::from_rect(
+                rect,
+                kurbo::RoundedRectRadii::from_single_radius(rx),
+            );
+            paint.draw_inked(scene, &round, fill, stroke);
+        }
+        Some((rx, ry)) => {
+            let path = elliptical_rounded_rect(rect, rx, ry);
+            paint.draw_inked(scene, &path, fill, stroke);
+        }
+    }
+}
+
+/// Outline of `rect` for pointer picking, matching [`draw_rect_shape`].
+pub(super) fn rounded_rect_outline(
+    rect: Rect,
+    (rx, ry): (Option<f64>, Option<f64>),
+) -> crate::pick::Outline {
+    match resolved_radii(rect, rx, ry) {
+        None => crate::pick::Outline::Box(rect),
+        Some((rx, ry)) if (rx - ry).abs() < 1e-9 => {
+            use kurbo::{RoundedRect, RoundedRectRadii, Shape};
+            let round = RoundedRect::from_rect(rect, RoundedRectRadii::from_single_radius(rx));
+            crate::pick::Outline::Filled(round.to_path(0.05))
+        }
+        Some((rx, ry)) => crate::pick::Outline::Filled(elliptical_rounded_rect(rect, rx, ry)),
+    }
 }
 
 /// Resolved `stroke` colour source for one batch — checks the `stroke` channel
@@ -1725,9 +1849,24 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         (MarkKind::Raster, Box::new(RasterRenderer::default())),
         (MarkKind::Heatmap, Box::new(HeatmapRenderer::default())),
         (MarkKind::Cell, Box::new(CellRenderer::default())),
+        (
+            MarkKind::CellX,
+            Box::new(CellRenderer {
+                axis: CellAxis::X,
+                scheme: Default::default(),
+            }),
+        ),
+        (
+            MarkKind::CellY,
+            Box::new(CellRenderer {
+                axis: CellAxis::Y,
+                scheme: Default::default(),
+            }),
+        ),
         (MarkKind::Contour, Box::new(ContourRenderer::default())),
         (MarkKind::Hexbin, Box::new(HexbinRenderer::default())),
         (MarkKind::Hexgrid, Box::new(HexgridRenderer::default())),
+        (MarkKind::Frame, Box::new(FrameRenderer)),
         (
             MarkKind::RegressionY,
             Box::new(RegressionRenderer::default()),
@@ -1798,20 +1937,25 @@ fn specialist_renderer(
 }
 
 /// The marks [`shape_renderer`] draws.
-const SHAPES: [MarkKind; 9] = [
+const SHAPES: [MarkKind; 13] = [
     MarkKind::BarX,
     MarkKind::BarY,
     MarkKind::AreaY,
     MarkKind::AreaX,
     MarkKind::RuleX,
     MarkKind::RuleY,
+    MarkKind::TickX,
+    MarkKind::TickY,
+    MarkKind::Link,
+    MarkKind::Arrow,
     MarkKind::Rect,
     MarkKind::RectX,
     MarkKind::RectY,
 ];
 
-/// The renderer of a bar, an area, a rule or a rect, whose number `stroke`
-/// column is coloured on a ramp in `scheme`. `None` for any other mark.
+/// The renderer of a bar, an area, a rule, a tick, a link, an arrow or a rect,
+/// whose number `stroke` column is coloured on a ramp in `scheme`. `None` for
+/// any other mark.
 fn shape_renderer(
     kind: MarkKind,
     scheme: SequentialScheme,
@@ -1819,6 +1963,7 @@ fn shape_renderer(
     let bar = |axis| RampedStroke::boxed(BarRenderer { axis }, scheme);
     let area = |axis| RampedStroke::boxed(AreaRenderer { axis }, scheme);
     let rule = |axis| RampedStroke::boxed(RuleRenderer { axis }, scheme);
+    let tick = |axis| RampedStroke::boxed(TickRenderer { axis }, scheme);
     let rect = |kind| RampedStroke::boxed(RectRenderer { kind }, scheme);
     Some(match kind {
         MarkKind::BarX => bar(BarAxis::X),
@@ -1827,6 +1972,10 @@ fn shape_renderer(
         MarkKind::AreaX => area(AreaAxis::X),
         MarkKind::RuleX => rule(RuleAxis::X),
         MarkKind::RuleY => rule(RuleAxis::Y),
+        MarkKind::TickX => tick(TickAxis::X),
+        MarkKind::TickY => tick(TickAxis::Y),
+        MarkKind::Link => RampedStroke::boxed(LinkRenderer, scheme),
+        MarkKind::Arrow => RampedStroke::boxed(ArrowRenderer, scheme),
         MarkKind::Rect => rect(RectKind::Xy),
         MarkKind::RectX => rect(RectKind::X),
         MarkKind::RectY => rect(RectKind::Y),
@@ -1880,7 +2029,18 @@ pub fn configured_renderer(
         })),
         MarkKind::Raster => Some(Box::new(RasterRenderer { scheme })),
         MarkKind::Heatmap => Some(Box::new(HeatmapRenderer { scheme, bandwidth })),
-        MarkKind::Cell => Some(Box::new(CellRenderer { scheme })),
+        MarkKind::Cell => Some(Box::new(CellRenderer {
+            axis: CellAxis::Both,
+            scheme,
+        })),
+        MarkKind::CellX => Some(Box::new(CellRenderer {
+            axis: CellAxis::X,
+            scheme,
+        })),
+        MarkKind::CellY => Some(Box::new(CellRenderer {
+            axis: CellAxis::Y,
+            scheme,
+        })),
         MarkKind::Hexbin => Some(Box::new(HexbinRenderer { scheme })),
         MarkKind::Hexgrid => Some(Box::new(HexgridRenderer {
             bin_width: bin_width.unwrap_or(DEFAULT_HEX_BIN_WIDTH),
@@ -2049,6 +2209,10 @@ impl MarkRenderer for ColourOverrideRenderer {
 
     fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
         self.inner.suppresses_frame(channel_map)
+    }
+
+    fn clips_to_plot(&self) -> bool {
+        self.inner.clips_to_plot()
     }
 
     fn globe(&self) -> Option<GlobeMark> {

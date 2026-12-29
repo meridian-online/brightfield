@@ -112,14 +112,14 @@ plot:
     data: { from: t }
     x: a
     y: b
-  - mark: cellX
+  - mark: dotX
     data: { from: t }
     x: a
-  - mark: cellX
+  - mark: dotX
     data: { from: t }
     x: b
 "#;
-    assert_eq!(brightfield_conformance::plain_feature_name("cellX"), None);
+    assert_eq!(brightfield_conformance::plain_feature_name("dotX"), None);
     let app = window_over(spec);
     let blocking: Vec<_> = app
         .notifications()
@@ -127,7 +127,7 @@ plot:
         .filter(|n| n.severity == meridian_egui::Severity::Error)
         .collect();
     assert_eq!(blocking.len(), 1, "{}", banner_text(&app));
-    assert_eq!(blocking[0].title, "Cannot show `cellX`");
+    assert_eq!(blocking[0].title, "Cannot show `dotX`");
     assert_eq!(
         blocking[0].body.as_deref(),
         Some(

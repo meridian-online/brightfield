@@ -12,7 +12,7 @@ use meridian_design::spacing;
 
 use super::form::{
     bool_toggle, caption, choice_row, column_single_select, free_column_name, list_contains, note,
-    scroll_form, stepped_int_field, text_field, SteppedIntField,
+    scroll_form, stepped_int_field, text_field, SteppedIntField, SNOWBALL_STEMMERS,
 };
 use super::{
     Begin, By, Draft, FormCx, FormEvent, HeaderPart, Keeps, NameRule, OperationUi, Stage, Start,
@@ -30,46 +30,6 @@ const TOKENIZERS: [(&str, &str); 3] = [
     ("standard", "standard (fts)"),
     ("whitespace", "whitespace"),
     ("regex", "regex"),
-];
-
-const STEMMERS: [&str; 37] = [
-    "none",
-    "arabic",
-    "armenian",
-    "basque",
-    "catalan",
-    "czech",
-    "danish",
-    "dutch",
-    "dutch_porter",
-    "english",
-    "esperanto",
-    "estonian",
-    "finnish",
-    "french",
-    "german",
-    "greek",
-    "hindi",
-    "hungarian",
-    "indonesian",
-    "irish",
-    "italian",
-    "lithuanian",
-    "nepali",
-    "norwegian",
-    "persian",
-    "polish",
-    "porter",
-    "portuguese",
-    "romanian",
-    "russian",
-    "serbian",
-    "sesotho",
-    "spanish",
-    "swedish",
-    "tamil",
-    "turkish",
-    "yiddish",
 ];
 
 const TFIDF_METRIC_COLUMNS: [&str; 5] = ["term_count", "tf", "df", "idf", "tfidf"];
@@ -297,7 +257,7 @@ fn draw_stemmer_combo(ui: &mut egui::Ui, draft: &mut Draft, allow_none: bool) ->
         .selected_text(egui::RichText::new(&current).font(font.clone()))
         .width(ui.available_width())
         .show_ui(ui, |ui| {
-            for &lang in &STEMMERS {
+            for &lang in &SNOWBALL_STEMMERS {
                 if !allow_none && lang == "none" {
                     continue;
                 }

@@ -5880,12 +5880,12 @@ dependencies = [
 [[package]]
 name = "meridian-design"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/design?rev=9a04c37321850033a3f0678cfbbbb48db3a30ae8#9a04c37321850033a3f0678cfbbbb48db3a30ae8"
+source = "git+https://github.com/meridian-online/design?rev=702ad69f5323e3553d867e36c631c0aff31d42d5#702ad69f5323e3553d867e36c631c0aff31d42d5"
 
 [[package]]
 name = "meridian-egui"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/design?rev=9a04c37321850033a3f0678cfbbbb48db3a30ae8#9a04c37321850033a3f0678cfbbbb48db3a30ae8"
+source = "git+https://github.com/meridian-online/design?rev=702ad69f5323e3553d867e36c631c0aff31d42d5#702ad69f5323e3553d867e36c631c0aff31d42d5"
 dependencies = [
  "egui",
  "kurbo",
@@ -8440,7 +8440,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.117",

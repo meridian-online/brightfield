@@ -52,6 +52,14 @@ const NEEDS_PROTOCOL: &[Requirement] = &[SOURCE];
 const NEEDS_TABLE: &[Requirement] = &[SOURCE, ROWS, RECORDED];
 /// An operation on one of its columns.
 const NEEDS_COLUMN: &[Requirement] = &[SOURCE, ROWS, COLUMN, RECORDED];
+/// An operation on one of its columns that also reads a second table.
+const NEEDS_COLUMN_AND_ANOTHER_TABLE: &[Requirement] = &[
+    SOURCE,
+    ROWS,
+    COLUMN,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
 
 /// A trusted, writable Protocol (either a data-file/folder Protocol Brightfield
 /// made or a trusted manifest-opened Protocol folder).
@@ -1024,6 +1032,50 @@ fn parse_address() -> VerbEntry {
     )
 }
 
+// ---- embed-text ----
+const EMBED_TEXT_BUILT: bool = true;
+fn embed_text() -> VerbEntry {
+    unbound_entry(
+        "embed-text",
+        "Turn text into vectors",
+        NEEDS_COLUMN,
+        "Turn a text column into vectors that place each text by its meaning, on this machine and with no model to download",
+    )
+}
+
+// ---- train-text-classifier ----
+const TRAIN_TEXT_CLASSIFIER_BUILT: bool = true;
+fn train_text_classifier() -> VerbEntry {
+    unbound_entry(
+        "train-text-classifier",
+        "Train a text classifier",
+        NEEDS_TABLE,
+        "Learn what each label sounds like from labelled example texts, as a model table that classifies new text",
+    )
+}
+
+// ---- classify-text ----
+const CLASSIFY_TEXT_BUILT: bool = true;
+fn classify_text() -> VerbEntry {
+    unbound_entry(
+        "classify-text",
+        "Classify text",
+        NEEDS_COLUMN,
+        "Label each text with the closest class of a trained model, or the closest of the category names you type",
+    )
+}
+
+// ---- search-text ----
+const SEARCH_TEXT_BUILT: bool = true;
+fn search_text() -> VerbEntry {
+    unbound_entry(
+        "search-text",
+        "Search text",
+        NEEDS_TABLE,
+        "Keep the rows whose text matches a query, ranked best match first",
+    )
+}
+
 // ---- write-file ----
 const WRITE_FILE_BUILT: bool = true;
 fn write_file() -> VerbEntry {
@@ -1207,6 +1259,146 @@ fn write_map() -> VerbEntry {
     )
 }
 
+// ---- make-geometry ----
+const MAKE_GEOMETRY_BUILT: bool = true;
+fn make_geometry() -> VerbEntry {
+    entry(
+        "make-geometry",
+        "Make shapes from coordinates or text",
+        NEEDS_COLUMN,
+        "ctrl-shift-g",
+        "Turn coordinate columns, well-known text, well-known binary or GeoJSON into a column of map shapes",
+        (2, 5, 2),
+        "ctrl-shift-g = geometry; bare, shifted and Control letters are taken, and g is free of global cmd-shift bindings",
+    )
+}
+
+// ---- measure-geometry ----
+const MEASURE_GEOMETRY_BUILT: bool = true;
+fn measure_geometry() -> VerbEntry {
+    entry(
+        "measure-geometry",
+        "Measure shapes",
+        NEEDS_COLUMN,
+        "ctrl-shift-a",
+        "Get the area, length or perimeter of each shape, or the distance between two, on a flat plane or in metres on the earth",
+        (2, 4, 2),
+        "ctrl-shift-a = area; free of global cmd-shift and clipboard chords",
+    )
+}
+
+// ---- buffer-geometry ----
+const BUFFER_GEOMETRY_BUILT: bool = true;
+fn buffer_geometry() -> VerbEntry {
+    entry(
+        "buffer-geometry",
+        "Draw an area around each shape",
+        NEEDS_COLUMN,
+        "ctrl-shift-f",
+        "Grow each shape by a distance to make a buffer or trade area, or shrink it inward",
+        (2, 3, 2),
+        "ctrl-shift-f = fatten / buffer; cmd-shift-b is taken globally",
+    )
+}
+
+// ---- transform-geometry ----
+const TRANSFORM_GEOMETRY_BUILT: bool = true;
+fn transform_geometry() -> VerbEntry {
+    entry(
+        "transform-geometry",
+        "Change shapes",
+        NEEDS_COLUMN,
+        "ctrl-shift-t",
+        "Move shapes to another coordinate system, simplify or repair them, or take their centre or bounding box",
+        (2, 5, 2),
+        "ctrl-shift-t = transform; free of global cmd-shift chords",
+    )
+}
+
+// ---- overlay-geometry ----
+const OVERLAY_GEOMETRY_BUILT: bool = true;
+fn overlay_geometry() -> VerbEntry {
+    entry(
+        "overlay-geometry",
+        "Cut shapes by another table's shapes",
+        NEEDS_COLUMN_AND_ANOTHER_TABLE,
+        "ctrl-shift-o",
+        "Keep the parts two tables of shapes share, the parts that lie outside, or every piece",
+        (2, 5, 2),
+        "ctrl-shift-o = overlay; cmd-o refuses a held Shift",
+    )
+}
+
+// ---- test-geometry-relation ----
+const TEST_GEOMETRY_RELATION_BUILT: bool = true;
+fn test_geometry_relation() -> VerbEntry {
+    entry(
+        "test-geometry-relation",
+        "Test how two shapes relate",
+        NEEDS_COLUMN,
+        "ctrl-shift-i",
+        "Flag whether two shapes in a row intersect, contain, lie within or touch each other, or lie within a distance",
+        (2, 4, 2),
+        "ctrl-shift-i = intersects / spatial relation; free of global cmd-shift chords",
+    )
+}
+
+// ---- geocode-address ----
+const GEOCODE_ADDRESS_BUILT: bool = true;
+fn geocode_address() -> VerbEntry {
+    entry(
+        "geocode-address",
+        "Find addresses on the map",
+        NEEDS_COLUMN_AND_ANOTHER_TABLE,
+        "ctrl-shift-k",
+        "Look each written address up in a table of known addresses to get its point, or find the nearest address to each point",
+        (2, 3, 2),
+        "ctrl-shift-k = look up address; free of global cmd-shift chords",
+    )
+}
+
+// ---- grid-cell ----
+const GRID_CELL_BUILT: bool = true;
+fn grid_cell() -> VerbEntry {
+    entry(
+        "grid-cell",
+        "Put points in grid cells",
+        NEEDS_COLUMN,
+        "ctrl-shift-n",
+        "Assign each point to a hexagonal H3 cell, to count or compare places of the same size",
+        (2, 3, 2),
+        "ctrl-shift-n = net of grid cells; cmd-n refuses a held Shift",
+    )
+}
+
+// ---- route-network ----
+const ROUTE_NETWORK_BUILT: bool = true;
+fn route_network() -> VerbEntry {
+    entry(
+        "route-network",
+        "Find the shortest path",
+        NEEDS_COLUMN,
+        "ctrl-shift-w",
+        "Find the cheapest path between two places over a table of links, or every place within a cost of one",
+        (2, 4, 2),
+        "ctrl-shift-w = way / route; cmd-w refuses a held Shift",
+    )
+}
+
+// ---- join-spatial ----
+const JOIN_SPATIAL_BUILT: bool = true;
+fn join_spatial() -> VerbEntry {
+    entry(
+        "join-spatial",
+        "Join by location",
+        NEEDS_COLUMN_AND_ANOTHER_TABLE,
+        "ctrl-shift-j",
+        "Match rows of two tables whose shapes intersect, contain, lie within or touch each other, or lie within a distance",
+        (2, 5, 2),
+        "ctrl-shift-j = join by location; cmd-j refuses a held Shift",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -1270,6 +1462,10 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
         (PARSE_ADDRESS_BUILT, parse_address()),
+        (EMBED_TEXT_BUILT, embed_text()),
+        (TRAIN_TEXT_CLASSIFIER_BUILT, train_text_classifier()),
+        (CLASSIFY_TEXT_BUILT, classify_text()),
+        (SEARCH_TEXT_BUILT, search_text()),
         (WRITE_FILE_BUILT, write_file()),
         (WRITE_DELIMITED_BUILT, write_delimited()),
         (WRITE_JSON_BUILT, write_json()),
@@ -1285,6 +1481,16 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (WRITE_HTML_TABLE_BUILT, write_html_table()),
         (WRITE_FEED_BUILT, write_feed()),
         (WRITE_MAP_BUILT, write_map()),
+        (MAKE_GEOMETRY_BUILT, make_geometry()),
+        (MEASURE_GEOMETRY_BUILT, measure_geometry()),
+        (BUFFER_GEOMETRY_BUILT, buffer_geometry()),
+        (TRANSFORM_GEOMETRY_BUILT, transform_geometry()),
+        (OVERLAY_GEOMETRY_BUILT, overlay_geometry()),
+        (TEST_GEOMETRY_RELATION_BUILT, test_geometry_relation()),
+        (GEOCODE_ADDRESS_BUILT, geocode_address()),
+        (GRID_CELL_BUILT, grid_cell()),
+        (ROUTE_NETWORK_BUILT, route_network()),
+        (JOIN_SPATIAL_BUILT, join_spatial()),
     ]
 }
 
@@ -1326,7 +1532,21 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         | "fit-regression"
         | "classify-neighbours"
         | "resample-series"
-        | "tokenise-text" => Some(Stage::Model),
+        | "tokenise-text"
+        | "embed-text"
+        | "train-text-classifier"
+        | "classify-text"
+        | "search-text"
+        | "make-geometry"
+        | "measure-geometry"
+        | "buffer-geometry"
+        | "transform-geometry"
+        | "overlay-geometry"
+        | "test-geometry-relation"
+        | "geocode-address"
+        | "grid-cell"
+        | "route-network"
+        | "join-spatial" => Some(Stage::Model),
         "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
         | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Some(Stage::Publish),
         other => is_operation_verb(other).then_some(Stage::Shape),
@@ -1381,7 +1601,7 @@ const OP_YDF_BUILT: bool = false;
 const OP_STATSFORECAST_BUILT: bool = true;
 const OP_SURPRISE_BUILT: bool = true;
 const OP_UMAP_PROJECT_BUILT: bool = false;
-const OP_IMAGE_EMBED_BUILT: bool = false;
+const OP_IMAGE_EMBED_BUILT: bool = true;
 const OP_ANALYSE_TEXT_BUILT: bool = false;
 const OP_FIND_TOPICS_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = true;
@@ -1562,7 +1782,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_IMAGE_EMBED_BUILT,
             Stage::Model,
-            protocol_operator(
+            table_operator(
                 "op-image-embed",
                 "Turn images into vectors",
                 "Turn the image files a column names into vectors that place each by what it shows, with a model downloaded once",
@@ -1905,18 +2125,37 @@ mod tests {
     use super::*;
     use crate::registry::registry;
 
+    /// Whether a Grid keystroke collides with a Global `cmd-` chord off the
+    /// Mac, where `cmd-` is Control.
+    fn collides_with_global_off_mac(grid_key: &str, global_key: &str) -> bool {
+        global_key
+            .strip_prefix("cmd-")
+            .is_some_and(|rest| grid_key.strip_prefix("ctrl-") == Some(rest))
+    }
+
+    fn key_collisions(spec: &BindingSpec, other: &VerbEntry) -> bool {
+        other.binding_specs.iter().any(|b| {
+            (b.context == spec.context && b.keystrokes == spec.keystrokes)
+                || (spec.context == BindingContext::Grid
+                    && b.context == BindingContext::Global
+                    && collides_with_global_off_mac(spec.keystrokes, b.keystrokes))
+        })
+    }
+
     #[test]
     fn no_operation_key_is_taken_in_its_context() {
         let entries = all_operation_entries();
         let registry = registry();
+        // Verify the off-Mac check catches a Grid `ctrl-shift-h` against Global `cmd-shift-h`.
+        let clash = grid("ctrl-shift-h");
+        assert!(
+            registry.iter().any(|v| key_collisions(&clash, v)),
+            "ctrl-shift-h in Grid must collide with Global cmd-shift-h off the Mac"
+        );
         for (_, entry) in &entries {
             for spec in &entry.binding_specs {
                 let same = |other: &VerbEntry| {
-                    other.longname != entry.longname
-                        && other
-                            .binding_specs
-                            .iter()
-                            .any(|b| b.context == spec.context && b.keystrokes == spec.keystrokes)
+                    other.longname != entry.longname && key_collisions(spec, other)
                 };
                 let in_registry: Vec<&str> = registry
                     .iter()
@@ -2023,6 +2262,10 @@ mod tests {
             "parse-xml",
             "tokenise-text",
             "parse-address",
+            "embed-text",
+            "train-text-classifier",
+            "classify-text",
+            "search-text",
             "write-file",
             "write-delimited",
             "write-json",
@@ -2038,6 +2281,16 @@ mod tests {
             "write-html-table",
             "write-feed",
             "write-map",
+            "make-geometry",
+            "measure-geometry",
+            "buffer-geometry",
+            "transform-geometry",
+            "overlay-geometry",
+            "test-geometry-relation",
+            "geocode-address",
+            "grid-cell",
+            "route-network",
+            "join-spatial",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

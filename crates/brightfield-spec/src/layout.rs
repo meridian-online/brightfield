@@ -82,7 +82,7 @@ pub use scale::{
     resolve_plot_stack_offset, PlotAxis, PlotScaleReadings, PlotScales, ScaleReading, ScaleType,
     StackOffset, STACK_OFFSET_KEY,
 };
-pub use shape_words::{Curve, Marker, Symbol};
+pub use shape_words::{ArrowSweep, Curve, FrameEdge, Marker, Symbol};
 
 // ---------------------------------------------------------------------------
 // Rect

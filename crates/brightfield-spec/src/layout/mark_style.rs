@@ -7,7 +7,7 @@
 
 use indexmap::IndexMap;
 
-use super::shape_words::{Curve, Marker};
+use super::shape_words::{ArrowSweep, Curve, FrameEdge, Marker};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
 
@@ -145,6 +145,32 @@ pub struct MarkStyle {
     pub thresholds: Option<f64>,
     /// `binWidth:`: the pixels between a hexgrid's hexagons.
     pub bin_width: Option<f64>,
+    /// `insetTop:`, or the `inset:` it falls back to, in pixels.
+    pub inset_top: Option<f64>,
+    /// `insetRight:`, or the `inset:` it falls back to, in pixels.
+    pub inset_right: Option<f64>,
+    /// `insetBottom:`, or the `inset:` it falls back to, in pixels.
+    pub inset_bottom: Option<f64>,
+    /// `insetLeft:`, or the `inset:` it falls back to, in pixels.
+    pub inset_left: Option<f64>,
+    /// `insetStart:`, or the `inset:` it falls back to, in pixels (on `arrow`).
+    pub inset_start: Option<f64>,
+    /// `insetEnd:`, or the `inset:` it falls back to, in pixels (on `arrow`).
+    pub inset_end: Option<f64>,
+    /// `rx:`: horizontal corner radius in pixels.
+    pub rx: Option<f64>,
+    /// `ry:`: vertical corner radius in pixels.
+    pub ry: Option<f64>,
+    /// `bend:` on `arrow`, in degrees (`true` resolves to `22.5`, `false` to `0.0`).
+    pub bend: Option<f64>,
+    /// `sweep:` on `arrow`.
+    pub sweep: Option<ArrowSweep>,
+    /// `headAngle:` on `arrow`, in degrees.
+    pub head_angle: Option<f64>,
+    /// `headLength:` on `arrow`, in pixels at `strokeWidth: 1.5`.
+    pub head_length: Option<f64>,
+    /// `anchor:` on `frame`: one edge of the plot frame rather than all four.
+    pub anchor: Option<FrameEdge>,
 }
 
 /// What `z:` says about which rows make one line or one area.
@@ -202,6 +228,8 @@ impl MarkStyle {
                 .filter(|read| !summary || read.column().is_none())
         };
         let plain = |key: &str| value(key).and_then(number);
+        let finite = |key: &str| value(key).and_then(finite_number);
+        let inset = finite("inset");
         // One end's marker is its own when the mark writes it, `none` included.
         let marker = |key: &str| {
             value(key)
@@ -232,7 +260,32 @@ impl MarkStyle {
             series: computed("z").map_or_else(|| Series::read(value("z")), Series::Column),
             thresholds: plain("thresholds").filter(|count| *count >= 1.0),
             bin_width: plain("binWidth").filter(|width| *width > 0.0),
+            inset_top: finite("insetTop").or(inset),
+            inset_right: finite("insetRight").or(inset),
+            inset_bottom: finite("insetBottom").or(inset),
+            inset_left: finite("insetLeft").or(inset),
+            inset_start: finite("insetStart").or(inset),
+            inset_end: finite("insetEnd").or(inset),
+            rx: finite("rx").filter(|r| *r >= 0.0),
+            ry: finite("ry").filter(|r| *r >= 0.0),
+            bend: value("bend").and_then(read_bend),
+            sweep: value("sweep").and_then(read_sweep),
+            head_angle: finite("headAngle"),
+            head_length: finite("headLength"),
+            anchor: word("anchor").and_then(|word| FrameEdge::from_wire(&word)),
         }
+    }
+
+    /// The resolved pixel insets `(left, top, right, bottom)`, defaulting any
+    /// unset side to `fallback` (typically `0.0`).
+    #[must_use]
+    pub fn side_insets(&self, fallback: f64) -> (f64, f64, f64, f64) {
+        (
+            self.inset_left.unwrap_or(fallback),
+            self.inset_top.unwrap_or(fallback),
+            self.inset_right.unwrap_or(fallback),
+            self.inset_bottom.unwrap_or(fallback),
+        )
     }
 
     /// The columns the paint is read from.
@@ -278,8 +331,38 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         "paintOrder" => ["normal", "fill", "stroke"]
             .iter()
             .any(|first| word().starts_with(first)),
+        "insetTop" | "insetRight" | "insetBottom" | "insetLeft" | "insetStart" | "insetEnd"
+        | "headAngle" | "headLength" => finite_number(value).is_some(),
+        "bend" => read_bend(value).is_some(),
+        "sweep" => read_sweep(value).is_some(),
         _ => return None,
     })
+}
+
+/// A finite numeric literal (`Integer` or `Float`), rejecting strings.
+fn finite_number(value: &SpecValue) -> Option<f64> {
+    match value {
+        SpecValue::Integer(number) => Some(*number as f64),
+        SpecValue::Float(number) if number.is_finite() => Some(*number),
+        _ => None,
+    }
+}
+
+/// `bend:` on an arrow: `true` for 22.5 degrees, `false` for 0, or a finite number.
+fn read_bend(value: &SpecValue) -> Option<f64> {
+    match value {
+        SpecValue::Bool(true) => Some(22.5),
+        SpecValue::Bool(false) => Some(0.0),
+        other => finite_number(other),
+    }
+}
+
+/// `sweep:` on an arrow: `+x`, `-x`, `+y`, `-y`, or a finite number.
+fn read_sweep(value: &SpecValue) -> Option<ArrowSweep> {
+    match value {
+        SpecValue::String(word) => ArrowSweep::from_wire(word),
+        other => finite_number(other).map(ArrowSweep::from_number),
+    }
 }
 
 /// A finite number, or a string that writes one, with or without `px`.

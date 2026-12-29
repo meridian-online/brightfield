@@ -286,6 +286,16 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `read-google-sheet` | `ctrl-h` | 2 / 2 / 2 | `ctrl-h` = Google Sheet read, for the h in sheet; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 | `read-xml` | `ctrl-i` | 2 / 2 / 2 | `ctrl-i` = import XML records, beside `ctrl-m` (`parse-xml`); Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 | `read-html-table` | `ctrl-f` | 2 / 2 / 1 | `ctrl-f` = fetch a table from a web page; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `make-geometry` | `ctrl-shift-g` | 2 / 5 / 2 | `ctrl-shift-g` = geometry; bare, shifted and Control letters are taken, and `g` is free of global `cmd-shift` bindings |
+| `measure-geometry` | `ctrl-shift-a` | 2 / 4 / 2 | `ctrl-shift-a` = area; free of global `cmd-shift` and clipboard chords |
+| `buffer-geometry` | `ctrl-shift-f` | 2 / 3 / 2 | `ctrl-shift-f` = fatten / buffer; `cmd-shift-b` is taken globally |
+| `transform-geometry` | `ctrl-shift-t` | 2 / 5 / 2 | `ctrl-shift-t` = transform; free of global `cmd-shift` chords |
+| `overlay-geometry` | `ctrl-shift-o` | 2 / 5 / 2 | `ctrl-shift-o` = overlay; `cmd-o` refuses a held Shift |
+| `test-geometry-relation` | `ctrl-shift-i` | 2 / 4 / 2 | `ctrl-shift-i` = intersects / spatial relation; free of global `cmd-shift` chords |
+| `geocode-address` | `ctrl-shift-k` | 2 / 3 / 2 | `ctrl-shift-k` = look up address; free of global `cmd-shift` chords |
+| `grid-cell` | `ctrl-shift-n` | 2 / 3 / 2 | `ctrl-shift-n` = net of grid cells; `cmd-n` refuses a held Shift |
+| `route-network` | `ctrl-shift-w` | 2 / 4 / 2 | `ctrl-shift-w` = way / route; `cmd-w` refuses a held Shift |
+| `join-spatial` | `ctrl-shift-j` | 2 / 5 / 2 | `ctrl-shift-j` = join by location; `cmd-j` refuses a held Shift |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

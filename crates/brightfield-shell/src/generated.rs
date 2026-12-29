@@ -428,16 +428,23 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 ///
 /// The model is kept as written and is not read back into the operation's
 /// values. What is checked is that it makes the step's own table: after the
-/// header and arc's optional `-- operation:` record line, the model opens with
-/// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
-/// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
-/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` and
-/// `read-html-table` write), and its sole `CREATE OR REPLACE TABLE` line makes
-/// `step_name`
-/// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`).
-/// `read-google-sheet` alone opens with one `SELECT CASE WHEN …;` pre-check
-/// ahead of its `CREATE`
-/// (`parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`).
+/// header, arc's optional `-- operation:` record line, optional `LOAD`
+/// statements, and an optional exact `SET geometry_always_xy = true;` line
+/// (while other `SET` statements are refused,
+/// `parse_generated_accepts_geometry_always_xy_and_refuses_other_set`), the
+/// model opens with `CREATE OR REPLACE TABLE "<step_name>" AS`,
+/// `BEGIN TRANSACTION;` (with optional pre-checks ahead of the `CREATE`, as
+/// `patch-rows` and `encode-column` write), `SET VARIABLE …` (as
+/// `promote-headers` and `read-html-table` write), or a `SELECT CASE WHEN …;`
+/// guard ahead of `BEGIN TRANSACTION;` or `CREATE` (as `read-google-sheet`,
+/// `overlay-geometry`, `geocode-address`, `join-spatial`, `classify-text`, and
+/// `search-text` write, with `search-text`'s own temporary FTS scratch table
+/// and `PRAGMA create_fts_index` ahead of its transaction), and its sole
+/// `CREATE OR REPLACE TABLE` line makes `step_name`
+/// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`,
+/// `parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`,
+/// `parse_generated_reads_the_text_and_vector_models_arc_writes`,
+/// `parse_generated_accepts_geometry_always_xy_and_refuses_other_set`).
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -542,8 +549,73 @@ pub fn parse_any_generated(
         }
         break;
     }
+    // Accept arc's exact `SET geometry_always_xy = true;` line right after
+    // `LOAD` lines for earth-surface map steps, while still refusing any other
+    // `SET` (outside `SET VARIABLE`).
+    if all_sql
+        .get(idx)
+        .is_some_and(|line| line.trim() == brightfield_engine::GEOMETRY_ALWAYS_XY_LINE)
+    {
+        idx += 1;
+        while idx < all_sql.len() && all_sql[idx].trim().is_empty() {
+            idx += 1;
+        }
+    }
+    // Certain operations emit one `SELECT CASE WHEN …;` pre-check ahead of
+    // their `CREATE`, `BEGIN TRANSACTION;`, or scratch table (Google Sheets'
+    // sign-in guard, and the map and text/search operations' working-column
+    // clash guard).
+    let allows_leading_precheck = matches!(
+        long_name,
+        "read-google-sheet"
+            | "overlay-geometry"
+            | "geocode-address"
+            | "join-spatial"
+            | "classify-text"
+            | "search-text"
+    );
+    if allows_leading_precheck
+        && all_sql
+            .get(idx)
+            .is_some_and(|line| line.trim_start().starts_with("SELECT CASE WHEN "))
+    {
+        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+            idx += 1;
+        }
+        idx += 1;
+        while idx < all_sql.len() && all_sql[idx].trim().is_empty() {
+            idx += 1;
+        }
+    }
     let mut makes_it = false;
-    if all_sql.get(idx).copied().is_some_and(is_target_create) {
+    if long_name == "search-text" {
+        let want_temp = format!(
+            "CREATE OR REPLACE TEMP TABLE {} AS",
+            quoted(&format!("__arc_search_{step_name}"))
+        );
+        if all_sql.get(idx).copied() == Some(want_temp.as_str()) {
+            while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+                idx += 1;
+            }
+            idx += 1;
+            if all_sql
+                .get(idx)
+                .is_some_and(|line| line.starts_with("PRAGMA create_fts_index("))
+            {
+                while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+                    idx += 1;
+                }
+                idx += 1;
+                if all_sql.get(idx).copied() == Some("BEGIN TRANSACTION;") {
+                    idx += 1;
+                    if all_sql.get(idx).copied().is_some_and(is_target_create) {
+                        makes_it = true;
+                        idx += 1;
+                    }
+                }
+            }
+        }
+    } else if all_sql.get(idx).copied().is_some_and(is_target_create) {
         makes_it = true;
         idx += 1;
     } else if all_sql.get(idx).is_some_and(|line| {
@@ -577,22 +649,6 @@ pub fn parse_any_generated(
                 idx += 1;
             }
             break;
-        }
-    } else if long_name == "read-google-sheet"
-        && all_sql
-            .get(idx)
-            .is_some_and(|line| line.starts_with("SELECT CASE WHEN "))
-    {
-        // The one pre-check arc writes ahead of the read: it refuses the
-        // sign-in page Google answers with in place of a sheet it will not
-        // serve. The step's `CREATE` must be the statement straight after it.
-        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
-            idx += 1;
-        }
-        idx += 1;
-        if all_sql.get(idx).copied().is_some_and(is_target_create) {
-            makes_it = true;
-            idx += 1;
         }
     }
     if makes_it {
@@ -3607,6 +3663,78 @@ steps:
     }
 
     #[test]
+    fn parse_generated_reads_the_text_and_vector_models_arc_writes() {
+        let empty_reads = serde_json::Map::new();
+        let mut model_reads = serde_json::Map::new();
+        model_reads.insert("model".to_string(), serde_json::json!("topic_model"));
+
+        let cases = [
+            (
+                "embed-text",
+                "docs_embedded_body",
+                &empty_reads,
+                serde_json::json!({ "column": "body", "model_column": "embed_model" }),
+                vec!["docs"],
+            ),
+            (
+                "train-text-classifier",
+                "docs_classifier_topic",
+                &empty_reads,
+                serde_json::json!({ "column": "body", "label_column": "topic" }),
+                vec!["docs"],
+            ),
+            (
+                "classify-text",
+                "docs_classified_body",
+                &empty_reads,
+                serde_json::json!({ "column": "body", "categories": ["sport", "finance"] }),
+                vec!["docs"],
+            ),
+            (
+                "classify-text",
+                "docs_classified_model",
+                &model_reads,
+                serde_json::json!({ "column": "body" }),
+                vec!["docs", "topic_model"],
+            ),
+            (
+                "search-text",
+                "docs_searched",
+                &empty_reads,
+                serde_json::json!({ "columns": ["body"], "query": "climate policy", "limit": 10 }),
+                vec!["docs"],
+            ),
+        ];
+
+        for (long_name, step_name, reads, args, expected_reads) in cases {
+            let args_map = args.as_object().expect("arguments object");
+            let rendered = arc::spec::operation_model(&arc::spec::OperationRequest {
+                long_name,
+                name: step_name,
+                on: Some("docs"),
+                reads,
+                arguments: args_map,
+                description: None,
+                stage: None,
+                group: None,
+                tags: &[],
+                secrets: &[],
+                connection: None,
+            })
+            .unwrap_or_else(|e| panic!("arc renders {long_name}: {e}"));
+            let parsed = parse_generated(step_name, &rendered.model).unwrap_or_else(|e| {
+                panic!(
+                    "parse_generated accepts {long_name}: {e}\n{}",
+                    rendered.model
+                )
+            });
+            assert_eq!(parsed.name, step_name);
+            assert_eq!(parsed.effect, StepEffect::Generated(long_name.to_string()));
+            assert_eq!(parsed.reads, expected_reads);
+        }
+    }
+
+    #[test]
     fn local_reader_ops_resolve_local_paths_and_leave_the_rest_to_run() {
         use brightfield_engine::{LocalReader, PreviewOp};
         let dir = Path::new("/protocols/p");
@@ -3854,5 +3982,51 @@ steps:
         ));
         let other_table = page.replace("\"table_html\"", "\"other\"");
         assert!(parse_generated("table_html", &other_table).is_err());
+    }
+
+    #[test]
+    fn parse_generated_accepts_geometry_always_xy_and_refuses_other_set() {
+        let earth_measure = "\
+-- generated: measure-geometry on places
+LOAD spatial;
+SET geometry_always_xy = true;
+BEGIN TRANSACTION;
+CREATE OR REPLACE TABLE \"places_measured_geom\" AS
+SELECT *, ST_Area_Spheroid(geom) AS __arc_new_0
+FROM places;
+ALTER TABLE \"places_measured_geom\" RENAME COLUMN __arc_new_0 TO area;
+COMMIT;
+";
+        let step = parse_generated("places_measured_geom", earth_measure)
+            .expect("earth measure-geometry parses");
+        assert_eq!(
+            step.effect,
+            StepEffect::Generated("measure-geometry".into())
+        );
+        assert_eq!(step.reads, vec!["places"]);
+
+        let reverse_geocode = "\
+-- generated: geocode-address on places, known
+LOAD spatial;
+SET geometry_always_xy = true;
+SELECT CASE WHEN count(*) > 0 THEN error('clash') END
+FROM duckdb_columns()
+WHERE lower(table_name) = 'places';
+BEGIN TRANSACTION;
+CREATE OR REPLACE TABLE \"places_geocoded\" AS
+SELECT *, 'x' AS __arc_new_0 FROM places;
+ALTER TABLE \"places_geocoded\" RENAME COLUMN __arc_new_0 TO address;
+COMMIT;
+";
+        let step = parse_generated("places_geocoded", reverse_geocode)
+            .expect("reverse geocode-address parses");
+        assert_eq!(step.effect, StepEffect::Generated("geocode-address".into()));
+        assert_eq!(step.reads, vec!["places", "known"]);
+
+        let bad_set = earth_measure.replace("SET geometry_always_xy = true;", "SET threads = 1;");
+        assert!(
+            parse_generated("places_measured_geom", &bad_set).is_err(),
+            "arbitrary SET must still be refused"
+        );
     }
 }

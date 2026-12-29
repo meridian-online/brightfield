@@ -441,6 +441,15 @@ pub struct MeridianApp {
     /// Optional reduced-motion override for deterministic captures and tests;
     /// `None` queries [`crate::appearance::reduce_motion`].
     reduce_motion_override: Option<bool>,
+    /// Last effective [`meridian_egui::MotionSettings`] propagated to `egui` so
+    /// reduced-motion toggles reset rolling count state cleanly.
+    last_motion_settings: Option<meridian_egui::MotionSettings>,
+    /// Monotonic epoch bumped on document swaps and motion-setting changes so
+    /// rolling status-band counts snap rather than replaying a stale delta.
+    status_count_epoch: u64,
+    /// Last count line handed to the status band (carrying the rolling display
+    /// count while animating).
+    last_status_count_displayed: Option<String>,
     fonts_installed: bool,
     /// The last title this window sent the OS in a `ViewportCommand::Title`, so `draw` re-titles
     /// the OS window whenever [`Self::title`] moves away from it. `None` before the first send.
@@ -1828,6 +1837,9 @@ impl MeridianApp {
             persist_appearance: false,
             ambient_field: false,
             reduce_motion_override: None,
+            last_motion_settings: None,
+            status_count_epoch: 0,
+            last_status_count_displayed: None,
             fonts_installed: false,
             sent_title: None,
             closing: false,
@@ -2270,6 +2282,7 @@ impl MeridianApp {
         self.charts.cell_picked = None;
         self.charts.shelf.active_layer = 0;
         self.charts.shelf.layer_strip = None;
+        self.reset_status_count_transition();
         self.say_load_diagnostics();
     }
 
@@ -2636,6 +2649,7 @@ impl MeridianApp {
         self.join_workbench
             .reset_for_document_change(clear_report_cache);
         self.charts.doc.ephemeral_grid_condition = None;
+        self.reset_status_count_transition();
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         // The explorer's cards, filter and scales were the last document's; the
@@ -2791,17 +2805,41 @@ impl MeridianApp {
     }
 
     /// Override the OS reduced-motion setting (`None` reads
+    /// [`crate::appearance::reduce_motion`]) during window construction.
+    #[must_use]
+    pub fn with_reduce_motion_override(mut self, reduce_motion: Option<bool>) -> Self {
+        self.set_reduce_motion_override(reduce_motion);
+        self
+    }
+
+    /// Override the OS reduced-motion setting (`None` reads
     /// [`crate::appearance::reduce_motion`]).
     pub fn set_reduce_motion_override(&mut self, reduce_motion: Option<bool>) {
         self.reduce_motion_override = reduce_motion;
         self.protocol.doc.reduce_motion = self.effective_reduce_motion();
     }
 
-    /// Resolved reduced-motion state used by the Protocol canvas.
+    /// Resolved reduced-motion state used by chrome transitions and the
+    /// Protocol canvas.
     #[must_use]
     pub fn effective_reduce_motion(&self) -> bool {
         self.reduce_motion_override
             .unwrap_or_else(crate::appearance::reduce_motion)
+    }
+
+    /// Resolve the active [`meridian_egui::MotionSettings`] for this frame.
+    #[must_use]
+    pub fn effective_motion_settings(&self) -> meridian_egui::MotionSettings {
+        meridian_egui::MotionSettings {
+            reduced_motion: self.effective_reduce_motion(),
+        }
+    }
+
+    /// Invalidate any in-flight status-band rolling count transition so the
+    /// next frame snaps to the active document's exact count.
+    pub(super) fn reset_status_count_transition(&mut self) {
+        self.status_count_epoch = self.status_count_epoch.wrapping_add(1);
+        self.last_status_count_displayed = None;
     }
 
     /// Pin the Protocol canvas motion clock in seconds for deterministic tests
@@ -2948,6 +2986,12 @@ impl MeridianApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(desired_viewport_theme));
             self.sent_viewport_theme = Some(desired_viewport_theme);
         }
+        let motion = self.effective_motion_settings();
+        if self.last_motion_settings.is_some_and(|prev| prev != motion) {
+            self.reset_status_count_transition();
+        }
+        self.last_motion_settings = Some(motion);
+        meridian_egui::set_motion_settings(&ctx, motion);
     }
 
     /// Whether this window's title carries [`UNSAVED_MARK`]: the chart document

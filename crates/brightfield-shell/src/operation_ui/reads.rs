@@ -276,6 +276,9 @@ impl DraftReads {
             };
             let initial_upstream = source.chain_reading(&upstream_of);
             let initial_exts = source.extensions_for_chain(&initial_upstream, &[], None);
+            let initial_xy = initial_upstream
+                .iter()
+                .any(|(_, op)| brightfield_engine::op_needs_geometry_always_xy(op));
             let worker_ctx = DraftWorkerCtx {
                 source: &source,
                 upstream_of: &upstream_of,
@@ -283,11 +286,13 @@ impl DraftReads {
                 dropped: &dropped,
                 hooks: &worker_hooks,
             };
-            let Some(initial_open) =
-                open_warm_with_ensure(&worker_ctx, &initial_exts, &dropped, &mut |msg| {
-                    emit_status(0, Some(msg.to_owned()))
-                })
-            else {
+            let Some(initial_open) = open_warm_with_ensure(
+                &worker_ctx,
+                &initial_exts,
+                initial_xy,
+                &dropped,
+                &mut |msg| emit_status(0, Some(msg.to_owned())),
+            ) else {
                 return;
             };
             emit_status(0, None);
@@ -603,6 +608,7 @@ enum OpenWarm {
 fn open_warm_with_ensure(
     worker: &DraftWorkerCtx<'_>,
     extensions: &[PreviewExtensionRequest],
+    geometry_always_xy: bool,
     stop: &PreviewStop,
     on_status: &mut dyn FnMut(&str),
 ) -> Option<OpenWarm> {
@@ -617,7 +623,7 @@ fn open_warm_with_ensure(
         stop,
         on_status,
         |preview_exts| {
-            WarmPreview::open_stoppable(
+            WarmPreview::open_stoppable_with_xy(
                 &source.data,
                 source.reader,
                 &root,
@@ -625,6 +631,7 @@ fn open_warm_with_ensure(
                 worker.file_limit,
                 stop,
                 preview_exts,
+                geometry_always_xy,
             )
         },
     )?;
@@ -736,6 +743,10 @@ fn read(
     let upstream_chain = source.chain_reading(upstream_of);
     let required_extensions =
         source.extensions_for_chain(&upstream_chain, &model.extensions, Some(&draft_sql));
+    let needs_xy = upstream_chain
+        .iter()
+        .any(|(_, op)| brightfield_engine::op_needs_geometry_always_xy(op))
+        || brightfield_engine::model_needs_geometry_always_xy(&draft_sql);
     let ctx = source.ensure_context();
 
     let sink = model.sink_op();
@@ -872,10 +883,16 @@ fn read(
             )?
         } else {
             if matches!(warm, Warm::Closed)
-                || matches!(warm, Warm::Open(p) if !p.has_extensions(&required_extensions))
+                || matches!(warm, Warm::Open(p) if !p.has_extensions(&required_extensions) || p.has_geometry_always_xy() != needs_xy)
             {
                 *warm = Warm::Closed;
-                match open_warm_with_ensure(worker, &required_extensions, &ask.stop, on_status)? {
+                match open_warm_with_ensure(
+                    worker,
+                    &required_extensions,
+                    needs_xy,
+                    &ask.stop,
+                    on_status,
+                )? {
                     OpenWarm::Open(reopened) => *warm = Warm::Open(reopened),
                     OpenWarm::Unread(why) => {
                         *warm = Warm::Unread(why.clone());
@@ -938,14 +955,15 @@ fn read(
     }
 
     // Reopen `WarmPreview` automatically when a draft edit adds an extension
-    // not yet loaded before the warm connection locked (or if an earlier
-    // extension growth left `warm` closed). Edits that add no new extension
-    // reuse the existing connection with zero reopen cost.
+    // not yet loaded before the warm connection locked, changes whether the
+    // connection needs `geometry_always_xy = true`, or if an earlier extension
+    // growth left `warm` closed. Edits that change neither reuse the existing
+    // connection with zero reopen cost.
     if matches!(warm, Warm::Closed)
-        || matches!(warm, Warm::Open(preview) if !preview.has_extensions(&required_extensions))
+        || matches!(warm, Warm::Open(preview) if !preview.has_extensions(&required_extensions) || preview.has_geometry_always_xy() != needs_xy)
     {
         *warm = Warm::Closed;
-        match open_warm_with_ensure(worker, &required_extensions, &ask.stop, on_status)? {
+        match open_warm_with_ensure(worker, &required_extensions, needs_xy, &ask.stop, on_status)? {
             OpenWarm::Open(reopened) => *warm = Warm::Open(reopened),
             OpenWarm::Unread(why) => {
                 *warm = Warm::Unread(why.clone());

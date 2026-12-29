@@ -136,13 +136,15 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | Module | Holds |
 | --- | --- |
 | `area.rs` | `AreaAxis` and `AreaRenderer` (`areaY` and `areaX`). |
+| `arrow_mark.rs` | `ArrowRenderer` (`arrow` curved or straight shafts with chevron heads). |
 | `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
-| `cell.rs` | `CellRenderer` (`cell` categorical grid). |
+| `cell.rs` | `CellAxis` and `CellRenderer` (`cell`, `cellX`, and `cellY` categorical grids). |
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
 | `delaunay.rs` | `DelaunayRenderer` (`voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink` and `hull`), over the triangulation in `src/delaunay.rs`. |
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
 | `drawn.rs` | `elements` and `row_points`: where a drawn mark's rows are on screen, for `crate::pick` to choose among. |
+| `frame.rs` | `FrameRenderer` (`frame` plot border or single-edge line, drawn outside the mark clip). |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |
 | `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
@@ -150,6 +152,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
 | `image.rs` | `ImageRenderer` (`image`), `Picture`, `Pictures`, and `Fit` (`preserveAspectRatio`). |
 | `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
+| `link.rs` | `LinkRenderer` (`link`) and shared paired-endpoint scale and position resolution (`link` and `arrow`). |
 | `outline.rs` | `Outline`, `RampedStroke`, `augment_stroke_ramp`, and whether a mark that is usually filled wears its fill or an outline. |
 | `pixel_grid.rs` | `PixelGridRenderer` (`denseLine` and `rasterTile`) and the smoothing of their cells. |
 | `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
@@ -160,6 +163,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `series.rs` | `split_into_series`, `series_column`, `curve_of`, `LineShape`, and `LinePainter`: which rows make one line or area, and a line whose look changes along it. |
 | `specialist.rs` | `SpecialistOptions`, where a row is placed (`places`) and its ink, shared by the marks above and below. |
 | `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
+| `tick.rs` | `TickAxis` and `TickRenderer` (`tickX` and `tickY` band or frame ticks). |
 | `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`), the default length scale, and `HexagonRenderer`. |
 | `waffle.rs` | `WaffleRenderer` (`waffleX` and `waffleY`). |
 
@@ -218,7 +222,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, `below_legends*`, `PageLegend`, and `page_legends_with`. |
 | `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
 | `scale.rs` | `PlotAxis`, `ScaleType`, `PlotScales`, `StackOffset`, `STACK_OFFSET_KEY`, `resolve_plot_stack_offset`, `plot_scale_key`, `ScaleReading`, `PlotScaleReadings`, `read_plot_scales_in`, and `resolve_plot_scales*`. |
-| `shape_words.rs` | `Curve`, `Marker`, and `Symbol`: the words a file names a curve, a marker or a dot's symbol by. |
+| `shape_words.rs` | `ArrowSweep`, `Curve`, `FrameEdge`, `Marker`, and `Symbol`: the words a file names an arrow's sweep, a curve, a frame edge, a marker or a dot's symbol by. |
 
 `crates/brightfield-spec/src/parse.rs` holds `LIFT_SURFACE_FIELDS`, `Format`, `ParseOutput`, `parse_spec`, `parse_spec_path`, `refuse_unframed_plots`, `REGIONS_KEY`, `REGIONS_OFF`, `is_regions_off`, `written_value_text`, value-lifting and version/JSON conversion helpers, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::parse`, and entry-point and lifting tests. Its four child modules under `crates/brightfield-spec/src/parse/` hold:
 

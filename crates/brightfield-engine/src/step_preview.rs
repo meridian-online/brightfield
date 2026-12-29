@@ -21,9 +21,11 @@ use duckdb::Connection;
 
 use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
-    live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
-    quote, refusal, warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
-    PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
+    live_relations, load_preview_extensions, lock_preview_connection, make_step,
+    model_needs_geometry_always_xy, op_needs_geometry_always_xy, profile_of_table, quote, refusal,
+    warm_page_of_in_tx, PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal,
+    PreviewStop, WarmPage, Watchdog, GEOMETRY_ALWAYS_XY_LINE, PREVIEW_DEADLINE,
+    PREVIEW_MEMORY_LIMIT,
 };
 use crate::sql_ast::{
     is_code, is_ident_like, is_punct, is_word, lex_sql, matching_rparen, unquote_ident, SqlToken,
@@ -1236,6 +1238,7 @@ struct ValidatedPrefixStmt {
 fn split_and_validate_prefix(
     sql: &str,
     loaded_extensions: &BTreeSet<String>,
+    geometry_always_xy: bool,
 ) -> Result<Vec<ValidatedPrefixStmt>, PreviewRefusal> {
     let tokens = lex_code_tokens(sql);
     let mut chunks: Vec<&[SqlToken]> = Vec::new();
@@ -1253,7 +1256,7 @@ fn split_and_validate_prefix(
     }
     let mut out = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        if already_so(sql, chunk, loaded_extensions) {
+        if already_so(sql, chunk, loaded_extensions, geometry_always_xy) {
             continue;
         }
         let target_table = validate_prefix_chunk(sql, chunk)?;
@@ -1275,20 +1278,28 @@ fn split_and_validate_prefix(
 /// statement is passed over rather than run: the connection's configuration is
 /// locked, and it can neither install nor load an extension.
 ///
-/// Two statements a load step starts with are so. `SET preserve_insertion_order
-/// = true` is DuckDB's default, which the preview never changes; no other
-/// setting, and no other value of this one, is passed over
-/// (`a_preview_passes_over_one_setting_and_no_other` in `tests/warm_preview.rs`).
-/// `INSTALL` or `LOAD` of an extension in `loaded_extensions` names one that was
-/// loaded before the lock.
-fn already_so(sql: &str, chunk: &[SqlToken], loaded_extensions: &BTreeSet<String>) -> bool {
+/// `SET preserve_insertion_order = true` is DuckDB's default, which the preview
+/// never changes; `SET geometry_always_xy = true` is passed over when this
+/// connection loaded `spatial` and applied it before locking; no other setting,
+/// and no other value of these two, is passed over
+/// (`a_preview_passes_over_one_setting_and_no_other` and
+/// `protocol_preview_handles_geometry_always_xy_with_and_without_spatial` in
+/// `tests/warm_preview.rs`). `INSTALL` or `LOAD` of an extension in
+/// `loaded_extensions` names one that was loaded before the lock.
+fn already_so(
+    sql: &str,
+    chunk: &[SqlToken],
+    loaded_extensions: &BTreeSet<String>,
+    geometry_always_xy: bool,
+) -> bool {
     match chunk {
         [set, name, equals, value] => {
             is_word(sql, set, "set")
-                && is_word(sql, name, "preserve_insertion_order")
                 && equals.kind == SqlTokenKind::Operator
                 && &sql[equals.span.clone()] == "="
                 && is_word(sql, value, "true")
+                && (is_word(sql, name, "preserve_insertion_order")
+                    || (geometry_always_xy && is_word(sql, name, "geometry_always_xy")))
         }
         [verb, name] => {
             (is_word(sql, verb, "install") || is_word(sql, verb, "load"))
@@ -1867,6 +1878,12 @@ impl crate::WarmPreview {
             }
         }
 
+        let geometry_always_xy = loaded.all.contains("spatial")
+            && (open
+                .upstream
+                .iter()
+                .any(|(_, op)| op_needs_geometry_always_xy(op))
+                || model_needs_geometry_always_xy(open.step_sql));
         let (preloaded_files, created_views, unpreviewable_views, top) = {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, open.stop.clone());
             let refused = |e: duckdb::Error| {
@@ -1882,12 +1899,24 @@ impl crate::WarmPreview {
                 open.file_limit,
                 &refused,
             )?;
+            if geometry_always_xy {
+                conn.execute_batch(GEOMETRY_ALWAYS_XY_LINE)
+                    .map_err(&refused)?;
+            }
             lock_preview_connection(&conn, &refused)?;
             let (created_views, unpreviewable_views) =
                 recreate_views_post_lock(&conn, views_to_create, &watch)?;
             let mut previous = copied_tables.last().cloned().unwrap_or_default();
             for (name, op) in open.upstream {
-                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
+                make_step(
+                    &conn,
+                    &previous,
+                    name,
+                    op,
+                    &loaded.query_farm,
+                    geometry_always_xy,
+                    &refused,
+                )?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -1936,6 +1965,7 @@ impl crate::WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            geometry_always_xy,
             protocol: Some(ProtocolPreviewState {
                 snapshot_revision: open.snapshot_revision,
                 later_in_place_tables: open.later_in_place_tables.clone(),
@@ -1990,7 +2020,11 @@ impl crate::WarmPreview {
         let mut validated_stmts: Vec<(ValidatedPrefixStmt, Option<String>)> = Vec::new();
         for stmt in prefix_statements {
             let sub_sql = substitute_sql(&stmt.sql, &state.preloaded_files, &state.params);
-            let chunks = split_and_validate_prefix(&sub_sql, &self.loaded_extensions)?;
+            let chunks = split_and_validate_prefix(
+                &sub_sql,
+                &self.loaded_extensions,
+                self.geometry_always_xy,
+            )?;
             refuse_sqlite_read(&sub_sql)?;
             let is_single = chunks.len() == 1;
             for chunk in chunks {

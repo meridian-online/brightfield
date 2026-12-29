@@ -14,7 +14,8 @@ use crate::text::{draw_text, TextAnchor};
 
 use super::outline::{is_filled, outline_stroke, Outline};
 use super::{
-    apply_highlight, column_as_f64, inset_rect, position_keys, remainder_ink, selected_counts,
+    apply_highlight, column_as_f64, draw_rect_inked, draw_rect_shape, inset_rect_sides,
+    mark_side_insets, position_keys, rect_radii, remainder_ink, selected_counts,
     selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
 };
 
@@ -560,7 +561,8 @@ impl MarkRenderer for BarRenderer {
         let label_form = channel_map.label();
         let drawn_total = (label_form == Some(LabelForm::Percent))
             .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
-        let inset = channel_map.inset().unwrap_or(0.0);
+        let insets = mark_side_insets(channel_map);
+        let radii = rect_radii(channel_map);
         let paint = Paint::of(channel_map, batch, outline_stroke());
         let filled = is_filled(channel_map, scales);
         let outline = Outline::of(scales, channel_map, batch);
@@ -572,15 +574,15 @@ impl MarkRenderer for BarRenderer {
         let mut growing: HashMap<(&str, bool), usize> = HashMap::new();
         // The labels of vertical bars, drawn over every bar.
         let mut labels: Vec<(String, f64, f64, Color)> = Vec::new();
-        // `inset_rect` orders both axes, so a bar below zero draws from its tip
-        // to where it starts.
+        // `inset_rect_sides` orders both axes, so a bar below zero draws from
+        // its tip to where it starts.
         let bar_rect = |centre: f64, from: f64, to: f64| {
             let (band_lo, band_hi) = (centre - band_width / 2.0, centre + band_width / 2.0);
             let (a, b) = (value_scale.map_f64(from), value_scale.map_f64(to));
             let (val_lo, val_hi) = (a.min(b), a.max(b));
             match self.axis {
-                BarAxis::Y => inset_rect(band_lo, val_lo, band_hi, val_hi, inset),
-                BarAxis::X => inset_rect(val_lo, band_lo, val_hi, band_hi, inset),
+                BarAxis::Y => inset_rect_sides(band_lo, val_lo, band_hi, val_hi, insets),
+                BarAxis::X => inset_rect_sides(val_lo, band_lo, val_hi, band_hi, insets),
             }
         };
 
@@ -620,7 +622,14 @@ impl MarkRenderer for BarRenderer {
             let whole = if counts.is_some() {
                 let whole = bar_rect(centre, span.from, span.to);
                 if let Some(rect) = whole {
-                    paint.draw(scene, i, &rect, filled.then(|| muted(ink)), line.map(muted));
+                    draw_rect_shape(
+                        &paint,
+                        scene,
+                        i,
+                        rect,
+                        radii,
+                        (filled.then(|| muted(ink)), line.map(muted)),
+                    );
                 }
                 whole
             } else {
@@ -669,7 +678,14 @@ impl MarkRenderer for BarRenderer {
                         }
                     };
                     if let Some(part) = part {
-                        paint.draw(scene, i, &part, filled.then_some(ink), line);
+                        draw_rect_shape(
+                            &paint,
+                            scene,
+                            i,
+                            part,
+                            radii,
+                            (filled.then_some(ink), line),
+                        );
                     }
                 }
                 edge
@@ -712,7 +728,7 @@ impl MarkRenderer for BarRenderer {
 
         for run in &runs {
             if let Some(rect) = bar_rect(run.centre, run.from, run.to) {
-                paint.draw_inked(scene, &rect, run.colour, run.line);
+                draw_rect_inked(&paint, scene, rect, radii, run.colour, run.line);
             }
         }
         for (text, x, y, colour) in &labels {

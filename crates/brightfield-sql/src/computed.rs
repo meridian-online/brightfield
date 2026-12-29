@@ -24,7 +24,7 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::transform::{
-    bin_high_column, channel_output, computed_column, draws_bin_span, names_a_column,
+    bin_high_column, channel_output, computed_column, draws_bin_span, grouped_by_option,
     splitting_channels, takes_aggregate, BinOptions, ChannelExpr, ComputedChannel, TransformCall,
     TransformKind, TransformName, FIELD_CHANNELS,
 };
@@ -431,21 +431,24 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
             continue;
         }
         match mark.options.get(key) {
-            Some(ValueOrParamRef::Value(SpecValue::Transform(channel))) => {
-                if channel.expr.aggregates() {
-                    aggregates.push(aggregate_expr(key, channel)?);
-                } else {
-                    let sql = sql_of(key, channel)?;
-                    let column = quoted_name(&computed_column(key));
-                    if !windowed {
-                        below.push(format!("{sql} AS {column}"));
-                    }
-                    keys.push(Key {
-                        sql,
-                        column,
-                        in_place: windowed,
-                    });
+            Some(ValueOrParamRef::Value(SpecValue::Transform(channel)))
+                if channel.expr.aggregates() =>
+            {
+                aggregates.push(aggregate_expr(key, channel)?);
+            }
+            Some(ValueOrParamRef::Value(SpecValue::Transform(channel)))
+                if grouped_by_option(mark, key, &ctx.facets) =>
+            {
+                let sql = sql_of(key, channel)?;
+                let column = quoted_name(&computed_column(key));
+                if !windowed {
+                    below.push(format!("{sql} AS {column}"));
                 }
+                keys.push(Key {
+                    sql,
+                    column,
+                    in_place: windowed,
+                });
             }
             Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) if key == "text" => {
                 aggregates.extend(label_aggregate(mark));
@@ -454,7 +457,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 aggregates.extend(opt_aggregate(&mark.options, key));
             }
             Some(ValueOrParamRef::Value(SpecValue::String(name)))
-                if FIELD_CHANNELS.contains(&key) && names_a_column(key, name) =>
+                if grouped_by_option(mark, key, &ctx.facets) =>
             {
                 keys.push(plain_key(quoted_name(name)));
             }
@@ -472,14 +475,13 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
     }
     // A dot's extra tooltip channels are read by name, so they are keys too. A
     // binned rect reads none, and one would split its bars.
-    let extra = mark
-        .options
-        .get("channels")
-        .filter(|_| !mark.kind.bins_positionally());
-    if let Some(ValueOrParamRef::Value(SpecValue::Object(extra))) = extra {
-        for value in extra.values() {
-            if let SpecValue::String(name) = value {
-                keys.push(plain_key(quoted_name(name)));
+    if grouped_by_option(mark, "channels", &ctx.facets) {
+        if let Some(ValueOrParamRef::Value(SpecValue::Object(extra))) = mark.options.get("channels")
+        {
+            for value in extra.values() {
+                if let SpecValue::String(name) = value {
+                    keys.push(plain_key(quoted_name(name)));
+                }
             }
         }
     }

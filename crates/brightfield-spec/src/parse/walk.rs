@@ -556,7 +556,6 @@ impl Walker {
         for item in seq {
             plot_items.push(self.walk_component(item)?);
         }
-        self.keep_quiet_of_picked_channels(&plot_items, said_before);
         // Plot-level inset attributes (axis-inset round). Distinct
         // from the mark-level `inset*` names in the attribute allowlist — these
         // resolve into positional-scale range insets.
@@ -748,6 +747,7 @@ impl Walker {
             items: plot_items,
             attributes,
         };
+        self.keep_quiet_of_picked_channels(&node, said_before);
         // Named once the walk is done, when the plot's place among the file's
         // plots is known and it can be called by its label. The origin written
         // here is a placeholder `resolve_unread_axis_origins` replaces.
@@ -779,8 +779,9 @@ impl Walker {
     /// channel is not read where a click, a hover or a region of the same plot
     /// reads it: `z: shop` on a dot is the column a region with `channels: [z]`
     /// filters by.
-    fn keep_quiet_of_picked_channels(&mut self, items: &[Component], said_before: usize) {
-        let picked: Vec<String> = items
+    fn keep_quiet_of_picked_channels(&mut self, plot: &PlotNode, said_before: usize) {
+        let picked: Vec<String> = plot
+            .items
             .iter()
             .filter_map(|item| match item {
                 Component::Interactor(i)
@@ -799,9 +800,14 @@ impl Walker {
                 return true;
             };
             let read = picked.contains(key)
-                && items.iter().any(|item| {
+                && plot.items.iter().any(|item| {
                     matches!(item, Component::Mark(m) if m.kind.wire_name() == mark.as_str()
-                        && crate::analysis::picked_field(m, key).is_some())
+                        && crate::analysis::picked_field(
+                            m,
+                            key,
+                            &crate::layout::resolve_mark_facets(m, plot),
+                        )
+                        .is_some())
                 });
             !read
         }));
@@ -1651,7 +1657,7 @@ impl Walker {
         }
         // A heatmap, a contour and a density draw the count of rows, so that is
         // the one they have.
-        let reads_one = kind == MarkKind::Cell
+        let reads_one = matches!(kind, MarkKind::Cell | MarkKind::CellX | MarkKind::CellY)
             || (!takes_aggregate(kind, "y") && (takes_aggregate(kind, "fill") || key == "count"));
         if !reads_one && TransformName::from_wire(key).is_some() {
             return None;

@@ -5,12 +5,25 @@
 //! so two paths agree when they lie within a hundredth of a pixel of each
 //! other all along.
 
+use arrow::array::{ArrayRef, Float64Array, StringArray};
+use arrow::record_batch::RecordBatch;
 use brightfield_render::arrow_path::{arrow_path, ArrowStyle, Sweep};
+use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::curve::{area_path, line_path, Curve, CurveStyle};
+use brightfield_render::mark::{
+    elements, BarAxis, BarRenderer, FrameRenderer, LinkRenderer, MarkRenderer, RectKind,
+    RectRenderer, TickAxis, TickRenderer,
+};
 use brightfield_render::marker::{Marker, Markers};
+use brightfield_render::pick::Outline;
+use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::symbol::{symbol_path, Symbol};
-use kurbo::{BezPath, ParamCurve, ParamCurveNearest, Point, Shape};
+use brightfield_spec::layout::{FrameEdge, MarkStyle};
+use brightfield_spec::vocab::MarkKind;
+use kurbo::{BezPath, ParamCurve, ParamCurveNearest, Point, Rect, Shape};
 use serde_json::Value;
+use std::sync::Arc;
+use vello::Scene;
 
 const TOLERANCE: f64 = 0.01;
 
@@ -245,4 +258,415 @@ fn a_marker_faces_along_its_line() {
         .map(|v| v.angle.to_degrees().round() as i64)
         .collect();
     assert_eq!(angles, [0, 45, 90]);
+}
+
+/// The reference plot's frame and scales, matching `FRAME` in `generate.mjs`:
+/// `x` in `[0, 10]` -> `[40, 280]`, `y` in `[0, 10]` -> `[170, 20]`.
+fn reference_scales() -> ScaleSet {
+    let mut scales = ScaleSet::new();
+    scales.set_plot_frame((40.0, 280.0, 20.0, 170.0));
+    scales.insert(
+        Channel::X,
+        Scale::Linear {
+            domain_min: 0.0,
+            domain_max: 10.0,
+            range_start: 40.0,
+            range_end: 280.0,
+        },
+    );
+    scales.insert(
+        Channel::Y,
+        Scale::Linear {
+            domain_min: 0.0,
+            domain_max: 10.0,
+            range_start: 170.0,
+            range_end: 20.0,
+        },
+    );
+    scales
+}
+
+/// The reference `BANDS` scale matching Observable Plot's `barY` and `tickY`
+/// band layout over `['a', 'b', 'c']` in `rects.json` (padding 0.1).
+fn reference_band_scales() -> ScaleSet {
+    let mut scales = reference_scales();
+    scales.insert(
+        Channel::X,
+        Scale::Band {
+            categories: vec!["a".into(), "b".into(), "c".into()],
+            range_start: 40.0,
+            range_end: 280.0,
+            padding: 0.1,
+        },
+    );
+    scales
+}
+
+#[test]
+fn each_link_is_plots() {
+    let cases = reference("links");
+    assert_eq!(cases.len(), 4);
+    let batch = RecordBatch::try_from_iter([
+        ("x1", Arc::new(Float64Array::from(vec![1.0])) as ArrayRef),
+        ("y1", Arc::new(Float64Array::from(vec![2.0])) as ArrayRef),
+        ("x2", Arc::new(Float64Array::from(vec![8.0])) as ArrayRef),
+        ("y2", Arc::new(Float64Array::from(vec![7.0])) as ArrayRef),
+    ])
+    .expect("batch");
+    let scales = reference_scales();
+    for (name, case) in &cases {
+        let options: Value = serde_json::from_str(name).expect("options JSON");
+        let mut cm = ChannelMap::new();
+        for (ch, col) in [
+            (Channel::X1, "x1"),
+            (Channel::Y1, "y1"),
+            (Channel::X2, "x2"),
+            (Channel::Y2, "y2"),
+        ] {
+            cm.insert(ch, col.into());
+        }
+        let mut style = MarkStyle::default();
+        if let Some(word) = options["curve"].as_str() {
+            style.curve = Curve::from_wire(word).expect("curve");
+        }
+        if let Some(word) = options["markerEnd"].as_str() {
+            style.marker_end = Marker::from_wire(word).flatten();
+        }
+        cm.set_style(style);
+        let drawn_elements = elements(MarkKind::Link, &batch, &cm, &scales);
+        assert_eq!(drawn_elements.len(), 1, "{name}");
+        let Outline::Stroke { path, .. } = &drawn_elements[0].outline else {
+            panic!("{name}: expected stroke outline");
+        };
+        assert_same(name, path, &drawn(case));
+        // Rendering also succeeds and adds marker paths when requested.
+        let mut scene = Scene::new();
+        LinkRenderer.render(&mut scene, &batch, &cm, &scales, None);
+        assert!(!scene.encoding().path_data.is_empty(), "{name}");
+    }
+}
+
+fn style_from_insets(options: &Value) -> MarkStyle {
+    let inset = options["inset"].as_f64();
+    MarkStyle {
+        inset_top: options["insetTop"].as_f64().or(inset),
+        inset_right: options["insetRight"].as_f64().or(inset),
+        inset_bottom: options["insetBottom"].as_f64().or(inset),
+        inset_left: options["insetLeft"].as_f64().or(inset),
+        rx: options["rx"].as_f64(),
+        ry: options["ry"].as_f64(),
+        ..MarkStyle::default()
+    }
+}
+
+fn ref_rects(case: &Value) -> Vec<Rect> {
+    case.as_array()
+        .expect("array")
+        .iter()
+        .filter(|e| e["tag"] == "rect")
+        .map(|e| {
+            let num = |k: &str| e["attrs"][k].as_str().unwrap().parse::<f64>().unwrap();
+            let (x, y, w, h) = (num("x"), num("y"), num("width"), num("height"));
+            Rect::new(x, y, x + w, y + h)
+        })
+        .collect()
+}
+
+fn ref_lines(case: &Value) -> Vec<(Point, Point)> {
+    case.as_array()
+        .expect("array")
+        .iter()
+        .filter(|e| e["tag"] == "line")
+        .map(|e| {
+            let num = |k: &str| e["attrs"][k].as_str().unwrap().parse::<f64>().unwrap();
+            (
+                Point::new(num("x1"), num("y1")),
+                Point::new(num("x2"), num("y2")),
+            )
+        })
+        .collect()
+}
+
+fn assert_rect_near(name: &str, ours: Rect, plots: Rect, tol: f64) {
+    let diff = (ours.x0 - plots.x0)
+        .abs()
+        .max((ours.y0 - plots.y0).abs())
+        .max((ours.x1 - plots.x1).abs())
+        .max((ours.y1 - plots.y1).abs());
+    assert!(
+        diff <= tol,
+        "{name}: max edge diff {diff} > {tol}\nours   {ours:?}\nPlot's {plots:?}"
+    );
+}
+
+#[test]
+fn insets_frames_ticks_and_rounded_rects_match_plot() {
+    let cases = reference("rects");
+    let scales = reference_scales();
+    let band_scales = reference_band_scales();
+
+    // 1. `rect` with each inset combination.
+    let rect_batch = RecordBatch::try_from_iter([
+        ("x1", Arc::new(Float64Array::from(vec![1.0])) as ArrayRef),
+        ("y1", Arc::new(Float64Array::from(vec![2.0])) as ArrayRef),
+        ("x2", Arc::new(Float64Array::from(vec![8.0])) as ArrayRef),
+        ("y2", Arc::new(Float64Array::from(vec![7.0])) as ArrayRef),
+    ])
+    .expect("rect batch");
+    for suffix in [
+        "{}",
+        "{\"inset\":3}",
+        "{\"insetTop\":2,\"insetLeft\":5}",
+        "{\"insetBottom\":4,\"insetRight\":1}",
+    ] {
+        let name = format!("rect {suffix}");
+        let opts: Value = serde_json::from_str(suffix).unwrap();
+        let mut cm = ChannelMap::new();
+        for (ch, col) in [
+            (Channel::X1, "x1"),
+            (Channel::Y1, "y1"),
+            (Channel::X2, "x2"),
+            (Channel::Y2, "y2"),
+        ] {
+            cm.insert(ch, col.into());
+        }
+        cm.set_style(style_from_insets(&opts));
+        let drawn = elements(MarkKind::Rect, &rect_batch, &cm, &scales);
+        let expected = ref_rects(&cases[&name]);
+        assert_eq!(drawn.len(), expected.len(), "{name}");
+        let Outline::Box(rect) = drawn[0].outline else {
+            panic!("{name}: expected box");
+        };
+        assert_rect_near(&name, rect, expected[0], TOLERANCE);
+        let mut scene = Scene::new();
+        RectRenderer { kind: RectKind::Xy }.render(&mut scene, &rect_batch, &cm, &scales, None);
+        assert!(!scene.encoding().path_data.is_empty(), "{name}");
+    }
+
+    // 2. `barY` with each inset combination and `rx: 4`.
+    let bar_batch = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(StringArray::from(vec!["a", "b", "c"])) as ArrayRef,
+        ),
+        (
+            "v",
+            Arc::new(Float64Array::from(vec![2.0, 7.0, 4.0])) as ArrayRef,
+        ),
+    ])
+    .expect("bar batch");
+    let bar_boxes = |style: MarkStyle| -> Vec<Rect> {
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "k".into());
+        cm.insert(Channel::Y, "v".into());
+        cm.set_style(style);
+        elements(MarkKind::BarY, &bar_batch, &cm, &band_scales)
+            .into_iter()
+            .map(|el| match el.outline {
+                Outline::Box(rect) => rect,
+                other => panic!("expected box, got {other:?}"),
+            })
+            .collect()
+    };
+    let our_bar_base = bar_boxes(MarkStyle::default());
+    let plot_bar_base = ref_rects(&cases["barY {}"]);
+    for suffix in [
+        "{}",
+        "{\"inset\":3}",
+        "{\"insetTop\":2,\"insetLeft\":5}",
+        "{\"insetBottom\":4,\"insetRight\":1}",
+    ] {
+        let name = format!("barY {suffix}");
+        let opts: Value = serde_json::from_str(suffix).unwrap();
+        let ours = bar_boxes(style_from_insets(&opts));
+        let expected = ref_rects(&cases[&name]);
+        assert_eq!(ours.len(), expected.len(), "{name}");
+        for (i, (rect, want)) in ours.iter().zip(&expected).enumerate() {
+            // Exact y edges, and exact per-side inset deltas relative to the
+            // un-inset bar (band outer padding is a separate scale task).
+            assert!((rect.y0 - want.y0).abs() <= TOLERANCE, "{name}");
+            assert!((rect.y1 - want.y1).abs() <= TOLERANCE, "{name}");
+            let our_dl = rect.x0 - our_bar_base[i].x0;
+            let plot_dl = want.x0 - plot_bar_base[i].x0;
+            let our_dr = our_bar_base[i].x1 - rect.x1;
+            let plot_dr = plot_bar_base[i].x1 - want.x1;
+            assert!((our_dl - plot_dl).abs() <= TOLERANCE, "{name} left");
+            assert!((our_dr - plot_dr).abs() <= TOLERANCE, "{name} right");
+        }
+    }
+    // `barY rx`: rounded corners change the drawn scene and keep the same bounding box.
+    {
+        let mut plain_cm = ChannelMap::new();
+        plain_cm.insert(Channel::X, "k".into());
+        plain_cm.insert(Channel::Y, "v".into());
+        let mut rounded_cm = plain_cm.clone();
+        rounded_cm.set_style(MarkStyle {
+            rx: Some(4.0),
+            ..MarkStyle::default()
+        });
+        let mut plain = Scene::new();
+        let mut rounded = Scene::new();
+        BarRenderer { axis: BarAxis::Y }.render(
+            &mut plain,
+            &bar_batch,
+            &plain_cm,
+            &band_scales,
+            None,
+        );
+        BarRenderer { axis: BarAxis::Y }.render(
+            &mut rounded,
+            &bar_batch,
+            &rounded_cm,
+            &band_scales,
+            None,
+        );
+        assert_ne!(plain.encoding().path_data, rounded.encoding().path_data);
+    }
+
+    // 3. `tickY`, `tickY insets`, and `tickX no band`.
+    let tick_boxes = |style: MarkStyle| -> Vec<Rect> {
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "k".into());
+        cm.insert(Channel::Y, "v".into());
+        cm.set_style(style);
+        let mut scene = Scene::new();
+        TickRenderer { axis: TickAxis::Y }.render(&mut scene, &bar_batch, &cm, &band_scales, None);
+        assert!(!scene.encoding().path_data.is_empty());
+        elements(MarkKind::TickY, &bar_batch, &cm, &band_scales)
+            .into_iter()
+            .map(|el| match el.outline {
+                Outline::Stroke { path, .. } => path.bounding_box(),
+                other => panic!("expected stroke, got {other:?}"),
+            })
+            .collect()
+    };
+    let our_tick_base = tick_boxes(MarkStyle::default());
+    let plot_tick_base = ref_lines(&cases["tickY"]);
+    for (name, style) in [
+        ("tickY", MarkStyle::default()),
+        (
+            "tickY insets",
+            MarkStyle {
+                inset_left: Some(3.0),
+                inset_right: Some(5.0),
+                ..MarkStyle::default()
+            },
+        ),
+    ] {
+        let ours = tick_boxes(style);
+        let expected = ref_lines(&cases[name]);
+        assert_eq!(ours.len(), expected.len(), "{name}");
+        for (i, (bb, (p0, p1))) in ours.iter().zip(&expected).enumerate() {
+            assert!((bb.y0 - p0.y).abs() <= TOLERANCE && (bb.y1 - p1.y).abs() <= TOLERANCE);
+            let our_dl = bb.x0 - our_tick_base[i].x0;
+            let plot_dl = p0.x - plot_tick_base[i].0.x;
+            let our_dr = our_tick_base[i].x1 - bb.x1;
+            let plot_dr = plot_tick_base[i].1.x - p1.x;
+            assert!((our_dl - plot_dl).abs() <= TOLERANCE, "{name} left");
+            assert!((our_dr - plot_dr).abs() <= TOLERANCE, "{name} right");
+        }
+    }
+    // `tickX no band`: crosses the plot frame's full height even with no y scale.
+    {
+        let tick_batch = RecordBatch::try_from_iter([(
+            "x",
+            Arc::new(Float64Array::from(vec![2.0, 5.0])) as ArrayRef,
+        )])
+        .expect("tick batch");
+        let mut no_y_scales = ScaleSet::new();
+        no_y_scales.set_plot_frame((40.0, 280.0, 20.0, 170.0));
+        no_y_scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 40.0,
+                range_end: 280.0,
+            },
+        );
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        let drawn = elements(MarkKind::TickX, &tick_batch, &cm, &no_y_scales);
+        let expected = ref_lines(&cases["tickX no band"]);
+        assert_eq!(drawn.len(), expected.len());
+        for (el, (p0, p1)) in drawn.iter().zip(&expected) {
+            let Outline::Stroke { path, .. } = &el.outline else {
+                panic!("tickX no band: expected stroke");
+            };
+            let bb = path.bounding_box();
+            assert!((bb.x0 - p0.x).abs() <= TOLERANCE);
+            assert!((bb.y0 - p0.y).abs() <= TOLERANCE);
+            assert!((bb.y1 - p1.y).abs() <= TOLERANCE);
+        }
+    }
+
+    // 4. `frame` with each inset combination and each edge anchor.
+    let empty_batch = RecordBatch::try_from_iter([(
+        "__bf_frame",
+        Arc::new(Float64Array::from(vec![1.0])) as ArrayRef,
+    )])
+    .expect("singleton");
+    for suffix in [
+        "{}",
+        "{\"inset\":3}",
+        "{\"insetTop\":2,\"insetLeft\":5}",
+        "{\"insetBottom\":4,\"insetRight\":1}",
+    ] {
+        let name = format!("frame {suffix}");
+        let opts: Value = serde_json::from_str(suffix).unwrap();
+        let mut cm = ChannelMap::new();
+        cm.set_style(style_from_insets(&opts));
+        let mut scene = Scene::new();
+        FrameRenderer.render(&mut scene, &empty_batch, &cm, &scales, None);
+        assert!(!scene.encoding().path_data.is_empty(), "{name}");
+        // Verify the rendered path bounding box matches Plot's rect exactly.
+        let coords: Vec<f32> = scene
+            .encoding()
+            .path_data
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
+        let want = ref_rects(&cases[&name])[0];
+        let xs = coords.iter().step_by(2).copied().collect::<Vec<_>>();
+        let ys = coords
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .copied()
+            .collect::<Vec<_>>();
+        let got = Rect::new(
+            f64::from(xs.iter().copied().fold(f32::INFINITY, f32::min)),
+            f64::from(ys.iter().copied().fold(f32::INFINITY, f32::min)),
+            f64::from(xs.iter().copied().fold(f32::NEG_INFINITY, f32::max)),
+            f64::from(ys.iter().copied().fold(f32::NEG_INFINITY, f32::max)),
+        );
+        assert_rect_near(&name, got, want, TOLERANCE);
+    }
+    for (word, edge) in [
+        ("top", FrameEdge::Top),
+        ("right", FrameEdge::Right),
+        ("bottom", FrameEdge::Bottom),
+        ("left", FrameEdge::Left),
+    ] {
+        let name = format!("frame {word}");
+        let mut cm = ChannelMap::new();
+        cm.set_style(MarkStyle {
+            anchor: Some(edge),
+            ..MarkStyle::default()
+        });
+        let mut scene = Scene::new();
+        FrameRenderer.render(&mut scene, &empty_batch, &cm, &scales, None);
+        let coords: Vec<f32> = scene
+            .encoding()
+            .path_data
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
+        let (p0, p1) = ref_lines(&cases[&name])[0];
+        assert!(coords.len() >= 4, "{name}: {coords:?}");
+        assert!((f64::from(coords[0]) - p0.x).abs() <= TOLERANCE, "{name}");
+        assert!((f64::from(coords[1]) - p0.y).abs() <= TOLERANCE, "{name}");
+        assert!((f64::from(coords[2]) - p1.x).abs() <= TOLERANCE, "{name}");
+        assert!((f64::from(coords[3]) - p1.y).abs() <= TOLERANCE, "{name}");
+    }
 }

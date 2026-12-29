@@ -309,8 +309,8 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     let graticule = plot_graticule(&scales, &[data]);
 
     // Marks, clipped to the plot area (or the full chart rect for frame-anchored
-    // annotations that intentionally offset into the plot's margins).
-    let mark_clip = if data.channel_map.frame_anchor().is_some() {
+    // annotations and `frame` marks whose border sits on the plot edge).
+    let mark_clip = if data.channel_map.frame_anchor().is_some() || !data.renderer.clips_to_plot() {
         Rect::new(0.0, 0.0, data.layout.width, data.layout.height)
     } else {
         plot_area_rect(&data.layout)
@@ -1261,9 +1261,15 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::BarY
                 | MarkKind::BarX
                 | MarkKind::Cell
+                | MarkKind::CellX
+                | MarkKind::CellY
                 | MarkKind::Line
                 | MarkKind::LineX
                 | MarkKind::LineY
+                | MarkKind::Link
+                | MarkKind::Arrow
+                | MarkKind::TickX
+                | MarkKind::TickY
                 | MarkKind::Rect
                 | MarkKind::RectX
                 | MarkKind::RectY
@@ -2227,7 +2233,10 @@ fn draw_multi_mark_scene(
         if entry.channel_map.mark_projection().is_undrawable() {
             continue;
         }
-        set_clip(&mut scene, entry.channel_map.frame_anchor().is_some());
+        set_clip(
+            &mut scene,
+            entry.channel_map.frame_anchor().is_some() || !entry.renderer.clips_to_plot(),
+        );
         let before = scene.encoding().draw_tags.len();
         render_entry(&mut scene, entry, scales);
         if scene.encoding().draw_tags.len() == before {

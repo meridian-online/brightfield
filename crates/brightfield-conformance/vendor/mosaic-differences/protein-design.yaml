@@ -9,25 +9,10 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 1 (rectY), insetLeft
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 1 (rectY), insetRight
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 1 (rectY), z
   mosaic: '159 values, 3 different: v2 x54, v1 x53, v3 x52 (#7843f596)'
   brightfield: not read
   cause: grouping-column
-- layer: 3
-  at: plot 2, mark 1 (frame)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
-  cause: common-marks
 - layer: 3
   at: plot 2, mark 2 (raster), x cells
   mosaic: 0.0491071 wide
@@ -66,16 +51,6 @@
 - layer: 3
   at: plot 3, mark 1 (rectX), reverse
   mosaic: 'true'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 3, mark 1 (rectX), insetTop
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 3, mark 1 (rectX), insetBottom
-  mosaic: '0.5'
   brightfield: not read
   cause: mark-options
 - layer: 3

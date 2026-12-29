@@ -285,6 +285,14 @@ pub enum NamedRung {
     ControlMd,
     /// `control::HEIGHT_LG`.
     ControlLg,
+    /// `control::CHROME_SM`.
+    ChromeSm,
+    /// `control::CHROME_MD`.
+    ChromeMd,
+    /// `control::CHROME_LG`.
+    ChromeLg,
+    /// `spacing::BAND_HEIGHT`.
+    BandHeight,
 }
 
 impl NamedRung {
@@ -301,6 +309,10 @@ impl NamedRung {
             NamedRung::ControlSm => control::HEIGHT_SM,
             NamedRung::ControlMd => control::HEIGHT_MD,
             NamedRung::ControlLg => control::HEIGHT_LG,
+            NamedRung::ChromeSm => control::CHROME_SM,
+            NamedRung::ChromeMd => control::CHROME_MD,
+            NamedRung::ChromeLg => control::CHROME_LG,
+            NamedRung::BandHeight => spacing::BAND_HEIGHT,
         }
     }
 
@@ -316,6 +328,10 @@ impl NamedRung {
             NamedRung::ControlSm => "control::HEIGHT_SM",
             NamedRung::ControlMd => "control::HEIGHT_MD",
             NamedRung::ControlLg => "control::HEIGHT_LG",
+            NamedRung::ChromeSm => "control::CHROME_SM",
+            NamedRung::ChromeMd => "control::CHROME_MD",
+            NamedRung::ChromeLg => "control::CHROME_LG",
+            NamedRung::BandHeight => "spacing::BAND_HEIGHT",
         }
     }
 }
@@ -768,12 +784,12 @@ impl Component for StatusRailDemo {
                 role: ProbeRole::Label,
                 label: STATUS_RAIL_IDLE_PROBE,
             },
-            // `chrome::status_rail_height()` is `ROW_GRID + 2·SPACE_2` — a
-            // composite of two ladder values, not a single named rung, so
-            // this list has no rung to measure it against.
+            // `chrome::status_rail_height()` is `spacing::BAND_HEIGHT` (`36 pt`),
+            // while this specimen's probe is an inline text label centred inside
+            // the band rather than the band's own frame rect.
             height: GateHeight::Intrinsic(
-                "the status band is ROW_GRID + 2·SPACE_2, a composite the \
-                 named-rung ladder has no single entry for",
+                "the status band is spacing::BAND_HEIGHT and its probe is a \
+                 text label centred inside the band",
             ),
             actuation: None,
             solo_size: (460.0, 96.0),
@@ -836,7 +852,7 @@ impl Component for PaneHeaderDemo {
                 label: "Specimen pane",
             },
             height: GateHeight::Rung {
-                rung: NamedRung::ControlMd,
+                rung: NamedRung::BandHeight,
                 node: Some(HEADER_BAND),
             },
             actuation: None,
@@ -1377,7 +1393,7 @@ impl Component for RibbonTabsDemo {
                 label: Stage::Shape.label(),
             },
             height: GateHeight::Rung {
-                rung: NamedRung::RowGrid,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -1430,7 +1446,7 @@ impl Component for RibbonRowDemo {
                 label: "Open",
             },
             height: GateHeight::Rung {
-                rung: NamedRung::ControlMd,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -1632,7 +1648,7 @@ impl Component for RunStatusDemo {
                 label: RAN_PROBE,
             },
             height: GateHeight::Rung {
-                rung: NamedRung::RowGrid,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -1889,7 +1905,7 @@ impl Component for VerticalTabDemo {
                 label: VERTICAL_TAB_PROBE,
             },
             height: GateHeight::Rung {
-                rung: NamedRung::RowGrid,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -1945,7 +1961,7 @@ impl Component for ActivitySwitcherDemo {
                 label: "Chart",
             },
             height: GateHeight::Rung {
-                rung: NamedRung::ControlMd,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -2009,7 +2025,7 @@ impl Component for SectionDemo {
                 label: "Distribution",
             },
             height: GateHeight::Rung {
-                rung: NamedRung::ControlMd,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -2166,7 +2182,7 @@ impl Component for MenuItemDemo {
                 label: "Sort ascending",
             },
             height: GateHeight::Rung {
-                rung: NamedRung::RowGrid,
+                rung: NamedRung::ChromeMd,
                 node: None,
             },
             actuation: Some(Actuation {
@@ -2318,6 +2334,10 @@ mod tests {
         assert_eq!(NamedRung::ControlSm.value(), control::HEIGHT_SM);
         assert_eq!(NamedRung::ControlMd.value(), control::HEIGHT_MD);
         assert_eq!(NamedRung::ControlLg.value(), control::HEIGHT_LG);
+        assert_eq!(NamedRung::ChromeSm.value(), control::CHROME_SM);
+        assert_eq!(NamedRung::ChromeMd.value(), control::CHROME_MD);
+        assert_eq!(NamedRung::ChromeLg.value(), control::CHROME_LG);
+        assert_eq!(NamedRung::BandHeight.value(), spacing::BAND_HEIGHT);
     }
 
     /// Every control rung is bound to a spacing row rung by the token

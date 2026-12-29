@@ -184,9 +184,6 @@ impl MeridianApp {
             menu.step(true, count);
         }
         let cursor = menu.cursor;
-        // The cursor row's sentence shows once the keys have walked to it, so
-        // a menu that opens on a greyed row is not covered by its reason.
-        let walked = menu.walked;
         let anchor = self.share_rect.or(self.run_rect).unwrap_or_else(|| {
             let screen = ctx.content_rect();
             egui::Rect::from_min_size(
@@ -196,7 +193,6 @@ impl MeridianApp {
         });
         let sem = semantic(self.mode.is_dark());
         let mut drawn = Vec::with_capacity(count);
-        let mut reason: Option<(egui::Rect, String, Option<String>)> = None;
         let shown = meridian_egui::Popover::show_menu(
             ctx,
             "bf-share-menu",
@@ -232,15 +228,24 @@ impl MeridianApp {
                         if response.clicked || (enter && cursor == at && available) {
                             picked = Some(view.longname);
                         }
-                        if let Some(sentence) = view.unavailable.as_ref() {
-                            let pointed = response.pointed_unavailable;
-                            if pointed.is_some() || (walked && cursor == at && reason.is_none()) {
-                                reason = Some((
-                                    pointed.unwrap_or(response.response.rect),
-                                    sentence.clone(),
-                                    view.keycap.clone(),
-                                ));
-                            }
+                        if let Some(sentence) = view.unavailable.as_deref() {
+                            let full = ui.available_width();
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(spacing::SPACE_4);
+                                ui.scope(|ui| {
+                                    ui.set_width((full - spacing::SPACE_4 * 2.0).max(0.0));
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(sentence)
+                                                .font(crate::protocol::caption_font())
+                                                .color(chrome::colour(sem.text.muted)),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            });
+                            ui.add_space(spacing::SPACE_1);
                         }
                         at += 1;
                     }
@@ -248,15 +253,6 @@ impl MeridianApp {
                 picked
             },
         );
-        if let Some((anchor, sentence, key)) = reason {
-            let _ = meridian_egui::Popover::show_reason(
-                ctx,
-                "bf-share-menu-reason",
-                anchor,
-                &sentence,
-                key.as_deref(),
-            );
-        }
         self.share_menu_drawn = drawn;
         shown
     }
@@ -380,6 +376,13 @@ impl MeridianApp {
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
+        if written.is_ok() {
+            self.telemetry
+                .record(crate::telemetry::events::UsageEvent::ShareUsed {
+                    action: crate::telemetry::events::ShareAction::ProtocolArchive,
+                    format: crate::telemetry::events::ShareFormat::Zip,
+                });
+        }
         self.toasts.push(match written {
             Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
             Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),

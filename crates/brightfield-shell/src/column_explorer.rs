@@ -105,12 +105,12 @@ const SORT_GAP: f32 = spacing::SPACE_4;
 
 /// The height the filter bar adds to the header strip while a filter holds:
 /// its row and the inset under it.
-const FILTER_BAR_HEIGHT: f32 = control::HEIGHT_SM + spacing::SPACE_2;
+const FILTER_BAR_HEIGHT: f32 = control::CHROME_SM + spacing::SPACE_2;
 
 /// The header strip's height: the filter row and the sort row with their
 /// insets.
 const HEADER_HEIGHT: f32 = spacing::SPACE_2
-    + control::HEIGHT_SM
+    + control::CHROME_SM
     + spacing::SPACE_2
     + control::HEIGHT_XS
     + spacing::SPACE_2;
@@ -667,7 +667,7 @@ pub fn draw_column_explorer(
     if input.filter.active() {
         let bar = egui::Rect::from_min_size(
             egui::pos2(header.left() + INSET_X, header.bottom() - FILTER_BAR_HEIGHT),
-            egui::vec2(header.width() - 2.0 * INSET_X, control::HEIGHT_SM),
+            egui::vec2(header.width() - 2.0 * INSET_X, control::CHROME_SM),
         );
         draw_filter_bar(ui, bar, input, &palette, &mut drawn);
     }
@@ -701,7 +701,7 @@ fn draw_header(
     let inner = strip.shrink2(egui::vec2(INSET_X, 0.0));
     let filter_row = egui::Rect::from_min_size(
         egui::pos2(inner.left(), strip.top() + spacing::SPACE_2),
-        egui::vec2(inner.width(), control::HEIGHT_SM),
+        egui::vec2(inner.width(), control::CHROME_SM),
     );
     let sort_row = egui::Rect::from_min_size(
         egui::pos2(inner.left(), filter_row.bottom() + spacing::SPACE_2),

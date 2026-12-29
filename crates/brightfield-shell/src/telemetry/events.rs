@@ -22,6 +22,7 @@ pub const ALL_EVENT_NAMES: &[&str] = &[
     "operation_form_abandoned",
     "lake_dataset_opened",
     "chart_exported",
+    "share_used",
 ];
 
 /// Every common property key that may appear on a wire event.
@@ -57,6 +58,7 @@ pub const EVENT_PROPERTY_KEYS: &[&str] = &[
     "context",
     "operation_id",
     "dataset",
+    "action",
 ];
 
 /// Closed set of file formats reported on `file_opened` and `file_open_failed`.
@@ -383,6 +385,54 @@ pub fn open_lake_dataset_slug(url: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// Closed set of Share and export actions reported on `share_used`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShareAction {
+    ProtocolArchive,
+    TableExport,
+    PdfReport,
+}
+
+impl ShareAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProtocolArchive => "protocol_archive",
+            Self::TableExport => "table_export",
+            Self::PdfReport => "pdf_report",
+        }
+    }
+}
+
+/// Closed set of output formats reported on `share_used`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShareFormat {
+    Zip,
+    Xlsx,
+    Csv,
+    Parquet,
+    Pdf,
+}
+
+impl ShareFormat {
+    pub const fn from_data_format(format: crate::export::DataFormat) -> Self {
+        match format {
+            crate::export::DataFormat::Csv => Self::Csv,
+            crate::export::DataFormat::Parquet => Self::Parquet,
+            crate::export::DataFormat::Xlsx => Self::Xlsx,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::Xlsx => "xlsx",
+            Self::Csv => "csv",
+            Self::Parquet => "parquet",
+            Self::Pdf => "pdf",
+        }
+    }
+}
+
 /// Every usage event Brightfield can record once the explorer opts in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsageEvent {
@@ -428,6 +478,10 @@ pub enum UsageEvent {
         dataset: String,
     },
     ChartExported,
+    ShareUsed {
+        action: ShareAction,
+        format: ShareFormat,
+    },
 }
 
 impl UsageEvent {
@@ -445,6 +499,7 @@ impl UsageEvent {
             Self::OperationFormAbandoned { .. } => "operation_form_abandoned",
             Self::LakeDatasetOpened { .. } => "lake_dataset_opened",
             Self::ChartExported => "chart_exported",
+            Self::ShareUsed { .. } => "share_used",
         }
     }
 
@@ -522,6 +577,10 @@ impl UsageEvent {
             }
             Self::LakeDatasetOpened { dataset } => {
                 props.insert("dataset".into(), Value::String(dataset.clone()));
+            }
+            Self::ShareUsed { action, format } => {
+                props.insert("action".into(), Value::String(action.as_str().into()));
+                props.insert("format".into(), Value::String(format.as_str().into()));
             }
         }
         props
@@ -636,6 +695,10 @@ mod tests {
                 dataset: "library/edgar_lei".into(),
             },
             UsageEvent::ChartExported,
+            UsageEvent::ShareUsed {
+                action: ShareAction::ProtocolArchive,
+                format: ShareFormat::Zip,
+            },
         ];
         assert_eq!(samples.len(), ALL_EVENT_NAMES.len());
         for (sample, expected_name) in samples.iter().zip(ALL_EVENT_NAMES.iter()) {
@@ -648,6 +711,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn share_used_maps_closed_actions_and_formats() {
+        assert_eq!(ShareAction::ProtocolArchive.as_str(), "protocol_archive");
+        assert_eq!(ShareAction::TableExport.as_str(), "table_export");
+        assert_eq!(ShareAction::PdfReport.as_str(), "pdf_report");
+
+        assert_eq!(ShareFormat::Zip.as_str(), "zip");
+        assert_eq!(ShareFormat::Xlsx.as_str(), "xlsx");
+        assert_eq!(ShareFormat::Csv.as_str(), "csv");
+        assert_eq!(ShareFormat::Parquet.as_str(), "parquet");
+        assert_eq!(ShareFormat::Pdf.as_str(), "pdf");
+
+        assert_eq!(
+            ShareFormat::from_data_format(crate::export::DataFormat::Csv),
+            ShareFormat::Csv
+        );
+        assert_eq!(
+            ShareFormat::from_data_format(crate::export::DataFormat::Xlsx),
+            ShareFormat::Xlsx
+        );
+        assert_eq!(
+            ShareFormat::from_data_format(crate::export::DataFormat::Parquet),
+            ShareFormat::Parquet
+        );
+
+        let ev = UsageEvent::ShareUsed {
+            action: ShareAction::PdfReport,
+            format: ShareFormat::Pdf,
+        };
+        assert_eq!(ev.name(), "share_used");
+        let props = ev.properties();
+        assert_eq!(props.len(), 2);
+        assert_eq!(props["action"], Value::String("pdf_report".into()));
+        assert_eq!(props["format"], Value::String("pdf".into()));
     }
 
     /// The sentences the window says of a folder or file Brightfield has no access to are classed

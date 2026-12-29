@@ -263,7 +263,7 @@ fn title_name_ui(
     );
     let size = egui::vec2(
         galley.size().x + 2.0 * spacing::SPACE_3,
-        meridian_design::control::HEIGHT_MD,
+        meridian_design::control::CHROME_MD,
     );
     let sense = if renames.is_some() {
         egui::Sense::click()
@@ -428,7 +428,7 @@ fn title_tabs_ui(
             .map(TabPick::Stage),
         RibbonPick::Context => tabs.contextual.is_some().then_some(TabPick::Contextual),
     };
-    let height = meridian_design::spacing::ROW_GRID;
+    let height = meridian_design::control::CHROME_MD;
     let rect = egui::Rect::from_min_size(
         egui::pos2(left, band.bottom() - height),
         egui::vec2(width, height),

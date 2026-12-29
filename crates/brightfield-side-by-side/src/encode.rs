@@ -290,18 +290,40 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
     }
 }
 
-/// The paint and line options `mark` sets to one value, where its renderer
-/// reads them. `brightfield-render`'s option probe holds each to changing what
-/// is drawn, so what is reported here is the value the mark was given.
+/// Shape, inset and arrow options resolved through `MarkStyle`.
+const SHAPE_OPTION_KEYS: &[&str] = &[
+    "insetTop",
+    "insetRight",
+    "insetBottom",
+    "insetLeft",
+    "insetStart",
+    "insetEnd",
+    "bend",
+    "sweep",
+    "headAngle",
+    "headLength",
+];
+
+/// The paint, line and shape options `mark` sets to one value, where its
+/// renderer reads them. `brightfield-render`'s option probe holds each to
+/// changing what is drawn, so what is reported here is the value the mark was
+/// given.
 fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded) {
-    for key in PAINT_OPTION_KEYS.iter().chain(LINE_OPTION_KEYS) {
-        let written = match mark.options.get(*key) {
-            Some(ValueOrParamRef::Value(value)) => value,
-            Some(ValueOrParamRef::Param(param)) => match params.get(&param.0) {
-                Some(ParamNode::Value(value)) => value,
-                _ => continue,
-            },
-            None => continue,
+    let resolve = |key: &str| match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        Some(ValueOrParamRef::Param(param)) => match params.get(&param.0) {
+            Some(ParamNode::Value(value)) => Some(value),
+            _ => None,
+        },
+        None => None,
+    };
+    for key in PAINT_OPTION_KEYS
+        .iter()
+        .chain(LINE_OPTION_KEYS)
+        .chain(SHAPE_OPTION_KEYS)
+    {
+        let Some(written) = resolve(key) else {
+            continue;
         };
         if !mark_option_is_consumed_by(mark.kind.wire_name(), key)
             || paint_option_reads(key, written) != Some(true)
@@ -323,6 +345,27 @@ fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded)
             _ => continue,
         };
         out.constants.insert((*key).to_string(), value);
+    }
+    for key in ["rx", "ry"] {
+        if !mark_option_is_consumed_by(mark.kind.wire_name(), key) {
+            continue;
+        }
+        match resolve(key) {
+            Some(SpecValue::Integer(n)) if *n >= 0 => {
+                out.constants.insert(key.to_string(), json!(n));
+            }
+            Some(SpecValue::Float(f)) if f.is_finite() && *f >= 0.0 => {
+                out.constants.insert(key.to_string(), json!(f));
+            }
+            _ => {}
+        }
+    }
+    if mark.kind == MarkKind::Frame {
+        if let Some(SpecValue::String(word)) = resolve("anchor") {
+            if brightfield_spec::layout::FrameEdge::from_wire(word).is_some() {
+                out.constants.insert("anchor".to_string(), json!(word));
+            }
+        }
     }
 }
 

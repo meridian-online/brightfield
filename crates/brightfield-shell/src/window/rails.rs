@@ -328,7 +328,7 @@ pub(super) fn draw_inspector_sections(
     // What one closed section below takes: its header and the gap the column
     // leaves before it. An open one also keeps its body's inset above and
     // below, however little room its body is left.
-    let header_step = meridian_design::control::HEIGHT_MD + column.spacing().item_spacing.y;
+    let header_step = meridian_design::control::CHROME_MD + column.spacing().item_spacing.y;
     let body_inset = spacing::SPACE_2 + spacing::SPACE_5;
     charts.inspector_sections.begin();
     for (index, (section, open)) in sections.iter().enumerate() {

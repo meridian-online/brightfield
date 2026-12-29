@@ -236,14 +236,61 @@ fn the_panel_grid_greys_the_picture_rows_until_a_tile_is_open() {
             .map(|a| a.is_available()),
         Some(false)
     );
-    // The menu opens with its cursor on the greyed first row and keeps quiet;
-    // once the keys walk off it and back, the row says what it needs.
-    win.key(egui::Key::ArrowDown);
-    win.key(egui::Key::ArrowUp);
-    win.settle();
+    // Unavailable picture rows state their reason inline immediately when the menu opens,
+    // without requiring hover or keyboard movement first.
     assert!(
         drew(&win, OPEN_A_TILE),
-        "the greyed picture row did not say how to reach a picture"
+        "the greyed picture row did not state inline how to reach a picture on open"
+    );
+}
+
+#[test]
+fn unavailable_export_rows_state_their_reason_inline_in_the_share_menu() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(dir.path().join("data")).expect("data dir");
+    std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+    std::fs::write(dir.path().join("data/sales.csv"), "region,amount\nN,10\n").expect("csv");
+    std::fs::write(
+        dir.path().join("models/sales.sql"),
+        "CREATE OR REPLACE TABLE sales AS SELECT * FROM read_csv('data/sales.csv');\n",
+    )
+    .expect("sql");
+    let manifest = dir.path().join("arcform.yaml");
+    std::fs::write(
+        &manifest,
+        "name: unrun_sales\nengine: duckdb\nsteps:\n  - name: sales\n    sql: models/sales.sql\n",
+    )
+    .expect("manifest");
+    brightfield_shell::trust::Store::current()
+        .trust(dir.path())
+        .expect("trust protocol");
+    let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .expect("protocol opens");
+    let mut win = scenes::Window::open(boot);
+    win.settle();
+    // Open the unrun table's Grid, then open the Share menu.
+    win.choose("quick-open");
+    win.key(egui::Key::Enter);
+    win.settle();
+    win.press("cmd-alt-g");
+    win.settle();
+    win.press("cmd-alt-s");
+    assert_eq!(win.app.open_overlay(), Some("share-menu"));
+    assert_eq!(
+        rows(&win)[..2],
+        ["save-rows-excel", "save-rows-csv"],
+        "table selection offers Excel and CSV export rows"
+    );
+    assert_eq!(
+        win.app
+            .availability_of("save-rows-excel")
+            .map(|a| a.is_available()),
+        Some(false)
+    );
+    assert!(
+        drew(&win, "Run the Protocol to save its rows."),
+        "unavailable export rows did not explain inline why they are disabled; drew: {:?}",
+        win.drawn.iter().map(|(_, s)| s).collect::<Vec<_>>()
     );
 }
 

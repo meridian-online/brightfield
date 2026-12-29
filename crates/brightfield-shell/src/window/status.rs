@@ -252,18 +252,63 @@ fn rows_count_words(n: u64) -> String {
     }
 }
 
+/// Compute the displayed selected row count for the status band.
+///
+/// With motion enabled, eases selected-count changes over `DURATION_COUNT_S`
+/// (`320 ms`) using `ease_out_cubic` and snaps to the exact `u64` count once
+/// settled (`t >= 1.0`) with zero further repaints. Under reduced motion,
+/// returns `rows.selected` immediately with no transition state or repaint
+/// request.
+fn animated_selected_rows(ctx: &egui::Context, epoch: u64, rows: crate::pipeline::RowCount) -> u64 {
+    if meridian_egui::motion_settings(ctx).reduced_motion {
+        return rows.selected;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let target = rows.selected as f32;
+    let id = egui::Id::new(("status_selected_row_count", epoch, rows.total));
+    let (value, animating) = meridian_egui::animate_eased(
+        ctx,
+        id,
+        target,
+        meridian_egui::motion::DURATION_COUNT_S,
+        false,
+    );
+    if animating {
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let rounded = (value.round().clamp(0.0, rows.total as f32) as u64).min(rows.total);
+        rounded
+    } else {
+        rows.selected
+    }
+}
+
 /// The count clause read off a composed chart alone: its row count when the
 /// composition carries one, else its sample or the marks of the plots it drew.
 /// A tile the composition skipped keeps its marks in its stub and is drawn
 /// nowhere, so it is not counted.
+#[cfg(test)]
 fn composed_count_words(composed: &Composed) -> Option<String> {
+    composed_count_words_with_selected(composed, None)
+}
+
+/// The count clause read off a composed chart alone, using `displayed_selected`
+/// when a rolling selected-count transition is active.
+fn composed_count_words_with_selected(
+    composed: &Composed,
+    displayed_selected: Option<u64>,
+) -> Option<String> {
     if let Some(rows) = composed.rows {
-        return Some(if rows.selected == rows.total {
+        let selected = displayed_selected.unwrap_or(rows.selected);
+        return Some(if selected == rows.total {
             rows_count_words(rows.total)
         } else {
             format!(
                 "{} of {} rows",
-                brightfield_model::profile_model::thousands(rows.selected),
+                brightfield_model::profile_model::thousands(selected),
                 brightfield_model::profile_model::thousands(rows.total),
             )
         });
@@ -289,14 +334,18 @@ pub const SELECTED_ROWS_STATUS_ID: &str = "chart-selected-rows";
 /// `1,204 of 16,640 rows selected`. The same two figures from
 /// [`crate::pipeline::Composed::rows`], so the band says the count beside the
 /// predicate. `None` when the composition carries no row count.
-fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
+fn selected_rows_status_entry(
+    composed: &Composed,
+    displayed_selected: Option<u64>,
+) -> Option<StatusEntry> {
     let rows = composed.rows?;
+    let selected = displayed_selected.unwrap_or(rows.selected);
     Some(StatusEntry {
         id: SELECTED_ROWS_STATUS_ID,
         side: StatusSide::Leading,
         text: format!(
             "{} of {} rows selected",
-            brightfield_model::profile_model::thousands(rows.selected),
+            brightfield_model::profile_model::thousands(selected),
             brightfield_model::profile_model::thousands(rows.total),
         ),
         tone: Tone::Neutral,
@@ -505,7 +554,15 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn status_count_words(&self) -> Option<String> {
-        self.status_count(self.graph_on_canvas())
+        self.status_count(self.graph_on_canvas(), None)
+    }
+
+    /// The count text last rendered in the status band (reflecting any active
+    /// rolling count transition).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn displayed_status_count_words(&self) -> Option<&str> {
+        self.last_status_count_displayed.as_deref()
     }
 
     /// The count the status band leads with, such as `"19,028 rows"` or
@@ -513,7 +570,11 @@ impl MeridianApp {
     ///
     /// Chosen from what the canvas holds so a grid view of one table does not
     /// inherit a stale row count from a chart composed over another table.
-    fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
+    fn status_count(
+        &self,
+        graph_on_canvas: bool,
+        displayed_selected: Option<u64>,
+    ) -> Option<String> {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
         }
@@ -541,7 +602,7 @@ impl MeridianApp {
                         .map(rows_count_words)
                 }),
             CanvasHolds::Dashboard { node, .. } | CanvasHolds::Draft { table: node } => {
-                composed_count_words(&self.charts.doc.composed)
+                composed_count_words_with_selected(&self.charts.doc.composed, displayed_selected)
                     .or_else(|| {
                         self.charts
                             .doc
@@ -556,12 +617,15 @@ impl MeridianApp {
                             .map(rows_count_words)
                     })
             }
-            CanvasHolds::Chart => composed_count_words(&self.charts.doc.composed).or_else(|| {
-                self.charts
-                    .doc
-                    .grid_drawn()
-                    .map(|table| rows_count_words(table.rows))
-            }),
+            CanvasHolds::Chart => {
+                composed_count_words_with_selected(&self.charts.doc.composed, displayed_selected)
+                    .or_else(|| {
+                        self.charts
+                            .doc
+                            .grid_drawn()
+                            .map(|table| rows_count_words(table.rows))
+                    })
+            }
             CanvasHolds::Graph => Some(self.protocol.doc.model.graph_counts()),
             CanvasHolds::Report { .. } => {
                 let n = self.report_page_count();
@@ -734,7 +798,17 @@ impl MeridianApp {
         }
         // The count leads the band. While the engine works it says so after the count, and at
         // rest it says the count alone: an engine at rest is not a thing to be told.
-        let count = self.status_count(graph_on_canvas);
+        let displayed_selected = (!graph_on_canvas)
+            .then(|| {
+                self.charts
+                    .doc
+                    .composed
+                    .rows
+                    .map(|rows| animated_selected_rows(ui.ctx(), self.status_count_epoch, rows))
+            })
+            .flatten();
+        let count = self.status_count(graph_on_canvas, displayed_selected);
+        self.last_status_count_displayed = count.clone();
         let working = |count: Option<String>| match count {
             Some(c) => format!("{c} \u{b7} working"),
             None => "working".to_string(),
@@ -752,7 +826,9 @@ impl MeridianApp {
                 // offer the action that promotes an active brush into `where`.
                 if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
                     let mut insert_at = at + 1;
-                    if let Some(selected) = selected_rows_status_entry(&self.charts.doc.composed) {
+                    if let Some(selected) =
+                        selected_rows_status_entry(&self.charts.doc.composed, displayed_selected)
+                    {
                         entries.insert(insert_at, selected);
                         insert_at += 1;
                     }
@@ -1060,5 +1136,43 @@ plot:
             !lead.contains("column x"),
             "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
         );
+    }
+
+    #[test]
+    fn animated_selected_rows_never_exceeds_total_above_f32_exact_integer_range() {
+        // 16_777_219u64 rounds upward to 16_777_220.0 in f32; clamping in u64
+        // space guarantees displayed selected rows never exceed total.
+        let total: u64 = 16_777_219;
+        let ctx = egui::Context::default();
+        meridian_egui::set_motion_settings(
+            &ctx,
+            meridian_egui::MotionSettings {
+                reduced_motion: false,
+            },
+        );
+        let step = |time: f64, selected: u64| -> u64 {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = 0;
+            let _ = ctx.run_ui(input, |ui| {
+                out = super::animated_selected_rows(
+                    ui.ctx(),
+                    1,
+                    crate::pipeline::RowCount { selected, total },
+                );
+            });
+            out
+        };
+        assert_eq!(step(0.0, 10_000_000), 10_000_000);
+        for t in [0.05, 0.10, 0.20, 0.30, 0.319, 0.40] {
+            let displayed = step(t, total);
+            assert!(
+                displayed <= total,
+                "at t={t}, displayed count {displayed} exceeded total {total}"
+            );
+        }
+        assert_eq!(step(0.50, total), total);
     }
 }

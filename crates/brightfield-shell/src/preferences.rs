@@ -316,7 +316,10 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                 }
                 // The variable is for tests and portable installs, and wins over the setting, so the
                 // sheet does not offer to change a setting that would not be used.
-                if overridden.is_none() && ui.button("Choose\u{2026}").clicked() {
+                if overridden.is_none()
+                    && meridian_egui::button(ui, meridian_egui::Button::new("Choose\u{2026}"))
+                        .clicked
+                {
                     action = Some(PreferencesAction::Choose);
                 }
             });
@@ -343,10 +346,10 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                     offer.to.display()
                 ));
                 ui.horizontal(|ui| {
-                    if ui.button("Move them").clicked() {
+                    if meridian_egui::button(ui, meridian_egui::Button::new("Move them")).clicked {
                         action = Some(PreferencesAction::Move);
                     }
-                    if ui.button("Leave them").clicked() {
+                    if meridian_egui::button(ui, meridian_egui::Button::new("Leave them")).clicked {
                         action = Some(PreferencesAction::Leave);
                     }
                 });
@@ -388,9 +391,11 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                 ui.label(
                     egui::RichText::new(assets_summary).color(chrome::colour(sem.text.secondary)),
                 );
-                if ui
-                    .button(crate::downloaded_assets::PREFERENCES_MANAGE_LABEL)
-                    .clicked()
+                if meridian_egui::button(
+                    ui,
+                    meridian_egui::Button::new(crate::downloaded_assets::PREFERENCES_MANAGE_LABEL),
+                )
+                .clicked
                 {
                     action = Some(PreferencesAction::OpenDownloadedAssets);
                 }
@@ -407,9 +412,11 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                     egui::RichText::new(credentials_summary)
                         .color(chrome::colour(sem.text.secondary)),
                 );
-                if ui
-                    .button(crate::credentials_sheet::PREFERENCES_MANAGE_LABEL)
-                    .clicked()
+                if meridian_egui::button(
+                    ui,
+                    meridian_egui::Button::new(crate::credentials_sheet::PREFERENCES_MANAGE_LABEL),
+                )
+                .clicked
                 {
                     action = Some(PreferencesAction::OpenCredentials);
                 }
@@ -456,7 +463,10 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                     ui.label(
                         egui::RichText::new(status_text).color(chrome::colour(sem.text.secondary)),
                     );
-                    if ref_pref.online && !ref_pref.refreshing && ui.button("Refresh now").clicked()
+                    if ref_pref.online
+                        && !ref_pref.refreshing
+                        && meridian_egui::button(ui, meridian_egui::Button::new("Refresh now"))
+                            .clicked
                     {
                         action = Some(PreferencesAction::RefreshReferenceIndex);
                     }
@@ -528,7 +538,13 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                             {
                                 action = Some(PreferencesAction::DisableTelemetry);
                             }
-                            if pref.has_log && ui.button(OPEN_LOG_LABEL).clicked() {
+                            if pref.has_log
+                                && meridian_egui::button(
+                                    ui,
+                                    meridian_egui::Button::new(OPEN_LOG_LABEL),
+                                )
+                                .clicked
+                            {
                                 action = Some(PreferencesAction::OpenTelemetryLog);
                             }
                             ui.with_layout(
@@ -575,7 +591,9 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
                                         .monospace(),
                                 )
                                 .on_hover_text(trusted.display().to_string());
-                                if ui.button("Remove").clicked() {
+                                if meridian_egui::button(ui, meridian_egui::Button::new("Remove"))
+                                    .clicked
+                                {
                                     action = Some(PreferencesAction::Untrust(index));
                                 }
                             });

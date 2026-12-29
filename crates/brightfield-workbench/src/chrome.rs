@@ -144,6 +144,20 @@ fn ui_font() -> egui::FontId {
     egui::FontId::proportional(typography::UI_SIZE)
 }
 
+/// Monospace UI font for numeric status counts (including while `· working`
+/// is shown via `ActivityIndicator`) so rolling digits keep stable tabular
+/// width without shifting adjacent status entries horizontally.
+fn status_entry_font(entry: &StatusEntry) -> egui::FontId {
+    if matches!(
+        entry.id,
+        "status-count" | "chart-selected-rows" | crate::activity::ActivityIndicator::ID
+    ) {
+        egui::FontId::monospace(typography::UI_SIZE)
+    } else {
+        ui_font()
+    }
+}
+
 /// A small proportional face, for chrome that names something beside the UI
 /// text rather than as part of it — [`rail_stub`]'s own label.
 fn label_font() -> egui::FontId {
@@ -2202,11 +2216,11 @@ pub enum StatusCentre<'a> {
     },
 }
 
-/// The height of the status band, in logical points — the window bar rung:
-/// the grid row plus a breath above and below, matching the title band.
+/// The height of the status band, in logical points: the design system's
+/// [`spacing::BAND_HEIGHT`] (`36 pt`), matching the title and ribbon bands.
 #[must_use]
 pub const fn status_rail_height() -> f32 {
-    spacing::ROW_GRID + 2.0 * spacing::SPACE_2
+    spacing::BAND_HEIGHT
 }
 
 /// The per-context clock record for [`HideAffordance::Transient`] entries.
@@ -2522,7 +2536,11 @@ fn leading_widths(ui: &egui::Ui, leading: &[&StatusEntry], room: f32) -> Vec<Opt
         .iter()
         .map(|entry| {
             ui.painter()
-                .layout_no_wrap(entry.text.clone(), ui_font(), egui::Color32::PLACEHOLDER)
+                .layout_no_wrap(
+                    entry.text.clone(),
+                    status_entry_font(entry),
+                    egui::Color32::PLACEHOLDER,
+                )
                 .size()
                 .x
         })
@@ -2648,7 +2666,7 @@ fn draw_status_entry(
         return draw_status_control(ui, entry, control, mode, out);
     }
     let text = egui::RichText::new(&entry.text)
-        .font(ui_font())
+        .font(status_entry_font(entry))
         .color(tone_colour(entry.tone, mode));
     let label = match limit {
         // Cut short with an ellipsis; the whole line is the label's hover text.

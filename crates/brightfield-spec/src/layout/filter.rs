@@ -67,11 +67,17 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
             | MarkKind::BarX
             | MarkKind::BarY
             | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
             | MarkKind::Rect
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::RuleX
             | MarkKind::RuleY
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Link
+            | MarkKind::Arrow
             | MarkKind::Text
             | MarkKind::Geo
     )
@@ -131,9 +137,14 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
             .summary_axes()
             .iter()
             .any(|&(value_key, group_key)| has_agg(value_key) && has_plain_col(group_key)),
-        MarkKind::Cell => has_agg("fill"),
+        MarkKind::Cell | MarkKind::CellX | MarkKind::CellY => has_agg("fill"),
         MarkKind::Geo => has_agg("fill") || has_agg("r"),
-        MarkKind::RuleX | MarkKind::RuleY => false,
+        MarkKind::RuleX
+        | MarkKind::RuleY
+        | MarkKind::TickX
+        | MarkKind::TickY
+        | MarkKind::Link
+        | MarkKind::Arrow => false,
         _ => true,
     }
 }

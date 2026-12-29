@@ -4,76 +4,30 @@
 //! The geometry is Observable Plot's: the shaft is a straight line or an arc
 //! of a circle, and the head is two wings that meet at its end.
 
+pub use brightfield_spec::layout::ArrowSweep as Sweep;
 use kurbo::{Arc, BezPath, Point, Vec2};
 
 /// The radius past which an arc is drawn as a straight line.
 const STRAIGHT_RADIUS: f64 = 1e5;
 
-/// Which way an arrow's bend turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Sweep {
-    /// Clockwise for a positive bend, whichever way the arrow points.
-    #[default]
-    Bend,
-    /// The other way.
-    Against,
-    /// No bend.
-    Never,
-    /// Clockwise for an arrow that points left, the other way for right.
-    PlusX,
-    /// Clockwise for an arrow that points right.
-    MinusX,
-    /// Clockwise for an arrow that points up the screen, the other way for
-    /// down.
-    PlusY,
-    /// Clockwise for an arrow that points down the screen.
-    MinusY,
-}
-
-impl Sweep {
-    /// The sweep a spec names in words.
-    #[must_use]
-    pub fn from_wire(name: &str) -> Option<Self> {
-        Some(match name.to_ascii_lowercase().as_str() {
-            "+x" => Self::PlusX,
-            "-x" => Self::MinusX,
-            "+y" => Self::PlusY,
-            "-y" => Self::MinusY,
-            _ => return None,
-        })
-    }
-
-    /// The sweep a spec gives as a number, of which only the sign counts.
-    #[must_use]
-    pub fn from_number(value: f64) -> Self {
-        if value > 0.0 {
-            Self::Bend
-        } else if value < 0.0 {
-            Self::Against
+fn sweep_sign(sweep: Sweep, from: Point, to: Point) -> f64 {
+    let order = |a: f64, b: f64| {
+        if a < b {
+            -1.0
+        } else if a > b {
+            1.0
         } else {
-            Self::Never
+            0.0
         }
-    }
-
-    fn sign(self, from: Point, to: Point) -> f64 {
-        let order = |a: f64, b: f64| {
-            if a < b {
-                -1.0
-            } else if a > b {
-                1.0
-            } else {
-                0.0
-            }
-        };
-        match self {
-            Self::Bend => 1.0,
-            Self::Against => -1.0,
-            Self::Never => 0.0,
-            Self::PlusX => order(from.x, to.x),
-            Self::MinusX => order(to.x, from.x),
-            Self::PlusY => order(from.y, to.y),
-            Self::MinusY => order(to.y, from.y),
-        }
+    };
+    match sweep {
+        Sweep::Bend => 1.0,
+        Sweep::Against => -1.0,
+        Sweep::Never => 0.0,
+        Sweep::PlusX => order(from.x, to.x),
+        Sweep::MinusX => order(to.x, from.x),
+        Sweep::PlusY => order(from.y, to.y),
+        Sweep::MinusY => order(to.y, from.y),
     }
 }
 
@@ -137,7 +91,7 @@ pub fn arrow_path(
     }
     let mut angle = (to - from).atan2();
     let wing = (style.head_length / 1.5 * stroke_width).min(length / 3.0);
-    let bend = style.sweep.sign(from, to) * style.bend.to_radians();
+    let bend = sweep_sign(style.sweep, from, to) * style.bend.to_radians();
     let radius = (length / bend.tan()).hypot(length) / 2.0;
     let curved = radius < STRAIGHT_RADIUS;
     let centre = curved.then(|| centre_through(from, to, radius, bend.signum()));

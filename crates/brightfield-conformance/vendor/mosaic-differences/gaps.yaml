@@ -2,13 +2,13 @@
 # as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: common-marks
-  missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
+  missing: The marks errorbarX, textX, gridX, gridY, axisX, axisY and axisFy (and dataless ruleX and ruleY) are not drawn, and an axis does not reach over them.
 - id: density-curves
   missing: The marks densityX and densityY are not drawn.
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
-  missing: An option written on the mark is not read, such as an inset on one side, a title, a tip, a clip or the `y1` and `y2` of an area.
+  missing: An option written on the mark is not read, such as a title, a tip, a clip or the `y1` and `y2` of an area.
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
 - id: written-labels
