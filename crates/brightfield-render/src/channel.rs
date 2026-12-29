@@ -1892,7 +1892,8 @@ impl ChannelMap {
         // rule, dot, text, axis, and grid marks reads its primary position from
         // the reserved column emitted by `SimpleLowerer` / `AxisGridLowerer`.
         // Facet axis/grid marks (`axisFx`, `axisFy`, `gridFx`, `gridFy`) are
-        // excluded so their inline facet filters never populate panel X/Y scales.
+        // excluded so their inline facet filters do not populate panel X/Y
+        // scales (`facet_grid_fx_inline_data_preserves_numeric_x_scale`).
         if matches!(
             mark.kind,
             MarkKind::RuleX
