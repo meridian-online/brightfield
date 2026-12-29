@@ -2118,9 +2118,10 @@ height: 300
 }
 
 /// Saving a step-backed standalone chart file (`charts/trend.yaml`), running
-/// the Protocol, reopening the chart (so `drawn_over.rows` holds only the step
-/// table `daily_clear_zeros`), and stepping back in Versions to the version
-/// saved before the step (`daily`) still binds `daily` and draws its marks.
+/// the Protocol, reopening the chart (so `drawn_over.rows` holds the step
+/// table `daily_clear_zeros` without `daily`), and stepping back in Versions
+/// to the version saved before the step (`daily`) still binds `daily` and
+/// draws its marks.
 #[test]
 fn saved_step_chart_reopened_after_run_steps_back_to_pre_step_version_in_versions() {
     let saved_line = "\
@@ -2189,7 +2190,7 @@ height: 300
     win.settle();
 
     // 3. Reopen `charts/trend.yaml` from scratch via the spine so `drawn_over`
-    //    is rebuilt holding only `daily_clear_zeros` (not `daily`).
+    //    is rebuilt for `daily_clear_zeros` (without `daily`).
     win.expand_spine();
     let daily_row = win
         .app
