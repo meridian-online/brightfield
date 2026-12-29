@@ -31,7 +31,7 @@ class CheckTelemetryTests(unittest.TestCase):
                 check_telemetry.DEFAULT_DOCS_MD,
             )
         self.assertEqual(code, 0)
-        self.assertIn("12 events", buf.getvalue())
+        self.assertIn("13 events", buf.getvalue())
 
     def test_lint_reports_missing_event_and_property(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

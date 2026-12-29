@@ -376,6 +376,13 @@ impl MeridianApp {
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
+        if written.is_ok() {
+            self.telemetry
+                .record(crate::telemetry::events::UsageEvent::ShareUsed {
+                    action: crate::telemetry::events::ShareAction::ProtocolArchive,
+                    format: crate::telemetry::events::ShareFormat::Zip,
+                });
+        }
         self.toasts.push(match written {
             Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
             Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
