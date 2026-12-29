@@ -726,6 +726,57 @@ fn first_page(
     })
 }
 
+/// Whether a DuckDB column type string has base type `GEOMETRY` (including
+/// CRS-parameterised types such as `GEOMETRY('EPSG:4326')`).
+fn is_geometry_type(column_type: &str) -> bool {
+    column_type
+        .trim()
+        .to_ascii_uppercase()
+        .split('(')
+        .next()
+        .is_some_and(|base| base.trim() == "GEOMETRY")
+}
+
+/// Build the `SELECT … FROM <table>` query for a preview page, casting any
+/// `GEOMETRY` column to `VARCHAR` (well-known text) for display only while
+/// leaving the step's table untouched.
+fn display_select_for_columns(table: &str, columns: &[(String, String)]) -> String {
+    if !columns.iter().any(|(_, ty)| is_geometry_type(ty)) {
+        return format!("SELECT * FROM {}", quote(table));
+    }
+    let exprs: Vec<String> = columns
+        .iter()
+        .map(|(name, ty)| {
+            let q = quote(name);
+            if is_geometry_type(ty) {
+                format!("CAST({q} AS VARCHAR) AS {q}")
+            } else {
+                q
+            }
+        })
+        .collect();
+    format!("SELECT {} FROM {}", exprs.join(", "), quote(table))
+}
+
+fn describe_table_columns(
+    conn: &Connection,
+    table: &str,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<(String, String)>, PreviewRefusal> {
+    let mut described = conn
+        .prepare(&format!(
+            "SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM {})",
+            quote(table)
+        ))
+        .map_err(refused)?;
+    let cols = described
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(refused)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(refused)?;
+    Ok(cols)
+}
+
 /// The first `limit` rows of `table`, in the order [`first_page`] gives `op`.
 fn page_of_table(
     conn: &Connection,
@@ -734,16 +785,11 @@ fn page_of_table(
     limit: u64,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
-    let rows_sql = format!("SELECT * FROM {}", quote(table));
+    let cols = describe_table_columns(conn, table, refused)?;
+    let rows_sql = display_select_for_columns(table, &cols);
     let sql = match op {
         Some(PreviewOp::OrderBy(order)) => {
-            let width: i64 = conn
-                .query_row(
-                    &format!("SELECT count(*) FROM (DESCRIBE {rows_sql})"),
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(refused)?;
+            let width = i64::try_from(cols.len()).unwrap_or(0);
             crate::ordered_window_sql(&rows_sql, order, width, 0, limit)
         }
         // The table keeps the order the statement made its rows in.
@@ -3442,37 +3488,29 @@ fn warm_page_of_inner(
         Some(on) => count(on)?,
         None => 0,
     };
-    let columns: Vec<String> = {
-        let mut described = conn
-            .prepare(&format!(
-                "SELECT column_name FROM (DESCRIBE SELECT * FROM {})",
-                quote(table)
-            ))
-            .map_err(refused)?;
-        let names = described
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(refused)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(refused)?;
-        names
-    };
-    let mut missing = Vec::with_capacity(columns.len());
-    if !columns.is_empty() {
-        let counts: Vec<String> = columns
+    let described_cols = describe_table_columns(conn, table, refused)?;
+    let mut missing = Vec::with_capacity(described_cols.len());
+    if !described_cols.is_empty() {
+        let counts: Vec<String> = described_cols
             .iter()
-            .map(|c| format!("count(*) FILTER (WHERE {} IS NULL)", quote(c)))
+            .map(|(c, _)| format!("count(*) FILTER (WHERE {} IS NULL)", quote(c)))
             .collect();
         let sql = format!("SELECT {} FROM {}", counts.join(", "), quote(table));
         let nulls: Vec<i64> = conn
             .query_row(&sql, [], |r| {
-                (0..columns.len()).map(|i| r.get::<_, i64>(i)).collect()
+                (0..described_cols.len())
+                    .map(|i| r.get::<_, i64>(i))
+                    .collect()
             })
             .map_err(refused)?;
-        for (column, nulls) in columns.into_iter().zip(nulls) {
-            missing.push((column, u64::try_from(nulls).unwrap_or(0)));
+        for ((column, _), nulls) in described_cols.iter().zip(nulls) {
+            missing.push((column.clone(), u64::try_from(nulls).unwrap_or(0)));
         }
     }
-    let page_sql = format!("SELECT * FROM {} LIMIT {limit}", quote(table));
+    let page_sql = format!(
+        "{} LIMIT {limit}",
+        display_select_for_columns(table, &described_cols)
+    );
     let (schema, mut batches) = if in_tx {
         crate::query_arrow_batches_in_tx(conn, &page_sql)
     } else {

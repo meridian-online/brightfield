@@ -1,9 +1,9 @@
 //! Shared table-driven form driver for the ten map operations.
 //!
 //! Each map operation describes its fields as a static slice of [`Field`] and
-//! delegates drawing and choice switching to [`form`] and [`switch`], keeping
-//! one-file-per-operation slots concise while guaranteeing that switching a
-//! mode or kind clears every parameter forbidden under the new choice.
+//! delegates drawing and choice switching to [`form`] and [`switch`], clearing
+//! parameters hidden under the new choice
+//! (`field_visibility_and_switch_clearing_follow_conditions_and_defaults`).
 
 use meridian_design::spacing;
 

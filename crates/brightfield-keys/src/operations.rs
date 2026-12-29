@@ -1216,7 +1216,7 @@ fn write_map() -> VerbEntry {
 }
 
 // ---- make-geometry ----
-const MAKE_GEOMETRY_BUILT: bool = false;
+const MAKE_GEOMETRY_BUILT: bool = true;
 fn make_geometry() -> VerbEntry {
     entry(
         "make-geometry",
@@ -1230,7 +1230,7 @@ fn make_geometry() -> VerbEntry {
 }
 
 // ---- measure-geometry ----
-const MEASURE_GEOMETRY_BUILT: bool = false;
+const MEASURE_GEOMETRY_BUILT: bool = true;
 fn measure_geometry() -> VerbEntry {
     entry(
         "measure-geometry",
@@ -1244,7 +1244,7 @@ fn measure_geometry() -> VerbEntry {
 }
 
 // ---- buffer-geometry ----
-const BUFFER_GEOMETRY_BUILT: bool = false;
+const BUFFER_GEOMETRY_BUILT: bool = true;
 fn buffer_geometry() -> VerbEntry {
     entry(
         "buffer-geometry",
@@ -1258,7 +1258,7 @@ fn buffer_geometry() -> VerbEntry {
 }
 
 // ---- transform-geometry ----
-const TRANSFORM_GEOMETRY_BUILT: bool = false;
+const TRANSFORM_GEOMETRY_BUILT: bool = true;
 fn transform_geometry() -> VerbEntry {
     entry(
         "transform-geometry",
@@ -1272,7 +1272,7 @@ fn transform_geometry() -> VerbEntry {
 }
 
 // ---- overlay-geometry ----
-const OVERLAY_GEOMETRY_BUILT: bool = false;
+const OVERLAY_GEOMETRY_BUILT: bool = true;
 fn overlay_geometry() -> VerbEntry {
     entry(
         "overlay-geometry",
@@ -1286,7 +1286,7 @@ fn overlay_geometry() -> VerbEntry {
 }
 
 // ---- test-geometry-relation ----
-const TEST_GEOMETRY_RELATION_BUILT: bool = false;
+const TEST_GEOMETRY_RELATION_BUILT: bool = true;
 fn test_geometry_relation() -> VerbEntry {
     entry(
         "test-geometry-relation",
@@ -1300,7 +1300,7 @@ fn test_geometry_relation() -> VerbEntry {
 }
 
 // ---- geocode-address ----
-const GEOCODE_ADDRESS_BUILT: bool = false;
+const GEOCODE_ADDRESS_BUILT: bool = true;
 fn geocode_address() -> VerbEntry {
     entry(
         "geocode-address",
@@ -1314,7 +1314,7 @@ fn geocode_address() -> VerbEntry {
 }
 
 // ---- grid-cell ----
-const GRID_CELL_BUILT: bool = false;
+const GRID_CELL_BUILT: bool = true;
 fn grid_cell() -> VerbEntry {
     entry(
         "grid-cell",
@@ -1328,7 +1328,7 @@ fn grid_cell() -> VerbEntry {
 }
 
 // ---- route-network ----
-const ROUTE_NETWORK_BUILT: bool = false;
+const ROUTE_NETWORK_BUILT: bool = true;
 fn route_network() -> VerbEntry {
     entry(
         "route-network",
@@ -1342,7 +1342,7 @@ fn route_network() -> VerbEntry {
 }
 
 // ---- join-spatial ----
-const JOIN_SPATIAL_BUILT: bool = false;
+const JOIN_SPATIAL_BUILT: bool = true;
 fn join_spatial() -> VerbEntry {
     entry(
         "join-spatial",
