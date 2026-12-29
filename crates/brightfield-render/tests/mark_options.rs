@@ -1080,3 +1080,351 @@ fn a_vectors_length_is_in_pixels_when_the_plot_says_so() {
     let pixels = tall("lengthScale: identity\n");
     assert!((pixels - 30.0).abs() < 0.1, "{pixels}");
 }
+
+#[test]
+fn errorbar_x_sql_matches_reference_sql_and_athletes_fixture() {
+    use brightfield_engine::{concat_batches, Engine};
+    use brightfield_spec::analysis::analyse_spec;
+    use brightfield_sql::{collect_marks, plot_of_each_mark};
+
+    let parquet = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../brightfield-conformance/vendor/mosaic-data/athletes.parquet"
+    );
+    let yaml = format!(
+        "params:\n  ci: 0.95\n\
+data:\n  athletesBatched:\n    file: '{parquet}'\n    select:\n      - '*'\n      - '10 * CEIL(ROW_NUMBER() OVER (PARTITION BY sport ORDER BY id) / 10) AS batch'\n    where: 'height IS NOT NULL'\n\
+plot:\n  - mark: errorbarX\n    data: {{ from: athletesBatched, filter: 'batch <= 20' }}\n    ci: $ci\n    x: height\n    y: sport\n    stroke: sex\n    strokeWidth: 1\n    marker: tick\n    sort: {{ y: -x }}\n"
+    );
+    let parsed = parse_spec(&yaml, Format::Yaml).expect("parses");
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    let analysis = analyse_spec(&parsed.spec).expect("analyses");
+    let mut session = Engine::new()
+        .load_spec(parsed.spec.clone(), analysis, None)
+        .expect("loads")
+        .session;
+    let batch = concat_batches(session.execute_all().remove(0).expect("exec")).expect("batch");
+    let schema = batch.schema();
+    assert!(schema.index_of("__avg__").is_ok(), "{schema:?}");
+    assert!(schema.index_of("__se__").is_ok(), "{schema:?}");
+    assert!(schema.index_of("sport").is_ok(), "{schema:?}");
+    assert!(schema.index_of("sex").is_ok(), "{schema:?}");
+    assert_eq!(batch.num_rows(), 56);
+
+    // Compare against running the reference ErrorBar SQL directly in the same DuckDB session.
+    let ref_batches = session
+        .execute_uncached(
+            "SELECT sport, sex, AVG(height) AS __avg__, \
+             STDDEV_SAMP(height) / SQRT(COUNT(height)) AS __se__ \
+             FROM athletesBatched WHERE height IS NOT NULL AND (batch <= 20) \
+             GROUP BY sport, sex ORDER BY __avg__ DESC, sport ASC, sex ASC",
+        )
+        .expect("query ref sql");
+    let ref_batch = concat_batches(ref_batches).expect("ref batch");
+    assert_eq!(ref_batch.num_rows(), batch.num_rows());
+
+    let got_avg = batch
+        .column_by_name("__avg__")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    let ref_avg = ref_batch
+        .column_by_name("__avg__")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    let got_se = batch
+        .column_by_name("__se__")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    let ref_se = ref_batch
+        .column_by_name("__se__")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    let got_sport = batch
+        .column_by_name("sport")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    let ref_sport = ref_batch
+        .column_by_name("sport")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+
+    for i in 0..batch.num_rows() {
+        assert_eq!(got_sport.value(i), ref_sport.value(i), "row {i} sport");
+        assert!(
+            (got_avg.value(i) - ref_avg.value(i)).abs() < 1e-12,
+            "row {i} avg"
+        );
+        assert!(
+            (got_se.value(i) - ref_se.value(i)).abs() < 1e-12,
+            "row {i} se"
+        );
+    }
+
+    // Check against vendored athlete-height.json sport count and value range.
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../brightfield-conformance/vendor/mosaic-output/athlete-height.json"
+    ))
+    .expect("json");
+    let expected_rows = fixture["plots"][0]["marks"][0]["data"]["rows"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(batch.num_rows(), expected_rows);
+    let marks = collect_marks(&parsed.spec);
+    let plots = plot_of_each_mark(&parsed.spec);
+    let cm = ChannelMap::from_mark_in_spec(marks[0], plots[0], &parsed.spec.params);
+    assert_eq!(cm.get(Channel::X), Some("__avg__"));
+    assert_eq!(cm.get(Channel::Y), Some("sport"));
+    assert_eq!(cm.get(Channel::Stroke), Some("sex"));
+    let registry = brightfield_render::mark::default_renderers();
+    let renderer = brightfield_render::mark::find_renderer(&registry, MarkKind::ErrorbarX)
+        .expect("errorbarX renderer");
+    let mut scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+    renderer.augment_scales(&mut scales, &batch, &cm, X_RANGE, Y_RANGE);
+    let Scale::Band { categories, .. } = scales.get(Channel::Y).expect("y band") else {
+        panic!("expected band scale on y");
+    };
+    assert_eq!(categories.len(), 28);
+    assert_eq!(categories[0], "basketball");
+    // Descending mean x order: first sport's max group mean >= last sport's max group mean.
+    assert!(got_avg.value(0) > got_avg.value(batch.num_rows() - 1));
+    // Value axis expands beyond mean range to cover [avg - z*se, avg + z*se].
+    let x_scale = scales.get(Channel::X).expect("x scale");
+    let min_avg = (0..batch.num_rows())
+        .map(|i| got_avg.value(i))
+        .fold(f64::INFINITY, f64::min);
+    let max_avg = (0..batch.num_rows())
+        .map(|i| got_avg.value(i))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(x_scale.domain_min().unwrap() < min_avg);
+    assert!(x_scale.domain_max().unwrap() > max_avg);
+}
+
+#[test]
+fn errorbar_x_and_y_render_ci_param_markers_and_z() {
+    use brightfield_engine::{concat_batches, Engine};
+    use brightfield_spec::analysis::analyse_spec;
+    use brightfield_sql::{collect_marks, plot_of_each_mark};
+
+    let render_width = |mark_name: &str, ci_expr: &str, param_ci: f64, extra: &str| {
+        let yaml = format!(
+            "params:\n  ci: {param_ci}\n\
+data:\n  t:\n    - {{ grp: a, sub: p, val: 10 }}\n    - {{ grp: a, sub: p, val: 12 }}\n    - {{ grp: a, sub: p, val: 14 }}\n    - {{ grp: a, sub: q, val: 20 }}\n    - {{ grp: a, sub: q, val: 24 }}\n    - {{ grp: a, sub: q, val: 28 }}\n    - {{ grp: b, sub: p, val: 30 }}\n\
+plot:\n  - mark: {mark_name}\n    data: {{ from: t }}\n    {xy}\n    ci: {ci_expr}\n    {extra}\n",
+            xy = if mark_name == "errorbarX" {
+                "x: val\n    y: grp"
+            } else {
+                "x: grp\n    y: val"
+            }
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parses");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let analysis = analyse_spec(&parsed.spec).expect("analyses");
+        let mut session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, None)
+            .expect("loads")
+            .session;
+        let batch = concat_batches(session.execute_all().remove(0).expect("exec")).expect("batch");
+        let marks = collect_marks(&parsed.spec);
+        let plots = plot_of_each_mark(&parsed.spec);
+        let cm = ChannelMap::from_mark_in_spec(marks[0], plots[0], &parsed.spec.params);
+        let registry = brightfield_render::mark::default_renderers();
+        let renderer = brightfield_render::mark::find_renderer(&registry, marks[0].kind)
+            .expect("errorbar renderer");
+        let mut scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        renderer.augment_scales(&mut scales, &batch, &cm, X_RANGE, Y_RANGE);
+        let mut scene = Scene::new();
+        renderer.render(&mut scene, &batch, &cm, &scales, None);
+        let val_ch = if mark_name == "errorbarX" {
+            Channel::X
+        } else {
+            Channel::Y
+        };
+        let scale = scales.get(val_ch).unwrap();
+        let span = scale.domain_max().unwrap() - scale.domain_min().unwrap();
+        (
+            span,
+            scene.encoding().path_data.len(),
+            batch.num_rows(),
+            elements(marks[0].kind, &batch, &cm, &scales).len(),
+        )
+    };
+
+    let (span_50, paths_50, rows_50, elems_50) =
+        render_width("errorbarX", "0.5", 0.5, "stroke: sub\n    marker: tick");
+    let (span_95, paths_95, rows_95, elems_95) =
+        render_width("errorbarX", "$ci", 0.95, "stroke: sub\n    marker: tick");
+    let (span_99, paths_99, _, _) =
+        render_width("errorbarX", "$ci", 0.99, "stroke: sub\n    marker: tick");
+    assert_eq!(rows_50, 3); // (a,p), (a,q), (b,p) where (b,p) has count==1
+    assert_eq!(rows_95, 3);
+    assert_eq!(elems_50, 3);
+    assert_eq!(elems_95, 3);
+    assert!(
+        span_50 < span_95 && span_95 < span_99,
+        "{span_50} < {span_95} < {span_99}"
+    );
+    assert!(paths_50 > 0 && paths_95 > 0 && paths_99 > 0);
+
+    // `z` groups without needing `stroke`.
+    let (_, _, rows_z, elems_z) =
+        render_width("errorbarY", "0.95", 0.95, "z: sub\n    marker: tick");
+    assert_eq!(rows_z, 3);
+    assert_eq!(elems_z, 3);
+    let (_, _, rows_no_z, elems_no_z) = render_width("errorbarY", "0.95", 0.95, "");
+    assert_eq!(rows_no_z, 2); // grp a, grp b
+    assert_eq!(elems_no_z, 2);
+}
+
+#[test]
+fn row_select_picks_expected_rows_per_series_and_facet_and_rejects_nearest() {
+    let bad = parse_spec(
+        "data:\n  t: [{ x: 1, y: 2 }]\nplot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    select: nearestX\n",
+        Format::Yaml,
+    )
+    .expect("parses");
+    assert!(
+        bad.warnings
+            .iter()
+            .any(|w| matches!(w, brightfield_spec::ParseWarning::UnconsumedMarkOption { key, .. } if key == "select")),
+        "select: nearestX must still warn: {:?}",
+        bad.warnings
+    );
+
+    let batch = RecordBatch::try_from_iter([
+        (
+            "x",
+            Arc::new(Float64Array::from(vec![3.0, 1.0, 5.0, 4.0, 2.0, 6.0]))
+                as arrow::array::ArrayRef,
+        ),
+        (
+            "y",
+            Arc::new(Float64Array::from(vec![20.0, 50.0, 10.0, 40.0, 5.0, 30.0])),
+        ),
+        (
+            "grp",
+            Arc::new(StringArray::from(vec!["a", "a", "a", "b", "b", "b"])),
+        ),
+        (
+            "fx",
+            Arc::new(StringArray::from(vec!["p", "p", "q", "p", "p", "q"])),
+        ),
+    ])
+    .expect("batch");
+    let base_scales = {
+        let cm = parse_first_mark_cm(
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    z: grp\n",
+        );
+        infer_scales(&batch, &cm, X_RANGE, Y_RANGE)
+    };
+    // Groups by z=grp only: a -> [0(3,20), 1(1,50), 2(5,10)], b -> [3(4,40), 4(2,5), 5(6,30)].
+    for (word, want) in [
+        ("first", vec![0, 3]),
+        ("last", vec![2, 5]),
+        ("minX", vec![1, 4]),
+        ("maxX", vec![2, 5]),
+        ("minY", vec![2, 4]),
+        ("maxY", vec![1, 3]),
+    ] {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    z: grp\n    select: {word}\n"
+        ));
+        let got: Vec<usize> = elements(MarkKind::Dot, &batch, &cm, &base_scales)
+            .into_iter()
+            .map(|e| e.row)
+            .collect();
+        assert_eq!(got, want, "select: {word}");
+        let pts =
+            brightfield_render::mark::row_points_for(MarkKind::Dot, &batch, &cm, &base_scales);
+        let kept_pts: Vec<usize> = pts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.is_some().then_some(i))
+            .collect();
+        assert_eq!(kept_pts, want, "row_points_for select: {word}");
+    }
+
+    // With facet `fx`, groups are (a,p)=[0,1], (a,q)=[2], (b,p)=[3,4], (b,q)=[5].
+    let cm_facet = parse_first_mark_cm(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    z: grp\n    fx: fx\n    select: maxY\n",
+    );
+    let mut got: Vec<usize> = elements(MarkKind::Dot, &batch, &cm_facet, &base_scales)
+        .into_iter()
+        .map(|e| e.row)
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, vec![1, 2, 3, 5]);
+}
+
+#[test]
+fn regression_supports_ci_precision_and_z_end_to_end() {
+    use brightfield_engine::{concat_batches, Engine};
+    use brightfield_spec::analysis::analyse_spec;
+    use brightfield_sql::{collect_marks, plot_of_each_mark};
+
+    let run = |extra: &str, ci_param: f64| {
+        let yaml = format!(
+            "params:\n  ci: {ci_param}\n\
+data:\n  pts:\n    - {{ x: 1, y: 2, g: a }}\n    - {{ x: 2, y: 4, g: a }}\n    - {{ x: 3, y: 5, g: a }}\n    - {{ x: 4, y: 8, g: a }}\n    - {{ x: 5, y: 9, g: a }}\n    - {{ x: 1, y: 9, g: b }}\n    - {{ x: 2, y: 7, g: b }}\n    - {{ x: 3, y: 6, g: b }}\n    - {{ x: 4, y: 4, g: b }}\n    - {{ x: 5, y: 3, g: b }}\n\
+plot:\n  - mark: regressionY\n    data: {{ from: pts }}\n    x: x\n    y: y\n    {extra}\n"
+        );
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parses");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let analysis = analyse_spec(&parsed.spec).expect("analyses");
+        let mut session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, None)
+            .expect("loads")
+            .session;
+        let batch = concat_batches(session.execute_all().remove(0).expect("exec")).expect("batch");
+        let marks = collect_marks(&parsed.spec);
+        let plots = plot_of_each_mark(&parsed.spec);
+        let cm = ChannelMap::from_mark_in_spec(marks[0], plots[0], &parsed.spec.params);
+        let registry = brightfield_render::mark::default_renderers();
+        let renderer = brightfield_render::mark::find_renderer(&registry, MarkKind::RegressionY)
+            .expect("regressionY");
+        let mut scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        renderer.augment_scales(&mut scales, &batch, &cm, X_RANGE, Y_RANGE);
+        let mut scene = Scene::new();
+        renderer.render(&mut scene, &batch, &cm, &scales, None);
+        (
+            batch.num_rows(),
+            scene.encoding().path_data.clone(),
+            scene.encoding().draw_data.len(),
+        )
+    };
+
+    let (rows_zero, _, draws_zero) = run("ci: 0", 0.95);
+    assert_eq!(rows_zero, 1);
+    assert_eq!(draws_zero, 1, "ci: 0 must hide the confidence band");
+
+    let (_, path_50, draws_50) = run("ci: $ci", 0.5);
+    let (_, path_95, draws_95) = run("ci: $ci", 0.95);
+    assert_eq!(draws_50, 2);
+    assert_eq!(draws_95, 2);
+    assert_ne!(
+        path_50, path_95,
+        "different ci params must change band width"
+    );
+
+    let (_, path_coarse, _) = run("precision: 40", 0.95);
+    let (_, path_fine, _) = run("precision: 2", 0.95);
+    assert!(
+        path_fine.len() > path_coarse.len(),
+        "finer precision must sample more points"
+    );
+
+    let (rows_z, _, draws_z) = run("z: g", 0.95);
+    assert_eq!(rows_z, 2);
+    assert_eq!(draws_z, 4, "two groups draw two lines and two bands");
+}

@@ -195,12 +195,11 @@ fn each_refused_shape_earns_exactly_one_line() {
     }
 }
 
-/// An unimplemented mark already says it draws nothing. `athlete-height.yaml`
-/// sorts an `errorbarX`, and itemising the options of a mark with no renderer
-/// is noise on top of the line that matters.
+/// An unimplemented mark already says it draws nothing, so itemising the
+/// options of a mark with no renderer is noise on top of the line that matters.
 #[test]
 fn an_unimplemented_mark_does_not_report_its_sort() {
-    let src = spec_with_sort("errorbarX", "  x: a\n  y: b\n", "{ y: -x }");
+    let src = spec_with_sort("axisX", "  x: a\n  y: b\n", "{ y: -x }");
     let out = parse_spec(&src, Format::Yaml).expect("spec parses");
     assert!(
         out.warnings
@@ -209,6 +208,26 @@ fn an_unimplemented_mark_does_not_report_its_sort() {
         "the mark still says it is unimplemented"
     );
     assert!(sort_lines(&src).is_empty(), "and the sort is not itemised");
+}
+
+#[test]
+fn errorbar_x_sort_y_by_desc_x_lifts_without_warning() {
+    let src = spec_with_sort("errorbarX", "  x: height\n  y: sport\n", "{ y: -x }");
+    let out = parse_spec(&src, Format::Yaml).expect("spec parses");
+    assert!(
+        out.warnings.is_empty(),
+        "expected no warnings for errorbarX sort, got: {:?}",
+        out.warnings
+    );
+    assert_eq!(
+        sort_option(&src),
+        Some(SpecValue::Sort {
+            channel: "y".to_string(),
+            by: "x".to_string(),
+            descending: true,
+            limit: None,
+        })
+    );
 }
 
 /// Layer 1 is `parse → serialise → parse` idempotence, and a typed lift is

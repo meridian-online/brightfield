@@ -144,6 +144,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
 | `drawn.rs` | `elements` and `row_points`: where a drawn mark's rows are on screen, for `crate::pick` to choose among. |
+| `errorbar.rs` | `ErrorbarAxis`, `ErrorbarRenderer` (`errorbarX` and `errorbarY`), and `normal_quantile`. |
 | `frame.rs` | `FrameRenderer` (`frame` plot border or single-edge line, drawn outside the mark clip). |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |

@@ -167,6 +167,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     if kind.wire_name().starts_with("regression") {
         names.extend(FIT.map(|(theirs, ours)| (theirs.to_string(), ours.to_string())));
     }
+    if matches!(kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY) {
+        names.push(("__avg__".to_string(), "__avg__".to_string()));
+        names.push(("__se__".to_string(), "__se__".to_string()));
+    }
     // A specialist mark names some of its columns in options of its own.
     names.extend(
         map.specialist()
@@ -321,6 +325,9 @@ const SHAPE_OPTION_KEYS: &[&str] = &[
     "monospace",
     "fontWeight",
     "fontStyle",
+    "ci",
+    "precision",
+    "select",
 ];
 
 /// The paint, line and shape options `mark` sets to one value, where its

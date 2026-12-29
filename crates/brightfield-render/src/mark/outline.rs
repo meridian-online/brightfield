@@ -291,6 +291,8 @@ mod tests {
             MarkKind::RuleX,
             MarkKind::TickX,
             MarkKind::TickY,
+            MarkKind::ErrorbarX,
+            MarkKind::ErrorbarY,
             MarkKind::Link,
             MarkKind::Arrow,
             MarkKind::Cell,

@@ -278,6 +278,23 @@ fn cells_batch() -> RecordBatch {
 
 /// The single-row coefficient batch the regression lowerer emits — the mark
 /// reads no raw x/y at all, so nothing else drives it.
+fn errorbar_batch() -> RecordBatch {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("cat", DataType::Utf8, false),
+        Field::new("__avg__", DataType::Float64, false),
+        Field::new("__se__", DataType::Float64, false),
+    ]));
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["a", "b", "c", "d", "e", "f"])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 15.0, 30.0, 25.0, 40.0])),
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 1.5, 2.5, 1.0, 3.0])),
+        ],
+    )
+    .expect("errorbar batch")
+}
+
 fn regression_batch() -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("slope", DataType::Float64, false),
@@ -392,6 +409,18 @@ fn fixtures() -> Vec<Fixture> {
             batch: cells_batch(),
             channels: map(&[(Channel::X, "cat"), (Channel::Y, "cat2")]),
             scales: cells_scales,
+        },
+        Fixture {
+            name: "errorbar-x",
+            batch: errorbar_batch(),
+            channels: map(&[(Channel::X, "__avg__"), (Channel::Y, "cat")]),
+            scales: band_y_scales,
+        },
+        Fixture {
+            name: "errorbar-y",
+            batch: errorbar_batch(),
+            channels: map(&[(Channel::X, "cat"), (Channel::Y, "__avg__")]),
+            scales: band_x_scales,
         },
         Fixture {
             name: "regression",

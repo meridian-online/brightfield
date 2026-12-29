@@ -65,8 +65,8 @@ pub use frame::{
     DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, TITLE_BAND,
 };
 pub use mark_style::{
-    paint_option_reads, read_sort_spec, BlendMode, LineCap, LineJoin, MarkStyle, NumberOrColumn,
-    Series,
+    mark_kind_row_selects, paint_option_reads, read_sort_spec, BlendMode, LineCap, LineJoin,
+    MarkStyle, NumberOrColumn, Series,
 };
 pub use placed::{
     below_legends, below_legends_with, collect_input_nodes, collect_legend_nodes,
@@ -85,7 +85,7 @@ pub use scale::{
 };
 pub use shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
-    Marker, SortSpec, StackOrder, Symbol, SymbolOrColumn, TextAnchorWord, TextOverflow,
+    Marker, RowSelect, SortSpec, StackOrder, Symbol, SymbolOrColumn, TextAnchorWord, TextOverflow,
     TimeIntervalUnit,
 };
 

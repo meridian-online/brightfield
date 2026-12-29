@@ -30,6 +30,7 @@ mod delaunay;
 mod density;
 mod dot;
 mod drawn;
+mod errorbar;
 mod frame;
 mod geo;
 mod globe;
@@ -66,6 +67,7 @@ pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::{DotAxis, DotRenderer};
 pub use drawn::{band_keys, elements, row_points, row_points_for};
+pub use errorbar::{ErrorbarAxis, ErrorbarRenderer};
 pub use frame::FrameRenderer;
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
@@ -1491,26 +1493,45 @@ pub fn mark_draws_any_row(batch: &RecordBatch, channel_map: &ChannelMap) -> bool
     }
 }
 
-/// Filter `batch` to the rows passing `channel_map`'s own `filter:` column,
-/// keeping the original row indices for highlight remapping and element picking.
+/// Filter `batch` to the rows passing `channel_map`'s own `filter:` column
+/// and then apply mark-level `select:` (`first`, `last`, `minX`, `maxX`,
+/// `minY`, `maxY`) per series/facet group, keeping the original row indices for
+/// highlight remapping and element picking.
 pub(crate) fn filter_rows_for_mark<'a>(
     batch: &'a RecordBatch,
     channel_map: &'a ChannelMap,
 ) -> MarkFilterRows<'a> {
-    let Some(col) = channel_map.filter_column() else {
-        return MarkFilterRows::Unfiltered;
+    let base_rows: Option<Vec<usize>> = match channel_map.filter_column() {
+        Some(col) => {
+            let Some(mask) = row_filter_mask(batch, col) else {
+                return MarkFilterRows::MissingColumn(col);
+            };
+            let rows: Vec<usize> = mask
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &keep)| keep.then_some(i))
+                .collect();
+            Some(rows)
+        }
+        None => None,
     };
-    let Some(mask) = row_filter_mask(batch, col) else {
-        return MarkFilterRows::MissingColumn(col);
+    let rows = match (base_rows, channel_map.row_select()) {
+        (None, None) => return MarkFilterRows::Unfiltered,
+        (Some(rows), None) => {
+            if rows.len() == batch.num_rows() {
+                return MarkFilterRows::Unfiltered;
+            }
+            rows
+        }
+        (base, Some(select)) => {
+            let candidates: Vec<usize> = base.unwrap_or_else(|| (0..batch.num_rows()).collect());
+            let selected = select_row_indices(batch, channel_map, &candidates, select);
+            if selected.len() == batch.num_rows() {
+                return MarkFilterRows::Unfiltered;
+            }
+            selected
+        }
     };
-    let rows: Vec<usize> = mask
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &keep)| keep.then_some(i))
-        .collect();
-    if rows.len() == batch.num_rows() {
-        return MarkFilterRows::Unfiltered;
-    }
     if rows.is_empty() {
         return MarkFilterRows::Filtered {
             batch: RecordBatch::new_empty(batch.schema()),
@@ -1523,8 +1544,122 @@ pub(crate) fn filter_rows_for_mark<'a>(
             batch: filtered,
             rows,
         },
-        Err(_) => MarkFilterRows::MissingColumn(col),
+        Err(_) => match channel_map.filter_column() {
+            Some(col) => MarkFilterRows::MissingColumn(col),
+            None => MarkFilterRows::Unfiltered,
+        },
     }
+}
+
+/// Apply `select` over `candidates`, keeping one row per `(facet, series)`
+/// group in deterministic ascending original-row order.
+pub(crate) fn select_row_indices(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    candidates: &[usize],
+    select: brightfield_spec::layout::RowSelect,
+) -> Vec<usize> {
+    use brightfield_spec::layout::RowSelect;
+    use std::collections::BTreeMap;
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let facets = channel_map.facets();
+    let series_col = series::series_column(channel_map, Channel::Stroke)
+        .or_else(|| series::series_column(channel_map, Channel::Fill));
+    let mut group_cols: Vec<Option<Vec<Option<String>>>> = Vec::new();
+    for col in facets.columns() {
+        group_cols.push(column_as_labels(batch, col));
+    }
+    if let Some(col) = series_col {
+        if !facets.columns().contains(&col) {
+            group_cols.push(column_as_labels(batch, col));
+        }
+    }
+    let mut groups: BTreeMap<Vec<Option<String>>, Vec<usize>> = BTreeMap::new();
+    for &row in candidates {
+        let key: Vec<Option<String>> = group_cols
+            .iter()
+            .map(|col| col.as_ref().and_then(|vals| vals[row].clone()))
+            .collect();
+        groups.entry(key).or_default().push(row);
+    }
+
+    let order_col = match select {
+        RowSelect::First | RowSelect::Last => None,
+        RowSelect::MinX | RowSelect::MaxX => channel_map
+            .get(Channel::X)
+            .or_else(|| channel_map.get(Channel::X1)),
+        RowSelect::MinY | RowSelect::MaxY => channel_map
+            .get(Channel::Y)
+            .or_else(|| channel_map.get(Channel::Y1)),
+    };
+    let nums = order_col.and_then(|col| column_as_f64(batch, col));
+    let labels = order_col
+        .filter(|_| nums.is_none())
+        .and_then(|col| column_as_labels(batch, col));
+    let want_max = matches!(select, RowSelect::MaxX | RowSelect::MaxY);
+
+    let mut chosen = Vec::with_capacity(groups.len());
+    for rows in groups.into_values() {
+        let picked = match select {
+            RowSelect::First => rows.first().copied(),
+            RowSelect::Last => rows.last().copied(),
+            RowSelect::MinX | RowSelect::MaxX | RowSelect::MinY | RowSelect::MaxY => {
+                if let Some(ref vals) = nums {
+                    let mut best: Option<(usize, f64)> = None;
+                    for &row in &rows {
+                        let Some(v) = vals[row].filter(|v| v.is_finite()) else {
+                            continue;
+                        };
+                        let better = match best {
+                            None => true,
+                            Some((_, cur)) => {
+                                if want_max {
+                                    v > cur
+                                } else {
+                                    v < cur
+                                }
+                            }
+                        };
+                        if better {
+                            best = Some((row, v));
+                        }
+                    }
+                    best.map(|(row, _)| row)
+                } else if let Some(ref vals) = labels {
+                    let mut best: Option<(usize, &str)> = None;
+                    for &row in &rows {
+                        let Some(v) = vals[row].as_deref() else {
+                            continue;
+                        };
+                        let better = match best {
+                            None => true,
+                            Some((_, cur)) => {
+                                if want_max {
+                                    v > cur
+                                } else {
+                                    v < cur
+                                }
+                            }
+                        };
+                        if better {
+                            best = Some((row, v));
+                        }
+                    }
+                    best.map(|(row, _)| row)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(row) = picked {
+            chosen.push(row);
+        }
+    }
+    chosen.sort_unstable();
+    chosen
 }
 
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
@@ -1972,7 +2107,7 @@ fn specialist_renderer(
 }
 
 /// The marks [`shape_renderer`] draws.
-const SHAPES: [MarkKind; 14] = [
+const SHAPES: [MarkKind; 16] = [
     MarkKind::BarX,
     MarkKind::BarY,
     MarkKind::Area,
@@ -1982,6 +2117,8 @@ const SHAPES: [MarkKind; 14] = [
     MarkKind::RuleY,
     MarkKind::TickX,
     MarkKind::TickY,
+    MarkKind::ErrorbarX,
+    MarkKind::ErrorbarY,
     MarkKind::Link,
     MarkKind::Arrow,
     MarkKind::Rect,
@@ -1989,9 +2126,9 @@ const SHAPES: [MarkKind; 14] = [
     MarkKind::RectY,
 ];
 
-/// The renderer of a bar, an area, a rule, a tick, a link, an arrow or a rect,
-/// whose number `stroke` column is coloured on a ramp in `scheme`. `None` for
-/// any other mark.
+/// The renderer of a bar, an area, a rule, a tick, an error bar, a link, an
+/// arrow or a rect, whose number `stroke` column is coloured on a ramp in
+/// `scheme`. `None` for any other mark.
 fn shape_renderer(
     kind: MarkKind,
     scheme: SequentialScheme,
@@ -2000,6 +2137,7 @@ fn shape_renderer(
     let area = |axis| RampedStroke::boxed(AreaRenderer { axis }, scheme);
     let rule = |axis| RampedStroke::boxed(RuleRenderer { axis }, scheme);
     let tick = |axis| RampedStroke::boxed(TickRenderer { axis }, scheme);
+    let errorbar = |axis| RampedStroke::boxed(ErrorbarRenderer { axis }, scheme);
     let rect = |kind| RampedStroke::boxed(RectRenderer { kind }, scheme);
     Some(match kind {
         MarkKind::BarX => bar(BarAxis::X),
@@ -2011,6 +2149,8 @@ fn shape_renderer(
         MarkKind::RuleY => rule(RuleAxis::Y),
         MarkKind::TickX => tick(TickAxis::X),
         MarkKind::TickY => tick(TickAxis::Y),
+        MarkKind::ErrorbarX => errorbar(ErrorbarAxis::X),
+        MarkKind::ErrorbarY => errorbar(ErrorbarAxis::Y),
         MarkKind::Link => RampedStroke::boxed(LinkRenderer, scheme),
         MarkKind::Arrow => RampedStroke::boxed(ArrowRenderer, scheme),
         MarkKind::Rect => rect(RectKind::Xy),

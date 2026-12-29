@@ -1540,7 +1540,7 @@ const IMPLEMENTED_MARK_ORDER: [MarkKind; 26] = [
 /// Marks Brightfield draws from a chart's file and the shelf greys out: it has
 /// no way to set what each needs, such as a waffle's `unit`, a vector's
 /// `length`, an arrow's two ends or a frame's edges.
-const DRAWN_FROM_A_FILE_ALONE: [MarkKind; 30] = [
+const DRAWN_FROM_A_FILE_ALONE: [MarkKind; 32] = [
     MarkKind::DotX,
     MarkKind::DotY,
     MarkKind::Circle,
@@ -1551,6 +1551,8 @@ const DRAWN_FROM_A_FILE_ALONE: [MarkKind; 30] = [
     MarkKind::CellY,
     MarkKind::TickX,
     MarkKind::TickY,
+    MarkKind::ErrorbarX,
+    MarkKind::ErrorbarY,
     MarkKind::Link,
     MarkKind::Arrow,
     MarkKind::Frame,

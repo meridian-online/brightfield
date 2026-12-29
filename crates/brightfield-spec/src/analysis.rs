@@ -2173,6 +2173,8 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
         MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid | MarkKind::Frame => {
             Some(&[])
         }
+        MarkKind::ErrorbarX => Some(&["y"]),
+        MarkKind::ErrorbarY => Some(&["x"]),
         kind if kind.draws_a_summary() => Some(&["x", "y"]),
         MarkKind::Rect | MarkKind::RectX | MarkKind::RectY => {
             (binned("x") || binned("y")).then_some(&["x", "y", "fill"])
@@ -3706,6 +3708,8 @@ fn mark_kind_aggregates(kind: MarkKind) -> bool {
             | MarkKind::RasterTile
             | MarkKind::RegressionX
             | MarkKind::RegressionY
+            | MarkKind::ErrorbarX
+            | MarkKind::ErrorbarY
     )
 }
 

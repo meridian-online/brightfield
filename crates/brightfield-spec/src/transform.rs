@@ -667,6 +667,8 @@ pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
     match kind {
         MarkKind::RegressionY
         | MarkKind::RegressionX
+        | MarkKind::ErrorbarX
+        | MarkKind::ErrorbarY
         | MarkKind::Density
         | MarkKind::DensityX
         | MarkKind::DensityY

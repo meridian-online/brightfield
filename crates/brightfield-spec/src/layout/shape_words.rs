@@ -719,3 +719,51 @@ impl SymbolOrColumn {
         }
     }
 }
+
+/// Row-picking mode for mark-level `select:` (`first`, `last`, `minX`, `maxX`,
+/// `minY`, `maxY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RowSelect {
+    /// Keep the first row in each group.
+    First,
+    /// Keep the last row in each group.
+    Last,
+    /// Keep the row with the smallest `x` value in each group.
+    MinX,
+    /// Keep the row with the largest `x` value in each group.
+    MaxX,
+    /// Keep the row with the smallest `y` value in each group.
+    MinY,
+    /// Keep the row with the largest `y` value in each group.
+    MaxY,
+}
+
+impl RowSelect {
+    /// Parse a Mosaic / Observable Plot row-picking `select` word. Returns
+    /// `None` for interactive or unsupported modes (such as `nearestX`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "first" => Self::First,
+            "last" => Self::Last,
+            "minx" => Self::MinX,
+            "maxx" => Self::MaxX,
+            "miny" => Self::MinY,
+            "maxy" => Self::MaxY,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Last => "last",
+            Self::MinX => "minX",
+            Self::MaxX => "maxX",
+            Self::MinY => "minY",
+            Self::MaxY => "maxY",
+        }
+    }
+}

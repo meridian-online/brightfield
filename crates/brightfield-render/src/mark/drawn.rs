@@ -20,6 +20,7 @@ use super::bar::bar_spans_or_interval;
 use super::cell::{cell_rects, CellAxis};
 use super::delaunay::{net_shapes, DelaunayKind};
 use super::dot::{dot_position, placed_dots, placed_symbol_path, DotAxis};
+use super::errorbar::{errorbar_segments, ErrorbarAxis};
 use super::image::picture_shapes;
 use super::line::line_series;
 use super::link::{link_paths, LINK_STROKE_WIDTH};
@@ -86,6 +87,8 @@ pub fn elements(
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
         MarkKind::TickX => ticks(TickAxis::X, batch, channel_map, scales),
         MarkKind::TickY => ticks(TickAxis::Y, batch, channel_map, scales),
+        MarkKind::ErrorbarX => errorbars(ErrorbarAxis::X, batch, channel_map, scales),
+        MarkKind::ErrorbarY => errorbars(ErrorbarAxis::Y, batch, channel_map, scales),
         MarkKind::Link => links(batch, channel_map, scales),
         MarkKind::Arrow => arrows(batch, channel_map, scales),
         MarkKind::Text => labels(TextAxis::Xy, batch, channel_map, scales),
@@ -200,13 +203,29 @@ pub fn row_points_for(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Option<Point>> {
-    let filter_mask = match channel_map.filter_column() {
+    let mut filter_mask = match channel_map.filter_column() {
         Some(col) => match super::row_filter_mask(batch, col) {
             Some(mask) => Some(mask),
             None => return vec![None; batch.num_rows()],
         },
         None => None,
     };
+    if let Some(select) = channel_map.row_select() {
+        let candidates: Vec<usize> = match &filter_mask {
+            Some(mask) => mask
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &keep)| keep.then_some(i))
+                .collect(),
+            None => (0..batch.num_rows()).collect(),
+        };
+        let chosen = super::select_row_indices(batch, channel_map, &candidates, select);
+        let mut mask = vec![false; batch.num_rows()];
+        for row in chosen {
+            mask[row] = true;
+        }
+        filter_mask = Some(mask);
+    }
     let dot_axis = match kind {
         MarkKind::DotX => Some((DotAxis::X, false)),
         MarkKind::DotY => Some((DotAxis::Y, false)),
@@ -490,6 +509,32 @@ fn ticks(
                     path: seg.path,
                     width: paint.width(seg.row),
                 },
+            })
+            .collect(),
+    )
+}
+
+fn errorbars(
+    axis: ErrorbarAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let width = stroke_width(batch, map);
+    Some(
+        errorbar_segments(axis, batch, map, scales)?
+            .into_iter()
+            .map(|seg| {
+                let mut path = BezPath::new();
+                path.move_to(seg.line.p0);
+                path.line_to(seg.line.p1);
+                Element {
+                    row: seg.row,
+                    outline: Outline::Stroke {
+                        path,
+                        width: width(seg.row),
+                    },
+                }
             })
             .collect(),
     )
@@ -891,6 +936,32 @@ mod tests {
                 MarkKind::RuleY,
                 vec![("x", full()), ("y", gap())],
                 &xy,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::ErrorbarX,
+                vec![
+                    (crate::channel::ERRORBAR_AVG_COL, gap()),
+                    (crate::channel::ERRORBAR_SE_COL, ends()),
+                    ("y", names()),
+                ],
+                &[
+                    (Channel::X, crate::channel::ERRORBAR_AVG_COL),
+                    (Channel::Y, "y"),
+                ],
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::ErrorbarY,
+                vec![
+                    ("x", names()),
+                    (crate::channel::ERRORBAR_AVG_COL, gap()),
+                    (crate::channel::ERRORBAR_SE_COL, ends()),
+                ],
+                &[
+                    (Channel::X, "x"),
+                    (Channel::Y, crate::channel::ERRORBAR_AVG_COL),
+                ],
                 &[0, 2, 3],
             ),
         ];

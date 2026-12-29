@@ -9,10 +9,11 @@ use indexmap::IndexMap;
 
 use super::shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
-    Marker, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
+    Marker, RowSelect, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
 };
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
+use crate::vocab::MarkKind;
 
 /// An option that takes one number for the whole mark or a column of them.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +205,44 @@ pub struct MarkStyle {
     pub font_weight: Option<FontWeight>,
     /// `fontStyle:` on `text`, `textX`, and `textY`.
     pub font_style: Option<FontStyle>,
+    /// `ci:` confidence level on `errorbarX`, `errorbarY`, `regressionX`, and `regressionY`.
+    pub ci: Option<f64>,
+    /// `precision:` pixel sample step on `regressionX` and `regressionY`.
+    pub precision: Option<f64>,
+    /// `select:` per-group row picker (`first`, `last`, `minX`, `maxX`, `minY`, `maxY`).
+    pub select: Option<RowSelect>,
+}
+
+/// Whether `kind` accepts the six row-picking `select:` modes (`first`, `last`,
+/// `minX`, `maxX`, `minY`, `maxY`).
+#[must_use]
+pub fn mark_kind_row_selects(kind: MarkKind) -> bool {
+    matches!(
+        kind,
+        MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
+            | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
+            | MarkKind::RuleX
+            | MarkKind::RuleY
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::BarX
+            | MarkKind::BarY
+            | MarkKind::Rect
+            | MarkKind::RectX
+            | MarkKind::RectY
+            | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
+            | MarkKind::Link
+            | MarkKind::Arrow
+            | MarkKind::ErrorbarX
+            | MarkKind::ErrorbarY
+    )
 }
 
 /// What `z:` says about which rows make one line or one area.
@@ -324,6 +363,12 @@ impl MarkStyle {
             monospace: matches!(value("monospace"), Some(SpecValue::Bool(true))),
             font_weight: value("fontWeight").and_then(read_font_weight),
             font_style: word("fontStyle").and_then(|w| FontStyle::from_wire(&w)),
+            ci: plain("ci").filter(|c| (0.0..1.0).contains(c)),
+            precision: plain("precision").filter(|p| *p > 0.0),
+            select: value("select").and_then(|v| match v {
+                SpecValue::String(s) => RowSelect::from_wire(s),
+                _ => None,
+            }),
         }
     }
 
@@ -402,6 +447,9 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         "monospace" => matches!(value, SpecValue::Bool(_)),
         "fontWeight" => read_font_weight(value).is_some(),
         "fontStyle" => FontStyle::from_wire(&word()).is_some(),
+        "ci" => number(value).is_some_and(|c| (0.0..1.0).contains(&c)),
+        "precision" => number(value).is_some_and(|p| p > 0.0),
+        "select" => matches!(value, SpecValue::String(s) if RowSelect::from_wire(s).is_some()),
         _ => return None,
     })
 }
@@ -714,5 +762,21 @@ mod tests {
                 descending: false
             })
         );
+    }
+
+    #[test]
+    fn ci_precision_and_select_parse_and_reject_invalid_values() {
+        let s = style("  ci: 0.8\n  precision: 2.5\n  select: minX\n");
+        assert_eq!(s.ci, Some(0.8));
+        assert_eq!(s.precision, Some(2.5));
+        assert_eq!(s.select, Some(RowSelect::MinX));
+
+        let bad = style("  ci: 1.0\n  precision: 0\n  select: nearestX\n");
+        assert_eq!(bad.ci, None);
+        assert_eq!(bad.precision, None);
+        assert_eq!(bad.select, None);
+
+        assert_eq!(style("  ci: 0\n").ci, Some(0.0));
+        assert_eq!(style("  ci: -0.1\n").ci, None);
     }
 }

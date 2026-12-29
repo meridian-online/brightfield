@@ -11,10 +11,10 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
-    resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
-    MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
-    Symbol,
+    mark_kind_row_selects, plot_scale_key, read_domains_in, resolve_fixed_domains,
+    resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains,
+    FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales,
+    RowSelect, ScaleType, StackOffset, Symbol,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -66,6 +66,14 @@ pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
 /// `text:` to a `$param` reference. Must match `brightfield-sql`'s
 /// `TEXT_VALUE_COL`.
 pub(crate) const TEXT_VALUE_COL: &str = "__bf_text";
+
+/// Reserved output column holding each error-bar group's mean. Must match
+/// `brightfield-sql`'s `ERRORBAR_AVG_COL` and Mosaic's `ErrorBarMark`.
+pub(crate) const ERRORBAR_AVG_COL: &str = "__avg__";
+
+/// Reserved output column holding each error-bar group's standard error. Must
+/// match `brightfield-sql`'s `ERRORBAR_SE_COL` and Mosaic's `ErrorBarMark`.
+pub(crate) const ERRORBAR_SE_COL: &str = "__se__";
 
 /// Visual encoding channels recognised by the rendering pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -241,6 +249,7 @@ pub struct ChannelMap {
     opacity_ranges: OpacityRanges,
     opacity_scale: crate::opacity::OpacityScale,
     filter_column: Option<String>,
+    row_select: Option<RowSelect>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     literal_texts: Option<Vec<Option<String>>>,
@@ -998,6 +1007,18 @@ impl ChannelMap {
         self.symbol_filled
     }
 
+    /// Set the row-picking mode (`select: first|last|minX|maxX|minY|maxY`) for
+    /// this mark.
+    pub fn set_row_select(&mut self, select: Option<RowSelect>) {
+        self.row_select = select;
+    }
+
+    /// Row-picking mode (`select:`), when this mark kind supports row picking.
+    #[must_use]
+    pub fn row_select(&self) -> Option<RowSelect> {
+        self.row_select
+    }
+
     /// Set the transform each positional axis of this mark's plot asked for.
     /// Called by [`ChannelMap::from_mark_in`] and by tests that build a map
     /// without a spec behind it.
@@ -1389,6 +1410,20 @@ impl ChannelMap {
             cm.specialist = SpecialistOptions::of(mark, &IndexMap::new());
         }
         cm.style = MarkStyle::of(mark, &IndexMap::new());
+        cm.row_select = mark_kind_row_selects(mark.kind)
+            .then_some(cm.style.select)
+            .flatten();
+        if matches!(mark.kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY) {
+            let value_ch = if mark.kind == MarkKind::ErrorbarX {
+                Channel::X
+            } else {
+                Channel::Y
+            };
+            if let Some(source_col) = cm.get(value_ch).map(str::to_string) {
+                cm.computed_labels.insert(value_ch, source_col);
+                cm.insert(value_ch, ERRORBAR_AVG_COL.to_string());
+            }
+        }
         if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
             cm.set_filter_column(filter.column_name().to_string());
         }
@@ -1781,6 +1816,9 @@ impl ChannelMap {
             });
         }
         cm.style = MarkStyle::of(mark, params);
+        cm.row_select = mark_kind_row_selects(mark.kind)
+            .then_some(cm.style.select)
+            .flatten();
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.facets = plot
             .map(|plot| resolve_mark_facets(mark, plot))

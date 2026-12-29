@@ -179,8 +179,8 @@ vocab_enum! {
         // Regression / error
         RegressionY => ("regressionY", Implemented),
         RegressionX => ("regressionX", Implemented),
-        ErrorbarX => ("errorbarX", Unimplemented),
-        ErrorbarY => ("errorbarY", Unimplemented),
+        ErrorbarX => ("errorbarX", Implemented),
+        ErrorbarY => ("errorbarY", Implemented),
         // Frame / axis / grid
         Frame => ("frame", Implemented),
         AxisX => ("axisX", Unimplemented),
@@ -270,8 +270,8 @@ impl MarkKind {
     #[must_use]
     pub fn band_channels(self) -> &'static [&'static str] {
         match self {
-            Self::BarY | Self::WaffleY | Self::TickY => &["x"],
-            Self::BarX | Self::WaffleX | Self::TickX => &["y"],
+            Self::BarY | Self::WaffleY | Self::TickY | Self::ErrorbarY => &["x"],
+            Self::BarX | Self::WaffleX | Self::TickX | Self::ErrorbarX => &["y"],
             Self::Cell | Self::CellX | Self::CellY => &["x", "y"],
             _ => &[],
         }
@@ -721,7 +721,17 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("delaunayMesh", DELAUNAY_KEYS),
     ("delaunayLink", DELAUNAY_KEYS),
     ("hull", DELAUNAY_KEYS),
+    ("errorbarX", ERRORBAR_KEYS),
+    ("errorbarY", ERRORBAR_KEYS),
+    ("regressionX", REGRESSION_KEYS),
+    ("regressionY", REGRESSION_KEYS),
 ];
+
+/// Read by `ErrorbarRenderer` and `ErrorbarLowerer`.
+const ERRORBAR_KEYS: &[&str] = &["ci", "marker", "markerStart", "markerMid", "markerEnd", "z"];
+
+/// Read by `RegressionRenderer` and `RegressionLowerer`.
+const REGRESSION_KEYS: &[&str] = &["ci", "precision", "z"];
 
 /// Read by `DotRenderer` for `dot`.
 const DOT_KEYS: &[&str] = &["r", "channels", "symbol", "rotate", "frameAnchor", "z"];
@@ -1014,7 +1024,16 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
     match key {
         "sort" => !matches!(
             mark,
-            "barX" | "barY" | "area" | "areaX" | "areaY" | "line" | "lineX" | "lineY"
+            "barX"
+                | "barY"
+                | "area"
+                | "areaX"
+                | "areaY"
+                | "line"
+                | "lineX"
+                | "lineY"
+                | "errorbarX"
+                | "errorbarY"
         ),
         "text" => !matches!(mark, "text" | "textX" | "textY"),
         "type" => !matches!(mark, "regressionX" | "regressionY"),
@@ -1056,6 +1075,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
         || (key == crate::layout::MARK_FILTER_KEY
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
+        || (key == "select"
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus

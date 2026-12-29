@@ -41,7 +41,7 @@ const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
 fn acts_on_nothing(mark: &str, key: &str) -> bool {
     let strokes_only = matches!(
         mark,
-        "ruleX" | "ruleY" | "tickX" | "tickY" | "arrow" | "hexgrid"
+        "ruleX" | "ruleY" | "tickX" | "tickY" | "errorbarX" | "errorbarY" | "arrow" | "hexgrid"
     );
     // Drawn as one picture, which has no edge to stroke.
     let picture = matches!(mark, "heatmap" | "raster");
@@ -49,7 +49,16 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
     // A line's ends and corners show only where it has some.
     let no_corners = matches!(
         mark,
-        "ruleX" | "ruleY" | "tickX" | "tickY" | "dot" | "dotX" | "dotY" | "circle"
+        "ruleX"
+            | "ruleY"
+            | "tickX"
+            | "tickY"
+            | "errorbarX"
+            | "errorbarY"
+            | "dot"
+            | "dotX"
+            | "dotY"
+            | "circle"
     );
     let closed = !matches!(
         mark,
@@ -57,6 +66,8 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
             | "ruleY"
             | "tickX"
             | "tickY"
+            | "errorbarX"
+            | "errorbarY"
             | "line"
             | "lineX"
             | "lineY"
@@ -79,9 +90,13 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         // Which way a browser fetches tiles ahead of a pan.
         "dim" => true,
         "fill" | "fillOpacity" if strokes_only => true,
-        // A 2-point tick or rule has no middle vertex for `markerMid`, and a
-        // 2-point link has no interior control point for `tension`.
-        "markerMid" => matches!(mark, "tickX" | "tickY" | "ruleX" | "ruleY"),
+        // A 2-point tick, rule, or error bar has no middle vertex for
+        // `markerMid`, and a 2-point link has no interior control point for
+        // `tension`.
+        "markerMid" => matches!(
+            mark,
+            "tickX" | "tickY" | "ruleX" | "ruleY" | "errorbarX" | "errorbarY"
+        ),
         "tension" => mark == "link",
         // The column makes the axis a rule crosses from end to end, so another
         // column there leaves the rule where it was.
@@ -138,6 +153,8 @@ fn channels(mark: &str) -> &'static str {
         "ruleY" => "x: a, y: b",
         "tickX" => "x: a, y: c",
         "tickY" => "x: c, y: b",
+        "errorbarX" => "x: a, y: c",
+        "errorbarY" => "x: c, y: b",
         "link" | "arrow" => "x1: a, y1: b, x2: n, y2: m",
         "frame" => "",
         "text" | "textX" | "textY" => "x: a, y: b, text: lbl",
@@ -238,6 +255,9 @@ fn values(key: &str) -> &'static [&'static str] {
         "monospace" => &["true"],
         "fontWeight" => &["bold"],
         "fontStyle" => &["italic"],
+        "ci" => &["0.5", "0.99"],
+        "precision" => &["40", "2"],
+        "select" => &["first", "last"],
         _ => &["3", "n", "true"],
     }
 }
@@ -558,9 +578,9 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
                 with.push(("symbol", "triangle"));
             }
             with.extend(pairs(beside(key)));
-            // The plot drops the rows a `filter` leaves out before the mark
-            // is asked to draw them.
-            let split = FACET_OPTION_KEYS.contains(&key) || key == "filter";
+            // The plot drops the rows a `filter` or `select` leaves out before
+            // the mark is asked to draw them.
+            let split = FACET_OPTION_KEYS.contains(&key) || matches!(key, "filter" | "select");
             let without = drawn(&chart(mark, &with), split).unwrap_or_default();
             !values(key).iter().any(|&value| {
                 let mut set = with.clone();

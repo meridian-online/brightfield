@@ -1274,6 +1274,8 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::Arrow
                 | MarkKind::TickX
                 | MarkKind::TickY
+                | MarkKind::ErrorbarX
+                | MarkKind::ErrorbarY
                 | MarkKind::Rect
                 | MarkKind::RectX
                 | MarkKind::RectY

@@ -78,6 +78,8 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
             | MarkKind::TickY
             | MarkKind::Link
             | MarkKind::Arrow
+            | MarkKind::ErrorbarX
+            | MarkKind::ErrorbarY
             | MarkKind::Text
             | MarkKind::TextX
             | MarkKind::TextY

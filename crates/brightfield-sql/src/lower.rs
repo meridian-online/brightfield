@@ -884,10 +884,11 @@ fn opt_f64(options: &IndexMap<String, ValueOrParamRef<SpecValue>>, key: &str) ->
 
 /// Lowerer for regression marks (regressionY, regressionX).
 ///
-/// Emits a one-row AggregateScalar with regr_* aggregates. When `stroke`
-/// names a column, wraps in an Aggregation with that grouping (one row per
-/// category). A colour written out (`stroke: steelblue`) is the ink of one
-/// line. The lowerer rejects polynomial/exponential
+/// Emits a one-row AggregateScalar with regr_* aggregates. When `z` or a
+/// non-constant `stroke` names a column, wraps in an Aggregation with that
+/// grouping (one row per group), ordered deterministically by group keys.
+/// `z: null` suppresses grouping. A colour written out (`stroke: steelblue`)
+/// is the ink of one line. The lowerer rejects polynomial/exponential
 /// regression upfront.
 pub struct RegressionLowerer;
 
@@ -906,8 +907,10 @@ impl MarkLower for RegressionLowerer {
             }
         }
 
-        let source = match &mark.data {
-            Some(MarkData::From { source, .. }) => source.clone(),
+        let (source, data_filter) = match &mark.data {
+            Some(MarkData::From { source, extras, .. }) => {
+                (source.clone(), data_filter_sql(extras))
+            }
             _ => {
                 return Err(EmitError::UnsupportedMark {
                     kind: mark.kind.wire_name().to_string(),
@@ -925,10 +928,14 @@ impl MarkLower for RegressionLowerer {
         let x_q = quoted_name(x_col);
         let y_q = quoted_name(y_col);
 
-        // Filter out NULLs in x or y so DuckDB's regr_* aggregates run cleanly.
+        // Filter out NULLs in x or y (plus any data-level filter) so DuckDB's
+        // regr_* aggregates run cleanly.
+        let extra = data_filter
+            .map(|f| format!(" AND ({f})"))
+            .unwrap_or_default();
         let filtered = QueryPlan::Filter {
             input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL")),
+            predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL{extra}")),
         };
 
         // Typed aggregate calls (function + arguments as data) — every
@@ -972,22 +979,183 @@ impl MarkLower for RegressionLowerer {
             extent(AggregateFunction::Max, y_col, "y_max"),
         ];
 
-        // Group by the stroke column when there is one. (The Aggregation IR variant
-        // places group_by columns first via render_query, so the group key
-        // appears in the projection without duplicating it here.)
-        if let Some(stroke_col) = opt_string(&mark.options, "stroke")
-            .filter(|stroke| !brightfield_spec::vocab::is_colour_literal(stroke))
-        {
-            return Ok(QueryPlan::Aggregation {
-                input: Box::new(filtered),
-                group_by: vec![quoted_name(stroke_col)],
-                aggregates,
+        // Group by `z` and/or non-constant `stroke`, unless `z: null` explicitly
+        // forces a single fit. Order deterministically by the group keys.
+        let z_is_null = matches!(
+            mark.options.get("z"),
+            Some(ValueOrParamRef::Value(SpecValue::Null))
+        );
+        let mut group_by = Vec::new();
+        if !z_is_null {
+            if let Some(z_col) = opt_string(&mark.options, "z") {
+                group_by.push(quoted_name(z_col));
+            }
+            if let Some(stroke_col) = opt_string(&mark.options, "stroke")
+                .filter(|stroke| !brightfield_spec::vocab::is_colour_literal(stroke))
+            {
+                let q = quoted_name(stroke_col);
+                if !group_by.contains(&q) {
+                    group_by.push(q);
+                }
+            }
+        }
+        if !group_by.is_empty() {
+            let keys = group_by.iter().map(|k| (k.clone(), SortDir::Asc)).collect();
+            return Ok(QueryPlan::Order {
+                input: Box::new(QueryPlan::Aggregation {
+                    input: Box::new(filtered),
+                    group_by,
+                    aggregates,
+                }),
+                keys,
             });
         }
 
         Ok(QueryPlan::AggregateScalar {
             input: Box::new(filtered),
             aggregates,
+        })
+    }
+}
+
+/// Output column holding each error-bar group's mean (matches Mosaic's `ErrorBarMark`).
+pub(crate) const ERRORBAR_AVG_COL: &str = "__avg__";
+
+/// Output column holding each error-bar group's standard error (matches Mosaic's `ErrorBarMark`).
+pub(crate) const ERRORBAR_SE_COL: &str = "__se__";
+
+/// Lowerer for `errorbarX` and `errorbarY`.
+///
+/// Aggregates the value column (`x` for `errorbarX`, `y` for `errorbarY`) per
+/// group into `AVG(val) AS "__avg__"` and
+/// `CAST(STDDEV_SAMP(val) / SQRT(COUNT(val)) AS DOUBLE) AS "__se__"`, matching
+/// Mosaic's `ErrorBarMark` SQL columns. `ci` is intentionally not baked into
+/// SQL so parameter updates re-render intervals without re-querying DuckDB.
+pub struct ErrorbarLowerer;
+
+impl MarkLower for ErrorbarLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        let (value_key, band_key) = match mark.kind {
+            MarkKind::ErrorbarX => ("x", "y"),
+            MarkKind::ErrorbarY => ("y", "x"),
+            _ => return SimpleLowerer.lower(mark, ctx),
+        };
+        let (source, data_filter) = match &mark.data {
+            Some(MarkData::From { source, extras, .. }) => {
+                (source.clone(), data_filter_sql(extras))
+            }
+            _ => {
+                return Err(EmitError::UnsupportedMark {
+                    kind: format!("{} (requires data: {{ from: ... }})", mark.kind.wire_name()),
+                })
+            }
+        };
+        let value_col =
+            opt_string(&mark.options, value_key).ok_or_else(|| EmitError::UnsupportedMark {
+                kind: format!("{} (missing {value_key})", mark.kind.wire_name()),
+            })?;
+        let value_q = quoted_name(value_col);
+        let mut predicates = vec![format!("{value_q} IS NOT NULL")];
+        let mut group_by: Vec<String> = Vec::new();
+        let mut push_group = |col: &str| {
+            let q = quoted_name(col);
+            if !group_by.contains(&q) {
+                group_by.push(q);
+            }
+        };
+        let band_q = opt_string(&mark.options, band_key).map(|col| {
+            let q = quoted_name(col);
+            predicates.push(format!("{q} IS NOT NULL"));
+            push_group(col);
+            q
+        });
+        for key in ["stroke", "fill"] {
+            if let Some(col) = opt_string(&mark.options, key)
+                .filter(|s| !brightfield_spec::vocab::is_colour_literal(s))
+            {
+                push_group(col);
+            }
+        }
+        if let Some(z_col) = opt_string(&mark.options, "z") {
+            push_group(z_col);
+        }
+        let existing: Vec<&str> = group_by.iter().map(String::as_str).collect();
+        let facets = ctx.facet_keys(&existing);
+        group_by.extend(facets.iter().cloned());
+
+        if let Some(f) = data_filter {
+            predicates.push(format!("({f})"));
+        }
+        let filtered = QueryPlan::Filter {
+            input: Box::new(QueryPlan::Source { table: source }),
+            predicate: Predicate::Expr(predicates.join(" AND ")),
+        };
+
+        let aggregates = vec![
+            AggregateExpr::Call(AggregateCall {
+                func: AggregateFunction::Avg,
+                args: vec![value_q.clone()],
+                filter: None,
+                cast: Some("DOUBLE".to_string()),
+                alias: Some(quoted_name(ERRORBAR_AVG_COL)),
+            }),
+            AggregateExpr::Raw(format!(
+                "CAST(STDDEV_SAMP({value_q}) / SQRT(COUNT({value_q})) AS DOUBLE) AS {}",
+                quoted_name(ERRORBAR_SE_COL)
+            )),
+        ];
+
+        if group_by.is_empty() {
+            return Ok(QueryPlan::AggregateScalar {
+                input: Box::new(filtered),
+                aggregates,
+            });
+        }
+
+        let avg_q = quoted_name(ERRORBAR_AVG_COL);
+        let sort = opt_sort(&mark.options);
+        let aggregated = QueryPlan::Aggregation {
+            input: Box::new(filtered),
+            group_by: group_by.clone(),
+            aggregates,
+        };
+        if let (Some(sort), Some(band)) = (sort, band_q.as_deref()) {
+            let extra_groups: Vec<String> = group_by
+                .iter()
+                .filter(|k| k.as_str() != band)
+                .cloned()
+                .collect();
+            if !facets.is_empty() || (sort.1.is_some() && !extra_groups.is_empty()) {
+                return Ok(apply_split_sort(
+                    aggregated,
+                    &avg_q,
+                    Some(band),
+                    sort,
+                    &extra_groups,
+                ));
+            }
+            let dir = if sort.0 { SortDir::Desc } else { SortDir::Asc };
+            let mut keys = vec![(avg_q, dir), (band.to_string(), SortDir::Asc)];
+            for key in extra_groups {
+                keys.push((key, SortDir::Asc));
+            }
+            let ordered = QueryPlan::Order {
+                input: Box::new(aggregated),
+                keys,
+            };
+            return Ok(match sort.1 {
+                Some(n) => QueryPlan::Limit {
+                    input: Box::new(ordered),
+                    limit: usize::try_from(n).unwrap_or(usize::MAX),
+                    offset: None,
+                },
+                None => ordered,
+            });
+        }
+
+        Ok(QueryPlan::Order {
+            input: Box::new(aggregated),
+            keys: group_by.into_iter().map(|k| (k, SortDir::Asc)).collect(),
         })
     }
 }
@@ -2959,6 +3127,8 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::CellY, Box::new(CellLowerer)),
         (MarkKind::RegressionY, Box::new(RegressionLowerer)),
         (MarkKind::RegressionX, Box::new(RegressionLowerer)),
+        (MarkKind::ErrorbarX, Box::new(ErrorbarLowerer)),
+        (MarkKind::ErrorbarY, Box::new(ErrorbarLowerer)),
         (
             MarkKind::DensityX,
             Box::new(DensityLowerer {
@@ -3721,10 +3891,12 @@ mod tests {
             MarkKind::Circle,
             MarkKind::TextX,
             MarkKind::TextY,
+            MarkKind::ErrorbarX,
+            MarkKind::ErrorbarY,
         ] {
             assert!(kinds.contains(&kind), "{kind:?}");
         }
-        assert_eq!(kinds.len(), 56);
+        assert_eq!(kinds.len(), 58);
     }
 
     #[test]
@@ -3998,12 +4170,157 @@ mod tests {
         let ctx = make_ctx();
         let plan = RegressionLowerer.lower(&mark, &ctx).expect("lowers");
         match plan {
-            QueryPlan::Aggregation { group_by, .. } => {
-                assert_eq!(group_by.len(), 1);
-                assert!(group_by[0].contains("sport"));
+            QueryPlan::Order { input, keys } => {
+                assert_eq!(keys, vec![("\"sport\"".to_string(), SortDir::Asc)]);
+                match *input {
+                    QueryPlan::Aggregation { group_by, .. } => {
+                        assert_eq!(group_by, vec!["\"sport\"".to_string()]);
+                    }
+                    other => panic!("expected grouped Aggregation, got {other:?}"),
+                }
             }
-            other => panic!("expected grouped Aggregation, got {other:?}"),
+            other => panic!("expected ordered Aggregation, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn regression_lowerer_groups_by_z_and_suppresses_with_z_null() {
+        let grouped = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("z", SpecValue::String("grp".to_string())),
+                ("stroke", SpecValue::String("steelblue".to_string())),
+            ],
+        );
+        let plan = RegressionLowerer
+            .lower(&grouped, &make_ctx())
+            .expect("lowers");
+        match plan {
+            QueryPlan::Order { input, .. } => match *input {
+                QueryPlan::Aggregation { group_by, .. } => {
+                    assert_eq!(group_by, vec!["\"grp\"".to_string()]);
+                }
+                other => panic!("expected Aggregation, got {other:?}"),
+            },
+            other => panic!("expected Order, got {other:?}"),
+        }
+
+        let ungrouped = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        assert!(matches!(
+            RegressionLowerer
+                .lower(&ungrouped, &make_ctx())
+                .expect("lowers"),
+            QueryPlan::AggregateScalar { .. }
+        ));
+    }
+
+    #[test]
+    fn errorbar_lowerer_emits_avg_se_and_groups_and_sort() {
+        let mark = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![
+                ("x", SpecValue::String("height".to_string())),
+                ("y", SpecValue::String("sport".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("fill", SpecValue::String("steelblue".to_string())),
+                ("z", SpecValue::String("sex".to_string())),
+                (
+                    "sort",
+                    SpecValue::Sort {
+                        channel: "y".to_string(),
+                        by: "x".to_string(),
+                        descending: true,
+                        limit: None,
+                    },
+                ),
+            ],
+        );
+        let plan = ErrorbarLowerer.lower(&mark, &make_ctx()).expect("lowers");
+        let mut bindings = Vec::new();
+        let sql = crate::render::render_query(&plan, &mut bindings);
+        assert!(
+            sql.contains("CAST(avg(\"height\") AS DOUBLE) AS \"__avg__\""),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "STDDEV_SAMP(\"height\") / SQRT(COUNT(\"height\")) AS DOUBLE) AS \"__se__\""
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "SELECT \"sport\", \"sex\", CAST(avg(\"height\") AS DOUBLE) AS \"__avg__\""
+            ),
+            "{sql}"
+        );
+        assert!(sql.contains("GROUP BY 1, 2"), "{sql}");
+        assert!(
+            sql.contains("ORDER BY \"__avg__\" DESC, \"sport\" ASC, \"sex\" ASC"),
+            "{sql}"
+        );
+
+        let y_mark = make_mark_with_options(
+            MarkKind::ErrorbarY,
+            vec![
+                ("x", SpecValue::String("grp".to_string())),
+                ("y", SpecValue::String("val".to_string())),
+            ],
+        );
+        let y_sql = crate::render::render_query(
+            &ErrorbarLowerer.lower(&y_mark, &make_ctx()).expect("lowers"),
+            &mut bindings,
+        );
+        assert!(
+            y_sql.contains("SELECT \"grp\", CAST(avg(\"val\") AS DOUBLE) AS \"__avg__\""),
+            "{y_sql}"
+        );
+        assert!(y_sql.contains("GROUP BY 1"), "{y_sql}");
+
+        let limited = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![
+                ("x", SpecValue::String("height".to_string())),
+                ("y", SpecValue::String("sport".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                (
+                    "sort",
+                    SpecValue::Sort {
+                        channel: "y".to_string(),
+                        by: "x".to_string(),
+                        descending: true,
+                        limit: Some(5),
+                    },
+                ),
+            ],
+        );
+        let limited_sql = crate::render::render_query(
+            &ErrorbarLowerer
+                .lower(&limited, &make_ctx())
+                .expect("lowers"),
+            &mut bindings,
+        );
+        assert!(limited_sql.contains("dense_rank()"), "{limited_sql}");
+        assert!(limited_sql.contains("<= 5"), "{limited_sql}");
+
+        let scalar = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![("x", SpecValue::String("height".to_string()))],
+        );
+        assert!(matches!(
+            ErrorbarLowerer.lower(&scalar, &make_ctx()).expect("lowers"),
+            QueryPlan::AggregateScalar { .. }
+        ));
     }
 
     /// `stroke: black` colours the one line, and names no column to fit by.

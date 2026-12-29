@@ -157,6 +157,7 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
         | MarkKind::TickY
         | MarkKind::Link
         | MarkKind::Arrow => false,
+        MarkKind::ErrorbarX | MarkKind::ErrorbarY => true,
         _ => true,
     }
 }
