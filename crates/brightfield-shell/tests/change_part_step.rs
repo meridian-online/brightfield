@@ -2385,7 +2385,7 @@ height: 300
     };
 
     // 1. Open `charts/trend.yaml`, save version 1 reading `daily`, then keep
-    //    "Clear zeros" (`daily_clear_zeros`) and save version 2 (never Run).
+    //    "Clear zeros" (`daily_clear_zeros`) and save version 2 (before Run).
     win.expand_spine();
     let chart_row = win
         .app
@@ -2417,7 +2417,7 @@ height: 300
 
     // 2. Step back to version 1 (`daily`) and Save as version 3 so `trend`
     //    reads `daily` again while `daily_clear_zeros` sits in
-    //    `recorded_step_parquets` (never Run).
+    //    `recorded_step_parquets` (before Run).
     sync_versions(&mut win);
     assert!(win.app.chart_doc_mut().move_version_cursor(true));
     assert!(win.app.chart_doc_mut().move_version_cursor(true));
@@ -2467,7 +2467,7 @@ height: 300
     assert_eq!(hero_source(&win).as_deref(), Some("daily"));
 
     // 4. Step back in Versions past version 3 (`daily`) to version 2 (reading
-    //    `daily_clear_zeros`, never Run) and verify it draws cleanly from
+    //    `daily_clear_zeros`, before Run) and verify it draws cleanly from
     //    `kept_step_rows`.
     sync_versions(&mut win);
     assert!(win.app.chart_doc_mut().move_version_cursor(true));

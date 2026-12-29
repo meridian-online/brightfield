@@ -141,6 +141,14 @@ impl std::fmt::Display for ChartSaveError {
 
 impl std::error::Error for ChartSaveError {}
 
+/// Parsed version spec together with any resolved named-chart paths and
+/// temporary snapshot directory holding run-table Parquets for that version.
+struct ResolvedVersionSpec {
+    spec: brightfield_spec::Spec,
+    named_chart_paths: Vec<String>,
+    snapshot_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+}
+
 /// The spec a version's `text` draws, together with the component paths of any
 /// `chart:` entries replaced when resolving it.
 ///
@@ -159,12 +167,6 @@ impl std::error::Error for ChartSaveError {}
 ///
 /// The text names charts and cannot be read as a dashboard, or does not parse
 /// as a chart spec.
-struct ResolvedVersionSpec {
-    spec: brightfield_spec::Spec,
-    named_chart_paths: Vec<String>,
-    snapshot_dir: Option<std::sync::Arc<tempfile::TempDir>>,
-}
-
 fn version_spec(
     text: &str,
     file: Option<&std::path::Path>,
