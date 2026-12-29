@@ -276,8 +276,7 @@ fn cells_batch() -> RecordBatch {
     .expect("cells batch")
 }
 
-/// The single-row coefficient batch the regression lowerer emits — the mark
-/// reads no raw x/y at all, so nothing else drives it.
+/// Group means and standard errors in the shape `ErrorbarLowerer` emits.
 fn errorbar_batch() -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("cat", DataType::Utf8, false),
@@ -295,6 +294,8 @@ fn errorbar_batch() -> RecordBatch {
     .expect("errorbar batch")
 }
 
+/// The single-row coefficient batch the regression lowerer emits — the mark
+/// reads no raw x/y at all, so nothing else drives it.
 fn regression_batch() -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("slope", DataType::Float64, false),
