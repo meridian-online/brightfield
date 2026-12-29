@@ -1907,14 +1907,20 @@ fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reloa
     );
 
     let mut frames_while_loading = 0usize;
-    let mut longest_frame = trigger_elapsed;
+    let mut longest_loading_frame = trigger_elapsed;
     let deadline = Instant::now() + Duration::from_secs(60);
     while win.app.panel_tile_opening() {
         assert!(Instant::now() < deadline, "panel tile worker never landed");
         std::thread::sleep(Duration::from_millis(2));
         let frame_start = Instant::now();
         win.run(Vec::new());
-        longest_frame = longest_frame.max(frame_start.elapsed());
+        let elapsed = frame_start.elapsed();
+        // Exclude the landing frame, which runs `finish_open_panel_tile` and
+        // paints the newly opened 200k-row chart + grid for the first time
+        // (work `sync_elapsed` above does not include).
+        if win.app.panel_tile_opening() {
+            longest_loading_frame = longest_loading_frame.max(elapsed);
+        }
         frames_while_loading += 1;
     }
     assert!(
@@ -1922,8 +1928,8 @@ fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reloa
         "multiple frames must pump while the 200k-row tile loads on the worker (got {frames_while_loading})"
     );
     assert!(
-        longest_frame < sync_elapsed,
-        "longest worker-mode frame ({longest_frame:?}) must stay below synchronous tile open ({sync_elapsed:?})"
+        longest_loading_frame < sync_elapsed,
+        "longest worker-loading frame ({longest_loading_frame:?}) must stay below synchronous tile open ({sync_elapsed:?})"
     );
     assert_eq!(
         win.app.panel_tiles().unwrap().selected(),

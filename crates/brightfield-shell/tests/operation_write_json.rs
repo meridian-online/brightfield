@@ -207,26 +207,50 @@ fn editing_partitioned_sink_on_derived_table_exposes_partition_by() {
     );
 
     // Click the `region` checklist row (sourced from the live preview page) to
-    // clear `partition_by`.
-    let partition_y = reopened
-        .text_rects
-        .iter()
-        .find(|(drawn, _)| drawn == "PARTITION BY (OPTIONAL)")
-        .expect("PARTITION BY caption rect")
-        .1
-        .bottom();
-    let region_row = reopened
-        .text_rects
-        .iter()
-        .find(|(drawn, rect)| drawn == "region" && rect.top() >= partition_y)
-        .unwrap_or_else(|| {
-            panic!(
-                "expected 'region' row beneath PARTITION BY (OPTIONAL); drawn: {:?}",
-                reopened.texts
-            )
-        })
-        .1
-        .center();
+    // clear `partition_by`. Scroll the Inspector down if taller chrome controls
+    // place the checklist below the current scroll fold.
+    let find_region = |win: &OpWindow| -> Option<egui::Pos2> {
+        let partition_y = win
+            .text_rects
+            .iter()
+            .find(|(drawn, _)| drawn == "PARTITION BY (OPTIONAL)")?
+            .1
+            .bottom();
+        win.text_rects
+            .iter()
+            .find(|(drawn, rect)| drawn == "region" && rect.top() >= partition_y)
+            .map(|(_, rect)| rect.center())
+    };
+    let mut region_row = find_region(&reopened);
+    if region_row.is_none() {
+        let anchor = reopened
+            .text_rects
+            .iter()
+            .find(|(drawn, _)| drawn == "PARTITION BY (OPTIONAL)")
+            .expect("PARTITION BY caption rect")
+            .1
+            .center();
+        reopened.run(vec![egui::Event::PointerMoved(anchor)]);
+        for _ in 0..16 {
+            reopened.run(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -48.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }]);
+            reopened.settle();
+            region_row = find_region(&reopened);
+            if region_row.is_some() {
+                break;
+            }
+        }
+    }
+    let region_row = region_row.unwrap_or_else(|| {
+        panic!(
+            "expected 'region' row beneath PARTITION BY (OPTIONAL); drawn: {:?}",
+            reopened.texts
+        )
+    });
     reopened.click(region_row);
     reopened.settle_reads();
     let remaining = reopened

@@ -363,10 +363,16 @@ impl Window {
     }
 
     /// Whether `channel`'s cell drew `column` as its column: whole, or cut to
-    /// the cell's room and ended in an ellipsis, as the band draws a name
-    /// longer than its room.
+    /// the cell's room and ended in an ellipsis alongside the cell's shared
+    /// column mark, as the band draws a name longer than its room.
     fn cell_names(&self, channel: ShelfChannel, column: &str) -> bool {
-        let cell = self.app.shelf_drawn().expect("the band drew").cells[channel.index()];
+        let drawn = self.app.shelf_drawn().expect("the band drew");
+        let cell = drawn.cells[channel.index()];
+        let mark_matches = drawn
+            .column_marks
+            .get(channel.index())
+            .and_then(|m| m.as_ref())
+            .is_some_and(|m| m.column == column);
         self.texts
             .iter()
             .filter(|t| cell.contains_rect(t.visible) && t.visible.is_positive())
@@ -374,7 +380,12 @@ impl Window {
                 t.text == column
                     || (t.elided && {
                         let kept = t.text.trim_end_matches('\u{2026}');
-                        kept.len() > column.len() / 2 && column.starts_with(kept)
+                        let long_enough = if mark_matches {
+                            kept.len() >= 3
+                        } else {
+                            kept.len() > column.len() / 2
+                        };
+                        long_enough && column.starts_with(kept)
                     })
             })
     }

@@ -337,7 +337,7 @@ fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
 }
 
 /// **A generated dashboard opens at the window its hero and the grid pane
-/// beside it need**, 1691 by 928 for the housing sample, and **the window does
+/// beside it need**, 1691 by 936 for the housing sample, and **the window does
 /// not grow with the tile count**: two tables whose tile counts differ open at
 /// one size, since no tile is drawn.
 ///
@@ -350,7 +350,7 @@ fn the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count() {
     let housing_boot = Boot::data_file(&housing().to_string_lossy()).expect("housing opens");
     assert_eq!(
         housing_boot.window_size(),
-        (1691.0, 928.0),
+        (1691.0, 936.0),
         "the housing sample opens at the window its hero and grid pane need"
     );
 

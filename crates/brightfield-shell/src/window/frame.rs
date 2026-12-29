@@ -994,7 +994,7 @@ impl MeridianApp {
                     self.ribbon_overflow_tab = None;
                     self.ribbon.close_dropdown();
                     ctx.request_repaint();
-                } else if menu.dismissed {
+                } else if menu.dismissed && !overflow_toggled {
                     self.ribbon_overflow_tab = None;
                     ctx.request_repaint();
                 }
