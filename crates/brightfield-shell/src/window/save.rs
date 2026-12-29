@@ -484,6 +484,8 @@ impl MeridianApp {
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.command.is_some())
         );
+        let refused_waiting_step =
+            refused_first.is_none() && !self.charts.doc.active_waiting_steps().is_empty();
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
             self.casual_file_drop = false;
@@ -551,6 +553,7 @@ impl MeridianApp {
                         Some(crate::app::PendingWork::Typed(_)) if refused_operation => {
                             ("Could not record the step", why)
                         }
+                        None if refused_waiting_step => ("Could not record the step", why),
                         _ => ("Could not record the SQL step", why),
                     },
                 };

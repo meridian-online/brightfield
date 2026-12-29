@@ -1965,13 +1965,21 @@ impl ChartDoc {
             }
         });
         if !kept_parquets.is_empty() {
-            self.exploratory_moves.retain(|m| {
-                !matches!(
-                    m,
-                    ExploratoryMove::ChartWithStep { step_name, .. }
-                        if names.iter().any(|n| n.eq_ignore_ascii_case(step_name))
-                )
-            });
+            // Keep an undoable chart move in lockstep with `shelf_undo` until
+            // the chart file itself is saved (for example when Run records the
+            // step without saving the chart, or if writing the chart fails).
+            // `save_chart_at` clears `exploratory_moves` once the chart saves.
+            for mv in &mut self.exploratory_moves {
+                if let ExploratoryMove::ChartWithStep {
+                    step_name, summary, ..
+                } = mv
+                {
+                    if names.iter().any(|n| n.eq_ignore_ascii_case(step_name)) {
+                        let summary = std::mem::take(summary);
+                        *mv = ExploratoryMove::ChartTweak { summary };
+                    }
+                }
+            }
             self.pending_settled = true;
         }
         RecordedWaitingSteps {

@@ -386,8 +386,13 @@ pub struct Facts<'a> {
     /// step records `--on` against the Protocol table.
     pub protocol_table: Option<&'a str>,
     /// Step and table names already taken in the Protocol (saved, kept, or
-    /// waiting), so generated waiting-step names never collide.
+    /// waiting), used to pick a fresh waiting-step name.
     pub taken_steps: &'a BTreeSet<String>,
+    /// Tables produced by the Protocol (saved, kept, or waiting) when the
+    /// chart sits inside a Protocol. When `Some`, step-backed outcomes require
+    /// a non-query source in this set so `arc operation record --on` matches
+    /// preview (`chart_local_query_source_offers_no_step_outcomes`).
+    pub protocol_tables: Option<&'a BTreeSet<String>>,
 }
 
 impl Facts<'_> {
@@ -458,8 +463,12 @@ impl Facts<'_> {
         }
     }
 
-    /// The single table name all marks in the active layer read, paired with
-    /// the Protocol table name to pass as `--on` when recording a step.
+    /// The single table name marks in the active layer read, paired with the
+    /// Protocol table name to pass as `--on` when recording a step.
+    ///
+    /// When `protocol_tables` is `Some`, rejects chart-local SQL queries (such
+    /// as `<table>_derived` or a derived `opened` query) and sources absent
+    /// from `protocol_tables` (`chart_local_query_source_offers_no_step_outcomes`).
     fn single_source(&self) -> Option<(&str, String)> {
         let marks = self.marks();
         let first = marks.first()?;
@@ -471,6 +480,23 @@ impl Facts<'_> {
             .all(|(_, m)| matches!(&m.data, Some(MarkData::From { source: s, .. }) if s == source))
         {
             return None;
+        }
+        if let Some(known) = self.protocol_tables {
+            if matches!(
+                self.spec.data.get(source).map(|d| &d.kind),
+                Some(brightfield_spec::ast::DataSourceKind::Query(_))
+            ) {
+                return None;
+            }
+            let on = if source == crate::data_file::SOURCE {
+                self.protocol_table?.to_string()
+            } else {
+                source.clone()
+            };
+            if !known.iter().any(|t| t.eq_ignore_ascii_case(&on)) {
+                return None;
+            }
+            return Some((source.as_str(), on));
         }
         let on = if source == crate::data_file::SOURCE {
             self.protocol_table.unwrap_or(source).to_string()
@@ -684,12 +710,29 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
                 new_kind: MarkKind::LineY,
             });
         }
-        edits.push(ChartEdit::SetChannel {
-            plot: facts.path.clone(),
-            mark_ordinal: *mark_ordinal,
-            channel: "y".to_string(),
-            column: value_col.clone(),
-        });
+        // Preserve an existing y summary (such as `{ sum: amount }`) over the
+        // unpivoted value column (`unpivot_columns_preserves_y_summary_aggregate`).
+        match mark.options.get("y") {
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })) => {
+                edits.push(ChartEdit::SetMarkOption {
+                    plot: facts.path.clone(),
+                    mark_ordinal: *mark_ordinal,
+                    key: "y".to_string(),
+                    value: SpecValue::Aggregate {
+                        func: *func,
+                        column: Some(value_col.clone()),
+                    },
+                });
+            }
+            _ => {
+                edits.push(ChartEdit::SetChannel {
+                    plot: facts.path.clone(),
+                    mark_ordinal: *mark_ordinal,
+                    channel: "y".to_string(),
+                    column: value_col.clone(),
+                });
+            }
+        }
         edits.push(ChartEdit::SetChannel {
             plot: facts.path.clone(),
             mark_ordinal: *mark_ordinal,

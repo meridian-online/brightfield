@@ -923,3 +923,163 @@ fn country_maps_steps_draw_dashed_on_the_spine_until_save_and_step_back_removes_
         "Step back left country map steps in arcform.yaml"
     );
 }
+
+/// A saved chart reading a chart-local SQL query (such as `<table>_derived`)
+/// offers chart-only outcomes and does not offer step-backed outcomes that
+/// `arc operation record --on` would refuse on Save.
+#[test]
+fn chart_reading_local_derived_query_offers_no_step_outcomes() {
+    let derived_chart = "\
+data:
+  daily_derived: \"SELECT day, sales FROM daily\"
+plot:
+  - mark: lineY
+    data: { from: daily_derived }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_derived_query",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/derived.yaml", derived_chart)],
+    );
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "derived")
+        .expect("derived chart in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    // Chart-only outcome is still offered.
+    search_change(&mut win, "hide y grid lines");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("y-grid"))
+            .is_some(),
+        "chart-only outcomes must remain available on a derived-query chart"
+    );
+
+    // Step-backed outcomes must not be offered on the chart-local SQL query.
+    search_change(&mut win, "clear zeros");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("clear-zeros"))
+            .is_none(),
+        "clear-zeros must not be offered over a chart-local derived query"
+    );
+    search_change(&mut win, "leave zeros out");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("leave-zeros-out"))
+            .is_none(),
+        "leave-zeros-out must not be offered over a chart-local derived query"
+    );
+}
+
+/// Recording a waiting step without saving the chart (as Run does via
+/// `record_pending`) removes the dashed waiting step from the spine while
+/// keeping an undoable chart move in lockstep with `shelf_undo`, so Step back
+/// reverts the chart edits and then any earlier tweak without removing the
+/// saved Protocol step.
+#[test]
+fn step_back_still_undoes_chart_edits_after_run_records_waiting_step() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_run_then_step_back",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    let dir = folder(&win);
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    // 1. Apply an earlier chart-only tweak (`hide y grid lines`).
+    search_change(&mut win, "hide y grid lines");
+    win.press("enter");
+    win.settle();
+    let after_tweak = win.app.chart_doc().live_spec().expect("live").clone();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+
+    // 2. Keep a step-backed outcome (`clear zeros`).
+    search_change(&mut win, "clear zeros");
+    win.press("enter");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+    assert_eq!(pending_spine_step_rows(&mut win, "clear zeros"), 1);
+
+    // 3. Record the waiting step without saving the chart (as Run does).
+    let recorded = win.app.record_pending().expect("record_pending succeeds");
+    assert!(
+        recorded.iter().any(|s| s == "daily_clear_zeros"),
+        "expected daily_clear_zeros recorded: {recorded:?}"
+    );
+    win.settle();
+    assert!(
+        manifest_steps(&dir)
+            .iter()
+            .any(|s| s == "daily_clear_zeros"),
+        "step must be recorded in arcform.yaml"
+    );
+    assert_eq!(
+        pending_spine_step_rows(&mut win, "clear zeros"),
+        0,
+        "recorded step must leave the dashed pending spine row"
+    );
+    assert!(
+        !win.app.chart_doc().exploratory_moves().is_empty(),
+        "unsaved chart edits must remain step-backable after recording the step"
+    );
+
+    // 4. First Step back reverts the chart from `daily_clear_zeros` to `daily`
+    //    (keeping the earlier tweak and leaving the saved step in arcform.yaml).
+    win.press("cmd-alt-z");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+    assert!(
+        manifest_steps(&dir)
+            .iter()
+            .any(|s| s == "daily_clear_zeros"),
+        "Step back must never remove an already-saved Protocol step"
+    );
+    assert!(
+        !win.app.chart_doc().exploratory_moves().is_empty(),
+        "earlier chart tweak must still be step-backable"
+    );
+
+    // 5. Second Step back reverts the earlier y-grid tweak as well.
+    win.press("cmd-alt-z");
+    win.settle();
+    assert_ne!(
+        win.app.chart_doc().live_spec().expect("live"),
+        &after_tweak,
+        "second Step back must undo the earlier y-grid tweak"
+    );
+    assert!(win.app.chart_doc().exploratory_moves().is_empty());
+}

@@ -86,6 +86,7 @@ impl Chart {
             table: &current_table,
             protocol_table: None,
             taken_steps: &taken,
+            protocol_tables: None,
         })
     }
 
@@ -556,6 +557,7 @@ fn a_format_the_column_type_gives_is_not_offered() {
         table: &chart.table,
         protocol_table: None,
         taken_steps: &empty_taken,
+        protocol_tables: None,
     })
     .into_iter()
     .map(|o| o.id)
@@ -659,4 +661,87 @@ fn a_rows_own_origin_is_not_offered() {
             assert!(!ids.contains(&format!("{channel}-{name}")), "{ids:?}");
         }
     }
+}
+
+/// Unpivoting a summarised bar (`y: { sum: price }`) preserves the same
+/// aggregate over the unpivoted value column (`y: { sum: value }`).
+#[test]
+fn unpivot_columns_preserves_y_summary_aggregate() {
+    let mut chart = Chart::open(
+        "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { sum: price }\n",
+    );
+    let outcome = chart.named("unpivot-columns");
+    assert!(chart.keep(&outcome), "unpivot-columns must keep");
+    let spec = chart.spec();
+    let hero = &chart.doc.composed.plots[0];
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &hero.path).expect("plot");
+    let mark = plot
+        .items
+        .iter()
+        .find_map(|item| match item {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .expect("line mark");
+    assert_eq!(mark.kind, brightfield_spec::vocab::MarkKind::LineY);
+    assert_eq!(
+        mark.options.get("y"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            brightfield_spec::ast::SpecValue::Aggregate {
+                func: brightfield_spec::ast::AggregateFunc::Sum,
+                column: Some("value".to_string()),
+            }
+        )),
+        "y summary aggregate must be preserved on the unpivoted value column"
+    );
+}
+
+/// When `protocol_tables` is supplied, a chart reading a chart-local SQL query
+/// (such as `<table>_derived`) offers chart-only outcomes and no step-backed
+/// outcomes.
+#[test]
+fn chart_local_query_source_offers_no_step_outcomes() {
+    let text = format!(
+        "data:\n  sales_derived: \"{ROWS}\"\nplot:\n  - mark: lineY\n    data: {{ from: sales_derived }}\n    x: sold\n    y: price\nwidth: 480\nheight: 300\n"
+    );
+    let mut live = LiveDashboard::load_str(&text, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("sales_derived")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let protocol_tables: BTreeSet<String> = ["sales".to_string()].into_iter().collect();
+    let offered = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: Some("sales"),
+        taken_steps: &protocol_tables,
+        protocol_tables: Some(&protocol_tables),
+    });
+    assert!(
+        offered.iter().any(|o| !o.adds_step()),
+        "chart-only outcomes must still be offered"
+    );
+    assert!(
+        offered.iter().all(|o| !o.adds_step()),
+        "chart-local query source must not offer step outcomes: {:?}",
+        offered
+            .iter()
+            .filter(|o| o.adds_step())
+            .map(|o| &o.id)
+            .collect::<Vec<_>>()
+    );
 }
