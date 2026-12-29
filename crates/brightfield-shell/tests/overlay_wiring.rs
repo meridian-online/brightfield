@@ -1236,6 +1236,52 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(pdf.starts_with(b"%PDF"), "expected %PDF header");
                 let _ = std::fs::remove_dir_all(&dir);
             }),
+            "run-protocol-tests" => own_frame(|| {
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n")
+                    .expect("the fixture writes");
+                let boot = Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens");
+                let mut win = Window {
+                    app: Box::new(
+                        MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                            .running_with(Some(brightfield_shell::run::Runner::at(env!(
+                                "CARGO_BIN_EXE_brightfield-shell"
+                            )))),
+                    ),
+                    ..Window::open(Boot::empty())
+                };
+                win.settle();
+                confirm_chart_verb(&mut win, "run-protocol");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+                while win.app.run_in_progress() {
+                    assert!(std::time::Instant::now() < deadline, "the run hung");
+                    win.settle();
+                }
+                std::fs::write(
+                    dir.join("tests.yaml"),
+                    "- name: smoke\n  risk: Readings vanish\n  checks:\n    - SELECT * FROM harbour WHERE reading < 0\n",
+                )
+                .expect("tests.yaml writes");
+                win.settle();
+                confirm_chart_verb(&mut win, longname);
+                let test_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+                while win.app.tests_in_progress() {
+                    assert!(
+                        std::time::Instant::now() < test_deadline,
+                        "run-protocol-tests hung"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    win.run(vec![Vec::new()]);
+                }
+                win.settle();
+                assert_eq!(
+                    win.app.protocol_tests().counts(),
+                    (1, 0, 0),
+                    "run-protocol-tests did not record a passing test"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }),
             // read-file's verb is the sources browser's, over a Protocol
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.
@@ -1505,7 +1551,9 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "toggle-outline-rail" => outline_toggle_takes_focus,
         "cycle-spine-width" => spine_width_cycles,
         "toggle-inspector-rail" | "toggle-console" => rail_toggle_folds_or_opens,
-        "open-run-log" | "open-run-quality" | "open-chart-versions" => console_tab_opens,
+        "open-run-log" | "open-run-quality" | "open-chart-versions" | "open-protocol-tests" => {
+            console_tab_opens
+        }
         "show-grid" => grid_takes_the_canvas,
         "show-chart" => chart_takes_the_canvas_back,
         "new-chart" => new_chart_draws_the_four_square,
@@ -1551,7 +1599,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        39,
+        40,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1728,6 +1776,7 @@ fn console_tab_opens(verb: &str) {
     let want = match verb {
         "open-run-log" => "Run log",
         "open-run-quality" => "Problems",
+        "open-protocol-tests" => "Tests",
         _ => "Versions",
     };
     assert!(

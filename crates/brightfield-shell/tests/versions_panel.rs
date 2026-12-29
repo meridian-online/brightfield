@@ -559,10 +559,10 @@ fn the_ledger_strip_names_four_panels() {
     let mut s = Session::open("names");
     crate::support::harness::open_console(&mut s, |w| &w.app, |w, e| w.run(e));
     assert!(
-        s.app.rail_name_rect(LEDGER_RAIL, 4).is_none(),
-        "the strip drew a fifth name"
+        s.app.rail_name_rect(LEDGER_RAIL, 5).is_none(),
+        "the strip drew a sixth name"
     );
-    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor", "Tests"]
         .into_iter()
         .enumerate()
     {

@@ -1,0 +1,860 @@
+//! Running a Protocol's `tests.yaml` through `arc test` and reading its
+//! declared tests and results for the console's Tests pane.
+//!
+//! `arc test` owns every validation and execution rule. Brightfield spawns it
+//! through the same [`crate::run::arc_command`] path `Run` uses, passes
+//! `--junit` to a temporary file for structured pass/fail outcomes and
+//! failure details, and reads `name` and `risk` from `tests.yaml` so passing
+//! tests display the risk they guard alongside failing ones.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::SystemTime;
+
+use crate::run::{arc_command, hold_for, refusal_for_run, Runner};
+
+/// The file beside `arcform.yaml` that holds a Protocol's tests.
+pub const TESTS_FILENAME: &str = "tests.yaml";
+
+/// One test declared in `tests.yaml`, as read for display before and after a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredTest {
+    /// The test's name.
+    pub name: String,
+    /// One-line description of the risk this test guards.
+    pub risk: String,
+}
+
+/// What reading `<dir>/tests.yaml` produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DeclaredTests {
+    /// No `tests.yaml` file sits in the Protocol's folder (or no folder exists).
+    #[default]
+    Missing,
+    /// `tests.yaml` exists and parsed as a list of test entries.
+    Loaded(Vec<DeclaredTest>),
+    /// `tests.yaml` exists but could not be read or parsed as a YAML list.
+    Invalid(String),
+}
+
+impl DeclaredTests {
+    /// Whether a `tests.yaml` file is present (valid or invalid).
+    #[must_use]
+    pub const fn file_exists(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    /// The declared tests when loaded, or an empty slice otherwise.
+    #[must_use]
+    pub fn list(&self) -> &[DeclaredTest] {
+        match self {
+            Self::Loaded(tests) => tests,
+            Self::Missing | Self::Invalid(_) => &[],
+        }
+    }
+}
+
+/// Outcome of a single Protocol test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestOutcome {
+    /// Declared in `tests.yaml` and not run in this session yet.
+    NotRun,
+    /// `arc test` reported the test passed.
+    Passed,
+    /// `arc test` reported the test failed, with what happened.
+    Failed {
+        /// Multi-line explanation from `arc test` of what happened.
+        what: String,
+    },
+}
+
+/// One row shown in the console's Tests pane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestCaseResult {
+    /// Test name.
+    pub name: String,
+    /// Risk this test guards (from `tests.yaml` or the JUnit failure message).
+    pub risk: String,
+    /// Current pass/fail/not-run outcome.
+    pub outcome: TestOutcome,
+    /// Elapsed runtime in seconds when the test has run.
+    pub seconds: Option<f64>,
+}
+
+/// Finished output of one `arc test` invocation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestsRunFinished {
+    /// The Protocol folder tested.
+    pub dir: PathBuf,
+    /// Single test name when only one test was run; `None` for all tests.
+    pub only: Option<String>,
+    /// Per-test outcomes parsed from JUnit XML and enriched with `risk`.
+    pub results: Vec<TestCaseResult>,
+    /// Top-level error when `arc test` refused to run or wrote no JUnit file.
+    pub error: Option<String>,
+    /// Combined stdout and stderr output from `arc test`.
+    pub log: String,
+    /// Whether `arc test` exited with status 0.
+    pub succeeded: bool,
+}
+
+/// Per-Protocol state kept for the console's Tests pane.
+#[derive(Clone, Debug)]
+pub struct ProtocolTestsState {
+    /// Protocol folder this state describes.
+    pub dir: Option<PathBuf>,
+    /// Last observed `(mtime, len)` of `<dir>/tests.yaml`.
+    file_stat: Option<(Option<SystemTime>, u64)>,
+    /// Declared tests read from `<dir>/tests.yaml`.
+    pub declared: DeclaredTests,
+    /// Whether a test run is currently in progress for this folder.
+    pub running: bool,
+    /// Results from runs in this session, keyed by test name.
+    results_by_name: BTreeMap<String, TestCaseResult>,
+    /// Ordering of results from the last run when `tests.yaml` is invalid or
+    /// tests were renamed during a run.
+    last_order: Vec<String>,
+    /// Top-level refusal or setup error from the last run, if any.
+    pub last_error: Option<String>,
+    /// Whether at least one test run has finished for this folder.
+    pub has_run: bool,
+    /// Whether `Run tests` can start right now, or the plain sentence explaining why not.
+    pub run_availability: Result<(), String>,
+}
+
+impl Default for ProtocolTestsState {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            file_stat: None,
+            declared: DeclaredTests::Missing,
+            running: false,
+            results_by_name: BTreeMap::new(),
+            last_order: Vec::new(),
+            last_error: None,
+            has_run: false,
+            run_availability: Err("This Protocol has no tests.yaml file.".to_string()),
+        }
+    }
+}
+
+impl ProtocolTestsState {
+    /// Clear all cached test state (on document swap).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Sync the state with the open Protocol's `dir` and re-read `tests.yaml`
+    /// whenever the folder, file existence, mtime, or length changed.
+    pub fn sync_dir(&mut self, dir: Option<&Path>) {
+        let same_dir = self.dir.as_deref() == dir;
+        if !same_dir {
+            self.reset();
+            self.dir = dir.map(Path::to_path_buf);
+        }
+        let Some(dir) = dir else {
+            return;
+        };
+        let path = dir.join(TESTS_FILENAME);
+        let stat = std::fs::metadata(&path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        if !same_dir || stat != self.file_stat {
+            self.file_stat = stat;
+            self.declared = read_declared_tests(dir);
+        }
+    }
+
+    /// Force an immediate re-read of `tests.yaml` from disk (e.g. after saving
+    /// `tests.yaml` in the Editor tab).
+    pub fn reload_file(&mut self) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let path = dir.join(TESTS_FILENAME);
+        self.file_stat = std::fs::metadata(&path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        self.declared = read_declared_tests(&dir);
+    }
+
+    /// Record the outcome of a finished `arc test` run for this folder.
+    pub fn apply_finished(&mut self, finished: TestsRunFinished) {
+        self.running = false;
+        self.has_run = true;
+        self.last_error = finished.error;
+        if finished.only.is_none() {
+            self.results_by_name.clear();
+            self.last_order.clear();
+        }
+        for result in finished.results {
+            if !self.last_order.contains(&result.name) {
+                self.last_order.push(result.name.clone());
+            }
+            self.results_by_name.insert(result.name.clone(), result);
+        }
+    }
+
+    /// Rows to display in the Tests pane, in `tests.yaml` order.
+    #[must_use]
+    pub fn rows(&self) -> Vec<TestCaseResult> {
+        let declared = self.declared.list();
+        if !declared.is_empty() {
+            return declared
+                .iter()
+                .map(|test| {
+                    if let Some(ran) = self.results_by_name.get(&test.name) {
+                        TestCaseResult {
+                            name: test.name.clone(),
+                            risk: if test.risk.is_empty() {
+                                ran.risk.clone()
+                            } else {
+                                test.risk.clone()
+                            },
+                            outcome: ran.outcome.clone(),
+                            seconds: ran.seconds,
+                        }
+                    } else {
+                        TestCaseResult {
+                            name: test.name.clone(),
+                            risk: test.risk.clone(),
+                            outcome: TestOutcome::NotRun,
+                            seconds: None,
+                        }
+                    }
+                })
+                .collect();
+        }
+        self.last_order
+            .iter()
+            .filter_map(|name| self.results_by_name.get(name).cloned())
+            .collect()
+    }
+
+    /// `(passed, failed, not_run)` counts across [`Self::rows`].
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let mut passed = 0;
+        let mut failed = 0;
+        let mut not_run = 0;
+        for row in self.rows() {
+            match row.outcome {
+                TestOutcome::Passed => passed += 1,
+                TestOutcome::Failed { .. } => failed += 1,
+                TestOutcome::NotRun => not_run += 1,
+            }
+        }
+        (passed, failed, not_run)
+    }
+}
+
+/// Read `name` and `risk` for each entry in `<dir>/tests.yaml`.
+///
+/// Validation of fixtures, breaks, expectations, and checks stays with
+/// `arc test`; this reader only extracts display metadata so passing tests
+/// show their `risk:` line and tests appear before the first run.
+#[must_use]
+pub fn read_declared_tests(dir: &Path) -> DeclaredTests {
+    let path = dir.join(TESTS_FILENAME);
+    if !path.is_file() {
+        return DeclaredTests::Missing;
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => return DeclaredTests::Invalid(format!("Could not read {TESTS_FILENAME}: {e}")),
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return DeclaredTests::Loaded(Vec::new());
+    }
+    let value: serde_yaml::Value = match serde_yaml::from_str(&text) {
+        Ok(value) => value,
+        Err(e) => return DeclaredTests::Invalid(format!("{TESTS_FILENAME}: {e}")),
+    };
+    let Some(seq) = value.as_sequence() else {
+        return DeclaredTests::Invalid(format!("{TESTS_FILENAME} must be a YAML list of tests."));
+    };
+    let mut out = Vec::with_capacity(seq.len());
+    for entry in seq {
+        let Some(map) = entry.as_mapping() else {
+            return DeclaredTests::Invalid(format!(
+                "Each entry in {TESTS_FILENAME} must be a mapping."
+            ));
+        };
+        let name = map
+            .get(serde_yaml::Value::String("name".to_string()))
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let risk = map
+            .get(serde_yaml::Value::String("risk".to_string()))
+            .and_then(serde_yaml::Value::as_str)
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        out.push(DeclaredTest { name, risk });
+    }
+    DeclaredTests::Loaded(out)
+}
+
+/// A background `arc test` invocation, polled once per frame by the window.
+pub struct TestsRun {
+    dir: PathBuf,
+    outcome: Receiver<TestsRunFinished>,
+    done: bool,
+}
+
+impl TestsRun {
+    /// Spawn `arc test` for `dir` (all tests, or only `only`) on a worker thread.
+    #[must_use]
+    pub fn begin(
+        runner: &Runner,
+        dir: &Path,
+        only: Option<String>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let program = runner.program().to_path_buf();
+        let dir_owned = dir.to_path_buf();
+        let dir_for_thread = dir_owned.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let finished = run_to_completion(&program, &dir_for_thread, only);
+            let _ = tx.send(finished);
+            wake();
+        });
+        Self {
+            dir: dir_owned,
+            outcome: rx,
+            done: false,
+        }
+    }
+
+    /// The Protocol folder being tested.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Take the finished result once available without blocking.
+    pub fn try_take(&mut self) -> Option<TestsRunFinished> {
+        if self.done {
+            return None;
+        }
+        match self.outcome.try_recv() {
+            Ok(finished) => {
+                self.done = true;
+                Some(finished)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.done = true;
+                Some(TestsRunFinished {
+                    dir: self.dir.clone(),
+                    only: None,
+                    results: Vec::new(),
+                    error: Some("The test worker stopped before returning results.".to_string()),
+                    log: String::new(),
+                    succeeded: false,
+                })
+            }
+        }
+    }
+
+    /// Block until `arc test` completes and return the result.
+    #[must_use]
+    pub fn wait(mut self) -> TestsRunFinished {
+        self.done = true;
+        self.outcome.recv().unwrap_or_else(|_| TestsRunFinished {
+            dir: self.dir.clone(),
+            only: None,
+            results: Vec::new(),
+            error: Some("The test worker stopped before returning results.".to_string()),
+            log: String::new(),
+            succeeded: false,
+        })
+    }
+}
+
+/// Run `arc test` synchronously to completion and parse its JUnit XML report.
+fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsRunFinished {
+    if let Some(reason) = refusal_for_run(dir) {
+        return TestsRunFinished {
+            dir: dir.to_path_buf(),
+            only,
+            results: Vec::new(),
+            error: Some(reason.clone()),
+            log: reason,
+            succeeded: false,
+        };
+    }
+
+    let declared_risks: BTreeMap<String, String> = read_declared_tests(dir)
+        .list()
+        .iter()
+        .map(|t| (t.name.clone(), t.risk.clone()))
+        .collect();
+
+    let scratch = match tempfile::tempdir() {
+        Ok(tmp) => tmp,
+        Err(e) => {
+            let msg = format!("Could not create a temporary folder for test results: {e}");
+            return TestsRunFinished {
+                dir: dir.to_path_buf(),
+                only,
+                results: Vec::new(),
+                error: Some(msg.clone()),
+                log: msg,
+                succeeded: false,
+            };
+        }
+    };
+    let junit_path = scratch.path().join("junit.xml");
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "test".into(),
+        "--dir".into(),
+        dir.as_os_str().to_os_string(),
+        "--junit".into(),
+        junit_path.as_os_str().to_os_string(),
+    ];
+    if let Some(name) = &only {
+        args.push(name.into());
+    }
+
+    let _hold = hold_for(dir);
+    let output = match arc_command(program, dir, &args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => {
+            let msg = format!("Could not start Brightfield's engine to run tests: {e}");
+            return TestsRunFinished {
+                dir: dir.to_path_buf(),
+                only,
+                results: Vec::new(),
+                error: Some(msg.clone()),
+                log: msg,
+                succeeded: false,
+            };
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (false, true) => stdout.into_owned(),
+        (true, false) => stderr.into_owned(),
+        (true, true) => String::new(),
+    };
+    let succeeded = output.status.success();
+
+    if let Ok(xml) = std::fs::read_to_string(&junit_path) {
+        match parse_junit_xml(&xml) {
+            Ok(cases) => {
+                let results = cases
+                    .into_iter()
+                    .map(|case| {
+                        let risk = declared_risks
+                            .get(&case.name)
+                            .filter(|r| !r.is_empty())
+                            .cloned()
+                            .or(case.failure_risk)
+                            .unwrap_or_default();
+                        let outcome = match case.failure_what {
+                            Some(what) => TestOutcome::Failed { what },
+                            None => TestOutcome::Passed,
+                        };
+                        TestCaseResult {
+                            name: case.name,
+                            risk,
+                            outcome,
+                            seconds: case.seconds,
+                        }
+                    })
+                    .collect();
+                return TestsRunFinished {
+                    dir: dir.to_path_buf(),
+                    only,
+                    results,
+                    error: None,
+                    log,
+                    succeeded,
+                };
+            }
+            Err(parse_err) => {
+                return TestsRunFinished {
+                    dir: dir.to_path_buf(),
+                    only,
+                    results: Vec::new(),
+                    error: Some(format!("Could not read test results: {parse_err}")),
+                    log,
+                    succeeded: false,
+                };
+            }
+        }
+    }
+
+    let error = if succeeded {
+        None
+    } else {
+        let trimmed = log.trim();
+        let message = if trimmed.is_empty() {
+            "The test run stopped without writing results.".to_string()
+        } else {
+            trimmed
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        Some(message)
+    };
+
+    TestsRunFinished {
+        dir: dir.to_path_buf(),
+        only,
+        results: Vec::new(),
+        error,
+        log,
+        succeeded,
+    }
+}
+
+/// One `<testcase>` parsed from `arc test --junit`.
+#[derive(Clone, Debug, PartialEq)]
+struct JunitCase {
+    name: String,
+    seconds: Option<f64>,
+    failure_risk: Option<String>,
+    failure_what: Option<String>,
+}
+
+/// Parse the JUnit XML emitted by `arc test --junit`.
+///
+/// Handles both self-closing `<testcase .../>` (passed) and
+/// `<testcase ...><failure message="risk: ...">...</failure></testcase>`
+/// (failed), unescaping all XML entities and character references in both
+/// attribute values and element bodies.
+fn parse_junit_xml(xml: &str) -> Result<Vec<JunitCase>, String> {
+    let mut cases = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<testcase") {
+        rest = &rest[start + "<testcase".len()..];
+        // Ensure we matched `<testcase` as a tag name, not `<testcases`.
+        if rest
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_ascii_whitespace() && c != '/' && c != '>')
+        {
+            continue;
+        }
+        let (attrs_raw, self_closing, after_open) = split_opening_tag(rest)
+            .ok_or_else(|| "unterminated <testcase> tag in JUnit XML".to_string())?;
+        let attrs = parse_xml_attrs(attrs_raw)?;
+        let name = attrs
+            .get("name")
+            .cloned()
+            .ok_or_else(|| "<testcase> missing name attribute".to_string())?;
+        let seconds = attrs.get("time").and_then(|t| t.parse::<f64>().ok());
+
+        if self_closing {
+            cases.push(JunitCase {
+                name,
+                seconds,
+                failure_risk: None,
+                failure_what: None,
+            });
+            rest = after_open;
+            continue;
+        }
+
+        let end_tag = "</testcase>";
+        let close_pos = after_open
+            .find(end_tag)
+            .ok_or_else(|| "missing </testcase> closing tag in JUnit XML".to_string())?;
+        let body = &after_open[..close_pos];
+        rest = &after_open[close_pos + end_tag.len()..];
+
+        let (failure_risk, failure_what) = parse_failure_element(body)?;
+        cases.push(JunitCase {
+            name,
+            seconds,
+            failure_risk,
+            failure_what,
+        });
+    }
+    Ok(cases)
+}
+
+/// Parse an optional `<failure message="...">...</failure>` inside a `<testcase>` body.
+fn parse_failure_element(body: &str) -> Result<(Option<String>, Option<String>), String> {
+    let Some(start) = body.find("<failure") else {
+        return Ok((None, None));
+    };
+    let after = &body[start + "<failure".len()..];
+    let (attrs_raw, self_closing, after_open) = split_opening_tag(after)
+        .ok_or_else(|| "unterminated <failure> tag in JUnit XML".to_string())?;
+    let attrs = parse_xml_attrs(attrs_raw)?;
+    let risk = attrs
+        .get("message")
+        .map(|msg| msg.strip_prefix("risk: ").unwrap_or(msg).to_string());
+    let what = if self_closing {
+        String::new()
+    } else {
+        let close = after_open
+            .find("</failure>")
+            .ok_or_else(|| "missing </failure> closing tag in JUnit XML".to_string())?;
+        unescape_xml(&after_open[..close])
+    };
+    Ok((risk, Some(what)))
+}
+
+/// Split the remainder of an opening tag (after `<tagname`) into `(attrs, self_closing, rest)`,
+/// respecting quoted attribute values that may contain `>` or `/`.
+fn split_opening_tag(input: &str) -> Option<(&str, bool, &str)> {
+    let bytes = input.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => {
+                    let before = &input[..i];
+                    let trimmed = before.trim_end();
+                    if let Some(attrs) = trimmed.strip_suffix('/') {
+                        return Some((attrs, true, &input[i + 1..]));
+                    }
+                    return Some((before, false, &input[i + 1..]));
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parse XML attributes (`key="value"` or `key='value'`) into a map with unescaped values.
+fn parse_xml_attrs(mut raw: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut attrs = BTreeMap::new();
+    loop {
+        raw = raw.trim_start();
+        if raw.is_empty() {
+            break;
+        }
+        let eq = raw
+            .find('=')
+            .ok_or_else(|| format!("malformed XML attribute near `{raw}`"))?;
+        let key = raw[..eq].trim();
+        raw = raw[eq + 1..].trim_start();
+        let quote = raw
+            .chars()
+            .next()
+            .filter(|c| *c == '"' || *c == '\'')
+            .ok_or_else(|| format!("expected quoted XML attribute value for `{key}`"))?;
+        raw = &raw[quote.len_utf8()..];
+        let end = raw
+            .find(quote)
+            .ok_or_else(|| format!("unterminated XML attribute value for `{key}`"))?;
+        let val = unescape_xml(&raw[..end]);
+        attrs.insert(key.to_string(), val);
+        raw = &raw[end + quote.len_utf8()..];
+    }
+    Ok(attrs)
+}
+
+/// Unescape XML predefined entities and numeric character references (`&#10;`, `&#x0A;`).
+fn unescape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp + 1..];
+        let Some(semi) = rest.find(';') else {
+            out.push('&');
+            continue;
+        };
+        let entity = &rest[..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = &rest[semi + 1..];
+        } else {
+            out.push('&');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_junit_passed_and_failed_cases_with_escaped_entities() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="a&amp;b" tests="2" failures="1" time="1.750">
+    <testcase classname="a&amp;b" name="clean_run" time="1.250"/>
+    <testcase classname="a&amp;b" name="say &quot;hi&quot; &lt;now&gt;" time="0.500">
+      <failure message="risk: r &amp; &lt;s&gt;&#10;line2">it&apos;s &quot;bad&quot; &amp; &lt;worse&gt;
+  row 1 | null</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+"#;
+        let cases = parse_junit_xml(xml).expect("JUnit parses");
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].name, "clean_run");
+        assert_eq!(cases[0].seconds, Some(1.25));
+        assert_eq!(cases[0].failure_risk, None);
+        assert_eq!(cases[0].failure_what, None);
+
+        assert_eq!(cases[1].name, "say \"hi\" <now>");
+        assert_eq!(cases[1].seconds, Some(0.5));
+        assert_eq!(cases[1].failure_risk.as_deref(), Some("r & <s>\nline2"));
+        assert_eq!(
+            cases[1].failure_what.as_deref(),
+            Some("it's \"bad\" & <worse>\n  row 1 | null")
+        );
+    }
+
+    #[test]
+    fn reads_declared_tests_and_normalises_multiline_risk() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        assert_eq!(read_declared_tests(tmp.path()), DeclaredTests::Missing);
+
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            r#"
+- name: happy_path
+  risk: >
+    Published totals drop negative rows
+    without warning.
+  fixtures:
+    load: fixtures/orders.csv
+- name: catches_null_id
+  risk: Null IDs slip into the final table
+  expect:
+    fails_with: null_id
+"#,
+        )
+        .expect("write tests.yaml");
+
+        assert_eq!(
+            read_declared_tests(tmp.path()),
+            DeclaredTests::Loaded(vec![
+                DeclaredTest {
+                    name: "happy_path".to_string(),
+                    risk: "Published totals drop negative rows without warning.".to_string(),
+                },
+                DeclaredTest {
+                    name: "catches_null_id".to_string(),
+                    risk: "Null IDs slip into the final table".to_string(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn invalid_tests_yaml_reports_invalid_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join(TESTS_FILENAME), "not: a: valid: [yaml").expect("write");
+        assert!(matches!(
+            read_declared_tests(tmp.path()),
+            DeclaredTests::Invalid(_)
+        ));
+
+        std::fs::write(tmp.path().join(TESTS_FILENAME), "name: not_a_list\n").expect("write");
+        assert!(matches!(
+            read_declared_tests(tmp.path()),
+            DeclaredTests::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn state_merges_single_test_rerun_without_discarding_other_results() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n- name: b\n  risk: risk b\n",
+        )
+        .expect("write");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(tmp.path()));
+        assert_eq!(state.counts(), (0, 0, 2));
+
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: None,
+            results: vec![
+                TestCaseResult {
+                    name: "a".to_string(),
+                    risk: "risk a".to_string(),
+                    outcome: TestOutcome::Passed,
+                    seconds: Some(0.2),
+                },
+                TestCaseResult {
+                    name: "b".to_string(),
+                    risk: "risk b".to_string(),
+                    outcome: TestOutcome::Failed {
+                        what: "check 1 returned 2 rows".to_string(),
+                    },
+                    seconds: Some(0.3),
+                },
+            ],
+            error: None,
+            log: String::new(),
+            succeeded: false,
+        });
+        assert_eq!(state.counts(), (1, 1, 0));
+
+        // Re-running only `b` updates `b` while preserving `a`'s pass result.
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: Some("b".to_string()),
+            results: vec![TestCaseResult {
+                name: "b".to_string(),
+                risk: "risk b".to_string(),
+                outcome: TestOutcome::Passed,
+                seconds: Some(0.15),
+            }],
+            error: None,
+            log: String::new(),
+            succeeded: true,
+        });
+        assert_eq!(state.counts(), (2, 0, 0));
+    }
+}

@@ -1,19 +1,22 @@
 //! The Protocol view's bottom-dock console panes: the Steps sheet, the run
-//! log, and the Problems list.
+//! log, the Problems list, and the Tests view.
 
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject, Tone};
 use meridian_design::{semantic, spacing};
+use meridian_egui::{button, Button};
 
 use super::inspector_pane::check_rows_ui;
 use super::run_state::{
     not_run_headline, run_header, status_colour, status_word, NO_PROBLEMS, NO_RECORD,
 };
 use super::{
-    mono_font, ui_font, ProtocolDoc, ICON_LOG, ICON_QUALITY, ICON_STEPS, LOG, QUALITY, STEPS,
+    mono_font, ui_font, ProtocolDoc, ICON_LOG, ICON_QUALITY, ICON_STEPS, ICON_TESTS, LOG, QUALITY,
+    STEPS, TESTS,
 };
+use crate::protocol_tests::{DeclaredTests, TestOutcome, TESTS_FILENAME};
 
 /// The S steps sheet: the flat run-ordered step list as a grid.
 pub(super) struct StepsPane;
@@ -269,5 +272,234 @@ impl Item<ProtocolDoc> for QualityPane {
                     ui.add_space(spacing::SPACE_4);
                 }
             });
+    }
+}
+
+/// Format a test's elapsed duration concisely (`120 ms` under 1 s, `1.2 s` at or above).
+fn format_test_duration(seconds: f64) -> String {
+    let clamped = seconds.max(0.0);
+    if clamped < 1.0 {
+        format!("{} ms", (clamped * 1000.0).round() as u64)
+    } else {
+        format!("{clamped:.1} s")
+    }
+}
+
+/// The console's Tests pane: runs `arc test` for the open Protocol, lists each
+/// test as passed or failed with the risk it guards and what happened, and
+/// opens `tests.yaml` in the Editor tab for editing.
+pub(super) struct TestsPane;
+
+impl Item<ProtocolDoc> for TestsPane {
+    fn item_id(&self) -> ItemId {
+        TESTS
+    }
+
+    fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
+        if let Some(chart) = &doc.bare_chart {
+            return Some(chart.console(ICON_TESTS, "the Protocol's tests appear here"));
+        }
+        if doc.tests.dir.is_none()
+            && doc.model.protocol_dir().is_none()
+            && doc.model.sheet().is_empty()
+            && !doc.tests.has_run
+            && !doc.tests.running
+        {
+            return Some(EmptyState::new(
+                ICON_TESTS,
+                "No tests yet",
+                "Save this Protocol to a folder and add a tests.yaml file beside arcform.yaml \
+                 to run tests here.",
+            ));
+        }
+        None
+    }
+
+    fn describe(&self, _doc: &ProtocolDoc) -> Subject {
+        Subject::new("Tests", ICON_TESTS, BindingContext::Protocol)
+    }
+
+    fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        let sem = semantic(cx.mode.is_dark());
+        let rows = doc.tests.rows();
+        let (passed, failed, not_run) = doc.tests.counts();
+        let can_run = doc.tests.run_availability.is_ok();
+        let run_reason = doc.tests.run_availability.as_ref().err().cloned();
+        let has_file = doc.tests.declared.file_exists();
+        let running = doc.tests.running;
+
+        ui.spacing_mut().item_spacing.y = 2.0;
+
+        // Top action strip: Run tests, Edit tests.yaml, and concise status summary.
+        let mut ask_run: Option<Option<String>> = None;
+        let mut ask_edit = false;
+        ui.horizontal_wrapped(|ui| {
+            let run_label = if running {
+                "Running tests\u{2026}"
+            } else {
+                "Run tests"
+            };
+            let mut run_btn = Button::new(run_label).dense();
+            if let Some(reason) = &run_reason {
+                run_btn = run_btn.unavailable(reason);
+            }
+            let run_resp = button(ui, run_btn);
+            if run_resp.clicked && can_run {
+                ask_run = Some(None);
+            }
+
+            if has_file {
+                let edit_resp = button(ui, Button::new("Edit tests.yaml").dense());
+                if edit_resp.clicked {
+                    ask_edit = true;
+                }
+            }
+
+            ui.add_space(spacing::SPACE_4);
+            if running {
+                ui.label(
+                    egui::RichText::new("Running tests\u{2026}")
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            } else if doc.tests.has_run && (passed > 0 || failed > 0) {
+                let summary = if failed == 0 {
+                    format!(
+                        "{passed} {} passed",
+                        if passed == 1 { "test" } else { "tests" }
+                    )
+                } else {
+                    format!("{passed} passed, {failed} failed")
+                };
+                let colour = if failed == 0 {
+                    status_colour(SeamStatus::Ok, cx.mode)
+                } else {
+                    status_colour(SeamStatus::Failed, cx.mode)
+                };
+                ui.label(egui::RichText::new(summary).font(ui_font()).color(colour));
+            } else if not_run > 0 {
+                let summary = format!(
+                    "{not_run} {} \u{00b7} not run",
+                    if not_run == 1 { "test" } else { "tests" }
+                );
+                ui.label(
+                    egui::RichText::new(summary)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            }
+        });
+
+        ui.add_space(spacing::SPACE_2);
+
+        if let DeclaredTests::Invalid(err) = &doc.tests.declared {
+            ui.label(
+                egui::RichText::new(err)
+                    .font(mono_font())
+                    .color(status_colour(SeamStatus::Failed, cx.mode)),
+            );
+            ui.add_space(spacing::SPACE_4);
+        }
+
+        if let Some(err) = &doc.tests.last_error {
+            ui.label(
+                egui::RichText::new(err)
+                    .font(mono_font())
+                    .color(status_colour(SeamStatus::Failed, cx.mode)),
+            );
+            ui.add_space(spacing::SPACE_4);
+        }
+
+        if !has_file && rows.is_empty() && doc.tests.last_error.is_none() {
+            ui.label(
+                egui::RichText::new(format!(
+                    "No {TESTS_FILENAME} in this Protocol folder yet. Add {TESTS_FILENAME} \
+                     beside arcform.yaml to define tests and edit them in the Editor tab."
+                ))
+                .font(ui_font())
+                .color(chrome::colour(sem.text.secondary)),
+            );
+        } else if rows.is_empty()
+            && !matches!(doc.tests.declared, DeclaredTests::Invalid(_))
+            && doc.tests.last_error.is_none()
+        {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{TESTS_FILENAME} has no tests yet. Open it in the Editor tab to add one."
+                ))
+                .font(ui_font())
+                .color(chrome::colour(sem.text.secondary)),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("protocol-tests-list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for row in &rows {
+                        let (badge, colour) = match &row.outcome {
+                            TestOutcome::Passed => {
+                                ("Passed", status_colour(SeamStatus::Ok, cx.mode))
+                            }
+                            TestOutcome::Failed { .. } => {
+                                ("Failed", status_colour(SeamStatus::Failed, cx.mode))
+                            }
+                            TestOutcome::NotRun => ("Not run", chrome::colour(sem.text.muted)),
+                        };
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(badge).font(ui_font()).color(colour));
+                            ui.label(
+                                egui::RichText::new(&row.name)
+                                    .font(ui_font())
+                                    .color(chrome::colour(sem.text.primary)),
+                            );
+                            if let Some(secs) = row.seconds {
+                                ui.label(
+                                    egui::RichText::new(format_test_duration(secs))
+                                        .font(ui_font())
+                                        .color(chrome::colour(sem.text.muted)),
+                                );
+                            }
+                            let mut one_btn = Button::new("Run").dense();
+                            if let Some(reason) = &run_reason {
+                                one_btn = one_btn.unavailable(reason);
+                            }
+                            let one = button(ui, one_btn);
+                            if one.clicked && can_run {
+                                ask_run = Some(Some(row.name.clone()));
+                            }
+                        });
+
+                        if !row.risk.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("Risk: {}", row.risk))
+                                    .font(ui_font())
+                                    .color(chrome::colour(sem.text.secondary)),
+                            );
+                        }
+
+                        if let TestOutcome::Failed { what } = &row.outcome {
+                            if !what.trim().is_empty() {
+                                ui.label(
+                                    egui::RichText::new(what)
+                                        .font(mono_font())
+                                        .color(chrome::colour(sem.text.secondary)),
+                                );
+                            }
+                        }
+
+                        ui.add_space(spacing::SPACE_2);
+                    }
+                });
+        }
+
+        if let Some(only) = ask_run {
+            doc.ask_run_tests(only);
+            cx.request_repaint();
+        }
+        if ask_edit {
+            doc.ask_edit_tests();
+            cx.request_repaint();
+        }
     }
 }

@@ -2028,7 +2028,7 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
     win.open_console();
 
-    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor", "Tests"]
         .iter()
         .enumerate()
     {
@@ -2045,9 +2045,9 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
         );
     }
     assert_eq!(
-        win.app.rail_name_rect(LEDGER_RAIL, 4),
+        win.app.rail_name_rect(LEDGER_RAIL, 5),
         None,
-        "the ledger strip drew a fifth name, so its panes are not the four \
+        "the ledger strip drew a sixth name, so its panes are not the five \
          the ledger declares"
     );
 

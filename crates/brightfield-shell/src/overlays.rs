@@ -111,6 +111,7 @@ pub const CHART_PALETTE_VERBS: &[&str] = &[
 /// for one of these (`inspector::dispatchable`).
 const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::window::RUN_PROTOCOL,
+    crate::window::RUN_PROTOCOL_TESTS,
     crate::window::SAVE_ROWS_EXCEL,
     crate::window::SAVE_ROWS_CSV,
     crate::window::EXPORT_REPORT_PDF,
@@ -152,6 +153,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     "open-run-log",
     "open-run-quality",
     "open-chart-versions",
+    "open-protocol-tests",
     crate::versions::OPEN_PROTOCOL_VERSIONS,
     brightfield_keys::places::NEXT_PLACE,
     brightfield_keys::places::PREV_PLACE,

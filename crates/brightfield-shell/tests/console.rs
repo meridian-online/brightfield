@@ -58,13 +58,13 @@ fn over_run(tally_failed: bool) -> scenes::Window {
     scenes::Window::open(Boot::protocol(inputs, Flow::Vertical, None))
 }
 
-/// The strip names the console's four tabs in order, each its own pane's
-/// title, and no fifth.
+/// The strip names the console's five tabs in order, each its own pane's
+/// title, and no sixth.
 #[test]
 fn the_console_names_run_log_problems_versions_and_editor() {
     let mut win = scenes::data_file();
     win.open_console();
-    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor", "Tests"]
         .into_iter()
         .enumerate()
     {
@@ -78,7 +78,7 @@ fn the_console_names_run_log_problems_versions_and_editor() {
             "the console's name at {index} reads {words:?}, not {want:?}"
         );
     }
-    assert_eq!(win.app.rail_name_rect(LEDGER_RAIL, 4), None);
+    assert_eq!(win.app.rail_name_rect(LEDGER_RAIL, 5), None);
 }
 
 /// Put away, the console draws nothing: no rect, no strip, no name and no

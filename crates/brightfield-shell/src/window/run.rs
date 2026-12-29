@@ -1371,6 +1371,173 @@ impl MeridianApp {
             self.record_landed(ctx, landing.id);
         }
     }
+
+    /// Single shared availability predicate for running `arc test` on the open
+    /// Protocol, read identically by `Condition::ProtocolTests` (palette) and
+    /// the Tests pane's **Run tests** controls.
+    pub(super) fn protocol_tests_availability(&self) -> Result<PathBuf, String> {
+        if self.runner.is_none() {
+            return Err("Brightfield cannot run tests in this window.".to_string());
+        }
+        let Some(dir) = self.held_protocol_dir() else {
+            return Err(
+                "Run tests needs a Protocol kept in a folder. Open a Protocol folder first."
+                    .to_string(),
+            );
+        };
+        if let Some(restricted) = &self.restricted {
+            if let Some(beyond) = &restricted.beyond {
+                return Err(format!(
+                    "This Protocol cannot run in this edition. {}",
+                    beyond.runs_it()
+                ));
+            }
+            return Err(
+                "Run tests needs a trusted Protocol. Trust this Protocol in the banner over the \
+                 canvas."
+                    .to_string(),
+            );
+        }
+        if self.held_untrusted().is_some() {
+            return Err(
+                "Run tests needs a trusted Protocol. Trust this Protocol in the banner over the \
+                 canvas."
+                    .to_string(),
+            );
+        }
+        if self.tests_in_progress() {
+            return Err("Tests are running. Wait for them to finish.".to_string());
+        }
+        if !dir.join(crate::protocol_tests::TESTS_FILENAME).is_file() {
+            return Err("This Protocol has no tests.yaml file.".to_string());
+        }
+        Ok(dir)
+    }
+
+    /// Whether a background `arc test` run is currently active for the open
+    /// Protocol folder.
+    #[must_use]
+    pub fn tests_in_progress(&self) -> bool {
+        let Some(dir) = self.held_protocol_dir() else {
+            return false;
+        };
+        self.running_tests.iter().any(|run| run.dir() == dir)
+    }
+
+    /// Current Tests pane state (declared tests, run status, outcomes, and
+    /// availability), for inspection and tests.
+    #[must_use]
+    pub fn protocol_tests(&self) -> &crate::protocol_tests::ProtocolTestsState {
+        &self.protocol.doc.tests
+    }
+
+    /// Keep the Tests pane's folder, `tests.yaml` file list, running flag, and
+    /// shared Run-tests availability predicate in sync with the open Protocol.
+    pub(super) fn sync_protocol_tests(&mut self) {
+        let dir = self.held_protocol_dir();
+        let running = self.tests_in_progress();
+        let availability = self.protocol_tests_availability().map(|_| ());
+        self.protocol.doc.tests.sync_dir(dir.as_deref());
+        self.protocol.doc.tests.running = running;
+        self.protocol.doc.tests.run_availability = availability;
+    }
+
+    /// Poll finished `arc test` workers and land results on the open Protocol
+    /// when they match its folder.
+    pub(super) fn poll_tests(&mut self, ctx: &egui::Context) {
+        let current_dir = self.held_protocol_dir();
+        let mut finished = Vec::new();
+        let mut keep = Vec::with_capacity(self.running_tests.len());
+        for mut run in std::mem::take(&mut self.running_tests) {
+            if let Some(done) = run.try_take() {
+                finished.push(done);
+            } else {
+                keep.push(run);
+            }
+        }
+        self.running_tests = keep;
+        for done in finished {
+            if current_dir.as_deref() == Some(done.dir.as_path()) {
+                let total = done.results.len();
+                let failed = done
+                    .results
+                    .iter()
+                    .filter(|r| {
+                        matches!(r.outcome, crate::protocol_tests::TestOutcome::Failed { .. })
+                    })
+                    .count();
+                let error = done.error.clone();
+                self.protocol.doc.tests.apply_finished(done);
+                if let Some(err) = error {
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        format!("Tests could not run: {}", error_words(&err)),
+                    ));
+                } else if failed == 0 && total > 0 {
+                    let word = if total == 1 { "test" } else { "tests" };
+                    self.toasts.push(Toast::new(
+                        Severity::Success,
+                        format!("All {total} {word} passed"),
+                    ));
+                } else if failed > 0 {
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        format!("{failed} of {total} tests failed"),
+                    ));
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Start `arc test` for the open Protocol (`only: None` runs all tests;
+    /// `only: Some(name)` runs one test), opening the console on the Tests tab.
+    pub fn run_protocol_tests(&mut self, only: Option<String>, ctx: &egui::Context) -> bool {
+        let dir = match self.protocol_tests_availability() {
+            Ok(dir) => dir,
+            Err(reason) => {
+                self.toasts.push(Toast::new(Severity::Info, reason));
+                return false;
+            }
+        };
+        let Some(runner) = self.runner.clone() else {
+            return false;
+        };
+        // Save any unsaved edits to `tests.yaml` in the Editor tab before running `arc test`.
+        let tests_path = dir.join(crate::protocol_tests::TESTS_FILENAME);
+        if self.charts.doc.editor_file_override() == Some(tests_path.as_path())
+            && self.editor_unsaved()
+            && !self.save_editor_buffer()
+        {
+            return false;
+        }
+        self.protocol.doc.tests.reload_file();
+        let wake = ctx.clone();
+        let job = crate::protocol_tests::TestsRun::begin(&runner, &dir, only, move || {
+            wake.request_repaint();
+        });
+        self.running_tests.push(job);
+        self.protocol.doc.tests.running = true;
+        self.protocol.doc.tests.last_error = None;
+        self.open_ledger_on(crate::protocol::TESTS);
+        ctx.request_repaint();
+        true
+    }
+
+    /// Open the open Protocol's `tests.yaml` file in the console's Editor tab.
+    pub fn open_tests_in_editor(&mut self, ctx: &egui::Context) -> bool {
+        let Some(dir) = self.held_protocol_dir() else {
+            return false;
+        };
+        let path = dir.join(crate::protocol_tests::TESTS_FILENAME);
+        if !path.is_file() {
+            return false;
+        }
+        self.charts.doc.set_editor_file_override(Some(path));
+        self.open_ledger_on(crate::editor::EDITOR);
+        ctx.request_repaint();
+        true
+    }
 }
 
 #[cfg(test)]

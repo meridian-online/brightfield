@@ -87,6 +87,7 @@ pub(super) fn console_tab_of(verb: &str) -> Option<ItemId> {
         "open-run-log" => Some(crate::protocol::LOG),
         "open-run-quality" => Some(crate::protocol::QUALITY),
         "open-chart-versions" => Some(crate::versions::VERSIONS),
+        "open-protocol-tests" => Some(crate::protocol::TESTS),
         _ => None,
     }
 }

@@ -462,6 +462,19 @@ impl ChartDoc {
         self.editor_saved_notice = true;
     }
 
+    /// The explicit file opened in the console's Editor tab (such as `tests.yaml`),
+    /// overriding `spec_path` and read-only `step_sql`.
+    #[must_use]
+    pub fn editor_file_override(&self) -> Option<&std::path::Path> {
+        self.editor_file_override.as_deref()
+    }
+
+    /// Open `path` directly in the console's Editor tab, or clear the override
+    /// (`None`) to return to the document's chart spec or step SQL.
+    pub(crate) fn set_editor_file_override(&mut self, path: Option<std::path::PathBuf>) {
+        self.editor_file_override = path;
+    }
+
     /// Consume the pending editor-saved notice flag.
     pub(crate) fn take_editor_saved(&mut self) -> bool {
         std::mem::take(&mut self.editor_saved_notice)

@@ -156,6 +156,13 @@ pub const UNSAVED_MARK: &str = "\u{2022}";
 /// the window's dispatch, its key and the palette.
 pub const RUN_PROTOCOL: &str = "run-protocol";
 
+/// The `run-protocol-tests` verb's longname — runs `arc test` for the open
+/// Protocol from the palette or the console's Tests pane.
+pub const RUN_PROTOCOL_TESTS: &str = "run-protocol-tests";
+
+/// The `open-protocol-tests` verb's longname — opens the console on the Tests tab.
+pub const OPEN_PROTOCOL_TESTS: &str = "open-protocol-tests";
+
 /// The `save-protocol` verb's longname — the registry's, spelled once here for the window's
 /// dispatch, its key, and the editor, which raises it after saving its buffer.
 pub const SAVE_PROTOCOL: &str = "save-protocol";
@@ -730,6 +737,9 @@ pub struct MeridianApp {
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
+    /// Background `arc test` runs started from this window, at most one per
+    /// Protocol folder — see [`crate::protocol_tests::TestsRun`].
+    running_tests: Vec<crate::protocol_tests::TestsRun>,
     /// Runs asked for and held back while the downloaded packs their steps read are checked,
     /// asked about or downloaded: at most one per Protocol folder. Each goes on to
     /// [`Self::running`] once the packs it needs are in ([`asset_gate`]).
@@ -1889,6 +1899,7 @@ impl MeridianApp {
             opens_on_a_worker: false,
             shelf_pages_on_a_worker: false,
             running: Vec::new(),
+            running_tests: Vec::new(),
             asset_runs: Vec::new(),
             asset_check: asset_gate::OpenCheck::default(),
             missing_packs: None,
@@ -2518,6 +2529,10 @@ impl MeridianApp {
         self.last_revealed_path = None;
         self.last_copied_uri = None;
         self.versions_hold = false;
+        self.charts.doc.set_editor_file_override(None);
+        if matches!(rails, RailUpdate::Defaults) {
+            self.protocol.doc.tests.reset();
+        }
         // The title band's Name and Location fields are open over the document that was here:
         // what is typed in one names that Protocol, so another document arriving closes them. A
         // reload of the same document, or a move within it, leaves them as they are.
@@ -4233,6 +4248,10 @@ mod tests {
             (
                 EXPORT_REPORT_PDF,
                 Need::Condition(Condition::ReportToExport),
+            ),
+            (
+                RUN_PROTOCOL_TESTS,
+                Need::Condition(Condition::ProtocolTests),
             ),
             (crate::share_menu::SHARE, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),

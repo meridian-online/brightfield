@@ -95,6 +95,7 @@ pub enum ConsoleTab {
     Problems,
     Versions,
     Editor,
+    Tests,
 }
 
 impl ConsoleTab {
@@ -105,6 +106,7 @@ impl ConsoleTab {
             Self::Problems => 1,
             Self::Versions => 2,
             Self::Editor => 3,
+            Self::Tests => 4,
         }
     }
 }

@@ -490,6 +490,17 @@ impl MeridianApp {
                 ));
             }
         }
+        match self.protocol_tests_availability() {
+            Ok(_) => {
+                when(true, Condition::ProtocolTests);
+            }
+            Err(sentence) => {
+                instead.push((
+                    brightfield_keys::Need::Condition(Condition::ProtocolTests),
+                    sentence,
+                ));
+            }
+        }
         if let (Some(node), Some(rows)) = (
             focused_table,
             table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),

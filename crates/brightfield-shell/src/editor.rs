@@ -858,6 +858,9 @@ impl EditorPane {
     /// is kept as it was either way, and is drawn again once another view is
     /// in front.
     fn step_sql_shown<'a>(&self, doc: &'a ChartDoc) -> Option<&'a (String, String)> {
+        if doc.editor_file_override().is_some() {
+            return None;
+        }
         doc.step_sql()
             .filter(|_| !matches!(self.dirty(), Dirty::Edited))
     }
@@ -1172,7 +1175,11 @@ impl Item<ChartDoc> for EditorPane {
     /// the shell would draw the empty state instead of calling `ui`, and the
     /// open would never happen.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        if self.file.is_some() || doc.spec_path.is_some() || doc.step_sql().is_some() {
+        if self.file.is_some()
+            || doc.editor_file_override().is_some()
+            || doc.spec_path.is_some()
+            || doc.step_sql().is_some()
+        {
             return None;
         }
         Some(EmptyState::new(
@@ -1280,7 +1287,11 @@ impl Item<ChartDoc> for EditorPane {
         // Save wrote it to
         // (`cmd_s_in_the_editor_under_a_new_chart_writes_the_text_into_the_dashboard`).
         let behind = doc.behind_draft_path().filter(|_| self.file.is_some());
-        let open = doc.spec_path.as_deref().or(behind).map(PathBuf::from);
+        let open = doc
+            .editor_file_override()
+            .or(doc.spec_path.as_deref())
+            .or(behind)
+            .map(PathBuf::from);
         // A generated file no chart the window holds is drawn from, as after a
         // move to another table, is let go: text saved into it would reach no
         // Protocol and no version
