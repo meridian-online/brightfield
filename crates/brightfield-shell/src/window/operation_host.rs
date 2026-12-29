@@ -529,13 +529,46 @@ impl OperationHost {
             .retain(|name, _| live.contains(name));
     }
 
-    /// Invalidate cached downstream input schemas and the old output schema
-    /// when a kept step `changed_step` is replaced in place.
-    pub(super) fn invalidate_kept_schemas_for(&mut self, changed_step: &str) {
-        self.kept_input_schemas
-            .retain(|_, (on_table, _, _)| !on_table.eq_ignore_ascii_case(changed_step));
+    /// Invalidate cached output and downstream input schemas when a kept step
+    /// `changed_step` is replaced in place, walking transitive downstream
+    /// dependencies through `live_steps`'s `reads` and `operation.on`.
+    pub(super) fn invalidate_kept_schemas_for(
+        &mut self,
+        changed_step: &str,
+        live_steps: &[crate::typed_sql::TypedStep],
+    ) {
+        let mut affected: BTreeSet<String> = BTreeSet::new();
+        affected.insert(changed_step.to_lowercase());
+        loop {
+            let mut grew = false;
+            for step in live_steps {
+                let step_lower = step.name.to_lowercase();
+                if affected.contains(&step_lower) {
+                    continue;
+                }
+                let reads_affected = step
+                    .reads
+                    .iter()
+                    .any(|r| affected.contains(&r.to_lowercase()))
+                    || step
+                        .operation
+                        .as_ref()
+                        .and_then(|req| req.on.as_deref())
+                        .is_some_and(|on| affected.contains(&on.to_lowercase()));
+                if reads_affected {
+                    affected.insert(step_lower);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
         self.kept_output_schemas
-            .remove(&changed_step.to_lowercase());
+            .retain(|name, _| !affected.contains(name));
+        self.kept_input_schemas.retain(|name, (on_table, _, _)| {
+            !affected.contains(name) && !affected.contains(&on_table.to_lowercase())
+        });
     }
 
     /// Record the output columns and storage-only facts of kept step `name`
@@ -4941,6 +4974,8 @@ impl MeridianApp {
                 ..Default::default()
             },
         ) {
+            self.operation
+                .record_kept_output_schema(&answer.name, &answer.page);
             self.drop_by_example_form(ctx);
             self.say_operation(
                 ctx,

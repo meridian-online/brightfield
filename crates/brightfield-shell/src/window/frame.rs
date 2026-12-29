@@ -1689,15 +1689,6 @@ impl MeridianApp {
                         )
                     })
             };
-            self.protocol.doc.model_summary = if step_section_open {
-                self.resolve_inspected_model_summary(
-                    ui.ctx(),
-                    inspected_is_source,
-                    sink_dir.as_deref(),
-                )
-            } else {
-                None
-            };
             self.protocol.doc.holds_manifest = self
                 .step_values_dir()
                 .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
@@ -1790,6 +1781,15 @@ impl MeridianApp {
                 self.typed_in_grid = None;
                 self.charts.doc.show_preview(preview, ui.ctx());
             }
+            self.protocol.doc.model_summary = if step_section_open {
+                self.resolve_inspected_model_summary(
+                    ui.ctx(),
+                    inspected_is_source,
+                    sink_dir.as_deref(),
+                )
+            } else {
+                None
+            };
             // **A grid of a node the engine does not hold**: the label of the
             // node whose grid the canvas holds, when that node is not the table
             // the session read. The one grid lists the session's rows, so drawn
@@ -3773,6 +3773,16 @@ impl MeridianApp {
                     .page()
                     .and_then(crate::model_summary::ModelSummary::from_grid_page);
             }
+            if preview.is_typed()
+                && self
+                    .preview_request()
+                    .is_some_and(|req| req.step.eq_ignore_ascii_case(&table))
+            {
+                return None;
+            }
+        }
+        if self.protocol.doc.model.is_typed(&table) {
+            return None;
         }
         if self.restricted.is_some() || self.held_untrusted().is_some() {
             self.model_summary_cache.clear();

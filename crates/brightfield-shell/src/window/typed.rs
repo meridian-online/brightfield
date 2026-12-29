@@ -603,7 +603,8 @@ impl MeridianApp {
                 destination: None,
             });
         }
-        self.operation.invalidate_kept_schemas_for(&name);
+        self.operation
+            .invalidate_kept_schemas_for(&name, self.charts.doc.typed_steps());
         self.operation
             .record_kept_output_schema(&name, &answer.page);
         self.bring_kept_to_front(ctx, &name);
@@ -722,7 +723,8 @@ impl MeridianApp {
                 .doc
                 .replace_draft(&name, request, model, extensions, patch, join_config);
             self.charts.doc.set_kept_destination(&name, destination);
-            self.operation.invalidate_kept_schemas_for(&name);
+            self.operation
+                .invalidate_kept_schemas_for(&name, self.charts.doc.typed_steps());
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
