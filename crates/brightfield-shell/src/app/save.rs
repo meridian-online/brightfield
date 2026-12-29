@@ -166,14 +166,15 @@ fn version_spec(
     step_rows: &[(String, std::path::PathBuf)],
 ) -> Result<(brightfield_spec::Spec, Vec<String>), String> {
     use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
-    let proto_dir = file
-        .and_then(std::path::Path::parent)
-        .filter(|folder| {
-            folder
-                .file_name()
-                .is_some_and(|name| name == DASHBOARDS_DIR || name == CHARTS_DIR)
-        })
-        .and_then(std::path::Path::parent);
+    let proto_dir = drawn.and_then(|d| d.charts_dir.parent()).or_else(|| {
+        file.and_then(std::path::Path::parent)
+            .filter(|folder| {
+                folder
+                    .file_name()
+                    .is_some_and(|name| name == DASHBOARDS_DIR || name == CHARTS_DIR)
+            })
+            .and_then(std::path::Path::parent)
+    });
     let resolved = match drawn {
         Some(drawn) => Some(drawn.bind(text)?),
         None => {
@@ -193,79 +194,81 @@ fn version_spec(
     let mut spec = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
         .map(|parsed| parsed.spec)
         .map_err(|e| e.to_string())?;
-    // A saved version of a data file's own dashboard (`drawn.is_none()`) may
-    // reference a step table by name with no `data:` entry on disk. Bind any
-    // such table in-memory from the Protocol's last run or from `step_rows`
-    // (kept preview Parquets before Run) without altering the stored YAML text.
-    if drawn.is_none() {
-        let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(source)
-            .into_iter()
-            .filter(|name| !spec.data.keys().any(|k| k.eq_ignore_ascii_case(name)))
-            .collect();
-        if !extra_tables.is_empty() {
-            let bound_tables: Vec<(String, std::path::PathBuf)> = if let Some(proto_dir) = proto_dir
-            {
-                let into = proto_dir
-                    .join(crate::model_inspector::GRID_DIR)
-                    .join("chart-rows");
-                if std::fs::create_dir_all(&into).is_ok() {
-                    match crate::node_rows::rows_from_run_verbatim(
-                        proto_dir,
-                        &extra_tables,
-                        &into,
-                        false,
-                    ) {
-                        Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => tables,
-                        Ok(crate::node_rows::NodeRows::NotReached {
-                            tables: missing, ..
-                        }) => {
-                            let mut bound = Vec::new();
-                            for name in &extra_tables {
-                                if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
-                                    let path = into.join(crate::protocol_panels::parquet_name(
-                                        &name.to_lowercase(),
-                                    ));
-                                    if path.is_file() {
-                                        bound.push((name.clone(), path));
-                                        continue;
-                                    }
-                                }
-                                if let Some((_, cached)) = step_rows
-                                    .iter()
-                                    .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
-                                {
-                                    bound.push((name.clone(), cached.clone()));
+    // A saved version may reference a Protocol table that neither its own
+    // `data:` block nor `drawn_over.rows` carries (for example, a pre-step
+    // version after a chart moved onto a step table, or a step version on a
+    // data file's own dashboard where `drawn_over` is `None`). Bind any such
+    // table in-memory from the Protocol's last run or from `step_rows`
+    // without altering the stored YAML text.
+    let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(source)
+        .into_iter()
+        .filter(|name| !spec.data.keys().any(|k| k.eq_ignore_ascii_case(name)))
+        .collect();
+    if !extra_tables.is_empty() {
+        let from_cache = |names: &[String]| -> Vec<(String, std::path::PathBuf)> {
+            names
+                .iter()
+                .filter_map(|name| {
+                    step_rows
+                        .iter()
+                        .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
+                        .map(|(_, cached)| (name.clone(), cached.clone()))
+                })
+                .collect()
+        };
+        let bound_tables: Vec<(String, std::path::PathBuf)> = if let Some(proto_dir) = proto_dir {
+            let into = proto_dir
+                .join(crate::model_inspector::GRID_DIR)
+                .join("chart-rows");
+            if std::fs::create_dir_all(&into).is_ok() {
+                match crate::node_rows::rows_from_run_verbatim(
+                    proto_dir,
+                    &extra_tables,
+                    &into,
+                    false,
+                ) {
+                    Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => tables,
+                    Ok(crate::node_rows::NodeRows::NotReached {
+                        tables: missing, ..
+                    }) => {
+                        let mut bound = Vec::new();
+                        for name in &extra_tables {
+                            if !missing.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                                let path = into.join(crate::protocol_panels::parquet_name(
+                                    &name.to_lowercase(),
+                                ));
+                                if path.is_file() {
+                                    bound.push((name.clone(), path));
+                                    continue;
                                 }
                             }
-                            bound
+                            if let Some((_, cached)) = step_rows
+                                .iter()
+                                .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
+                            {
+                                bound.push((name.clone(), cached.clone()));
+                            }
                         }
-                        Err(_) => Vec::new(),
+                        bound
                     }
-                } else {
-                    Vec::new()
+                    Err(_) => from_cache(&extra_tables),
                 }
             } else {
-                extra_tables
-                    .iter()
-                    .filter_map(|name| {
-                        step_rows
-                            .iter()
-                            .find(|(s, p)| s.eq_ignore_ascii_case(name) && p.is_file())
-                            .map(|(_, cached)| (name.clone(), cached.clone()))
-                    })
-                    .collect()
-            };
-            for (name, path) in bound_tables {
-                spec.data.insert(
-                    name,
-                    brightfield_spec::ast::DataSource {
-                        kind: brightfield_spec::ast::DataSourceKind::File(
-                            path.to_string_lossy().into_owned(),
-                        ),
-                        extras: Default::default(),
-                    },
-                );
+                from_cache(&extra_tables)
             }
+        } else {
+            from_cache(&extra_tables)
+        };
+        for (name, path) in bound_tables {
+            spec.data.insert(
+                name,
+                brightfield_spec::ast::DataSource {
+                    kind: brightfield_spec::ast::DataSourceKind::File(
+                        path.to_string_lossy().into_owned(),
+                    ),
+                    extras: Default::default(),
+                },
+            );
         }
     }
     Ok((spec, named_chart_paths))

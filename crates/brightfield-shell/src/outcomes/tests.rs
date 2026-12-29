@@ -1492,3 +1492,94 @@ height: 300
         doc2.composed.mark_faults
     );
 }
+
+/// On a bar chart carrying a listed `xDomain` (and `colorDomain`) for the old
+/// category column, "Top five and the rest as Other" clears those domains so
+/// `Other` gets a band on the x axis and is drawn; one undo restores them.
+#[test]
+fn top_five_other_clears_listed_domains_and_draws_other_bar() {
+    let listed = "\
+data:
+  cats: \"SELECT category, amount FROM (VALUES \
+    ('alpha', 100), ('beta', 90), ('gamma', 80), ('delta', 70), \
+    ('epsilon', 60), ('zeta', 20), ('eta', 10), ('theta', 5)\
+  ) t(category, amount)\"
+plot:
+  - mark: barY
+    data: { from: cats }
+    x: category
+    y: { sum: amount }
+    fill: category
+xDomain: [alpha, beta, gamma, delta, epsilon, zeta, eta, theta]
+colorDomain: [alpha, beta, gamma, delta, epsilon, zeta, eta, theta]
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(listed, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc.layer_table_profiles("cats").expect("profiled").to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "top-five-other")
+    .expect("top-five-other offered");
+    let change = outcome.change().expect("writes").clone();
+    assert!(doc.keep_change(0, 0, &outcome.id, &outcome.label, &change, &table));
+
+    let after = doc.live_spec().expect("live");
+    let after_plot = brightfield_spec::edit::plot_at_path(after, &path.0).expect("plot");
+    assert!(
+        !after_plot.attributes.contains_key("xDomain"),
+        "listed xDomain for old category column must be removed"
+    );
+    assert!(
+        !after_plot.attributes.contains_key("colorDomain"),
+        "listed colorDomain for old category column must be removed"
+    );
+    let Some(brightfield_render::scale::Scale::Band { categories, .. }) = doc.composed.plots[0]
+        .scales
+        .get(brightfield_render::channel::Channel::X)
+    else {
+        panic!("expected Band scale on X after top-five-other");
+    };
+    assert!(
+        categories.iter().any(|c| c == "Other"),
+        "Other bar must be present on the drawn x band scale: {categories:?}"
+    );
+    assert_eq!(
+        categories.len(),
+        6,
+        "top 5 + Other = 6 bands: {categories:?}"
+    );
+    assert!(
+        doc.composed.mark_faults.is_empty(),
+        "top-five-other with cleared domains must draw with no mark faults: {:?}",
+        doc.composed.mark_faults
+    );
+
+    // One undo restores both domains together with the original column.
+    assert!(doc.undo_shelf_edit().is_some());
+    let undone = doc.live_spec().expect("live");
+    let undone_plot = brightfield_spec::edit::plot_at_path(undone, &path.0).expect("plot");
+    assert!(undone_plot.attributes.contains_key("xDomain"));
+    assert!(undone_plot.attributes.contains_key("colorDomain"));
+}

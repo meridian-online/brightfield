@@ -2116,3 +2116,170 @@ height: 300
         "saved chart must read wide_unpivoted after recording both steps:\n{chart_text}"
     );
 }
+
+/// Saving a step-backed standalone chart file (`charts/trend.yaml`), running
+/// the Protocol, reopening the chart (so `drawn_over.rows` holds only the step
+/// table `daily_clear_zeros`), and stepping back in Versions to the version
+/// saved before the step (`daily`) still binds `daily` and draws its marks.
+#[test]
+fn saved_step_chart_reopened_after_run_steps_back_to_pre_step_version_in_versions() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: daily }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let history_root = scenes::scratch().join(format!("step-pre-ver-hist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+    let mut win = saved_protocol_with_csv(
+        "step_reopen_pre_step_ver",
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    win.settle();
+    let dir = folder(&win);
+    let chart_file = dir.join("charts/trend.yaml");
+
+    // 1. Open `charts/trend.yaml` (reading `daily`), make a chart-only edit and
+    //    Save so Versions holds a saved version reading `daily`.
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    search_change(&mut win, "hide y grid lines");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+
+    // 2. Keep "Clear zeros" (moves mark to `daily_clear_zeros`), Save, and Run.
+    search_change(&mut win, "clear zeros");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "run_protocol must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_in_progress() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(!win.app.run_in_progress(), "run did not finish in time");
+    win.settle();
+
+    // 3. Reopen `charts/trend.yaml` from scratch via the spine so `drawn_over`
+    //    is rebuilt holding only `daily_clear_zeros` (not `daily`).
+    win.expand_spine();
+    let daily_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "daily")
+        .expect("daily in spine")
+        .rect;
+    win.click(daily_row.center());
+    win.settle();
+    win.press("cmd-alt-c");
+    win.settle();
+    if let Some(choices) = win.app.which_chart_choices() {
+        let idx = choices
+            .iter()
+            .position(|c| c.starts_with("daily") && c.ends_with("dashboard"))
+            .unwrap_or(0);
+        for _ in 0..idx {
+            win.press("down");
+            win.settle();
+        }
+        win.press("enter");
+        win.settle();
+    }
+    let trend_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(trend_row.center());
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+
+    // 4. Step back in Versions to the version saved before the step (reading
+    //    `daily`) and assert its marks draw with real rows and no fault.
+    let store = HistoryStore::At(history_root);
+    win.app.chart_doc_mut().versions_mut().sync(
+        Some(brightfield_shell::versions::Source {
+            store,
+            file: chart_file.clone(),
+            older: None,
+            dir: dir.clone(),
+        }),
+        true,
+        &|_| String::new(),
+        &[],
+        None,
+        Vec::new,
+    );
+    // Step past the latest saved version (`daily_clear_zeros`) down to the
+    // earlier pre-step saved version (`daily`).
+    assert!(win.app.chart_doc_mut().move_version_cursor(true));
+    assert!(
+        win.app.chart_doc_mut().move_version_cursor(true),
+        "moving cursor down to pre-step version must succeed: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc_mut().step_back_to_cursor(),
+        "stepping back to pre-step version reading `daily` must succeed: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "pre-step version must draw with no chart fault: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert!(
+        win.app.chart_doc().composed.mark_faults.is_empty(),
+        "pre-step version must draw with no mark faults: {:?}",
+        win.app.chart_doc().composed.mark_faults
+    );
+    assert!(
+        win.app.chart_doc().composed.plots[0]
+            .scales
+            .get(brightfield_render::channel::Channel::Y)
+            .is_some(),
+        "pre-step version marks must have drawn rows on the y scale"
+    );
+
+    // 5. Saving the stepped-back version keeps injected `.parquet` paths out.
+    win.press("cmd-s");
+    win.settle();
+    let saved_text = std::fs::read_to_string(&chart_file).expect("saved chart");
+    assert!(
+        !saved_text.contains(".parquet"),
+        "saved chart must not leak parquet paths:\n{saved_text}"
+    );
+}

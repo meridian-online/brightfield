@@ -1207,6 +1207,7 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
          THEN CAST({q_cat} AS VARCHAR) ELSE 'Other' END"
     );
     let mut edits = Vec::new();
+    let mut colour_moved = matches!(cat_channel, "fill" | "stroke");
     for (mark_ordinal, mark) in &marks {
         edits.push(ChartEdit::SetMarkSource {
             plot: facts.path.clone(),
@@ -1228,6 +1229,7 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
                     Some(ValueOrParamRef::Value(SpecValue::String(s))) if s == &cat_col
                 )
             {
+                colour_moved = true;
                 edits.push(ChartEdit::SetChannel {
                     plot: facts.path.clone(),
                     mark_ordinal: *mark_ordinal,
@@ -1236,6 +1238,31 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
                 });
             }
         }
+    }
+    // Clear any listed or pinned domain written for the old category or colour
+    // column so the grouped `Other` category has a slot on the axis and legend
+    // (`top_five_other_clears_listed_domains_and_draws_other_bar`).
+    let band_axis = match cat_channel {
+        "x" => Some(brightfield_spec::layout::PlotAxis::X),
+        "y" => Some(brightfield_spec::layout::PlotAxis::Y),
+        _ => None,
+    };
+    if let Some(axis) = band_axis {
+        let mut scratch = facts.spec.clone();
+        if let Ok(domain_edits) = shelf_edit::put_range_to_auto(&mut scratch, facts.path, axis) {
+            edits.extend(domain_edits);
+        }
+    }
+    if colour_moved
+        && (matches!(
+            plot.attributes.get("colorDomain"),
+            Some(SpecValue::Array(_))
+        ) || matches!(
+            plot.attributes.get("colorDomain"),
+            Some(SpecValue::String(word)) if word == "Fixed"
+        ))
+    {
+        edits.push(shelf_edit::unset_key(facts.spec, facts.path, "colorDomain"));
     }
     let (id, label) = if separate_colour {
         ("top-five-colours", "Top five colours and the rest as Other")
