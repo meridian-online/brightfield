@@ -663,6 +663,8 @@ mod tests {
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
+
+            struct_path: Vec::new(),
         };
         let facts = ColumnBandFacts::new(&[
             make_col("email", "identity.person.email", "VARCHAR"),

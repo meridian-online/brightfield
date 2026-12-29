@@ -356,6 +356,8 @@ mod tests {
             title: None,
             icon: None,
             representation: Representation::default(),
+
+            struct_path: Vec::new(),
         }
     }
 

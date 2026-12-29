@@ -184,9 +184,20 @@ pub struct ColumnFacts {
     /// How the column's values are shown: the grid prints each cell by it and names its unit in
     /// the header. [`crate::representation::Representation::default`] for an unlabelled column.
     pub representation: crate::representation::Representation,
+    /// Path of identifier segments when this fact describes a profiled leaf
+    /// field inside a `STRUCT` column (e.g. `["category", "name"]`). Empty for
+    /// top-level table columns.
+    pub struct_path: Vec<String>,
 }
 
 impl ColumnFacts {
+    /// Whether this fact describes a leaf field extracted from a `STRUCT`
+    /// column rather than a top-level table column.
+    #[must_use]
+    pub fn is_struct_field(&self) -> bool {
+        !self.struct_path.is_empty()
+    }
+
     /// The header text the grid draws for the column: its name, then ` · ` and its unit where
     /// the representation names one (`revenue · £`).
     #[must_use]
@@ -1312,6 +1323,7 @@ fn build_facts(
         title: None,
         icon: None,
         representation: dashboard.representation(&profile.name),
+        struct_path: profile.struct_path.clone(),
     }
 }
 
@@ -1347,6 +1359,7 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
         title: None,
         icon: None,
         representation: crate::representation::Representation::default(),
+        struct_path: profile.struct_path.clone(),
     }
 }
 

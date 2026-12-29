@@ -2591,6 +2591,8 @@ mod tests {
             title: None,
             icon: None,
             representation: Representation::default(),
+
+            struct_path: Vec::new(),
         };
         let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
             r#"[{"x-finetype-label": "finance.currency.amount", "pattern": ".+", "title": "Amount"}]"#,

@@ -661,7 +661,12 @@ impl MeridianApp {
                     cell: rows && cursor_column.is_some(),
                     view_unrecorded: loaded && doc.grid_view_unrecorded(),
                     facts: if loaded {
-                        model.columns().to_vec()
+                        model
+                            .columns()
+                            .iter()
+                            .filter(|c| !c.is_struct_field())
+                            .cloned()
+                            .collect()
                     } else {
                         Vec::new()
                     },
@@ -676,7 +681,14 @@ impl MeridianApp {
         if let Some(source) = source {
             tables.push((
                 source.name.clone(),
-                Some(source.columns.iter().map(|c| c.column.clone()).collect()),
+                Some(
+                    source
+                        .columns
+                        .iter()
+                        .filter(|c| !c.is_struct_field())
+                        .map(|c| c.column.clone())
+                        .collect(),
+                ),
             ));
         }
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {

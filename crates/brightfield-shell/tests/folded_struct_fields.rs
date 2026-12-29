@@ -795,6 +795,7 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
     let struct_bar_plot =
         brightfield_spec::edit::plot_at_path(&struct_bar_spec, "root").expect("plot");
     let struct_bar_channels = ShelfChannels::of_plot(struct_bar_plot).expect("channels");
+    let taken_steps = std::collections::BTreeSet::new();
     let order_outcomes = brightfield_shell::outcomes::outcomes(
         &brightfield_shell::outcomes::Facts {
             spec: &struct_bar_spec,
@@ -803,6 +804,9 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
             channels: &struct_bar_channels,
             settings: &brightfield_shell::shelf::ChannelSettings::default(),
             table: &raw_profiles,
+            protocol_table: None,
+            taken_steps: &taken_steps,
+            protocol_tables: None,
         },
         brightfield_shell::outcomes::Part::Marks,
     );
@@ -836,6 +840,9 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
             channels: &single_line_channels,
             settings: &brightfield_shell::shelf::ChannelSettings::default(),
             table: &single_measure_profiles,
+            protocol_table: None,
+            taken_steps: &taken_steps,
+            protocol_tables: None,
         });
     assert!(
         !no_unpivot.iter().any(|o| o.id == "unpivot-columns"),
@@ -849,6 +856,9 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
             channels: &single_line_channels,
             settings: &brightfield_shell::shelf::ChannelSettings::default(),
             table: &raw_profiles,
+            protocol_table: None,
+            taken_steps: &taken_steps,
+            protocol_tables: None,
         });
     let unpivot = with_unpivot
         .iter()
@@ -898,6 +908,9 @@ fn struct_bar_highlight_summary_and_settled_preference_merge() {
             channels: &coloured_bar_channels,
             settings: &brightfield_shell::shelf::ChannelSettings::default(),
             table: &wide_profiles,
+            protocol_table: None,
+            taken_steps: &taken_steps,
+            protocol_tables: None,
         });
     let top_five = top_five_outcomes
         .iter()

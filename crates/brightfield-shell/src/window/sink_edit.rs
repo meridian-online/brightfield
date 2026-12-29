@@ -440,6 +440,8 @@ fn describe_protocol_table_facts(
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
+
+            struct_path: Vec::new(),
         })
         .collect()
 }
