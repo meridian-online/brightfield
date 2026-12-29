@@ -3526,12 +3526,15 @@ pub fn stacked_axis(
     (one_stack && row_column(mark, value).is_some()).then_some(value)
 }
 
-/// The columns of an `area`, `areaY`, or `areaX` that a column splits into
-/// series, which stack one on another, or `None` for any other mark.
+/// The columns of an `area`, `areaY`, or `areaX` that stacks at render time
+/// (either split into series by `z`/`fill`/`stroke`, or carrying an active
+/// mark-level `offset` such as `normalize`, `center`, or `wiggle`), or `None`
+/// for any other mark.
 ///
-/// The column is the one `z` names, or without a `z` the one `fill` names, or
-/// `stroke`. `z: null` keeps the rows one area, which does not stack. `params`
-/// are the values the params hold now, which a `z: $param` is read through.
+/// Matches `area_spans` in the renderer: explicit value bounds decline
+/// stacking; an active mark-level `offset` stacks even without a series column
+/// or under `z: null`; `params` are the values the params hold now, which
+/// `z: $param` and `offset: $param` are read through.
 #[must_use]
 pub fn stacked_area(
     mark: &Mark,
@@ -3557,7 +3560,10 @@ pub fn stacked_area(
         }
         _ => return None,
     };
-    if !splits_into_series(mark, params) {
+    let has_active_offset = option_value(mark, "offset", params)
+        .and_then(crate::layout::read_stack_offset)
+        .is_some_and(|offset| !matches!(offset, crate::layout::MarkStackOffset::None));
+    if !(splits_into_series(mark, params) || has_active_offset) {
         return None;
     }
     Some(StackedRows {
@@ -7951,6 +7957,26 @@ vconcat:
             "plot:\n  - { mark: area, data: { from: t }, x: d, y: v, x1: a, fill: s }\n",
         );
         assert_eq!(stacked_area(&bounded_area, None), None);
+
+        // Unsplit `areaY` with an active offset (`normalize`, `center`, `wiggle`)
+        // stacks even without a series column or under `z: null`; plain or
+        // `offset: null` unsplit areas stay unstacked.
+        for active in [
+            "plot:\n  - { mark: areaY, data: { from: t }, x: d, y: v, offset: normalize }\n",
+            "plot:\n  - { mark: areaY, data: { from: t }, x: d, y: v, offset: center, z: null }\n",
+            "plot:\n  - { mark: areaY, data: { from: t }, x: d, y: v, offset: wiggle }\n",
+        ] {
+            let mark = first_mark(active);
+            assert_eq!(stacked_area(&mark, None), expected_area, "{active}");
+        }
+        for inactive in [
+            "plot:\n  - { mark: areaY, data: { from: t }, x: d, y: v }\n",
+            "plot:\n  - { mark: areaY, data: { from: t }, x: d, y: v, offset: null }\n",
+            "plot:\n  - { mark: areaY, data: { from: t }, x: d, y1: a, y: v, offset: normalize }\n",
+        ] {
+            let mark = first_mark(inactive);
+            assert_eq!(stacked_area(&mark, None), None, "{inactive}");
+        }
 
         // Unbinned `rect`, `rectY`, and `rectX` stack across series or explicit
         // stack controls (`order`, `reverse`, active `offset` or plot `stackOffset`)

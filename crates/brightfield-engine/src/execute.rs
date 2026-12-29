@@ -2874,5 +2874,38 @@ stackOffset: normalize
             un_facts.y_domain, None,
             "unsplit rectY inheriting plot stackOffset: normalize must report y_domain: None"
         );
+
+        // 6. A sampled, unsplit `areaY` with unique x values and
+        // `offset: normalize` (with or without `z: null`) stacks in the
+        // renderer, so `y_domain` must be `None` rather than raw 500.0 values.
+        for z_clause in ["", "\n    z: null"] {
+            let unsplit_area_yaml = format!(
+                "
+data:
+  t:
+    query: \"SELECT range AS k, 500.0 AS v FROM range(200)\"
+plot:
+  - mark: areaY
+    data: {{ from: t }}
+    x: k
+    y: v
+    offset: normalize{z_clause}
+"
+            );
+            let (ua_spec, ua_analysis) = parse_and_analyse(&unsplit_area_yaml);
+            let mut ua_session = Engine::new()
+                .load_spec(ua_spec, ua_analysis, None)
+                .expect("loads")
+                .session;
+            ua_session.set_sample(Some(SampleRate::from_modulus(4).expect("rate")));
+            let ua_facts = ua_session
+                .unsampled_mark_facts(0)
+                .expect("sampled unsplit normalized areaY has facts")
+                .expect("facts succeed");
+            assert_eq!(
+                ua_facts.y_domain, None,
+                "unsplit areaY with offset: normalize ({z_clause}) must report y_domain: None"
+            );
+        }
     }
 }

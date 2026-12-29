@@ -1574,8 +1574,8 @@ pub(crate) fn select_row_indices(
         return Vec::new();
     }
     let facets = channel_map.facets();
-    let series_col = series::series_column(channel_map, Channel::Stroke)
-        .or_else(|| series::series_column(channel_map, Channel::Fill));
+    let series_col = series::series_column(channel_map, Channel::Fill)
+        .or_else(|| series::series_column(channel_map, Channel::Stroke));
     let mut group_cols: Vec<Option<Vec<Option<String>>>> = Vec::new();
     for col in facets.columns() {
         group_cols.push(column_as_labels(batch, col));
@@ -3955,5 +3955,68 @@ mod tests {
         let mut bounded = plain;
         bounded.insert(Channel::Y1, "y1".into());
         assert_eq!(wrapped.zero_baseline_channel_for_map(&bounded), None);
+    }
+
+    #[test]
+    fn select_row_indices_prefers_fill_over_stroke_and_respects_z_null() {
+        use brightfield_spec::layout::RowSelect;
+        use brightfield_spec::parse::{parse_spec, Format};
+        use brightfield_sql::collect_marks;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("species", DataType::Utf8, false),
+            Field::new("sex", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])),
+                Arc::new(StringArray::from(vec!["A", "B", "C", "A"])),
+                Arc::new(StringArray::from(vec!["M", "M", "F", "F"])),
+            ],
+        )
+        .expect("batch");
+        let candidates = [0, 1, 2, 3];
+
+        // Distinct `fill` (3 groups: A, B, C) and `stroke` (2 groups: M, F):
+        // `fill` wins over `stroke`, picking last row per `species` (1, 2, 3).
+        let both_spec = parse_spec(
+            "plot:\n  - { mark: dot, data: { from: t }, x: x, fill: species, stroke: sex, select: last }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let both_cm = ChannelMap::from_mark(collect_marks(&both_spec)[0]);
+        assert_eq!(
+            select_row_indices(&batch, &both_cm, &candidates, RowSelect::Last),
+            vec![1, 2, 3]
+        );
+
+        // Stroke-only still groups by `stroke` (last per `sex`: 1, 3).
+        let stroke_spec = parse_spec(
+            "plot:\n  - { mark: dot, data: { from: t }, x: x, stroke: sex, select: last }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let stroke_cm = ChannelMap::from_mark(collect_marks(&stroke_spec)[0]);
+        assert_eq!(
+            select_row_indices(&batch, &stroke_cm, &candidates, RowSelect::Last),
+            vec![1, 3]
+        );
+
+        // `z: null` keeps all rows in one group (last overall: 3).
+        let z_null_spec = parse_spec(
+            "plot:\n  - { mark: dot, data: { from: t }, x: x, fill: species, stroke: sex, z: null, select: last }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let z_null_cm = ChannelMap::from_mark(collect_marks(&z_null_spec)[0]);
+        assert_eq!(
+            select_row_indices(&batch, &z_null_cm, &candidates, RowSelect::Last),
+            vec![3]
+        );
     }
 }

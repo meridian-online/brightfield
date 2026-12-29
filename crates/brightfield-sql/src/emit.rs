@@ -481,7 +481,7 @@ fn collect_mark_plot_domains(
 /// [`brightfield_spec::layout::StackOffset::None`] for a mark with no
 /// enclosing plot.
 ///
-/// The companion of [`enclosing_plot_scales`], walked the same way and for the
+/// The companion of `enclosing_plot_scales`, walked the same way and for the
 /// same reason: the attribute sits on the plot and the mark's own options do
 /// not carry it.
 pub fn enclosing_plot_stack_offset(
