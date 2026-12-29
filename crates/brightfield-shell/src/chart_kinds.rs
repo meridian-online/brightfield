@@ -776,6 +776,20 @@ pub fn point_map_tile_sized(
     point_map_tile_with(lon, lat, indent, width, height, backdrop, &[])
 }
 
+/// Format one point-map coordinate channel value: a plain YAML-quoted column
+/// name for top-level columns, or `{ sql: "...", label: "..." }` when `expr`
+/// supplies a struct field SQL expression.
+fn point_map_channel(column: &str, expr: Option<&str>) -> String {
+    match expr {
+        Some(sql) => format!(
+            "{{ sql: {}, label: {} }}",
+            yaml_quoted(sql),
+            yaml_quoted(column)
+        ),
+        None => yaml_quoted(column),
+    }
+}
+
 /// [`point_map_tile_sized`] with optional inferred identity columns attached to
 /// the subset `dot` layer via Mosaic's `channels:` option so hovering a point
 /// surfaces those fields alongside `lon` and `lat`.
@@ -789,8 +803,39 @@ pub(crate) fn point_map_tile_with(
     backdrop: Option<bool>,
     tooltip_columns: &[String],
 ) -> String {
+    point_map_tile_with_exprs(
+        lon,
+        None,
+        lat,
+        None,
+        indent,
+        width,
+        height,
+        backdrop,
+        tooltip_columns,
+    )
+}
+
+/// Like [`point_map_tile_with`], with optional DuckDB SQL expressions for
+/// struct leaf coordinate fields (`lon_expr`, `lat_expr`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn point_map_tile_with_exprs(
+    lon: &str,
+    lon_expr: Option<&str>,
+    lat: &str,
+    lat_expr: Option<&str>,
+    indent: usize,
+    width: u32,
+    height: u32,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
     let pad = " ".repeat(indent);
-    let (xq, yq) = (yaml_quoted(lon), yaml_quoted(lat));
+    let (xq, yq) = (
+        point_map_channel(lon, lon_expr),
+        point_map_channel(lat, lat_expr),
+    );
     let mut out = String::new();
     let _ = writeln!(out, "{pad}- plot:");
     // The land, first of all, so both clouds of points are drawn over it.
@@ -855,12 +900,28 @@ pub(crate) fn point_map_block(
     backdrop: Option<bool>,
     tooltip_columns: &[String],
 ) -> String {
+    point_map_block_with_exprs(lon, None, lat, None, backdrop, tooltip_columns)
+}
+
+/// Like [`point_map_block`], with optional DuckDB SQL expressions for struct
+/// leaf coordinate fields (`lon_expr`, `lat_expr`).
+#[must_use]
+pub(crate) fn point_map_block_with_exprs(
+    lon: &str,
+    lon_expr: Option<&str>,
+    lat: &str,
+    lat_expr: Option<&str>,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
     let mut out = String::from("params:\n");
     let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
     out.push_str("hconcat:\n");
-    out.push_str(&point_map_tile_with(
+    out.push_str(&point_map_tile_with_exprs(
         lon,
+        lon_expr,
         lat,
+        lat_expr,
         2,
         crate::dashboard::TILE_WIDTH,
         crate::dashboard::TILE_HEIGHT,

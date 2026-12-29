@@ -1390,11 +1390,12 @@ pub(crate) fn tiles_in_plot_order(
     columns: &[ColumnProfile],
     dashboard: &Dashboard,
 ) -> Vec<ColumnFacts> {
+    let expanded = ColumnProfile::expand_struct_fields(columns);
     dashboard
         .plot_order()
         .into_iter()
         .filter_map(|tile| {
-            let profile = columns.iter().find(|p| p.name == tile.column())?;
+            let profile = expanded.iter().find(|p| p.name == tile.column())?;
             Some(build_facts(profile, Some(tile), dashboard))
         })
         .collect()

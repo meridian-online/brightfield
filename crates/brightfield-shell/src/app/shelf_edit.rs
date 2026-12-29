@@ -486,6 +486,7 @@ fn opened_on_log(plot: &brightfield_spec::ast::PlotNode, table: &[ColumnProfile]
     binned
         && table
             .iter()
+            .chain(table.iter().flat_map(|c| c.struct_fields.iter()))
             .any(|c| crate::dashboard::opens_on_log(c) && expression_names_only(plot, "x", &c.name))
 }
 
@@ -502,11 +503,7 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
                 out.insert(name.clone());
             }
             BinOperand::Expression(sql) => {
-                if let Some(path) = brightfield_spec::transform::parse_struct_sql_path(sql) {
-                    out.insert(path.join("."));
-                } else {
-                    sql_columns(sql, out);
-                }
+                sql_columns_with_structs(sql, out, true);
             }
         },
         SpecValue::Transform(computed) => {
@@ -538,6 +535,14 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
 /// SQL keywords and type names in its list. Text in single quotes is a literal, and a number,
 /// exponent and all, is no column.
 fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
+    sql_columns_with_structs(sql, out, false);
+}
+
+/// Scan `sql` for column references into `out`. When `join_quoted_paths` is
+/// true (used for `{ bin: { sql: ... } }` expressions such as
+/// `"category"."revenue" / 1e9`), consecutive double-quoted segments separated
+/// by `.` are recorded as one dotted struct leaf name (`category.revenue`).
+fn sql_columns_with_structs(sql: &str, out: &mut BTreeSet<String>, join_quoted_paths: bool) {
     const WORDS: [&str; 34] = [
         "and", "or", "not", "null", "case", "when", "then", "else", "end", "as", "cast", "is",
         "true", "false", "like", "ilike", "in", "between", "distinct", "interval", "exists",
@@ -551,29 +556,59 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             .find(|c| !c.is_whitespace())
             == Some(&want)
     };
+    let read_quoted = |from: usize, quote: char| -> (String, usize) {
+        let mut text = String::new();
+        let mut idx = from + 1;
+        while idx < chars.len() {
+            if chars[idx] == quote {
+                if chars.get(idx + 1) == Some(&quote) {
+                    text.push(quote);
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            text.push(chars[idx]);
+            idx += 1;
+        }
+        (text, (idx + 1).min(chars.len()))
+    };
     let mut at = 0;
     // The word after `::` or `AS` is a type.
     let mut typed = false;
     while at < chars.len() {
         match chars[at] {
             quote @ ('"' | '\'') => {
-                let mut text = String::new();
-                at += 1;
-                while at < chars.len() {
-                    if chars[at] == quote {
-                        if chars.get(at + 1) == Some(&quote) {
-                            text.push(quote);
-                            at += 2;
-                            continue;
+                let (text, next) = read_quoted(at, quote);
+                at = next;
+                if quote == '"' {
+                    if join_quoted_paths && next_is(at, '.') {
+                        let mut segments = vec![text];
+                        loop {
+                            let mut probe = at;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'.') {
+                                break;
+                            }
+                            probe += 1;
+                            while probe < chars.len() && chars[probe].is_whitespace() {
+                                probe += 1;
+                            }
+                            if chars.get(probe) != Some(&'"') {
+                                break;
+                            }
+                            let (seg, after_seg) = read_quoted(probe, '"');
+                            segments.push(seg);
+                            at = after_seg;
                         }
-                        break;
+                        if segments.len() >= 2 && !next_is(at, '.') {
+                            out.insert(segments.join("."));
+                        }
+                    } else if !next_is(at, '.') {
+                        out.insert(text);
                     }
-                    text.push(chars[at]);
-                    at += 1;
-                }
-                at += 1;
-                if quote == '"' && !next_is(at, '.') {
-                    out.insert(text);
                 }
                 typed = false;
             }
@@ -3129,6 +3164,18 @@ mod tests {
     fn an_sql_expression_names_its_columns_and_no_keyword_type_or_table() {
         assert_eq!(columns_of(r#""a""b" / 1e9"#), [r#"a"b"#]);
         assert!(names_only(r#"{ bin: { sql: '"a""b" / 1e9' } }"#, r#"a"b"#));
+        assert!(names_only(
+            r#"{ bin: { sql: '"category"."revenue" / 1e9' } }"#,
+            "category.revenue"
+        ));
+        assert!(!names_only(
+            r#"{ bin: { sql: '"category"."revenue" / 1e9' } }"#,
+            "revenue"
+        ));
+        assert!(!names_only(
+            r#"{ bin: { sql: '"category"."revenue" / "units"' } }"#,
+            "category.revenue"
+        ));
         assert_eq!(columns_of("revenue::FLOAT / 1e9"), ["revenue"]);
         assert_eq!(columns_of("CAST(revenue AS VARCHAR)"), ["revenue"]);
         assert_eq!(columns_of("CAST(revenue AS DECIMAL(18, 2))"), ["revenue"]);

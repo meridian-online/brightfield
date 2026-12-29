@@ -379,7 +379,9 @@ fn place_column(
     let marks = marks_of(target);
     let every_mark: Vec<usize> = (0..marks.len()).collect();
     let pair = map_pair(target, &every_mark, table);
-    let was_map = pair.is_some_and(|(lon, lat)| holds_pair(target, lon, lat));
+    let was_map = pair
+        .as_ref()
+        .is_some_and(|(lon, lat)| holds_pair(target, lon, lat));
 
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
@@ -423,7 +425,7 @@ fn place_column(
     if let Some((lon, lat)) = pair {
         let after =
             plot_at_path(&edited, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-        let is_map = holds_pair(after, lon, lat);
+        let is_map = holds_pair(after, &lon, &lat);
         let projected = after.attributes.contains_key(PROJECTION_KEY);
         let projection = match (was_map, is_map) {
             (true, false) if projected => Some(ChartEdit::RemovePlotAttribute {
@@ -443,7 +445,7 @@ fn place_column(
         }
         // The countries drawn behind a map go with the map and come back with
         // it, in the same edit list, so one `u` takes both back.
-        for e in backdrop_edits(&edited, plot, was_map, is_map, table, lat) {
+        for e in backdrop_edits(&edited, plot, was_map, is_map, table, &lat) {
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
@@ -515,8 +517,9 @@ fn place_column_on_layer(
     let pair = (layer_index == 0)
         .then(|| map_pair(target, &layer.mark_ordinals, table))
         .flatten();
-    let was_map =
-        pair.is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
+    let was_map = pair
+        .as_ref()
+        .is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
 
     let binding: Vec<usize> = layer
         .mark_ordinals
@@ -559,7 +562,7 @@ fn place_column_on_layer(
     if let Some((lon, lat)) = pair {
         let after =
             plot_at_path(&edited, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-        let is_map = holds_pair_in_layer(after, &layer.mark_ordinals, lon, lat);
+        let is_map = holds_pair_in_layer(after, &layer.mark_ordinals, &lon, &lat);
         let projected = after.attributes.contains_key(PROJECTION_KEY);
         let projection = match (was_map, is_map) {
             (true, false) if projected => Some(ChartEdit::RemovePlotAttribute {
@@ -577,7 +580,7 @@ fn place_column_on_layer(
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
-        for e in leading_backdrop_edits(&edited, plot, was_map, is_map, table, lat) {
+        for e in leading_backdrop_edits(&edited, plot, was_map, is_map, table, &lat) {
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
@@ -1924,14 +1927,15 @@ pub fn add_layer(
     } else {
         let projected = target.attributes.contains_key(PROJECTION_KEY);
         if projected {
-            if let Some((lon_i, lat_i, _)) = coordinate_pair(table_profiles) {
+            let expanded = ColumnProfile::expand_struct_fields(table_profiles);
+            if let Some((lon_i, lat_i, _)) = coordinate_pair(&expanded) {
                 mark.options.insert(
                     "x".to_string(),
-                    ValueOrParamRef::Value(SpecValue::String(table_profiles[lon_i].name.clone())),
+                    ValueOrParamRef::Value(channel_value_for(&expanded[lon_i].name, &expanded)),
                 );
                 mark.options.insert(
                     "y".to_string(),
-                    ValueOrParamRef::Value(SpecValue::String(table_profiles[lat_i].name.clone())),
+                    ValueOrParamRef::Value(channel_value_for(&expanded[lat_i].name, &expanded)),
                 );
             }
         } else if let Some(primary) = primary_mark(target) {
@@ -2471,7 +2475,8 @@ pub(crate) fn channel_edit(
 
 /// The column a mark binds `channel` to, when it binds it to a plain column
 /// name rather than to an aggregate, a transform or a param.
-pub(crate) fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
+#[cfg(test)]
+fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
     match mark.options.get(channel) {
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.as_str()),
         _ => None,
@@ -2537,10 +2542,8 @@ fn backdrop_edits(
         (false, true)
             if backdrops.is_empty() && spec.data.contains_key(crate::boundaries::COUNTRIES) =>
         {
-            let below_60s = table
-                .iter()
-                .find(|c| c.name == lat)
-                .is_some_and(crate::dashboard::reaches_below_60s);
+            let below_60s =
+                find_column(table, lat).is_some_and(crate::dashboard::reaches_below_60s);
             backdrop_mark(below_60s)
                 .map(|mark| ChartEdit::InsertMark {
                     plot: plot.clone(),
@@ -2595,10 +2598,8 @@ fn leading_backdrop_edits(
         (false, true)
             if !has_leading_backdrop && spec.data.contains_key(crate::boundaries::COUNTRIES) =>
         {
-            let below_60s = table
-                .iter()
-                .find(|c| c.name == lat)
-                .is_some_and(crate::dashboard::reaches_below_60s);
+            let below_60s =
+                find_column(table, lat).is_some_and(crate::dashboard::reaches_below_60s);
             backdrop_mark(below_60s)
                 .map(|mark| ChartEdit::InsertMark {
                     plot: plot.clone(),
@@ -2618,13 +2619,14 @@ fn leading_backdrop_edits(
 /// already draws. The second is a map saved over columns no label or name calls
 /// coordinates, and a column put on either of its axes takes it off the map:
 /// `a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves`.
-fn map_pair<'a>(
-    plot: &'a PlotNode,
+fn map_pair(
+    plot: &PlotNode,
     mark_ordinals: &[usize],
-    table: &'a [ColumnProfile],
-) -> Option<(&'a str, &'a str)> {
-    if let Some((lon, lat, _)) = coordinate_pair(table) {
-        return Some((table[lon].name.as_str(), table[lat].name.as_str()));
+    table: &[ColumnProfile],
+) -> Option<(String, String)> {
+    let expanded = ColumnProfile::expand_struct_fields(table);
+    if let Some((lon, lat, _)) = coordinate_pair(&expanded) {
+        return Some((expanded[lon].name.clone(), expanded[lat].name.clone()));
     }
     let projected = matches!(
         plot.attributes.get(PROJECTION_KEY),
@@ -2636,10 +2638,10 @@ fn map_pair<'a>(
     let marks = marks_of(plot);
     let (x, y) = mark_ordinals.iter().find_map(|&i| {
         let mark = marks.get(i)?;
-        Some((column_of(mark, "x")?, column_of(mark, "y")?))
+        Some((column_name_of(mark, "x")?, column_name_of(mark, "y")?))
     })?;
-    let held = |name: &str| table.iter().any(|c| c.name == name);
-    (held(x) && held(y)).then_some((x, y))
+    let held = |name: &str| find_column(table, name).is_some();
+    (held(&x) && held(&y)).then_some((x, y))
 }
 
 /// Whether the marks in `mark_ordinals` draw the coordinate pair (`lon`, `lat`).
@@ -2651,9 +2653,10 @@ fn holds_pair_in_layer(plot: &PlotNode, mark_ordinals: &[usize], lon: &str, lat:
         .filter(|m| m.options.contains_key("x") || m.options.contains_key("y"))
         .collect();
     !positional.is_empty()
-        && positional
-            .iter()
-            .all(|m| column_of(m, "x") == Some(lon) && column_of(m, "y") == Some(lat))
+        && positional.iter().all(|m| {
+            column_name_of(m, "x").as_deref() == Some(lon)
+                && column_name_of(m, "y").as_deref() == Some(lat)
+        })
 }
 
 /// Whether the plot draws the coordinate pair: at least one of its marks binds
@@ -2673,9 +2676,10 @@ fn holds_pair(plot: &PlotNode, lon: &str, lat: &str) -> bool {
         })
         .collect();
     !positional.is_empty()
-        && positional
-            .iter()
-            .all(|m| column_of(m, "x") == Some(lon) && column_of(m, "y") == Some(lat))
+        && positional.iter().all(|m| {
+            column_name_of(m, "x").as_deref() == Some(lon)
+                && column_name_of(m, "y").as_deref() == Some(lat)
+        })
 }
 
 #[cfg(test)]

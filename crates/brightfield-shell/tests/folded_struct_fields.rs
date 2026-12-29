@@ -8,18 +8,21 @@
 
 use std::path::PathBuf;
 
-use brightfield_engine::{ColumnProfile, Engine, ProfileOutcome, RebinScale};
+use brightfield_engine::{
+    ColumnProfile, Engine, ProfileOutcome, RebinScale, SemanticType, ValueCheck,
+};
 use brightfield_ossie::read;
 use brightfield_protocol::silver::{silver_sql, FinetypeTransforms};
 use brightfield_protocol::write_chart_edit;
 use brightfield_shell::dashboard::Dashboard;
 use brightfield_shell::explorer_filter::{numeric_range_path, ExplorerFilterState};
 use brightfield_shell::four_square::{self, Cell};
+use brightfield_shell::one_step::OneStepProtocol;
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::shelf::{Binding, ShelfChannels};
 use brightfield_shell::shelf_edit;
 use brightfield_spec::analysis::{analyse_spec, ComponentPath};
-use brightfield_spec::ast::AggregateFunc;
+use brightfield_spec::ast::{AggregateFunc, SpecValue};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::{parse_spec, Format};
 use duckdb::Connection;
@@ -310,6 +313,16 @@ fn dashboard_and_four_square_generate_executable_specs_over_folded_struct_fields
         "dashboard includes category.margin tile: {tile_columns:?}"
     );
 
+    // OneStepProtocol::of keeps 1-to-1 tile ordering with dashboard.plot_order()
+    // including struct leaf tiles.
+    let protocol = OneStepProtocol::of(&parquet, &raw_profiles, &dashboard);
+    let expected_order: Vec<&str> = dashboard.plot_order().iter().map(|t| t.column()).collect();
+    let actual_order: Vec<&str> = protocol.tiles.iter().map(|f| f.column.as_str()).collect();
+    assert_eq!(
+        actual_order, expected_order,
+        "OneStepProtocol::tiles must align 1-to-1 with dashboard.plot_order()"
+    );
+
     let dash_yaml = dashboard.to_spec();
     assert!(
         dash_yaml.contains(r#"\"category\".\"name\""#),
@@ -364,4 +377,196 @@ fn dashboard_and_four_square_generate_executable_specs_over_folded_struct_fields
         }
     }
     assert!(executed >= 2, "expected executable four-square cells");
+}
+
+/// Struct leaf coordinates produce executable point-map specs in both
+/// `Dashboard` and `four_square::suggestions`, exclude struct text fields from
+/// `channels:` tooltips and unpickable choropleth offers, and keep shelf
+/// projection / `add_layer` edits consistent with struct coordinate channels.
+#[test]
+fn struct_point_map_and_country_field_behaviour() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parquet = dir.path().join("sites.parquet");
+    let conn = Connection::open_in_memory().expect("duckdb");
+    conn.execute_batch(&format!(
+        "COPY (SELECT * FROM (VALUES \
+            ('S1', 12.0::DOUBLE, struct_pack(\"lon\" := 151.209::DOUBLE, \"lat\" := -33.868::DOUBLE, \"city\" := 'Sydney', \"country\" := 'Australia')), \
+            ('S2', 18.0::DOUBLE, struct_pack(\"lon\" := 144.963::DOUBLE, \"lat\" := -37.813::DOUBLE, \"city\" := 'Melbourne', \"country\" := 'Australia')), \
+            ('S3', 24.0::DOUBLE, struct_pack(\"lon\" := -0.127::DOUBLE,  \"lat\" :=  51.507::DOUBLE, \"city\" := 'London', \"country\" := 'United Kingdom')), \
+            ('S4', 30.0::DOUBLE, struct_pack(\"lon\" := -74.006::DOUBLE, \"lat\" :=  40.712::DOUBLE, \"city\" := 'New York', \"country\" := 'United States')) \
+         ) t(site_id, score, location)) TO '{}' (FORMAT PARQUET)",
+        parquet.to_string_lossy().replace('\'', "''")
+    ))
+    .expect("write sites parquet");
+
+    let (_session, mut profiles) = load_and_profile(&parquet);
+    let labelled = |label: &str| SemanticType::Labelled {
+        label: label.to_string(),
+        confidence: 0.99,
+        check: ValueCheck::Checked {
+            checked: 4,
+            failed: 0,
+        },
+    };
+    let loc = profiles
+        .iter_mut()
+        .find(|c| c.name == "location")
+        .expect("location struct profile");
+    for leaf in &mut loc.struct_fields {
+        match leaf.name.as_str() {
+            "location.lon" => leaf.semantic = labelled("geography.coordinate.longitude"),
+            "location.lat" => leaf.semantic = labelled("geography.coordinate.latitude"),
+            "location.city" => leaf.semantic = labelled("geography.location.city"),
+            "location.country" => leaf.semantic = labelled("geography.location.country"),
+            _ => {}
+        }
+    }
+
+    // 1. Dashboard point map emits `{ sql: ... }` for both coordinates, skips
+    //    struct fields in `channels:`, and presents without errors or mark faults.
+    let dashboard = Dashboard::of(&parquet, &profiles);
+    let dash_yaml = dashboard.to_spec();
+    assert!(
+        dash_yaml.contains("projectionType: equirectangular"),
+        "expected point-map tile in dashboard:\n{dash_yaml}"
+    );
+    assert!(dash_yaml.contains("\"location\".\"lon\""), "{dash_yaml}");
+    assert!(dash_yaml.contains("\"location\".\"lat\""), "{dash_yaml}");
+    assert!(
+        !dash_yaml.contains("location.city': 'location.city")
+            && !dash_yaml.contains("location.city\": \"location.city"),
+        "struct text leaf must not be emitted into channels:\n{dash_yaml}"
+    );
+    let mut live_dash = LiveDashboard::load_str(&dash_yaml, None)
+        .expect("struct point-map dashboard loads cleanly");
+    assert!(
+        live_dash.diagnostics().blocking().is_empty(),
+        "unexpected blocking diagnostics: {:?}",
+        live_dash.diagnostics().blocking()
+    );
+    let composed_dash = live_dash
+        .present()
+        .expect("struct point-map dashboard presents cleanly");
+    assert!(
+        composed_dash.mark_faults.is_empty(),
+        "unexpected mark faults: {:?}",
+        composed_dash.mark_faults
+    );
+
+    // 2. Four-square suggestions emit an executable point map and do NOT offer
+    //    a choropleth for a struct leaf country column.
+    let cells = four_square::suggestions(&profiles, "sites", &parquet, None);
+    assert!(
+        cells.iter().all(|c| !matches!(c, Cell::Choropleth { .. })),
+        "struct leaf country must not produce an unpickable choropleth offer: {cells:?}"
+    );
+    let countries_line = brightfield_shell::boundaries::bundled_backdrop_copy()
+        .map(|p| {
+            format!(
+                "  countries: {{ file: '{}' }}\n",
+                p.to_string_lossy().replace('\'', "''")
+            )
+        })
+        .unwrap_or_default();
+    let data_header = format!(
+        "data:\n  sites: {{ file: '{}' }}\n{countries_line}",
+        parquet.to_string_lossy().replace('\'', "''")
+    );
+    let mut saw_point_map = false;
+    for cell in &cells {
+        if let Cell::Chart { kind, spec, .. } = cell {
+            if *kind == brightfield_shell::chart_kinds::POINT_MAP {
+                saw_point_map = true;
+                assert!(spec.contains("\"location\".\"lon\""), "{spec}");
+                assert!(spec.contains("\"location\".\"lat\""), "{spec}");
+            }
+            let full = format!("{data_header}{spec}");
+            let mut live = LiveDashboard::load_str(&full, None)
+                .unwrap_or_else(|e| panic!("four-square load failed: {e}\n{full}"));
+            assert!(
+                live.diagnostics().blocking().is_empty(),
+                "unexpected blocking diagnostics: {:?}\n{full}",
+                live.diagnostics().blocking()
+            );
+            let composed = live
+                .present()
+                .unwrap_or_else(|e| panic!("four-square present failed: {e}\n{full}"));
+            assert!(
+                composed.mark_faults.is_empty(),
+                "unexpected mark faults: {:?}\n{full}",
+                composed.mark_faults
+            );
+        }
+    }
+    assert!(saw_point_map, "expected point-map cell in four-square");
+
+    // 3. Shelf edits detect the struct coordinate pair: replacing x removes
+    //    `projectionType`, restoring `location.lon` puts it back, and
+    //    `add_layer` on a projected map binds struct coordinates via `{ sql: ... }`.
+    let map_yaml = format!(
+        "data:\n  sites: {{ file: '{}' }}\nplot:\n  - mark: dot\n    data: {{ from: sites }}\n    x: {{ sql: '\"location\".\"lon\"', label: 'location.lon' }}\n    y: {{ sql: '\"location\".\"lat\"', label: 'location.lat' }}\nprojectionType: equirectangular\n",
+        parquet.to_string_lossy().replace('\'', "''")
+    );
+    let mut map_spec = parse_spec(&map_yaml, Format::Yaml).expect("parse map").spec;
+    let plot_path = ComponentPath("root".to_string());
+
+    let (_layer_edits, new_layer_idx) =
+        shelf_edit::add_layer(&mut map_spec, &plot_path, "sites", &profiles)
+            .expect("add_layer on projected struct map");
+    let plot_after_layer = brightfield_spec::edit::plot_at_path(&map_spec, "root").expect("plot");
+    let layer_channels =
+        ShelfChannels::of_plot_layer(plot_after_layer, new_layer_idx).expect("new layer channels");
+    assert_eq!(
+        layer_channels.x,
+        Binding::Column("location.lon".to_string())
+    );
+    assert_eq!(
+        layer_channels.y,
+        Binding::Column("location.lat".to_string())
+    );
+    let added_mark = plot_after_layer
+        .items
+        .iter()
+        .filter_map(|c| match c {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .nth(1)
+        .expect("added mark");
+    assert!(
+        matches!(
+            added_mark.options.get("x"),
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                SpecValue::Transform(_)
+            ))
+        ),
+        "added layer must bind struct x via Transform, not flat string: {:?}",
+        added_mark.options.get("x")
+    );
+
+    // Replace x on a single-layer map with `score`: projectionType drops; put
+    // `location.lon` back: projectionType returns.
+    let mut single_map = parse_spec(&map_yaml, Format::Yaml).expect("parse map").spec;
+    shelf_edit::put_column(&mut single_map, &plot_path, PlotAxis::X, "score", &profiles)
+        .expect("replace lon with score");
+    let plot_non_map = brightfield_spec::edit::plot_at_path(&single_map, "root").expect("plot");
+    assert!(
+        !plot_non_map.attributes.contains_key("projectionType"),
+        "replacing struct lon with score must drop projectionType"
+    );
+
+    shelf_edit::put_column(
+        &mut single_map,
+        &plot_path,
+        PlotAxis::X,
+        "location.lon",
+        &profiles,
+    )
+    .expect("restore location.lon");
+    let plot_restored = brightfield_spec::edit::plot_at_path(&single_map, "root").expect("plot");
+    assert_eq!(
+        plot_restored.attributes.get("projectionType"),
+        Some(&SpecValue::String("equirectangular".to_string())),
+        "restoring struct lon must re-add projectionType"
+    );
 }

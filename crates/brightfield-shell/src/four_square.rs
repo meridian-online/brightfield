@@ -108,13 +108,24 @@ pub fn suggestions(
         if kind.id == chart_kinds::POINT_MAP {
             match coordinate_pair(columns) {
                 Some((lon_i, lat_i, _)) if cells.len() < CHART_CELLS => {
-                    let lon = &columns[lon_i].name;
-                    let lat = &columns[lat_i].name;
-                    let backdrop = allow_backdrop
-                        .then(|| crate::dashboard::reaches_below_60s(&columns[lat_i]));
+                    let lon_col = &columns[lon_i];
+                    let lat_col = &columns[lat_i];
+                    let lon = &lon_col.name;
+                    let lat = &lat_col.name;
+                    let lon_expr = lon_col.is_struct_field().then(|| lon_col.sql_expr());
+                    let lat_expr = lat_col.is_struct_field().then(|| lat_col.sql_expr());
+                    let backdrop =
+                        allow_backdrop.then(|| crate::dashboard::reaches_below_60s(lat_col));
                     let tooltip = crate::dashboard::point_map_tooltip_columns(columns, lon, lat);
                     let built = rebind_source_for_columns(
-                        &chart_kinds::point_map_block(lon, lat, backdrop, &tooltip),
+                        &chart_kinds::point_map_block_with_exprs(
+                            lon,
+                            lon_expr.as_deref(),
+                            lat,
+                            lat_expr.as_deref(),
+                            backdrop,
+                            &tooltip,
+                        ),
                         table,
                         columns,
                     );
