@@ -2,7 +2,7 @@
 //! declared tests and results for the console's Tests pane.
 //!
 //! `arc test` owns every validation and execution rule. Brightfield spawns it
-//! through the same [`crate::run::arc_command`] path `Run` uses, passes
+//! through the same `crate::run::arc_command` path `Run` uses, passes
 //! `--junit` to a temporary file for structured pass/fail outcomes and
 //! failure details, and reads `name` and `risk` from `tests.yaml` so passing
 //! tests display the risk they guard alongside failing ones.
