@@ -3729,6 +3729,11 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
                 Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                     s.trim().parse::<f64>().is_err()
                 }
+                Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
+                    if computed.expr.aggregates() =>
+                {
+                    false
+                }
                 Some(ValueOrParamRef::Value(
                     SpecValue::Null
                     | SpecValue::Bool(_)

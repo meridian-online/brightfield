@@ -254,13 +254,18 @@ fn mark_facet_matches(parent: &serde_yaml::Mapping, col: &str) -> bool {
         .any(|f| plain_column_at(parent, f).is_some_and(|c| !c.is_empty() && c == col))
 }
 
-/// Whether `field` holds something other than one constant for the whole mark:
-/// a column, a map or a `$param`. A number written as text is a constant.
+/// Whether `field` holds a per-row value rather than a mark-wide constant or a
+/// group aggregate: a column, a non-aggregate map, or a `$param`. A number
+/// written as text is a constant.
 fn per_row(parent: &serde_yaml::Mapping, field: &str) -> bool {
     match parent.get(serde_yaml::Value::String(field.to_string())) {
         Some(serde_yaml::Value::String(s)) if field == "symbol" => names_a_column(field, s),
         Some(serde_yaml::Value::String(s)) => s.trim().parse::<f64>().is_err(),
-        Some(serde_yaml::Value::Mapping(_)) => true,
+        Some(serde_yaml::Value::Mapping(map)) => !map.keys().any(|k| {
+            k.as_str()
+                .and_then(crate::transform::TransformName::from_wire)
+                .is_some_and(|t| t.kind() == crate::transform::TransformKind::Aggregate)
+        }),
         _ => false,
     }
 }
