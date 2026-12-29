@@ -1548,13 +1548,7 @@ impl MeridianApp {
         if let Some(edit) = &making.edits {
             return edit.step.clone();
         }
-        let model = &self.protocol.doc.model;
-        let mut taken: BTreeSet<String> = model
-            .generated()
-            .map(|g| g.steps.iter().map(|s| s.name.clone()).collect())
-            .unwrap_or_default();
-        taken.extend(model.source().map(|s| s.name.clone()));
-        taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
+        let taken = self.taken_step_names();
         let rule = &making.spec.name;
         let (word, last_part) = rule.parts(&making.draft);
         crate::generated::effect_step_name(
@@ -3555,7 +3549,8 @@ impl MeridianApp {
         self.charts.doc.making_check_mut()
     }
 
-    /// Every step and table name already taken in the Protocol and kept steps.
+    /// Step and table names already taken in the Protocol, kept typed steps,
+    /// and waiting chart steps (including any stashed behind a draft).
     pub(super) fn taken_step_names(&self) -> BTreeSet<String> {
         let model = &self.protocol.doc.model;
         let mut taken: BTreeSet<String> = model
@@ -3565,6 +3560,16 @@ impl MeridianApp {
         taken.extend(model.step_names());
         taken.extend(model.source().map(|s| s.name.clone()));
         taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
+        taken.extend(
+            self.charts
+                .doc
+                .waiting_steps()
+                .iter()
+                .map(|s| s.name.clone()),
+        );
+        if let Some(stash) = self.charts.draft_stash.as_ref() {
+            taken.extend(stash.waiting_step_names().map(ToOwned::to_owned));
+        }
         taken
     }
 

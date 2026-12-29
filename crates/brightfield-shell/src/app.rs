@@ -415,6 +415,11 @@ pub(crate) struct ChartStash {
 }
 
 impl ChartStash {
+    /// Names of waiting Protocol steps held on the stashed chart behind a draft.
+    pub(crate) fn waiting_step_names(&self) -> impl Iterator<Item = &str> {
+        self.waiting_steps.iter().map(|s| s.name.as_str())
+    }
+
     /// Signal any dense-region worker on the stashed dashboard to stop,
     /// without waiting for its threads.
     pub(crate) fn stop_regions(&mut self) {

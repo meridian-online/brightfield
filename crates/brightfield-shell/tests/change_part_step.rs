@@ -1969,3 +1969,150 @@ fn generated_dashboard_step_versions_step_back_cleanly_before_and_after_run() {
         win.app.chart_doc().composed.mark_faults
     );
 }
+
+/// Keeping "One line for each column" on a chart (`wide_unpivoted`) and then
+/// keeping the Grid's `unpivot-table` operation on the same table picks a
+/// distinct step name for the second step so Save records both cleanly.
+#[test]
+fn unpivot_outcome_and_unpivot_operation_take_distinct_step_names_and_both_save() {
+    let saved_line = "\
+plot:
+  - mark: lineY
+    data: { from: wide }
+    x: day
+    y: north
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        "step_unpivot_name_collision",
+        "wide",
+        WIDE_CSV,
+        &[("charts/trend.yaml", saved_line)],
+    );
+    let dir = folder(&win);
+
+    // 1. Open `charts/trend.yaml` and keep "One line for each column" (waiting
+    //    step `wide_unpivoted`).
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+
+    search_change(&mut win, "one line for each column");
+    assert!(
+        win.app
+            .change_section()
+            .and_then(|c| c.outcome("unpivot-columns"))
+            .is_some(),
+        "unpivot-columns must be offered"
+    );
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("wide_unpivoted"));
+
+    // 2. Open `wide`'s Grid, place the cursor on `north`, and start/keep
+    //    `unpivot-table` on `wide`.
+    let wide_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "wide")
+        .expect("wide in spine")
+        .rect;
+    win.click(wide_row.center());
+    win.settle();
+    assert!(
+        win.app.focus_pane(brightfield_workbench::PaneKey::new(
+            brightfield_shell::data_grid::DATA
+        )),
+        "grid pane should focus"
+    );
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 1 });
+    win.settle();
+    let desc = brightfield_shell::operation::describe(&scenes::runner(), "unpivot-table")
+        .expect("arc describes unpivot-table");
+    let descs = brightfield_shell::operation::Descriptions::from_ready(BTreeMap::from([(
+        "unpivot-table".to_string(),
+        desc,
+    )]));
+    win.app = std::mem::replace(
+        &mut win.app,
+        brightfield_shell::window::MeridianApp::headless(
+            brightfield_shell::window::Boot::empty(),
+            brightfield_shell::design::Mode::Light,
+        ),
+    )
+    .with_descriptions(descs);
+    let spec = brightfield_shell::operation_ui::by_verb("unpivot-table")
+        .expect("unpivot-table operation spec");
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.start_operation_spec(
+            &ctx,
+            spec,
+            brightfield_shell::operation_ui::Start::Cell,
+            Some("north"),
+        ),
+        "unpivot-table operation form should open: {:?} / {}",
+        win.app.operation_said(),
+        win.said()
+    );
+    win.settle();
+    assert!(
+        win.app.making().is_some(),
+        "unpivot-table operation form should open: {:?} / {}",
+        win.app.operation_said(),
+        win.said()
+    );
+    assert!(
+        win.app
+            .finish_operation_reads(std::time::Duration::from_secs(30)),
+        "unpivot-table reads should finish: {:?}",
+        win.app.operation_said()
+    );
+    win.settle();
+    win.press("enter");
+    win.settle();
+    let typed = win.app.chart_doc().typed_steps();
+    assert_eq!(
+        typed.len(),
+        1,
+        "expected one kept unpivot operation step: {}",
+        win.said()
+    );
+    assert_ne!(
+        typed[0].name, "wide_unpivoted",
+        "grid unpivot operation must not collide with waiting chart step wide_unpivoted"
+    );
+    let op_step_name = typed[0].name.clone();
+
+    // 3. Save records both steps cleanly and writes the updated chart.
+    win.press("cmd-s");
+    win.settle();
+    let steps = manifest_steps(&dir);
+    assert!(
+        steps.iter().any(|s| s == "wide_unpivoted"),
+        "waiting chart step must be recorded in manifest: {steps:?}; said={}",
+        win.said()
+    );
+    assert!(
+        steps.iter().any(|s| s == &op_step_name),
+        "grid unpivot operation step must be recorded in manifest: {steps:?}; said={}",
+        win.said()
+    );
+    let chart_text = std::fs::read_to_string(dir.join("charts/trend.yaml")).expect("saved chart");
+    assert!(
+        chart_text.contains("wide_unpivoted"),
+        "saved chart must read wide_unpivoted after recording both steps:\n{chart_text}"
+    );
+}

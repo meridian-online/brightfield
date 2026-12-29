@@ -1353,3 +1353,142 @@ height: 300
         top_profile.top_values
     );
 }
+
+/// Retyping a sized dot chart (`r: population`) to `lineY` via `unpivot-columns`
+/// removes the dot's `r` size channel so the saved `lineY` does not reference a
+/// melted column, and a numeric facet column (`fx: year`) stays out of the
+/// melted measures so the split still has its column.
+#[test]
+fn unpivot_columns_leaves_behind_dot_size_and_keeps_numeric_facet() {
+    let sized_dot = "\
+data:
+  cities: \"SELECT '2026-01-01' AS day, 10.0 AS price, 20.0 AS quantity, 500.0 AS population UNION ALL SELECT '2026-01-02', 12.0, 22.0, 600.0\"
+plot:
+  - mark: dot
+    data: { from: cities }
+    x: day
+    y: quantity
+    r: population
+width: 480
+height: 300
+";
+    let mut live = LiveDashboard::load_str(sized_dot, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc
+        .layer_table_profiles("cities")
+        .expect("profiled")
+        .to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let hero = &doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales);
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "unpivot-columns")
+    .expect("unpivot-columns offered on sized dot");
+    let change = outcome.change().expect("writes").clone();
+    assert!(doc.keep_change(0, 0, &outcome.id, &outcome.label, &change, &table));
+    let after = doc.live_spec().expect("live");
+    let after_plot = brightfield_spec::edit::plot_at_path(after, &path.0).expect("plot");
+    let mark = after_plot
+        .items
+        .iter()
+        .find_map(|item| match item {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .expect("mark");
+    assert!(
+        !mark.options.contains_key("r"),
+        "retyping dot to lineY must drop the melted size channel `r`: {:?}",
+        mark.options
+    );
+    assert!(
+        doc.composed.mark_faults.is_empty(),
+        "unpivoted dot chart must draw with no mark faults: {:?}",
+        doc.composed.mark_faults
+    );
+
+    // A numeric facet column (`fx: year`) must stay out of `measure_cols`.
+    let faceted = "\
+data:
+  metrics: \"SELECT '2026-01-01' AS day, 2026 AS year, 10.0 AS north, 20.0 AS south UNION ALL SELECT '2026-01-02', 2026, 12.0, 24.0\"
+plot:
+  - mark: lineY
+    data: { from: metrics }
+    x: day
+    y: north
+    fx: year
+width: 480
+height: 300
+";
+    let mut live2 = LiveDashboard::load_str(faceted, None).expect("loads");
+    let composed2 = live2.present().expect("draws");
+    let mut doc2 = ChartDoc::headless(composed2);
+    doc2.attach_live(live2);
+    let table2 = doc2
+        .layer_table_profiles("metrics")
+        .expect("profiled")
+        .to_vec();
+    let spec2 = doc2.live_spec().expect("live").clone();
+    let hero2 = &doc2.composed.plots[0];
+    let path2 = ComponentPath(hero2.path.clone());
+    let plot2 = brightfield_spec::edit::plot_at_path(&spec2, &path2.0).expect("plot");
+    let channels2 = ShelfChannels::of_plot(plot2).expect("channels");
+    let settings2 =
+        ChannelSettings::of_plot_drawn(&spec2, plot2, &path2.0, &channels2, &hero2.scales)
+            .with_mark_layer(plot2, 0, &hero2.scales);
+    let outcome2 = every_outcome(&Facts {
+        spec: &spec2,
+        path: &path2,
+        layer: 0,
+        channels: &channels2,
+        settings: &settings2,
+        table: &table2,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "unpivot-columns")
+    .expect("unpivot-columns offered with 2 non-facet numeric columns");
+    let Some(Change::WithStep { step, .. }) = outcome2.change() else {
+        panic!("expected Change::WithStep");
+    };
+    let melted_cols: Vec<&str> = step
+        .args
+        .iter()
+        .find(|(k, _)| k == "columns")
+        .and_then(|(_, v)| v.as_array())
+        .expect("columns array")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(
+        !melted_cols.iter().any(|c| c.eq_ignore_ascii_case("year")),
+        "numeric facet column `year` must not be melted: {melted_cols:?}"
+    );
+    let change2 = outcome2.change().expect("writes").clone();
+    assert!(doc2.keep_change(0, 0, &outcome2.id, &outcome2.label, &change2, &table2));
+    assert!(
+        doc2.composed.mark_faults.is_empty(),
+        "faceted unpivoted chart must draw with no mark faults: {:?}",
+        doc2.composed.mark_faults
+    );
+}

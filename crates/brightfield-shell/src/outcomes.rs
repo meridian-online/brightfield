@@ -829,9 +829,54 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     if shelf_edit::holds_no_numbers(y_col, facts.table) {
         return;
     }
+    // Keep any table column bound on a surviving channel (such as `x`, `fx`,
+    // `fy`, `z`) out of the melted measures; channels overwritten or stripped
+    // when retyping to `lineY` (`y`, `stroke`, `fill`, `sort`, and options
+    // dropped by `shelf_edit::leave_behind`) may be melted freely.
+    let mut kept_bound_cols: Vec<String> = vec![x_col.to_string()];
+    for (mark_ordinal, mark) in &marks {
+        let removed_by_retype: Vec<String> =
+            if matches!(mark.kind, MarkKind::LineY | MarkKind::Line) {
+                Vec::new()
+            } else {
+                shelf_edit::leave_behind(facts.path, *mark_ordinal, mark, MarkKind::LineY)
+                    .into_iter()
+                    .filter_map(|edit| match edit {
+                        ChartEdit::RemoveMarkOption { key, .. } => Some(key),
+                        _ => None,
+                    })
+                    .collect()
+            };
+        for (key, value) in &mark.options {
+            if matches!(key.as_str(), "y" | "stroke" | "fill" | "sort")
+                || removed_by_retype.iter().any(|k| k == key)
+            {
+                continue;
+            }
+            let bound = match value {
+                ValueOrParamRef::Value(SpecValue::String(s)) => Some(s.as_str()),
+                ValueOrParamRef::Value(SpecValue::Aggregate {
+                    column: Some(s), ..
+                }) => Some(s.as_str()),
+                _ => None,
+            };
+            if let Some(col) = bound {
+                if facts.table.iter().any(|p| p.name.eq_ignore_ascii_case(col))
+                    && !kept_bound_cols.iter().any(|c| c.eq_ignore_ascii_case(col))
+                {
+                    kept_bound_cols.push(col.to_string());
+                }
+            }
+        }
+    }
     let measure_cols: Vec<String> = facts
         .offered()
-        .filter(|p| p.name != x_col && !shelf_edit::holds_no_numbers(&p.name, facts.table))
+        .filter(|p| {
+            !kept_bound_cols
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&p.name))
+                && !shelf_edit::holds_no_numbers(&p.name, facts.table)
+        })
         .map(|p| p.name.clone())
         .collect();
     if measure_cols.len() < 2 || !measure_cols.iter().any(|c| c == y_col) {
@@ -867,12 +912,19 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             mark_ordinal: *mark_ordinal,
             source: step_name.clone(),
         });
+        let mut left_behind_keys: Vec<String> = Vec::new();
         if !matches!(mark.kind, MarkKind::LineY | MarkKind::Line) {
             edits.push(ChartEdit::ChangeMarkType {
                 plot: facts.path.clone(),
                 mark_ordinal: *mark_ordinal,
                 new_kind: MarkKind::LineY,
             });
+            for edit in shelf_edit::leave_behind(facts.path, *mark_ordinal, mark, MarkKind::LineY) {
+                if let ChartEdit::RemoveMarkOption { ref key, .. } = edit {
+                    left_behind_keys.push(key.clone());
+                }
+                edits.push(edit);
+            }
         }
         // Preserve an existing y summary (such as `{ sum: amount }`) over the
         // unpivoted value column (`unpivot_columns_preserves_y_summary_aggregate`).
@@ -903,14 +955,14 @@ fn unpivot_columns(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             channel: "stroke".to_string(),
             column: name_col.clone(),
         });
-        if mark.options.contains_key("fill") {
+        if mark.options.contains_key("fill") && !left_behind_keys.iter().any(|k| k == "fill") {
             edits.push(ChartEdit::RemoveMarkOption {
                 plot: facts.path.clone(),
                 mark_ordinal: *mark_ordinal,
                 key: "fill".to_string(),
             });
         }
-        if mark.options.contains_key("sort") {
+        if mark.options.contains_key("sort") && !left_behind_keys.iter().any(|k| k == "sort") {
             edits.push(ChartEdit::RemoveMarkOption {
                 plot: facts.path.clone(),
                 mark_ordinal: *mark_ordinal,
