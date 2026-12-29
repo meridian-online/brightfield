@@ -14,7 +14,9 @@ use brightfield_shell::protocol::{
     condition_field_id, FilterCondition, SpineRole, CONDITION_LABEL, REVERT_CONDITION,
 };
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp, RightRailTab, StepPreviewStatus};
+use brightfield_shell::window::{
+    Boot, CanvasHolds, MeridianApp, RightRailTab, StepPreviewStatus, MODEL_WRITES_THIS_STEP,
+};
 use brightfield_shell::{protocols_dir, starts, startup, trust};
 
 use crate::support::harness::{click_at, collect_text, runner};
@@ -393,6 +395,7 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
             text: "house_age > 51".to_owned(),
             edited: false,
             reads: true,
+            refusal: None,
         }),
         "the Step section left the step it saved"
     );
@@ -538,7 +541,161 @@ fn an_untrusted_protocols_condition_is_text_and_not_a_field() {
     win.click_row("big", |role| role != SpineRole::Step);
     win.show_condition("big");
     assert!(win.texts.iter().any(|(_, t)| t == "amount > 15"));
+    assert!(win.condition().is_some_and(|c| c
+        .refusal
+        .as_deref()
+        .is_some_and(|r| r.contains("Trust this Protocol"))));
     assert!(win.ctx.read_response(condition_field_id("big")).is_none());
+}
+
+/// In a Protocol of several files, a saved filter whose step name starts with
+/// `failed_` or `silver_` (the default name over a table such as
+/// `failed_payments` or `silver_invoices`) has a read-only SQL buffer, so its
+/// Condition is drawn as text with the model-owned reason and leaves the canvas
+/// where it is, while an ordinary filter in the same Protocol stays editable.
+#[test]
+fn a_model_named_filter_in_a_multi_file_protocol_is_text_while_an_ordinary_filter_stays_editable() {
+    let dir = scratch("multi_file_model_filter");
+    for file in ["failed_payments.csv", "silver_invoices.csv", "orders.csv"] {
+        std::fs::write(dir.join(file), "id,amount\n1,10\n2,30\n").expect("source csv");
+    }
+
+    let mut win = Window::over(Boot::empty());
+    win.app
+        .open_path_knowing(&win.ctx, &dir.to_string_lossy(), &[]);
+    win.app
+        .model_pane_mut()
+        .expect("the folder opens into the model pane")
+        .finish_discovery();
+    win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![press(egui::Key::Escape)]);
+        win.settle();
+    }
+
+    for (table, step) in [
+        ("failed_payments", "failed_payments_filtered_by_amount"),
+        ("silver_invoices", "silver_invoices_filtered_by_amount"),
+    ] {
+        win.click_row(table, |role| role == SpineRole::Asset);
+        assert!(win.app.is_model_behind_grid(), "model stands behind grid");
+        win.app.chart_doc_mut().apply_grid_view(RowsView {
+            condition: Some("amount > 15".to_owned()),
+            order: None,
+        });
+        win.settle();
+        win.app
+            .save_protocol(&win.ctx)
+            .expect("a Protocol to save")
+            .expect("the filter is recorded");
+        win.settle();
+
+        let canvas_before = win.app.canvas_holds().clone();
+        win.show_condition(step);
+        assert_eq!(
+            win.condition(),
+            Some(&FilterCondition {
+                step: step.to_owned(),
+                text: "amount > 15".to_owned(),
+                edited: false,
+                reads: true,
+                refusal: Some(MODEL_WRITES_THIS_STEP.to_owned()),
+            }),
+            "{step} must carry the buffer's read-only refusal"
+        );
+        assert!(
+            win.texts.iter().any(|(_, t)| t == "amount > 15"),
+            "{step} condition text is not drawn"
+        );
+        assert!(
+            win.texts.iter().any(|(_, t)| t == MODEL_WRITES_THIS_STEP),
+            "{step} refusal reason is not drawn"
+        );
+        assert!(
+            win.ctx.read_response(condition_field_id(step)).is_none(),
+            "{step} must be text and not an editable field"
+        );
+        assert_eq!(
+            win.app.canvas_holds(),
+            &canvas_before,
+            "inspecting {step} must leave the canvas where it is"
+        );
+    }
+
+    // An ordinary filter in the same multi-file Protocol stays editable.
+    let ordinary = "orders_filtered_by_amount";
+    win.click_row("orders", |role| role == SpineRole::Asset);
+    assert!(win.app.is_model_behind_grid(), "model stands behind grid");
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("amount > 15".to_owned()),
+        order: None,
+    });
+    win.settle();
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("a Protocol to save")
+        .expect("the filter is recorded");
+    win.settle();
+
+    win.show_condition(ordinary);
+    assert_eq!(
+        win.condition().and_then(|c| c.refusal.as_deref()),
+        None,
+        "an ordinary filter must stay editable"
+    );
+    assert!(
+        win.ctx
+            .read_response(condition_field_id(ordinary))
+            .is_some(),
+        "an ordinary filter must draw an editable field"
+    );
+    win.type_condition(ordinary, "amount > 25");
+    assert!(win.app.has_dirty_step_sql(), "ordinary filter took typing");
+}
+
+/// A saved filter sitting inside an arc block has a read-only SQL buffer, so
+/// its Condition is drawn as text with the block reason and leaves the canvas
+/// where it is.
+#[test]
+fn a_filter_inside_a_block_is_text_with_its_reason() {
+    const BLOCK_MANIFEST: &str = "name: orders_in_block
+engine: duckdb
+db: local.duckdb
+steps:
+  - name: load
+    sql: models/load.sql
+  - name: gate
+    only_if: \"SELECT true\"
+    steps:
+      - name: big
+        sql: models/big.sql
+";
+    let dir = scratch("in_block");
+    std::fs::create_dir_all(dir.join("models")).expect("models folder");
+    std::fs::write(dir.join("arcform.yaml"), BLOCK_MANIFEST).expect("manifest");
+    std::fs::write(
+        dir.join("models/load.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM (VALUES (10), (20), (30)) t(amount);\n",
+    )
+    .expect("load sql");
+    std::fs::write(dir.join("models/big.sql"), BIG).expect("filter sql");
+    trust::Store::current().trust(&dir).expect("trusted");
+
+    let mut win = Window::over(Boot::empty());
+    win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
+    win.settle();
+    win.click_row("big", |role| role != SpineRole::Step);
+    let canvas_before = win.app.canvas_holds().clone();
+    win.show_condition("big");
+    let expected = "Read-only: big sits inside block gate. Edit models/big.sql directly.";
+    assert_eq!(
+        win.condition().and_then(|c| c.refusal.as_deref()),
+        Some(expected)
+    );
+    assert!(win.texts.iter().any(|(_, t)| t == "amount > 15"));
+    assert!(win.texts.iter().any(|(_, t)| t == expected));
+    assert!(win.ctx.read_response(condition_field_id("big")).is_none());
+    assert_eq!(win.app.canvas_holds(), &canvas_before);
 }
 
 /// The front door draws no Step section, so nothing there would replace the
